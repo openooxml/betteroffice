@@ -18,6 +18,8 @@ pub struct PlacedText {
     pub cost: usize,
     limit: usize,
     spill_edges: Option<[f32; 2]>,
+    /// The line, or piece of a line in its own style, and the place in its text.
+    place: (usize, usize),
 }
 
 #[derive(Debug)]
@@ -41,6 +43,8 @@ pub struct PlacedGlyphs {
     pub size_px: f32,
     pub color: Color,
     pub text: String,
+    /// Where in the cell this part begins: its line, and the place in the line's text.
+    pub place: (usize, usize),
     pub glyphs: Vec<PlacedGlyph>,
     pub transform: Transform,
     pub shear: f32,
@@ -75,6 +79,7 @@ pub fn place_text(
         cost: 0,
         limit,
         spill_edges,
+        place: (0, 0),
     };
     if spill_edges.is_some() {
         let mut local = command.clone();
@@ -125,6 +130,14 @@ impl TextTarget for PlacedText {
 
     fn fill_limit_exceeded(&mut self) {
         self.cost = usize::MAX;
+    }
+
+    fn line_begins(&mut self) {
+        self.place = (self.place.0 + 1, 0);
+    }
+
+    fn text_starts_at(&mut self, start: usize) {
+        self.place.1 = start;
     }
 
     fn numbers_use_padding(&self) -> bool {
@@ -210,6 +223,7 @@ impl TextTarget for PlacedText {
             size_px: run.font_size_pt * PX_PER_PT,
             color: run.color,
             text,
+            place: self.place,
             glyphs,
             transform,
             shear: if run.italic { ITALIC_SHEAR } else { 0.0 },

@@ -4,7 +4,8 @@ use std::io::Cursor;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::ImageDecoder as _;
-use ooxml_pdf::{FillRule, ImageData, ImageId, ImageSource, Op, Path};
+use ooxml_drawingml::camera::QuarterTurn;
+use ooxml_pdf::{Affine, FillRule, ImageData, ImageId, ImageSource, Op, Path};
 use sha2::{Digest, Sha256};
 
 use super::PdfWarningKind;
@@ -14,7 +15,7 @@ use super::budget::{
     MAX_PAGE_SVG_WORK,
 };
 use super::geometry::{
-    BoxPx, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
+    BoxPx, PT, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
     stroke, transform, transformed_bounds, visual,
 };
 use super::{PdfAdapterError as Error, Result};
@@ -26,14 +27,15 @@ pub(super) enum PictureKey {
     Registered([u8; 32]),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Picture {
-    id: ImageId,
+    pub(super) id: ImageId,
     rasterized: bool,
     charge: ImageCharge,
+    quarter_turn: Option<QuarterTurn>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ImageCharge {
     pixels: u64,
     bytes: u64,
@@ -149,7 +151,7 @@ impl Painter<'_, '_> {
         transform(&mut self.ops, placement);
         let oval = image.attrs.image_shape_type.as_deref() == Some("ellipse");
         let outline = if oval { ellipse(frame) } else { frame.path() };
-        if let Some(id) = self.picture(&image.rel_id, scope)? {
+        if let Some(picture) = self.picture(&image.rel_id, scope)? {
             let crop = image
                 .crop
                 .as_ref()
@@ -167,8 +169,21 @@ impl Painter<'_, '_> {
                 if oval || crop.is_some() {
                     self.ops.push(clip(outline.clone()));
                 }
+                let whole = [rect.x, rect.y, rect.w, rect.h];
+                let upright = picture
+                    .quarter_turn
+                    .and_then(|turn| turn.upright(whole, [0.0; 4]));
+                let rect = match upright {
+                    Some(photo) => {
+                        let [a, b, c, d, e, f] = photo.matrix;
+                        transform(&mut self.ops, Affine([a, b, c, d, e * PT, f * PT]));
+                        let [x, y, w, h] = photo.rect;
+                        BoxPx::new(x, y, w, h)?
+                    }
+                    None => rect,
+                };
                 self.ops.push(Op::Image {
-                    image: id,
+                    image: picture.id,
                     rect: rect.rect(),
                     opacity,
                     alt: image.alt_text.clone(),
@@ -308,7 +323,7 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn picture(&mut self, reference: &str, scope: Scope<'_>) -> Result<Option<ImageId>> {
+    pub(super) fn picture(&mut self, reference: &str, scope: Scope<'_>) -> Result<Option<Picture>> {
         let input = PictureInput::new(self.resources.registered_images, reference, scope);
         let picture = match input {
             Some(input) => self.resolve_picture(input)?,
@@ -321,7 +336,7 @@ impl Painter<'_, '_> {
             None => self.warn(PdfWarningKind::ImageUndecodable),
             Some(_) => {}
         }
-        Ok(picture.map(|picture| picture.id))
+        Ok(picture)
     }
 
     fn resolve_picture(&mut self, input: PictureInput<'_>) -> Result<Option<Picture>> {
@@ -345,23 +360,28 @@ impl Painter<'_, '_> {
         } else {
             let source = input
                 .materialize()
-                .and_then(|bytes| self.picture_source(bytes))
-                .and_then(|(source, charge)| {
+                .and_then(|bytes| {
+                    let quarter_turn = QuarterTurn::read(&bytes);
+                    let (source, charge) = self.picture_source(bytes)?;
+                    Some((source, charge, quarter_turn))
+                })
+                .and_then(|(source, charge, quarter_turn)| {
                     let len = match &source {
                         ImageSource::Encoded(bytes) => bytes.len(),
                         ImageSource::Rgba8 { pixels, .. } => pixels.len(),
                         _ => return None,
                     };
                     let bytes_left = self.resources.image_bytes_left.checked_sub(len as u64)?;
-                    Some((source, charge, bytes_left))
+                    Some((source, charge, quarter_turn, bytes_left))
                 });
-            if let Some((source, charge, bytes_left)) = source {
+            if let Some((source, charge, quarter_turn, bytes_left)) = source {
                 let id = u32::try_from(self.resources.document.images.len())
                     .map_err(|_| Error::ResourceLimit("too many PDF images".into()))?;
                 let picture = Picture {
                     id: ImageId(id),
                     rasterized: matches!(source, ImageSource::Rgba8 { .. }),
                     charge,
+                    quarter_turn,
                 };
                 self.resources.image_bytes_left = bytes_left;
                 self.resources.document.images.push(ImageData { source });

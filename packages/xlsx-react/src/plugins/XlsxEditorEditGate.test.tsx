@@ -189,6 +189,10 @@ interface Book {
   settle(): Promise<void>;
   input(col: number): Promise<string>;
   hasPicture(col: number): Promise<boolean>;
+  /** The format of a row 1 cell, to compare with another's. */
+  format(col: number): Promise<string>;
+  /** Makes the selected cells bold. */
+  bold(): Promise<void>;
   saved(): Promise<unknown>;
   /** Re-renders with new definitions for the same plugin ids, keeping the open workbook. */
   replace(gates: Record<string, Gate>): Promise<void>;
@@ -373,6 +377,8 @@ async function mountGated(
       },
       input: async (col) => api!.handle.cell(0, 0, col).input,
       hasPicture: async (col) => api!.handle.cell(0, 0, col).isPicture === true,
+      format: async (col) => JSON.stringify(api!.handle.captureFormat(0, A1[col]).formats),
+      bold: () => act(async () => { await api!.commands.execute('bold', null); }),
       saved: async () => {
         let result: unknown;
         await act(async () => { result = await api!.commands.execute('save', null); });
@@ -450,6 +456,8 @@ async function mountGated(
     },
     input: workerInput,
     hasPicture: async (col) => (await session.call.cellInputs(0, A1[col])).cells[0][0].isPicture === true,
+    format: async (col) => JSON.stringify((await session.call.captureFormat(0, A1[col])).formats),
+    bold: () => act(async () => { await api.commands.execute('bold', null); }),
     session,
     cut: () => act(async () => { await api.commands.execute('cut', null); }),
     saved: async () => {
@@ -1078,6 +1086,57 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await waitFor(async () => expect(await book.input(1)).toBe('p'));
       expect(asked).toContain('commit:1');
       expect(asked.filter((entry) => entry.endsWith(':0'))).toEqual([]);
+    });
+
+    if (editor === 'peerless') it('protection refuses a paste of copied cells over a locked one before plugins are asked', async () => {
+      fakeClipboard();
+      const asked: string[] = [];
+      const book = await mountGated(editor, { spy: {
+        cellEditable: (ref) => { asked.push(`editable:${ref.col}`); return true; },
+        beforeCellCommit: (commit) => { asked.push(`commit:${commit.col}`); return { action: 'accept' }; },
+      } }, { protectedSheet: true });
+      await book.select(1);
+      fireEvent.keyDown(book.surface, { key: 'c', ctrlKey: true });
+      await book.settle();
+      await book.select(0);
+      await paste(book);
+      await waitFor(() => expect(book.refusal()).not.toBeNull());
+      expect(await book.input(0)).toBe('1');
+      expect(asked.filter((entry) => entry.endsWith(':0') || entry.startsWith('commit:'))).toEqual([]);
+    });
+
+    it('a paste of copied cells asks once about each cell, and one refused as it stands gets no format', async () => {
+      fakeClipboard();
+      const commits: string[] = [];
+      let refused = -1;
+      const book = await mountGated(editor, { spy: { beforeCellCommit: ({ col, input }) => {
+        commits.push(`${col}:${input}`);
+        return col === refused ? { action: 'refuse', message: 'Taken' } : { action: 'accept' };
+      } } });
+      const copyOver = async () => {
+        await book.select(0, 1);
+        fireEvent.keyDown(book.surface, { key: 'c', ctrlKey: true });
+        await book.settle();
+        commits.length = 0;
+        await book.select(2, 3);
+        await paste(book);
+        await book.settle();
+        return [...commits].sort();
+      };
+      expect(await copyOver()).toEqual(['2:1', '3:2']);
+      await waitFor(async () => expect(await book.input(3)).toBe('2'));
+      await book.select(0, 1);
+      await book.bold();
+      const [plain, bold] = [await book.format(2), await book.format(0)];
+      expect(bold).not.toBe(plain);
+      refused = 3;
+      expect(await copyOver()).toEqual(['2:1', '3:2']);
+      expect([await book.format(2), await book.format(3)]).toEqual([plain, plain]);
+      expect(book.refusal()).toBeNull();
+      refused = -1;
+      expect(await copyOver()).toEqual(['2:1', '3:2']);
+      await waitFor(async () => expect([await book.format(2), await book.format(3)]).toEqual([bold, bold]));
+      expect([await book.input(2), await book.input(3)]).toEqual(['1', '2']);
     });
 
     it('gate hooks get reads only: no edits, commands, setState or run', async () => {

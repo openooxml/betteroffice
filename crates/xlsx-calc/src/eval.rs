@@ -1005,17 +1005,19 @@ pub(crate) fn evaluate_cell_formula(
     })
 }
 
+/// whether `expr` is a number, one cell, or an operation on these.
+pub(crate) fn single(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(_) | Expr::Ref { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
+        Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
+        _ => false,
+    }
+}
+
 /// MMULT, SERIESSUM and INDEX read a written array constant whole when the call
 /// is all the cell holds. `None` leaves every other shape to [`evaluate`].
 fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
-    fn single(expr: &Expr) -> bool {
-        match expr {
-            Expr::Number(_) | Expr::Ref { .. } => true,
-            Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
-            Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
-            _ => false,
-        }
-    }
     fn written(expr: &Expr) -> bool {
         match expr {
             Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,

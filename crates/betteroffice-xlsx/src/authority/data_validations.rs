@@ -44,10 +44,10 @@ fn stored_edits<T: ReadTxn>(
             continue;
         }
         let id = parse_edit_key(key)?;
-        let Out::Any(Any::String(json)) = value else {
-            return Err(format!("data validation {key} is not a string"));
+        let Out::Any(Any::Buffer(stored)) = value else {
+            return Err(format!("data validation {key} is not in stored form"));
         };
-        edits.insert(id, decode_edit(&json)?);
+        edits.insert(id, decode_edit(&stored)?);
     }
     Ok(edits)
 }
@@ -82,9 +82,9 @@ pub(super) fn stored_data_validation<T: ReadTxn>(
     sheet: &MapRef,
     txn: &T,
     id: EditId,
-) -> Option<Arc<str>> {
+) -> Option<Arc<[u8]>> {
     match sheet.get(txn, &edit_key(id)) {
-        Some(Out::Any(Any::String(json))) => Some(json),
+        Some(Out::Any(Any::Buffer(stored))) => Some(stored),
         _ => None,
     }
 }
@@ -114,10 +114,13 @@ pub(super) fn sync_data_validations(
     let clock = u64::from(txn.state_vector().get(&client));
     let mut seq = last.map_or(0, |last| last.saturating_add(1));
     for (index, edit) in (0..).zip(edits) {
-        let json = encode_edit(edit);
+        let stored = encode_edit(edit);
         // what a peer has to accept, so the author is held to it before writing
-        decode_edit(&json)?;
-        sheet_map.insert(txn, edit_key((seq, client.get(), clock, index)), json);
+        if decode_edit(&stored)? != *edit {
+            return Err("a data validation does not read back as it was".to_owned());
+        }
+        let key = edit_key((seq, client.get(), clock, index));
+        sheet_map.insert(txn, key, Any::Buffer(stored.into()));
         seq = seq.saturating_add(1);
     }
     Ok(())

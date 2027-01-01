@@ -219,8 +219,10 @@ export function hasLayoutEdit(request: XlsxEditRequest): boolean {
 }
 
 function editGuard(field: unknown): boolean {
-  return record(field) && Array.isArray(field.cells) &&
-    Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
+  return record(field) && (field.cells !== undefined || field.sourceInputs !== undefined) && optionalFields(field, {
+    cells: (rows) => Array.isArray(rows) && Array.from(rows).every((row) => Array.isArray(row) && Array.from(row).every(guard)),
+    sourceInputs: matrix,
+  });
 }
 
 function editRequest(value: unknown): boolean {
@@ -268,6 +270,7 @@ function editRequest(value: unknown): boolean {
       case 'patchStyle': return style(step.patch);
       case 'applyFormat':
       case 'fillRange':
+      case 'copyRange':
       case 'moveRange': return target(step.source);
       case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
       case 'setRowHeight': return step.height === null || typeof step.height === 'number';

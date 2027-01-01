@@ -235,7 +235,7 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
 }
 
 /// The range and annotation marks a direction scope may hold, each one empty `w:` element.
-const MARKS_WITHOUT_WIDTH: [&str; 19] = [
+pub(super) const MARKS_WITHOUT_WIDTH: [&str; 19] = [
     "bookmarkStart",
     "bookmarkEnd",
     "commentRangeStart",
@@ -2479,7 +2479,7 @@ mod tests {
     }
 
     #[test]
-    fn hyperlink_keeps_its_text_and_drops_ruby() {
+    fn hyperlink_keeps_its_text_and_leaves_ruby_for_the_save_to_put_back() {
         let saved = written(&format!(
             r#"<w:hyperlink w:anchor="target"><w:r>{RUBY}</w:r>{}</w:hyperlink>"#,
             text_run("Link"),

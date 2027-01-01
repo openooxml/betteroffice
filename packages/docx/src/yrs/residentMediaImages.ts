@@ -1,4 +1,11 @@
+import { keepQuarterTurn, storedBlob } from '../../../../shared/cameraTag';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
+
+/** The pixels of a picture as the file stores them; its box alone turns them. */
+export async function fetchStoredBitmap(url: string): Promise<ImageBitmap> {
+  const { blob, quarterTurn } = await storedBlob(await (await fetch(url)).blob());
+  return keepQuarterTurn(await createImageBitmap(blob), quarterTurn);
+}
 
 export function residentMediaImages(
   engine: { mediaDataUrl(token: string): string | null },
@@ -13,7 +20,7 @@ export function residentMediaImages(
       image = (async () => {
         const url = /^media:(0|[1-9]\d*)$/.test(source) ? engine.mediaDataUrl(source) : source;
         if (!url?.startsWith('data:image/')) return null;
-        return createImageBitmap(await (await fetch(url)).blob());
+        return fetchStoredBitmap(url);
       })().catch(error => {
         if (isEngineTrap(error)) throw error;
         return null;

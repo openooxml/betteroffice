@@ -108,6 +108,8 @@ fn samples() -> Vec<Value> {
         json!({"op": "applyFormat", "target": b2, "source": block}),
         json!({"op": "fillRange", "source": b2, "target": block}),
         json!({"op": "moveRange", "source": b2, "target": block}),
+        json!({"op": "copyRange", "source": b2, "target": block}),
+        json!({"op": "copyRange", "source": b2, "target": block, "expect": {"sourceInputs": [["=A1"]]}}),
         json!({"op": "setColumnWidth", "target": b2, "width": 12.5}),
         json!({"op": "setRowHeight", "target": b2, "height": null}),
         json!({"op": "setColumnsHidden", "target": b2, "hidden": true}),

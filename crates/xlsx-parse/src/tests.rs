@@ -6760,7 +6760,8 @@ fn follows_a_drawing_named_with_extra_leading_slashes_once() {
     );
     let sheet = "xl/worksheets/sheet1.xml";
     let drawings = crate::chart::sheet_drawings(&source, sheet).unwrap().len();
-    let anchors = crate::drawing_anchors::sheet_drawing_anchors(&source, sheet).len();
+    let anchors =
+        crate::drawing_anchors::sheet_drawing_anchors(&source, sheet, &Default::default()).len();
     let parsed = parse_workbook_with_package(&source).unwrap();
     let charts = parsed.workbook.sheets[0].charts.len();
     let mut objects = 0;

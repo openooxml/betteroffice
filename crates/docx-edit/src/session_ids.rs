@@ -94,6 +94,12 @@ impl SessionIds {
         format!("{}:{next}", self.client_id)
     }
 
+    /// Draws nothing below `clock`. Raised to this client's clock where a state is handed out and
+    /// where it is loaded, both sessions draw the same ids next.
+    pub(crate) fn raise(&self, clock: u64) {
+        self.counter.fetch_max(clock, Ordering::Relaxed);
+    }
+
     /// Makes the next draw floor the counter again.
     pub(crate) fn refloor(&self) {
         self.floored.store(false, Ordering::Relaxed);

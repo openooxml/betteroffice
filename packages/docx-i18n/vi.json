@@ -340,6 +340,8 @@
       "widthType": "Loại chiều rộng",
       "widthLabel": "Chiều rộng",
       "alignmentLabel": "Căn chỉnh",
+      "cellMargins": "Lề ô",
+      "cellMarginRange": "Nhập lề ô từ 0 đến {max} twips.",
       "widthTypes": {
         "auto": "Tự động",
         "fixed": "Cố định (twips)",
@@ -354,6 +356,12 @@
         "center": "Giữa",
         "right": "Phải"
       },
+      "indentFromLeft": "Thụt lề từ trái",
+      "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
+      "altText": {
+        "title": "Tiêu đề",
+        "description": "Mô tả"
+      },
       "rowHeight": "Chiều cao hàng",
       "heightRules": {
         "atLeast": "Ít nhất",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Cho phép ngắt hàng qua các trang",
       "columnWidth": "Độ rộng cột"
+    },
+    "tableSort": {
+      "title": "Sắp xếp bảng",
+      "sortBy": "Sắp xếp theo",
+      "thenBy": "Sau đó theo",
+      "none": "(không có)",
+      "column": "Cột {number}",
+      "type": "Kiểu",
+      "types": {
+        "automatic": "Tự động",
+        "text": "Văn bản",
+        "number": "Số",
+        "date": "Ngày"
+      },
+      "order": "Thứ tự",
+      "ascending": "Tăng dần",
+      "descending": "Giảm dần",
+      "headerRow": "Hàng đầu tiên là tiêu đề",
+      "selectedRows": "Chỉ các hàng đã chọn"
     },
     "footnoteProperties": {
       "title": "Thuộc tính chú thích cuối trang & chú thích cuối tài liệu",
@@ -606,6 +633,7 @@
     "failedToLoad": "Không thể mở tài liệu này",
     "failedToLoadDescription": "Tệp có thể bị hỏng, hoặc dùng thứ mà trình chỉnh sửa này chưa đọc được.",
     "recoveryFailedDescription": "Trình chỉnh sửa đã ngừng hoạt động và không thể khôi phục những thay đổi gần đây của bạn. Tệp không bị hỏng.",
+    "changesNotRestored": "Trình chỉnh sửa đã khởi động lại. Không thể khôi phục một số thay đổi gần đây của bạn.",
     "failedToLoadDamaged": "Tệp bị hỏng hoặc không phải là tài liệu Word hoàn chỉnh.",
     "failedToLoadUnsupported": "Tài liệu này dùng nội dung mà trình soạn thảo này chưa đọc được.",
     "editorUnavailable": "Trình chỉnh sửa không thể tải",
@@ -647,6 +675,11 @@
     "selectTable": "Chọn toàn bộ bảng",
     "mergeCells": "Trộn ô",
     "splitCell": "Tách ô",
+    "sort": {
+      "ascending": "Sắp xếp tăng dần",
+      "descending": "Sắp xếp giảm dần",
+      "more": "Sắp xếp..."
+    },
     "editingTools": "Công cụ chỉnh sửa bảng",
     "label": "Bảng:",
     "cellFillColor": "Màu tô ô",
@@ -886,6 +919,14 @@
       "cannotSplitCell": "Không thể tách ô này.",
       "lastRow": "Bảng cần ít nhất một hàng.",
       "lastColumn": "Bảng cần ít nhất một cột.",
+      "mergedCells": "Bảng có ô đã trộn. Hãy tách chúng trước.",
+      "pendingRevisions": "Bảng có thay đổi được theo dõi. Hãy chấp nhận hoặc từ chối chúng trước.",
+      "tooFewRows": "Để sắp xếp cần ít nhất hai hàng ngoài hàng tiêu đề.",
+      "rangeAcrossRows": "Dấu trang, chú thích, trường hoặc quyền chỉnh sửa trải dài qua nhiều hàng.",
+      "notANumber": "Một số giá trị không thể đọc là số.",
+      "ambiguousNumber": "Một số số, chẳng hạn như 1,250, có thể là hàng nghìn hoặc số thập phân. Hãy viết hàng nghìn không có dấu phân cách.",
+      "notADate": "Một số giá trị không thể đọc là ngày.",
+      "mixedUnits": "Các giá trị có đơn vị hoặc loại tiền khác nhau.",
       "revisionRequired": "Hãy đặt con trỏ trong một thay đổi được theo dõi.",
       "revisionNotFound": "Thay đổi được theo dõi đó không còn tồn tại.",
       "noRevisions": "Tài liệu không có thay đổi được theo dõi nào.",

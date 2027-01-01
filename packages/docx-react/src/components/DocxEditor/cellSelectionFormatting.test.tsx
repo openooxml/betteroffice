@@ -10,7 +10,8 @@ import { createRef, useState, type RefObject } from 'react';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import type { Document } from '@betteroffice/docx/types/document';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
-import type { YrsSession, YrsStoryRange } from '@betteroffice/docx/yrs';
+import { saveYrsDocx, type YrsSession, type YrsStoryRange } from '@betteroffice/docx/yrs';
+import { preloadOpcWasm, unzipContainer } from '../../../../docx/src/wasm/opc';
 import { PagedEditor, type PagedEditorRef } from './PagedEditor';
 import type { PagedEditorCommandBridge } from './hooks/usePagedEditorRefApi';
 import { useYrsCoreSession, type YrsCoreSession } from './hooks/useYrsCoreSession';
@@ -20,6 +21,7 @@ import { yrsCellStory } from './yrsCommands';
 const { act, cleanup, render } = await import('@testing-library/react');
 
 const WASM = resolve(import.meta.dir, '../../../../docx/src/wasm/generated/edit/docx_edit_bg.wasm');
+const OPC_WASM = resolve(import.meta.dir, '../../../../docx/src/wasm/generated/opc/ooxml_opc_bg.wasm');
 const FONT = resolve(import.meta.dir, '../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -211,6 +213,21 @@ test('a table in a locked control refuses every table command, keeps its selecte
   expect(session.encodeStateVector()).not.toEqual(before);
 });
 
+test('table properties keep whole widths and undo in one step', async () => {
+  const plain = await opened();
+  const properties = () => (plain.session.tablePayload('body', 0) as { tblPr: Record<string, unknown> }).tblPr;
+  plain.caretIn(plain.cells[0]!);
+  act(() => {
+    expect(plain.bridge.command({ type: 'tableProperties', properties: { width: 5000.4, widthType: 'dxa', justification: 'center' } })).toBe(true);
+  });
+  expect(properties()).toMatchObject({ width: 5000, widthType: 'dxa', justification: 'center' });
+  act(() => {
+    expect(plain.editor().undo()).toBe(true);
+  });
+  expect(properties()).toMatchObject({ width: 6000, widthType: 'dxa' });
+  expect(properties().justification ?? null).toBeNull();
+});
+
 test('table toolbar formatting converges with a concurrent cell insertion and undoes without removing it', async () => {
   const a = await opened({ clientId: 8101 });
   const b = await opened({ clientId: 8102, initialUpdate: a.session.encodeState() });
@@ -302,4 +319,31 @@ test('a caret in another table stores bold without changing the selected cells',
   expect(marks('bold')).toEqual([false, false, false, false]);
   expect(session.selectionContext(whole(session, other)).bold).toBe(false);
   expect(bridge.toolbarSelection(false)?.context.bold).toBe(true);
+});
+
+test('table properties set by a program are saved and undone', async () => {
+  await preloadOpcWasm(new Uint8Array(readFileSync(OPC_WASM)));
+  const { session, bridge, editor, cells, caretIn } = await opened();
+  const table = async () => {
+    const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))['word/document.xml']);
+    return /<w:tblPr>.*?<\/w:tblPr>/s.exec(xml)![0];
+  };
+  const before = await table();
+  caretIn(cells[0]!);
+  act(() => {
+    expect(bridge.command({ type: 'tableProperties', properties: { indent: 300, caption: 'Orders', justification: 'left' } })).toBe(true);
+  });
+  const after = await table();
+  expect(after).toContain('<w:tblInd w:w="300" w:type="dxa"/>');
+  expect(after).toContain('<w:tblCaption w:val="Orders"/>');
+  expect(after).toContain('<w:jc w:val="left"/>');
+  for (const patch of [{ indent: NaN }, { indent: -Infinity }, { width: Infinity }]) {
+    expect(() => session.setTableProperties({ story: 'body', tableIndex: 0 }, patch)).toThrow('invalid table property');
+  }
+  expect(await table()).toBe(after);
+  act(() => {
+    expect(editor().undo()).toBe(true);
+  });
+  expect(await table()).toBe(before);
 });

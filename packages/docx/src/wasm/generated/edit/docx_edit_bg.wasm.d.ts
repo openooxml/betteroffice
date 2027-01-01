@@ -186,6 +186,7 @@ export const editsession_register_measure_font: (a: number, b: number, c: number
 export const editsession_register_substitute_measure_font: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const editsession_reject_change: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_release_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const editsession_reorder_rows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_repeat_content_control_at: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_replace_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_reset_frame_base: (a: number) => void;
@@ -266,13 +267,17 @@ export const editsession_story_segment_units: (a: number, b: number, c: number, 
 export const editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_style_cant_split: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_style_languages_json: (a: number) => [number, number];
+export const editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
+export const editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_take_base_latin_miss: (a: number) => number;
 export const editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_track_undo: (a: number) => void;
 export const editsession_unavailable_tables_from: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_undo: (a: number) => number;
 export const editsession_undo_capture_mode: (a: number) => [number, number];
+export const editsession_undo_steps: (a: number) => number;
 export const editsession_update_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const editsession_update_measure_font_outlines: (a: number, b: number, c: number, d: number) => [number, number];
 export const editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];

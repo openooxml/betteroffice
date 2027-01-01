@@ -62,6 +62,10 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
       arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
       return execute(arm, command(arm, 'paragraphBreak', {}));
     },
+    pageBreak(at: number) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
+      return execute(arm, command(arm, 'insertPageBreak', {}));
+    },
     put(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'insertImage', { image: { src: PIXEL, width: 20, height: 20 } }));
@@ -232,6 +236,27 @@ test('Enter beside a text box in the line that ends a section adds a line and ke
     try {
       expect(page.enter(at, at, suggesting)).toMatchObject({ status: 'applied' });
       expect(await page.saved()).toContain(held);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const [name, held] of Object.entries(HELD)) test(`a page break in front of ${name} that ends a section leaves a document that saves`, async () => {
+  const page = await openPage(words('Closing ') + held);
+  try {
+    const before = await page.saved();
+    for (const at of [3, 8]) expect(page.pageBreak(at)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    expect(page.pageBreak(page.length())).toMatchObject({ status: 'applied' });
+    expect(await page.saved()).toContain('w:type="page"');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('a page break at the start of such a line and in a line of words is put in', async () => {
+  for (const [closing, at] of [[words('Closing ') + FIELD, 0], [words('Closing line'), 3]] as const) {
+    const page = await openPage(closing);
+    try {
+      expect(page.pageBreak(at)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('w:type="page"');
     } finally { page.client.destroy(); }
   }
 }, TIMEOUT);

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { pngPicturesFixture } from '../../packages/pptx/test/__fixtures__/pngPicturesFixture';
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
+import { photoFile, PHOTOS } from '../photo-files';
 
 const root = resolve(import.meta.dirname, '../..');
 const types: Record<string, string> = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
@@ -192,5 +193,38 @@ test('PNG picture regions match in the page and both worker exports with inert S
         }
       }
     }
+  } finally { server.close(); }
+});
+
+test('a photo stands in the PNG as its box says, in the page and in both worker exports', async ({ page }) => {
+  const photos = PHOTOS.filter(([, , rotation]) => !rotation);
+  const { server, origin } = await servePngExports(() => photoFile('pptx', photos));
+  try {
+    await page.goto(origin);
+    const routes = await page.evaluate(async () => {
+      const pptx = await import(`${location.origin}/__pptx/index.js`);
+      const worker = await import(`${location.origin}/__pptx/worker.js`);
+      await pptx.initWasm();
+      const deck = new Uint8Array(await (await fetch('/__pictures')).arrayBuffer());
+      const direct = pptx.openPresentation(deck);
+      const session = await worker.openPresentationSession(deck);
+      const editor = worker.createPptxWorkerSession(deck, { defaultFonts: false });
+      try {
+        const client = await editor.ready;
+        const layout: SlideDisplayList = direct.layoutSlide(0);
+        const pictures = layout.primitives.filter((primitive) => primitive.kind === 'image');
+        return await Promise.all([direct, session.call, client].map(async (route) => {
+          const png = await route.renderPng({ slide: 0 }, { scale: 1 });
+          const bitmap = await createImageBitmap(new Blob([new Uint8Array(png)], { type: 'image/png' }));
+          const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+          ctx.drawImage(bitmap, 0, 0);
+          return pictures.map(({ x, y, w, h }) => [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([right, down]) => {
+            const color = [...ctx.getImageData(Math.round(x + w * right!), Math.round(y + h * down!), 1, 1).data].slice(0, 3);
+            return ({ '100': 'R', '010': 'G', '001': 'B', '110': 'Y' } as Record<string, string>)[color.map((value) => value > 128 ? 1 : 0).join('')] ?? '?';
+          }).join(''));
+        }));
+      } finally { direct.dispose(); await Promise.all([session.dispose(), editor.dispose()]); }
+    });
+    expect(routes).toEqual(Array.from({ length: 3 }, () => photos.map(([, , , quarters]) => quarters)));
   } finally { server.close(); }
 });

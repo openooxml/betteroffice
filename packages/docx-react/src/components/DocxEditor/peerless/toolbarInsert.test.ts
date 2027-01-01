@@ -15,6 +15,17 @@ test('worker page and section breaks submit their worker intents', async () => {
   }
 });
 
+test('a page break the worker refuses at the end of a section says so, every other refusal stays silent', async () => {
+  const { controller, submit, read } = toolbarFixture();
+  const onSectionEndRefused = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, onSectionEndRefused });
+  for (const [reason, notices] of [['invalid-selection', 0], ['unsupported-section-end', 1]] as const) {
+    submit.mockImplementation((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } })) as never);
+    expect(await controller.commands.store.execute('insertPageBreak', null)).toMatchObject({ ok: false });
+    expect(onSectionEndRefused).toHaveBeenCalledTimes(notices);
+  }
+});
+
 test('worker breaks refuse suggesting and read-only with existing reasons', () => {
   const { controller, read, parity } = toolbarFixture();
   for (const mode of ['suggesting', 'viewing', 'editing'] as const) {
