@@ -45,6 +45,11 @@ pub struct S13ParagraphIds {
     /// the file of an earlier one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
+    /// The parts that the [`super::FieldOrigins`] of the paragraphs name, as they were opened, for a
+    /// save over the file of an earlier one. Without its text a part is the one of the source.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_fields: Vec<(String, Option<String>)>,
 }
 
 /// Which units of a source paragraph the story still holds, and where they stand now.

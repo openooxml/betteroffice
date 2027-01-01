@@ -42,6 +42,8 @@ export interface WorkerEditorProbe {
     } | null>;
     formulaBar(index?: number): string;
     workerCount(): number;
+    /** The last edit in the checkpoint kept for a lost worker, and the edits since. */
+    checkpoint(index?: number): { throughSeq: number; retainedCommands: number };
     saveAndReopen(): Promise<number>;
     recoverAndReopen(): Promise<number>;
   } | null;
