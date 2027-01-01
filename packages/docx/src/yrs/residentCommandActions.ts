@@ -1387,7 +1387,7 @@ export function applyDocxCommand(
     if (!reason) throw error;
     if (cells !== undefined) {
       // The engine refuses a shape after the selection of its command was taken; the one before it comes back.
-      Object.assign(state, { selection, storedMarks });
+      Object.assign(state, { selection, storedMarks, typed });
       const kept = selection ? readCommandSelection(engine, state) : null;
       if (kept?.ok) engine.setSelection(kept.selection.anchor, kept.selection.focus);
       writeCellSelection(engine, cells);
