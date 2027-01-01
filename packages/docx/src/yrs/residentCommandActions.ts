@@ -9,9 +9,11 @@ import { applyListToggle } from './listCommands';
 import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
+import { stateVectorClock } from '../collaboration/protocol';
 import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
 import {
   commandSelectionRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
+  stickyPositionKey,
 } from './residentCommandAnchors';
 import { projectDocxEditState, withStoredMarks } from './residentCommandEditState';
 import { resolveDocxSelectionIntent, selectResidentPartPage } from './residentCommandSelection';
@@ -825,6 +827,37 @@ function projectCommandEditState(
   if (!editState.canRedo) cancelledPreeditRedo.delete(state);
   else if (cancelledPreeditRedo.get(state) === 0) editState.canRedo = false;
   return editState;
+}
+
+/**
+ * `command` with the document versions it names said in this worker's own, which differ from those of a lost one. What that one
+ * accepted stood at this very place; what it left unanswered still asks whether the document changed since. Places the lost one gave
+ * out are good here too, until a command is left out.
+ */
+function atOwnVersion(
+  engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, command: DocxCommandEnvelope, context: DocxCommandApplyContext
+): DocxCommandEnvelope {
+  if (command.replay && object(command.payload) && 'leftOut' in command.payload) state.lost = undefined;
+  const { lost } = state;
+  const accepted = context.replayPreviouslyApplied === true;
+  if (!accepted && !lost) return command;
+  const { selection } = (command.payload ?? {}) as { selection?: unknown };
+  for (const at of object(selection) ? [selection.anchor, selection.focus] : []) {
+    if (object(at) && at.sticky instanceof Uint8Array && typeof at.story === 'string') {
+      state.stickyPositions.set(stickyPositionKey(at.story, at.sticky), { story: at.story, encoded: at.sticky.slice() });
+    }
+  }
+  const version = engine.proposalEngine.version();
+  if (!accepted) lost!.here ??= version;
+  const said = (holder: unknown): unknown => {
+    if (!object(holder) || !('expectVersion' in holder) || !(accepted || holder.expectVersion === lost!.version)) return holder;
+    return { ...holder, expectVersion: accepted ? version : lost!.here,
+      ...(accepted && 'expectPreviewVersion' in holder ? { expectPreviewVersion: state.proposals?.snapshot().previewVersion } : {}) };
+  };
+  const payload = said(command.payload);
+  if (!object(payload)) return command;
+  return { ...command, payload: { ...payload, ...('request' in payload ? { request: said(payload.request) } : {}),
+    ...('object' in payload ? { object: said(payload.object) } : {}) } } as DocxCommandEnvelope;
 }
 
 export function preflightDocxCommand(
@@ -1975,6 +2008,12 @@ function applyPreparedDocxCommand(
   return result(engine.proposalEngine.version() === version ? 'noop' : 'applied');
 }
 
+/** Marks the Word ids of the paragraphs as saved, as a save does. */
+function publishParagraphIds(engine: DocxWorkerCommandEngine): void {
+  const { paragraphs } = engine.paragraphIdentities();
+  engine.recordSavedParagraphIds(paragraphs.flatMap(({ session, persisted }) => session && persisted ? [[session.paraId, persisted.paraId] as const] : []));
+}
+
 export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, init, environment) => {
   const recovery = init.recoveryState;
   const native = engine.selection();
@@ -1989,6 +2028,7 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     activePart: structuredClone(recovery?.activePart),
     stickyPositions: new Map(structuredClone(recovery?.stickyPositions ?? [])),
     proposals: environment?.proposals ?? createProposalRegistry(engine.proposalEngine),
+    ...(init.lostVersion === undefined ? {} : { lost: { version: init.lostVersion } }),
   };
   if (recovery) {
     state.proposals!.mirror({ version: engine.proposalEngine.version(), proposals: recovery.proposals });
@@ -2027,16 +2067,37 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     }
     return projection!;
   };
+  /** Selects where a click or an arrow key went on the lost worker, when it goes elsewhere here. */
+  const landed = (command: DocxCommandEnvelope, context: DocxCommandApplyContext) => {
+    const place = context.replayPreviouslyApplied ? command.again?.landed : undefined;
+    const at = ({ story, paraId, offset }: DocxCommandSelection['anchor']) => ({ story, paraId, offset });
+    if (!place || sameSelection(state.selection, place)) return null;
+    const basis = { ...command.basis, version: context.currentVersion };
+    const result = preflightDocxCommand(engine, state, { ...command, again: undefined, basis, kind: 'select',
+      payload: { selection: { anchor: at(place.anchor), focus: at(place.focus) } } }, { ...context, basis }, environment);
+    return result.status === 'ready' ? result : null;
+  };
   return {
     preflight: (command, context) => {
       if (command.basis.epoch !== init.epoch && commandPolicy(command.kind)?.origin !== 'remote') {
         return { status: 'refused', reason: 'stale-epoch', selection: projected().selection, editState: projected().editState };
       }
-      const result = preflightDocxCommand(engine, state, command, context, environment);
+      if (context.replayPreviouslyApplied && command.again) {
+        const { saved, newStep } = command.again;
+        if (saved) publishParagraphIds(engine);
+        if (newStep) engine.addUndoBoundary();
+      }
+      const result = preflightDocxCommand(engine, state, atOwnVersion(engine, state, command, context), context, environment);
+      const landing = result.status === 'refused' ? landed(command, context) : null;
+      if (landing) return landing;
       if (result.status === 'refused') remember(result);
       return result;
     },
-    apply: (command, context) => remember(applyDocxCommand(engine, state, command, context, environment)),
+    apply: (prepared, context) => {
+      const result = applyDocxCommand(engine, state, prepared, context, environment);
+      const landing = landed(prepared.command, context);
+      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment) : result);
+    },
     afterRemoteMerge: (context) => {
       state.proposals?.reconcile();
       const run = state.remoteMerges;
@@ -2060,5 +2121,6 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       stickyPositions: [...state.stickyPositions], cellSelection: readCellSelection(engine),
       proposals: state.proposals!.exportState(),
     }),
+    end: () => ({ written: stateVectorClock(engine.encodeStateVector(), engine.clientId), steps: engine.undoSteps() }),
   };
 };
