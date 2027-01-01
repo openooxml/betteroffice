@@ -18,6 +18,7 @@ import type {
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
 import { drawStored, keepQuarterTurn, quarterTurnOf } from '../../../../shared/cameraTag';
 import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { mixedLetters } from '../../../../shared/pptxLineLetters';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 import { fontMark } from './fontMark';
 
@@ -993,14 +994,17 @@ function paintTextChanges(
 ): void {
   if (changes.length === 0) return;
   for (const line of textBox.lines) {
+    const letters = mixedLetters(line);
     for (const run of line.runs) {
       for (const change of changes) {
         const start = Math.max(run.start, change.start);
         const end = Math.min(run.end, change.end);
         if (start >= end) continue;
-        const stops = line.caretStops.filter((stop) => stop.position >= start && stop.position <= end);
-        const left = stops.length > 1 ? Math.max(run.x, Math.min(...stops.map((stop) => stop.x))) : run.x;
-        const right = stops.length > 1 ? Math.min(run.x + run.width, Math.max(...stops.map((stop) => stop.x))) : run.x + run.width;
+        const inside = letters?.filter((letter) => letter.start < end && letter.end > start);
+        const edges = inside ? inside.flatMap((letter) => [letter.left, letter.right])
+          : line.caretStops.filter((stop) => stop.position >= start && stop.position <= end).map((stop) => stop.x);
+        const left = edges.length > 1 ? Math.max(run.x, Math.min(...edges)) : run.x;
+        const right = edges.length > 1 ? Math.min(run.x + run.width, Math.max(...edges)) : run.x + run.width;
         if (right <= left) continue;
         const inserted = change.kind === 'insertion';
         if (foreground) {
