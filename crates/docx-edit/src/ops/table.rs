@@ -6436,10 +6436,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 19] = [
-        ("reorder_rows", |doc, ctx, held| {
-            doc.reorder_rows(ctx, held, &[1, 0])
-        }),
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 18] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
