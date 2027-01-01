@@ -2564,3 +2564,73 @@ fn a_ticked_checkbox_that_shows_a_symbol_is_refused() {
         assert_eq!(document.save().unwrap(), source);
     }
 }
+
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0xcf, 0x50,
+    0x0f, 0x00, 0x03, 0x86, 0x01, 0x80, 0x5a, 0x34, 0x7d, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// A line with a picture as Word saves it, a plain line, a table and a last line.
+fn picture_package(extension: &str) -> Vec<u8> {
+    let picture = format!(
+        r#"<w:p w14:paraId="1A0000AA"><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="457200" cy="228600"/><wp:docPr id="8" name="Photo"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="8" name="Photo"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPicture">{extension}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="228600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let last = r#"<w:p w14:paraId="1A000005"><w:r><w:t>Epsilon plain</w:t></w:r></w:p>"#;
+    let source = package_with(&[&picture, UNTOUCHED, CELL, last].concat());
+    let mut parts: Vec<_> = parts(&source).into_iter().collect();
+    for (name, bytes) in &mut parts {
+        let (from, to) = match name.as_str() {
+            "word/_rels/document.xml.rels" => (
+                "</Relationships>",
+                r#"<Relationship Id="rIdPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>"#,
+            ),
+            "[Content_Types].xml" => (
+                "<Override ",
+                r#"<Default Extension="png" ContentType="image/png"/><Override "#,
+            ),
+            _ => continue,
+        };
+        *bytes = std::str::from_utf8(bytes)
+            .unwrap()
+            .replacen(from, to, 1)
+            .into_bytes();
+    }
+    parts.push(("word/media/image1.png".to_owned(), PIXEL.to_vec()));
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn a_cell_is_edited_after_a_picture_was_deleted() {
+    let own = r#"<a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"><a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0"/></a:ext></a:extLst>"#;
+    let mut wrong = Vec::new();
+    for (name, extension) in [("a bare picture", ""), ("a picture from Word", own)] {
+        let source = picture_package(extension);
+        let delete = json!({ "op": "deleteParagraphs", "story": "body", "firstParaId": "1A0000AA", "lastParaId": "1A0000AA" });
+        let mut cell = insert_text("1A000040", "!");
+        cell["target"]["story"] = json!("body:t0:r0c0");
+        for steps in [
+            vec![json!([delete, cell])],
+            vec![json!([delete]), json!([cell])],
+        ] {
+            let batches = steps.len();
+            let mut document = Document::open(&source).unwrap();
+            for step in steps {
+                let batch = request(&document, step);
+                let result = document.apply_edits(&batch).map(|done| done.map(|_| ()));
+                if !matches!(result, Ok(Ok(()))) {
+                    wrong.push(format!("{name}, {batches} batch(es): {result:?}"));
+                }
+            }
+            let xml = document_xml(&document.save().unwrap());
+            if !xml.contains("Cell text!") || xml.contains("<w:drawing>") {
+                wrong.push(format!(
+                    "{name}, {batches} batch(es): the saved file lacks an edit"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

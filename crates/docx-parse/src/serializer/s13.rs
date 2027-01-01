@@ -2314,6 +2314,10 @@ impl StoryParts<'_> {
         }
         let source = package.original_bytes(path).map(std::str::from_utf8);
         let Some(Ok(source)) = source else { return };
+        // Such a source holds none, only elements of Word's own, as in a picture an edit took away.
+        if crate::xml::reads_as_written(source.as_bytes()) {
+            return;
+        }
         let dropped = super::splice::dropped_unusual(source, xml);
         if !dropped.is_empty() {
             context.add_structure_dropped(super::context::DroppedStructure {
