@@ -36,9 +36,9 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
     text('Last.'),
   ];
   const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="0000000A">${text('Cell')}</w:p></w:tc></w:tr></w:tbl>`;
-  const sourceOf = (tables: boolean, of = lines) => {
+  const sourceOf = (tables: boolean, of = lines, ids = of.map((_, index) => index)) => {
     const parts = unzipContainer(structuralFixture(`<w:document xmlns:w="${W}">`));
-    const body = of.map((line, index) => `${tables ? table.replace('0A', `A${index}`) : ''}<w:p w14:paraId="0000000${index + 1}">${line}</w:p>`).join('');
+    const body = of.map((line, index) => `${tables ? table.replace('0A', `A${index}`) : ''}<w:p w14:paraId="0000000${ids[index]! + 1}">${line}</w:p>`).join('');
     parts['word/document.xml'] = toBytes(`<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${body}</w:body></w:document>`);
     return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))));
   };
@@ -114,6 +114,8 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
       if (whole) margin(session);
       expect(await saved(session)).toEqual({ cited: own, named: false });
       expect((await saved(session)).cited).toEqual(own);
+      // What an undo brought back only its own session knows.
+      if (name !== 'the citation deleted and undone') expect(await saved(await open(session, sourceOf(tables)))).toEqual({ cited: own, named: false });
     });
   }
 
@@ -123,7 +125,7 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
     expect(entries.filter((entry) => !entry.endsWith('=-') && !own.includes(entry))).toEqual([]);
     if (entries.some((entry) => entry.endsWith('=-'))) expect(named).toBe(true);
   };
-  /** A guest is told nothing: what the opener saves of the same text is never worse, and names no loss that is none. */
+  /** What the opener saves is never worse than what a guest saves of the same text, and names no loss that is none. */
   const asGood = async (session: YrsSession, source = sourceOf(false), mine: readonly string[] = own) => {
     const here = await saved(session), guest = await saved(await open(session, source));
     expect(here.cited).toHaveLength(guest.cited.length);
@@ -446,6 +448,57 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
         const { cited: [first, ...inner] } = await saved(session);
         expect(first).toBe(ONE);
         expect(inner.filter((entry) => entry !== '[1]=-' && entry !== '[1]=inner+inner')).toEqual([]);
+      }
+    });
+  });
+  describe('for somebody who did not open the file', () => {
+    /** Lines that read alike, each with data of its own; with `numbers` each shows another one. */
+    const six = (order: readonly number[] = [0, 1, 2, 3, 4, 5], numbers?: readonly number[]) => order.map((line, at) => text('Word ') + cite(numbers ? `(${numbers[at]})` : '(1)', data(`of ${line}`)) + text(' end'));
+    const of = (...lines: number[]) => lines.map((line) => `(1)=of ${line}+of ${line}`);
+    const line = (session: YrsSession, at: number, offset = 0) => ({ story: 'body', paraId: session.paragraphs('body')[at]!.paraId, offset });
+    const end = (session: YrsSession, at: number) => line(session, at, session.paragraphSpans('body')[at]!.length);
+    const courses: Array<[string, (opener: YrsSession, guest: YrsSession) => void, string[]]> = [
+      ['the guest deletes one and types beside the next', (_, guest) => { const { paraId } = line(guest, 1); guest.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId: line(guest, 2).paraId, offset: 0 } }); guest.insertText(line(guest, 1), 'X'); }, of(0, 2, 3, 4, 5)],
+      ['the opener writes at the very end, the guest in front', (opener, guest) => { opener.insertText(end(opener, 5), 'X'); guest.insertText(line(guest, 0), 'X'); }, of(0, 1, 2, 3, 4, 5)],
+      ['the opener adds more lines than there were', (opener) => { for (let more = 0; more < 9; more += 1) opener.splitParagraph(line(opener, 2)); }, of(0, 1, 2, 3, 4, 5)],
+      ['the guest deletes everything and undoes it', (_, guest) => { guest.addUndoBoundary(); guest.deleteRange({ story: 'body', start: line(guest, 0), end: end(guest, 5) }); guest.addUndoBoundary(); guest.undo(); guest.insertText(line(guest, 1), 'X'); }, of(0, 1, 2, 3, 4, 5)],
+      ['the lines of two are joined by the guest', (_, guest) => void guest.mergeParagraphs('body', line(guest, 3).paraId), of(0, 1, 2, 3, 4, 5)],
+    ];
+    test.each(courses)('of six citations that read alike each keeps its own: %s', async (_, course, expected) => {
+      const source = sourceOf(false, six()), opener = await open(undefined, source), guest = await open(opener, source);
+      course(opener, guest);
+      opener.applyUpdate(guest.encodeStateAsUpdate());
+      guest.applyUpdate(opener.encodeStateAsUpdate());
+      expect((await saved(guest)).cited).toEqual(expected);
+    });
+    test.each([['', ''], [', which ends in a page break', run('<w:br w:type="page"/>')]])('of two that read alike one is deleted into the line of the other, above the last line%s: the one left keeps its own', async (_, brk) => {
+      const source = sourceOf(false, [...six([0, 1]), text('Last') + brk]), opener = await open(undefined, source);
+      opener.deleteRange({ story: 'body', start: line(opener, 0, 2), end: line(opener, 1, 2) });
+      expect((await saved(opener)).cited).toEqual(of(1));
+      expect((await saved(await open(opener, source))).cited).toEqual(of(1));
+    });
+    // Somebody else worked on another version of the file: its lines changed places and were numbered anew.
+    const places = [0, 1, 2, 3, 4, 5], turned = [5, 4, 3, 2, 1, 0], swapped = [1, 0, 2, 3, 4, 5];
+    const versions: Array<[string, string[], number[]]> = [
+      ['two lines changed places and were numbered anew', six(swapped, places), swapped],
+      ['all lines changed places and were numbered anew', six(turned, places), turned],
+    ];
+    const edits: Array<[string, (opener: YrsSession) => void]> = [
+      ['Enter at the end of the second line', (opener) => void opener.splitParagraph(end(opener, 1))],
+      ['the first two lines joined', (opener) => void opener.mergeParagraphs('body', line(opener, 0).paraId)],
+      ['the second line joined with the next', (opener) => void opener.mergeParagraphs('body', line(opener, 1).paraId)],
+      ['a letter in every line', (opener) => places.forEach((at) => void opener.insertText(line(opener, at), 'X'))],
+    ];
+    for (const [version, lines, ids] of versions) test.each(edits)(`another version of the file, in which ${version}, gives no edited line the data of another: %s`, async (name, edit) => {
+      const opener = await open(undefined, sourceOf(false, six(places, places)));
+      edit(opener);
+      const { cited: entries } = await saved(await open(opener, sourceOf(false, lines, ids)));
+      expect(entries).toHaveLength(6);
+      // A line nobody edited is the one of the file it is saved over.
+      const near = name.startsWith('a letter') ? places : [0, 1, 2];
+      for (const at of places) {
+        const line = near.includes(at) ? at : ids[at];
+        expect([`(${at})=-`, `(${at})=of ${line}+of ${line}`]).toContain(entries[at]!);
       }
     });
   });
