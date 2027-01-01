@@ -46,6 +46,8 @@ pub struct PreservedPackage {
     pub(crate) unpatchable_references: Vec<UnpatchableReference>,
     /// Per source sheet, the drawings holding anchors no chart claims; read on first use.
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
+    /// Per source sheet, the parts whose shapes name cells; read on first use.
+    pub(crate) linked_parts: Arc<OnceLock<Vec<Vec<String>>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
     /// The table whose part [`crate::table_names_cells`]; read on first use.
@@ -215,6 +217,7 @@ impl PreservedPackage {
             active_sheet,
             unpatchable_references,
             drawing_anchors: Arc::new(OnceLock::new()),
+            linked_parts: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
             cell_formula_table: Arc::new(OnceLock::new()),
@@ -315,16 +318,57 @@ impl PreservedPackage {
         sheet: usize,
         axes: Option<&crate::SheetAxes>,
         shift: crate::GridShift,
+        edits: &xlsx_model::workbook::PictureEdits,
+        pictures: &[xlsx_model::SheetPicture],
     ) -> Result<bool, &str> {
         let mut moves = false;
         for drawing in self.sheet_drawings().get(sheet).into_iter().flatten() {
+            let part = drawing.part.as_str();
+            let filtered;
+            let drawing = if edits.changed.is_empty() {
+                drawing
+            } else {
+                let anchors = self.part_bytes(&drawing.part).and_then(|bytes| {
+                    crate::drawing_anchors::unclaimed_except(bytes, |index| {
+                        edits
+                            .changed
+                            .contains_key(&format!("{}#{index}", drawing.part))
+                    })
+                    .ok()
+                });
+                filtered = crate::drawing_anchors::SheetDrawing {
+                    part: drawing.part.clone(),
+                    shared: drawing.shared,
+                    anchors,
+                };
+                &filtered
+            };
+            for picture in pictures
+                .iter()
+                .filter(|picture| picture.drawing == drawing.part)
+            {
+                if edits
+                    .changed
+                    .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
+                    && crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                {
+                    return Err(part);
+                }
+            }
             match crate::drawing_anchors::verdict(drawing, axes, shift) {
-                crate::drawing_anchors::Verdict::Refused => return Err(drawing.part.as_str()),
+                crate::drawing_anchors::Verdict::Refused => return Err(part),
                 crate::drawing_anchors::Verdict::Moves => moves = true,
                 crate::drawing_anchors::Verdict::Still => {}
             }
         }
         Ok(moves)
+    }
+
+    /// How many parts the source file has, and their unpacked size.
+    #[doc(hidden)]
+    pub fn part_totals(&self) -> (usize, usize) {
+        let bytes = self.parts.iter().map(|(_, bytes)| bytes.len()).sum();
+        (self.parts.len(), bytes)
     }
 
     /// The first drawing of the source sheet `sheet` that holds pictures or shapes.
@@ -334,6 +378,11 @@ impl PreservedPackage {
             .get(sheet)?
             .first()
             .map(|drawing| drawing.part.as_str())
+    }
+
+    pub(crate) fn linked_parts(&self) -> &[Vec<String>] {
+        self.linked_parts
+            .get_or_init(|| crate::write::cell_links::linked_parts(self))
     }
 
     pub(crate) fn sheet_drawings(&self) -> &[Vec<crate::drawing_anchors::SheetDrawing>] {

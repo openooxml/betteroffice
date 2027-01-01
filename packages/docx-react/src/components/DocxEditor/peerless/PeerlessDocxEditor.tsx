@@ -104,6 +104,7 @@ import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
 import { EditorLoadError } from '../../DocxEditorHelpers';
 import { isEngineLoadError, markEngineLoadError, withEngineLoadReason } from '../../../../../../shared/office-session/engineLoad';
 import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
 const reloadPage = () => globalThis.location?.reload();
@@ -1130,7 +1131,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   useLayoutEffect(updateReadOnly, [effectiveReadOnly, updateReadOnly]);
   useLayoutEffect(updateRenderEnvironment, [props.theme, props.showHiddenText, revisionAppearance, tableGridlines, reservations, updateRenderEnvironment]);
   useLayoutEffect(updateFontEnvironment, [props.fonts, measurementFontProvider, props.onFontsLoaded, props.preloadFontScripts, updateFontEnvironment]);
-  useLayoutEffect(() => () => {
+  useDocumentLayoutEffect(() => () => {
     active.current?.clipboard?.dispose(); active.current = null; fontAbort.current?.abort(); fontJob.current = null; fontSource.current = null;
     clearTimeout(fontRefresh.current.timer); fontRefresh.current.pending = false;
   }, []);
@@ -1327,7 +1328,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     onPaste: props.onPaste, onPasteRefused: notifyPasteRefused, recordPaste: (...paste) => pasteRecorder.current?.(...paste), onError: reportRecoverableError, beginAddComment: workerComments.beginAddComment, focusEditor: focus,
     read: controller.read, updatePageNumbers: controller.ref.refreshPageNumbers });
   inputCommand.current = contextMenu.input;
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     active.current?.clipboard?.dispose();
     active.current = null;
     setPreviewJob(null);

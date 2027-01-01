@@ -55,6 +55,57 @@ fn matches_source(drawing: &XmlElement, shape: &Shape) -> bool {
             == crate::text_box::group_model_sha256(shape)
 }
 
+/// The source `mc:AlternateContent` of a text box whose model still says what its drawing says.
+pub(super) fn replay_wrapper(shape: &Shape, context: &SerializerContext) -> Option<String> {
+    if shape.children.is_some() || shape.drawing_xml.is_some() || shape.drawing_run_xml.is_some() {
+        return None;
+    }
+    let source = &context.text_box_source(shape.id.as_deref()?)?.wrapper;
+    validate_replayed_fragment(source).ok()?;
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let parsed = parse_xml(source.as_bytes(), "text box source", &mut budget).ok()?;
+    let drawing = crate::paragraph::wrapped_text_box(parsed.root()?, &mut budget)?;
+    let mut containers = Vec::new();
+    content_paths(drawing, &mut Vec::new(), &mut containers);
+    let [container] = containers.as_slice() else {
+        return None;
+    };
+    let content = &shape.text_body.as_ref()?.content;
+    if content.iter().any(holds_group) {
+        return None;
+    }
+    (matches_source(drawing, shape)
+        && same_text(
+            element_at(drawing, container)?,
+            content,
+            &context.scratch().ok()?,
+        ))
+    .then(|| source.to_owned())
+}
+
+/// Whether a shape that holds others stands in `value`. What those say is written only with the
+/// source of their group, so a comparison without it does not see them change.
+fn holds_group(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let holds = fields
+                .get("children")
+                .is_some_and(serde_json::Value::is_array);
+            holds && fields.contains_key("shapeType") || fields.values().any(holds_group)
+        }
+        serde_json::Value::Array(items) => items.iter().any(holds_group),
+        _ => false,
+    }
+}
+
+/// The source run of a text box that [`replay_wrapper`] puts back, if it holds nothing else.
+pub(super) fn replay_run(shape: &Shape, context: &SerializerContext) -> Option<String> {
+    let run = context.text_box_source(shape.id.as_deref()?)?.run.clone()?;
+    replay_wrapper(shape, context)?;
+    validate_replayed_fragment(&run).is_ok().then_some(run)
+}
+
 pub(super) fn replay_group(
     shape: &Shape,
     context: &mut SerializerContext,

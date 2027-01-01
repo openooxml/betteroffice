@@ -3270,14 +3270,18 @@ fn read_tags(xml: &str) -> Option<Vec<Tag<'_>>> {
 /// Everything a reader sees besides letters, such as a break, a note reference, a picture or a
 /// table, counts as one letter. Spaces do not count, but those that stand alone in a line, or
 /// between two such things, count as one together. Not for a comment marker, which can stand
-/// before or behind them. Leaves out the comment markers `unloaded` holds.
+/// before or behind them. With `lines`, for a save that may have moved a page or column break, an
+/// empty line counts as one too for such a break. Leaves out the comment markers `unloaded` holds.
 fn placed_marks<'x>(
     xml: &'x str,
     unloaded: &CommentKeys,
+    lines: bool,
 ) -> Option<BTreeMap<((usize, usize), &'x str, String), usize>> {
     let mut held = BTreeMap::new();
     let mut letters = 0;
     let mut lone = 0;
+    let mut empty = 0;
+    let mut begun = Vec::new();
     let mut text = None;
     // Whether spaces stand behind the last line start or thing a reader sees. `None` behind
     // letters.
@@ -3296,6 +3300,14 @@ fn placed_marks<'x>(
         if tag.name == "w:p" || seen {
             lone += usize::from(spaces == Some(true));
             spaces = Some(false);
+        }
+        if tag.name == "w:p" {
+            if !tag.end {
+                begun.push((letters, lone));
+            }
+            if tag.end || tag.empty {
+                empty += usize::from(begun.pop() == Some((letters, lone)));
+            }
         }
         let value = match tag.name {
             _ if tag.end => continue,
@@ -3320,7 +3332,10 @@ fn placed_marks<'x>(
             continue;
         }
         if tag.name != "w:br" || matches!(value.as_str(), "page" | "column") {
-            let place = (letters, if seen { lone } else { 0 });
+            let place = match tag.name {
+                "w:br" if lines => (letters, lone + empty),
+                _ => (letters, if seen { lone } else { 0 }),
+            };
             *held.entry((place, tag.name, value)).or_insert(0) += 1;
         }
         letters += usize::from(seen);
@@ -3364,7 +3379,9 @@ fn placed_objects(xml: &str) -> Option<BTreeMap<(&str, String), usize>> {
 /// `part`'s legacy paragraphs may hold fields, with data too, that begin and end in them, and the
 /// removed ones such fields without `w:fldData`. `None` also where the result holds other marks
 /// than `serialized` or holds them elsewhere, as the source of an unchanged paragraph can hold a
-/// break that the model keeps with the next one, and where it holds fewer objects.
+/// break that the model keeps with the next one, and where it holds fewer objects. With
+/// `breaks_moved` a break may not stand on the other side of an empty line either, and every break
+/// has to stand in a paragraph's own run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_modeled_story_part(
     source: &str,
@@ -3374,7 +3391,13 @@ pub(crate) fn splice_modeled_story_part(
     assignments: &BTreeMap<u32, String>,
     replace_reasons: &mut Vec<String>,
     comments: SavedComments<'_>,
+    breaks_moved: bool,
 ) -> Option<String> {
+    // The breaks of a paragraph are counted in its own runs only: one inside a change could stand
+    // for an ordinary one at the same place.
+    if breaks_moved && !(breaks_on_own_runs(source)? && breaks_on_own_runs(serialized)?) {
+        return None;
+    }
     let short = splice_story_part_inner(
         source,
         serialized,
@@ -3397,7 +3420,8 @@ pub(crate) fn splice_modeled_story_part(
     };
     // The model never held these, so no edit took them away.
     let unloaded = unloaded_comment_markers(source, std::iter::once(serialized), comments);
-    let same = placed_marks(&short, &unloaded)? == placed_marks(serialized, &unloaded)?;
+    let same = placed_marks(&short, &unloaded, breaks_moved)?
+        == placed_marks(serialized, &unloaded, breaks_moved)?;
     (same && whole.iter().all(kept)).then_some(short)
 }
 
@@ -9947,6 +9971,33 @@ mod tests {
             body(&format!("{first}{third}")),
             body(&format!("{kept_first}{kept_third}")),
         )
+    }
+
+    #[test]
+    fn a_page_break_is_placed_by_the_empty_lines_before_it() {
+        fn marks(xml: &str) -> BTreeMap<((usize, usize), &str, String), usize> {
+            placed_marks(xml, &CommentKeys::default(), true).unwrap()
+        }
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        let one = r#"<w:r><w:t>One</w:t></w:r>"#;
+        let two = r#"<w:r><w:t>Two</w:t></w:r>"#;
+        let line = |inner: &str| format!("<w:p>{inner}</w:p>");
+        let behind = line(&format!("{one}{page}"));
+        let before = line(&format!("{page}{two}"));
+        assert_eq!(
+            marks(&format!("{behind}{}", line(two))),
+            marks(&format!("{}{before}", line(one)))
+        );
+        for empty in ["<w:p/>", "<w:p></w:p>", "<w:p><w:pPr><w:b/></w:pPr></w:p>"] {
+            assert_ne!(
+                marks(&format!("{behind}{empty}{}", line(two))),
+                marks(&format!("{}{empty}{before}", line(one)))
+            );
+        }
+        assert_ne!(
+            marks(&format!("{}<w:p/>{before}", line(one))),
+            marks(&format!("{}<w:p/><w:p/>{before}", line(one)))
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::chart::{
     drawing_theme, is_anchor, parse_relationships, relationship_part_path, sheet_drawings, type_is,
 };
 use crate::drawing_objects::{anchored_control, box_plot, chart_ex_relationship, control_states};
-use crate::package::PreservedPackage;
+use crate::package::{PreservedPackage, PreservedSheet, attributes_from_fragment};
 use crate::tree::{Element, Part, parse_tree};
 use crate::xml::{find_part, resolve_part_path};
 
@@ -29,12 +29,12 @@ pub fn picture_source_parts(rels: &[u8], owner: &str) -> Vec<String> {
 
 /// The anchors of a drawing with the number of direct ones before each, which is the index charts
 /// count by. Excel wraps the anchor of a form control in `mc:AlternateContent`; it is not direct.
-fn drawing_anchors(root: &Element) -> Vec<(usize, &Element)> {
+fn drawing_anchors(root: &Element) -> Vec<(usize, &Element, bool)> {
     let mut anchors = Vec::new();
     let mut direct = 0usize;
     for child in root.child_elements() {
         if is_anchor(&child) {
-            anchors.push((direct, child));
+            anchors.push((direct, child, false));
             direct += 1;
         } else if child.local_name() == "AlternateContent"
             && let Some(choice) = child.child("Choice")
@@ -43,7 +43,7 @@ fn drawing_anchors(root: &Element) -> Vec<(usize, &Element)> {
                 choice
                     .child_elements()
                     .filter(is_anchor)
-                    .map(|anchor| (direct, anchor)),
+                    .map(|anchor| (direct, anchor, true)),
             );
         }
     }
@@ -91,7 +91,8 @@ pub fn sheet_pictures(
                 .find(|(rel_id, kind, _)| rel_id == id && type_is(kind, suffix))
                 .map(|(_, _, target)| resolve_part_path(base, target))
         };
-        for (anchor_index, element) in drawing_anchors(&root).into_iter().take(MAX_CHART_ANCHORS) {
+        let anchors = drawing_anchors(&root).into_iter().take(MAX_CHART_ANCHORS);
+        for (anchor_index, element, wrapped) in anchors {
             let Ok(anchor) = anchor_geometry(element) else {
                 continue;
             };
@@ -99,7 +100,7 @@ pub fn sheet_pictures(
                 .child_elements()
                 .find(|child| child.is(NS_SPREADSHEET_DRAWING, "pic"));
             let content = if let Some(pic) = pic {
-                image(pic, |id| related(id, "image"))
+                image(pic, wrapped, |id| related(id, "image"))
             } else if let Some(id) = chart_ex_relationship(element) {
                 related(id, "chartEx")
                     .and_then(|path| parse_tree(find_part(parts, &path)?).ok())
@@ -122,6 +123,7 @@ pub fn sheet_pictures(
                 drawing: drawing.clone(),
                 anchor_index,
                 anchor,
+                handle: None,
             });
             if pictures.len() >= MAX_CHART_ANCHORS {
                 return pictures;
@@ -132,10 +134,15 @@ pub fn sheet_pictures(
 }
 
 /// The image an `xdr:pic` shows; `None` when it is hidden or `media` cannot place its embed id.
-fn image(pic: &Element, media: impl Fn(&str) -> Option<String>) -> Option<PictureContent> {
-    let hidden = pic
+fn image(
+    pic: &Element,
+    wrapped: bool,
+    media: impl Fn(&str) -> Option<String>,
+) -> Option<PictureContent> {
+    let properties = pic
         .child("nvPicPr")
-        .and_then(|properties| properties.child("cNvPr"))
+        .and_then(|properties| properties.child("cNvPr"));
+    let hidden = properties
         .and_then(|properties| properties.attribute_local("hidden"))
         .is_some_and(|hidden| matches!(hidden, "1" | "true"));
     if hidden {
@@ -148,6 +155,11 @@ fn image(pic: &Element, media: impl Fn(&str) -> Option<String>) -> Option<Pictur
     Some(PictureContent::Image {
         media: media(embed)?,
         crop: fill.child("srcRect").map(source_rect).unwrap_or_default(),
+        alt_text: properties
+            .and_then(|properties| properties.attribute_local("descr"))
+            .map(str::to_owned),
+        turned: transformed(pic),
+        wrapped,
     })
 }
 
@@ -165,7 +177,159 @@ fn source_rect(rect: &Element) -> PictureCrop {
     }
 }
 
+fn unreadable() -> crate::ParseError {
+    crate::ParseError::UnsupportedEdit(
+        "This worksheet drawing is missing, unreadable or uses a strict namespace.".into(),
+    )
+}
+
+fn drawing_id(sheet: &PreservedSheet) -> Result<String, crate::ParseError> {
+    let child = sheet.template.child("drawing").ok_or_else(unreadable)?;
+    let attributes = attributes_from_fragment(&child.bytes).map_err(|_| unreadable())?;
+    for attr in &attributes {
+        if let Some(prefix) = attr.name.strip_suffix(":id") {
+            let declaration = format!("xmlns:{prefix}");
+            let bound = attributes
+                .iter()
+                .find(|item| item.name == declaration)
+                .map_or_else(
+                    || sheet.template.declares_namespace(prefix, NS_RELATIONSHIPS),
+                    |item| item.value == NS_RELATIONSHIPS,
+                );
+            if bound {
+                return Ok(attr.value.clone());
+            }
+        }
+    }
+    Err(unreadable())
+}
+
+fn transformed(pic: &Element) -> bool {
+    pic.child("spPr")
+        .and_then(|sp| sp.child("xfrm"))
+        .is_some_and(|xfrm| {
+            xfrm.attribute_local("rot")
+                .is_some_and(|v| v.parse::<i64>() != Ok(0))
+                || ["flipH", "flipV"].iter().any(|key| {
+                    xfrm.attribute_local(key)
+                        .is_some_and(|v| matches!(v, "1" | "true"))
+                })
+        })
+}
+
 impl PreservedPackage {
+    #[doc(hidden)]
+    pub fn picture_drawing(
+        package: Option<&Self>,
+        origin: Option<usize>,
+        edits: &xlsx_model::workbook::PictureEdits,
+        inserting: bool,
+    ) -> Result<Option<String>, crate::ParseError> {
+        let (drawing, count) = match package {
+            Some(package) => package.source_drawing(origin)?,
+            None if origin.is_none() => (None, 0),
+            None => return Err(unreadable()),
+        };
+        if drawing.is_none() && !edits.changed.is_empty() {
+            return Err(unreadable());
+        }
+        let removed = edits
+            .changed
+            .values()
+            .filter(|picture| picture.removed)
+            .count();
+        let total = count.saturating_sub(removed) + edits.added.len() + usize::from(inserting);
+        if count > MAX_CHART_ANCHORS || total > MAX_CHART_ANCHORS {
+            return Err(crate::ParseError::UnsupportedEdit(
+                "This drawing has too many objects.".into(),
+            ));
+        }
+        Ok(drawing)
+    }
+
+    fn source_drawing(
+        &self,
+        origin: Option<usize>,
+    ) -> Result<(Option<String>, usize), crate::ParseError> {
+        use crate::ParseError::UnsupportedEdit;
+
+        if self.workbook_template.root_namespace() != Some(crate::write::NS_MAIN)
+            || self
+                .workbook_template
+                .namespace_binding("/officeDocument/relationships")
+                .is_some_and(|(_, ns)| ns != NS_RELATIONSHIPS)
+        {
+            return Err(unreadable());
+        }
+        let paths = |sheet: &PreservedSheet| {
+            self.part_bytes(&relationship_part_path(&sheet.path))
+                .map(|rels| crate::chart::sheet_drawing_paths(rels, &sheet.path))
+                .transpose()
+                .map(Option::unwrap_or_default)
+                .map_err(|_| unreadable())
+        };
+        let mut count = 0_usize;
+        let mut drawing = None;
+        if let Some(origin) = origin {
+            let sheet = self.sheets.get(origin).ok_or_else(unreadable)?;
+            if sheet.template.root_namespace() != Some(crate::write::NS_MAIN) {
+                return Err(unreadable());
+            }
+            sheet
+                .template
+                .require_unwrapped_child("drawing")
+                .map_err(|_| unreadable())?;
+            let targets = paths(sheet)?;
+            if targets.len() != sheet.template.children_named("drawing").count()
+                || targets.len() > 1
+            {
+                return Err(unreadable());
+            }
+            if let Some(path) = targets.into_iter().next() {
+                let id = drawing_id(sheet)?;
+                let rels = self
+                    .part_bytes(&relationship_part_path(&sheet.path))
+                    .ok_or_else(unreadable)?;
+                if !parse_relationships(rels)
+                    .map_err(|_| unreadable())?
+                    .iter()
+                    .any(|(key, kind, _)| {
+                        key == &id && kind == &format!("{NS_RELATIONSHIPS}/drawing")
+                    })
+                {
+                    return Err(unreadable());
+                }
+                for (other, sheet) in self.sheets.iter().enumerate() {
+                    if other != origin
+                        && paths(sheet)?.iter().any(|p| p.eq_ignore_ascii_case(&path))
+                    {
+                        return Err(UnsupportedEdit("Two sheets share this drawing.".into()));
+                    }
+                }
+                if let Some(rels) = self.part_bytes(&relationship_part_path(&path)) {
+                    let root = parse_tree(rels).map_err(|_| unreadable())?;
+                    if !root.is(crate::chart::NS_PACKAGE_RELATIONSHIPS, "Relationships") {
+                        return Err(unreadable());
+                    }
+                    crate::package::parse_relationships(rels).map_err(|_| unreadable())?;
+                }
+                let root = parse_tree(self.part_bytes(&path).ok_or_else(unreadable)?)
+                    .map_err(|_| unreadable())?;
+                if !root.is(NS_SPREADSHEET_DRAWING, "wsDr")
+                    || !crate::tree::names_are_resolvable(&root)
+                {
+                    return Err(unreadable());
+                }
+                for anchor in root.child_elements().filter(is_anchor) {
+                    anchor_geometry(anchor).map_err(|_| unreadable())?;
+                    count += 1;
+                }
+                drawing = Some(path);
+            }
+        }
+        Ok((drawing, count))
+    }
+
     /// [`sheet_cell_pictures`] and [`sheet_pictures`] of source sheet `index`.
     pub fn source_sheet_pictures(&self, index: usize, theme: &Theme) -> Vec<SheetPicture> {
         let Some(path) = self.source_sheet_part(index) else {
@@ -279,6 +443,9 @@ mod tests {
                 right: -5_000,
                 ..PictureCrop::default()
             },
+            alt_text: None,
+            turned: false,
+            wrapped: false,
         };
         assert_eq!(
             pictures,
@@ -292,6 +459,7 @@ mod tests {
                         to: cell(3, 5),
                         edit_as: AnchorEditAs::OneCell,
                     },
+                    handle: None,
                 },
                 SheetPicture {
                     content,
@@ -304,6 +472,7 @@ mod tests {
                             cy: 457_200,
                         },
                     },
+                    handle: None,
                 },
             ]
         );

@@ -50,6 +50,14 @@ function caretPoint(selection: DocxCommandSelection | null | undefined): PastePo
   return selection && samePoint(selection.anchor, selection.focus) ? selection.focus : null;
 }
 
+/** Calls `onRefused` when the worker refuses `result` for the section end it would move. */
+function watchSectionEnd(result: PeerlessAdmissionResult, onRefused: () => void): void {
+  if (result.status === 'held') void result.released.then((released) => watchSectionEnd(released, onRefused), () => {});
+  else if (result.status === 'submitted') void result.ticket.ack.then((outcome) => {
+    if (outcome.status === 'refused' && outcome.reason === 'unsupported-section-end') onRefused();
+  }, () => {});
+}
+
 /** @internal */
 export interface PeerlessInputProps {
   admission: PeerlessInputAdmission;
@@ -389,10 +397,11 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
         pasteOptionsRef.current.dismiss();
       }
       if (normalized.preventDefault) native.preventDefault();
-      admitInputIntents(admission, normalized.intents, {
+      const admitted = admitInputIntents(admission, normalized.intents, {
         inputTime: event.inputTime, fence: normalized.fence,
         source: event.source === 'paste' ? 'paste' : 'typing',
       });
+      if (normalized.intents.some(intent => intent.kind === 'paragraphBreak')) for (const result of admitted) watchSectionEnd(result, () => callbacks.current.onPasteRefused?.(t('commands.reasons.unsupportedCommand')));
       const ticket = selectsAll(event) ? admission.getSnapshot().tail : undefined;
       const hold: { seq?: number } | null = ticket ? {} : null;
       revealHold.current = hold;

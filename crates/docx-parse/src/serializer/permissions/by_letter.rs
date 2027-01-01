@@ -1,0 +1,329 @@
+//! The permission markers of a paragraph that somebody edited and that took nothing from another, as
+//! [`super::carry`] places them, put right by the characters they stood between: the shared document
+//! says which of these are left.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::{Range, RangeInclusive};
+
+use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
+use crate::serializer::unread::restore::{Cut, Line, Paragraph};
+
+use super::MARKERS;
+
+/// The paragraph as the model writes it and as its patch has it, each where a marker moves in it.
+pub(super) struct Marked {
+    pub(super) written: Option<String>,
+    pub(super) patch: Option<String>,
+}
+
+struct Marker<'x> {
+    xml: &'x str,
+    /// Where `xml` begins in the paragraph it was read from.
+    at: usize,
+    id: String,
+    start: bool,
+    /// The unit it stands ahead of, and how many pieces without a unit, such as page breaks, stand
+    /// between the unit before and it.
+    unit: u32,
+    rank: usize,
+}
+
+/// The markers of the paragraph `source` in `carried`, the same one as the model writes it with them
+/// as [`super::carry`] places them, and in `patch`, its source with the edits in it. `None` where
+/// text came from another paragraph or went to one, or where the place of a marker is not known.
+pub(super) fn marked(
+    source: &str,
+    carried: &str,
+    patch: Option<&str>,
+    stayed: &S13StayedUnits,
+) -> Option<Marked> {
+    let own = S13WrittenParagraph::Source(stayed.ordinal);
+    let alone = !stayed.joined_ahead
+        && !stayed.joined_behind
+        && stayed.runs.iter().all(|run| run.paragraph == own);
+    alone.then_some(())?;
+    let source_tags = tags(source)?;
+    let (opened, left_out) = opened_line(source, &source_tags)?;
+    (opened.width == stayed.width).then_some(())?;
+    let stood = markers(source, &source_tags, &opened, &left_out)?;
+    let carried = expanded(carried);
+    let carried_tags = tags(&carried)?;
+    let line = Line::new(&carried, &carried_tags, &[])?;
+    let written = put_right(&carried, &line, &[], &stood, stayed)?;
+    let patch = match patch {
+        Some(patch) => {
+            let patch = expanded(patch);
+            let patch_tags = tags(&patch)?;
+            let (line, left_out) = opened_line(&patch, &patch_tags)?;
+            put_right(&patch, &line, &left_out, &stood, stayed)?
+        }
+        None => None,
+    };
+    Some(Marked { written, patch })
+}
+
+/// `xml`, the paragraph `line` with markers, with each of them between the characters left of those it
+/// `stood` between, or nothing when they are there. `None` where that cannot be told.
+fn put_right(
+    xml: &str,
+    line: &Line<'_, '_>,
+    left_out: &[Range<usize>],
+    stood: &[Marker<'_>],
+    stayed: &S13StayedUnits,
+) -> Option<Option<String>> {
+    let whole = stayed.runs.iter().all(|run| run.width == line.width);
+    whole.then_some(())?;
+    let xml_tags = tags(xml)?;
+    let own = markers(xml, &xml_tags, line, left_out)?;
+    (own.len() == stood.len()).then_some(())?;
+    let mut wanted: Vec<Marker<'_>> = Vec::with_capacity(own.len());
+    let mut starts: BTreeMap<&str, (usize, RangeInclusive<u32>)> = BTreeMap::new();
+    let mut ended: BTreeSet<&str> = BTreeSet::new();
+    for marker in stood {
+        let at = |start: bool| {
+            let mut own = own.iter();
+            own.find(|own| own.id == marker.id && own.start == start)
+                .map(|own| own.unit)
+        };
+        at(marker.start)?;
+        let range = at(true).unwrap_or(0)..at(false).unwrap_or(line.width);
+        let (mut unit, between) = place(line, stayed, marker, &range)?;
+        if marker.start {
+            // An end ahead of its start, or two ranges with one ID.
+            (!ended.contains(marker.id.as_str())).then_some(())?;
+            starts.insert(&marker.id, (wanted.len(), between));
+        } else {
+            ended.insert(&marker.id);
+            // Nothing of the range is left: it stays where it is, unless that is somewhere else.
+            if let Some((start, _)) = starts
+                .get(marker.id.as_str())
+                .filter(|(_, at)| *at == between)
+            {
+                let inside = between.contains(&range.start) && between.contains(&range.end);
+                if inside || unit < wanted[*start].unit {
+                    wanted[*start].unit = range.start.clamp(*between.start(), *between.end());
+                    unit = range.end.clamp(*between.start(), *between.end());
+                }
+            }
+        }
+        wanted.push(Marker {
+            unit,
+            id: marker.id.clone(),
+            ..*marker
+        });
+    }
+    let mut ended_at: Option<(u32, u32)> = None;
+    for (marker, wanted) in stood.iter().zip(&mut wanted) {
+        let ahead = ended_at.filter(|(at, _)| *at == marker.unit);
+        if !marker.start {
+            ended_at = Some((marker.unit, wanted.unit));
+        } else if let Some((_, ahead)) = ahead {
+            // What is typed between two ranges belongs to the one ahead.
+            wanted.unit = wanted.unit.max(ahead);
+        }
+    }
+    let same = |(one, other): (&Marker<'_>, &Marker<'_>)| {
+        (&one.id, one.start, one.unit) == (&other.id, other.start, other.unit)
+    };
+    if own.iter().zip(&wanted).all(same) {
+        return Some(None);
+    }
+    let mut bare = String::with_capacity(xml.len());
+    let mut cursor = 0;
+    for marker in &own {
+        bare.push_str(&xml[cursor..marker.at]);
+        cursor = marker.at + marker.xml.len();
+    }
+    bare.push_str(&xml[cursor..]);
+    let bare_tags = tags(&bare)?;
+    let puts = match left_out.is_empty() {
+        true => put(&Line::new(&bare, &bare_tags, &[])?, &wanted)?,
+        false => put(&opened_line(&bare, &bare_tags)?.0, &wanted)?,
+    };
+    Some(Some(with(&bare, puts)))
+}
+
+/// A paragraph as the file has it, and the parts of it the model leaves out.
+fn opened_line<'t, 'a>(
+    xml: &'a str,
+    tags: &'t [Tag<'a>],
+) -> Option<(Line<'t, 'a>, Vec<Range<usize>>)> {
+    let left_out = match crate::xml::reads_fields_in_changes() {
+        true => Vec::new(),
+        false => Paragraph::new(xml, tags)?.left_out_spans()?,
+    };
+    Some((Line::new(xml, tags, &left_out)?, left_out))
+}
+
+/// `xml` with an empty paragraph as a start and an end tag.
+fn expanded(xml: &str) -> Cow<'_, str> {
+    match xml.strip_suffix("/>") {
+        Some(open) if !open.contains('>') => Cow::Owned(format!("{}></w:p>", open.trim_end())),
+        _ => Cow::Borrowed(xml),
+    }
+}
+
+/// The markers of `xml`. `None` where one stands in something the model does not read.
+fn markers<'x>(
+    xml: &'x str,
+    tags: &[Tag<'_>],
+    line: &Line<'_, '_>,
+    left_out: &[Range<usize>],
+) -> Option<Vec<Marker<'x>>> {
+    let inside = |at: usize| {
+        let holds = |span: &Range<usize>| span.start < at && at < span.end;
+        left_out.iter().any(holds) || line.pieces.iter().any(|piece| holds(&piece.span))
+    };
+    let mut markers = Vec::new();
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.end || !MARKERS.contains(&tag.name) {
+            continue;
+        }
+        (!inside(tag.range.start)).then_some(())?;
+        let closes = |end: &&Tag<'_>| end.end && end.name == tag.name;
+        let end = match tag.empty {
+            true => tag,
+            false => tags[index + 1..].iter().find(closes)?,
+        };
+        let next = (line.pieces).partition_point(|piece| piece.span.start < tag.range.start);
+        let id = attribute(tag, "w:id").and_then(|range| unescaped(xml, range));
+        markers.push(Marker {
+            xml: &xml[tag.range.start..end.range.end],
+            at: tag.range.start,
+            id: id.unwrap_or_default(),
+            start: tag.name == "w:permStart",
+            unit: line.starts.get(next).copied().unwrap_or(line.width),
+            rank: (line.pieces[..next].iter().rev())
+                .take_while(|piece| piece.width == 0)
+                .count(),
+        });
+    }
+    Some(markers)
+}
+
+/// The unit of `line` that `marker` goes ahead of, by where it stood, and the units it can go ahead of:
+/// those between the nearest character left ahead of it and the nearest one left behind it. What is new
+/// there is in the range where `range`, the one the line has, holds it. Where that is not next to the
+/// characters left, it goes to the side of the text that went from there, and where none did, what is
+/// typed at the edge of the range goes into it, up to the end of its run.
+fn place(
+    line: &Line<'_, '_>,
+    stayed: &S13StayedUnits,
+    marker: &Marker<'_>,
+    range: &Range<u32>,
+) -> Option<(u32, RangeInclusive<u32>)> {
+    let unit = marker.unit;
+    let left = stayed.runs.iter().rfind(|run| run.from < unit);
+    let (left, low) = left.map_or((0, 0), |run| {
+        let left = unit.min(run.to);
+        (left, run.at + left - run.from)
+    });
+    let right = stayed.runs.iter().find(|run| run.to > unit);
+    let (right, high) = right.map_or((stayed.width, line.width), |run| {
+        let right = unit.max(run.from);
+        (right, run.at + right - run.from)
+    });
+    (low <= high).then_some(())?;
+    let held = low.max(range.start)..high.min(range.end);
+    let (own, inner, outer) = match marker.start {
+        true => (range.start, held.start, high),
+        false => (range.end, held.end, low),
+    };
+    let between = (low..=high).contains(&own);
+    let place = match (left < unit, unit < right) {
+        _ if own == outer || between && !held.is_empty() => own,
+        (true, true) if held.is_empty() => outer,
+        (true, true) => inner,
+        (true, false) => high,
+        (false, true) => low,
+        (false, false) => {
+            let mut edges = (low..=high).filter(|unit| runs_meet(line, *unit));
+            match marker.start {
+                true => edges.next().unwrap_or(low),
+                false => edges.next_back().unwrap_or(high),
+            }
+        }
+    };
+    Some((place, low..=high))
+}
+
+/// Whether two runs meet ahead of `unit`, or the paragraph begins or ends there.
+fn runs_meet(line: &Line<'_, '_>, unit: u32) -> bool {
+    let from = line.starts.partition_point(|start| *start < unit);
+    let shown = |piece: &&crate::serializer::unread::restore::Piece| piece.width > 0;
+    let ahead = line.pieces[..from].iter().rfind(shown);
+    let behind = line.pieces[from..].iter().find(shown);
+    match (ahead.map(|piece| piece.run), behind.map(|piece| piece.run)) {
+        (Some(Some(ahead)), Some(Some(behind))) => ahead != behind,
+        _ => true,
+    }
+}
+
+/// Where each of `markers` is written, by the place in the XML of `line`. An end never comes ahead of
+/// its start.
+fn put(line: &Line<'_, '_>, markers: &[Marker<'_>]) -> Option<BTreeMap<usize, (Cut, String)>> {
+    let mut puts: BTreeMap<usize, (Cut, String)> = BTreeMap::new();
+    let mut starts: HashMap<&str, usize> = HashMap::new();
+    for marker in markers {
+        let cut = cut(line, marker)?;
+        let mut at = cut.at;
+        if marker.start {
+            starts.insert(&marker.id, at);
+        } else if let Some(start) = starts.get(marker.id.as_str()) {
+            at = at.max(*start);
+        }
+        let (_, xml) = puts.entry(at).or_insert((cut, String::new()));
+        xml.push_str(marker.xml);
+    }
+    Some(puts)
+}
+
+/// The place in the XML of `line` for `marker`: beside the piece its range holds, and beside a link or
+/// change that begins or ends there. A second run may not have the id of a tracked change in its
+/// properties: the range gets smaller, up to the next run.
+fn cut(line: &Line<'_, '_>, marker: &Marker<'_>) -> Option<Cut> {
+    let (mut unit, mut rank) = (marker.unit, marker.rank);
+    loop {
+        let from = line.starts.partition_point(|start| *start < unit);
+        let without = line.pieces[from..]
+            .iter()
+            .take_while(|piece| piece.width == 0);
+        let behind = from + rank.min(without.count());
+        let cut = match behind.checked_sub(1) {
+            _ if marker.start && behind < line.pieces.len() => line.cut_beside(behind, false),
+            Some(ahead) => line.cut_beside(ahead, true),
+            None if behind < line.pieces.len() => line.cut_beside(behind, false),
+            None => line.content_end(),
+        };
+        if !cut.splits || !cut.open.contains("w:id=") {
+            return Some(cut);
+        }
+        unit = if marker.start {
+            unit + 1
+        } else {
+            unit.checked_sub(1)?
+        };
+        rank = 0;
+    }
+}
+
+/// `xml` with `puts`, each at its place.
+fn with(xml: &str, puts: BTreeMap<usize, (Cut, String)>) -> String {
+    let mut edits: BTreeMap<usize, String> = (puts.values())
+        .filter_map(|(cut, _)| Some((cut.space?, r#" xml:space="preserve""#.to_owned())))
+        .collect();
+    for (at, (cut, markers)) in puts {
+        edits.insert(at, [cut.close, markers, cut.open].concat());
+    }
+    let mut output = String::with_capacity(xml.len() + 256);
+    let mut cursor = 0;
+    for (at, edit) in edits {
+        output.push_str(&xml[cursor..at]);
+        output.push_str(&edit);
+        cursor = at;
+    }
+    output.push_str(&xml[cursor..]);
+    output
+}

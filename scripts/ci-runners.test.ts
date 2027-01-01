@@ -497,7 +497,7 @@ exit 2`,
     const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
     expect(rust.name).toBe('Rust tests');
-    expect(rust['timeout-minutes']).toBe(60);
+    expect(rust['timeout-minutes']).toBe(75);
     expect(integration.name).toBe('Rust integration tests');
     expect(integration['timeout-minutes']).toBe(75);
     expect(features.name).toBe('Rust optional features');

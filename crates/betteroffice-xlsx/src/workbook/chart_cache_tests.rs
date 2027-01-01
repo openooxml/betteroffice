@@ -1168,7 +1168,148 @@ fn a_word_among_the_numbers_leaves_the_package_deferred() {
     let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
     let values = [(0, "B5", "10"), (0, "B6", "pending"), (0, "B7", "30")];
     let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
-    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q3=30 | General]");
+    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q2=0 Q3=30 | General]");
+}
+
+/// The name of a series and its labels are dates and percents the file stores as text. They stay
+/// so beside a word or an error, whether the file has a point for that cell or not.
+#[test]
+fn names_and_labels_stay_as_stored_beside_a_word() {
+    let name = stored_cache("strCache", 1, &["Jan-24"]);
+    let name = format!("<c:tx><c:strRef><c:f>Sheet1!$B$1</c:f>{name}</c:strRef></c:tx><c:cat>");
+    let labels = three("strCache", ["Jan-24", "50%", "Total"]);
+    let texts = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let series = space.unwrap().plot_groups[0].series[0].clone();
+        (series.name.unwrap_or_default(), series.categories)
+    };
+    let expected = ["Jan-24", "50%", "Total"].map(str::to_owned).to_vec();
+    let expected = ("Jan-24".to_owned(), expected);
+    for (middle, stored) in [
+        ("pending", "0"),
+        ("pending", ""),
+        ("=NA()", "#N/A"),
+        ("=NA()", ""),
+        ("=1/0", "#DIV/0!"),
+        ("", ""),
+    ] {
+        let values = ("Sheet1!$B$5:$B$7", three("numCache", ["10", stored, "30"]));
+        let series = labelled_series(0, ("Sheet1!$A$5:$A$7", labels.clone()), values);
+        let series = [series.replace("<c:cat>", &name)];
+        let cells = [
+            (0, "B1", "45292"),
+            (0, "A5", "45292"),
+            (0, "A6", "0.5"),
+            (0, "A7", "Total"),
+            (0, "B5", "10"),
+            (0, "B6", middle),
+            (0, "B7", "30"),
+        ];
+        let mut workbook = file_with_chart(&series, &cells, ("", ""));
+        let chart = saved_chart(&workbook);
+        for (address, pattern) in [("B1", "mmm-yy"), ("A5", "mmm-yy"), ("A6", "0%")] {
+            format_cell(&mut workbook, address, pattern);
+        }
+        let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+        let part = parts.iter_mut().find(|(path, _)| path == CHART_PART);
+        part.unwrap().1 = chart.into_bytes();
+        let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let step = |workbook: &Workbook, step: &str| {
+            assert_eq!(texts(workbook), expected, "{middle} {stored} {step}");
+        };
+        step(&workbook, "opened");
+        type_on(&mut workbook, 0, "B5", "11");
+        step(&workbook, "edited");
+        workbook.undo(options()).unwrap();
+        step(&workbook, "undone");
+        let row = Op::InsertRows {
+            sheet: SheetId(0),
+            at: 2,
+            count: 1,
+        };
+        apply(&mut workbook, row);
+        step(&workbook, "a row above");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        step(&reopened, "saved");
+    }
+}
+
+/// A chart whose file leaves out a number, as for a filtered row, stays as stored beside a word.
+#[test]
+fn a_number_without_a_point_stays_out_beside_a_word() {
+    let stored = |tag, points: [&str; 4]| stored_cache(tag, 4, &points);
+    let labels = stored("strCache", ["Q1", "", "Q3", "Q4"]);
+    let values = stored("numCache", ["10", "", "", "30"]);
+    let series = [labelled_series(
+        0,
+        ("Sheet1!$A$5:$A$8", labels),
+        ("Sheet1!$B$5:$B$8", values),
+    )];
+    let values = [
+        (0, "B5", "10"),
+        (0, "B6", "20"),
+        (0, "B7", "pending"),
+        (0, "A8", "Q4"),
+        (0, "B8", "30"),
+    ];
+    let cells = [&values[..], &QUARTERS].concat();
+    let workbook = file_with_chart(&series, &cells, ("", ""));
+    assert_eq!(everywhere(&workbook)[0], "[Q1=10 Q4=30 | General]");
+}
+
+/// Numbers as labels, which a name gives, do not keep a word among the values from its place.
+#[test]
+fn a_word_is_a_point_beside_number_labels_of_a_name() {
+    let years = ("Years", three("numCache", ["2024", "2025", "2026"]));
+    let values = three("numCache", ["10", "", "30"]);
+    let series = labelled_series(0, years, ("Sheet1!$B$5:$B$7", values));
+    let cells = [(0, "B5", "10"), (0, "B6", "open"), (0, "B7", "30")];
+    let workbook = file_with_chart(&[series.replace("strRef", "numRef")], &cells, ("", ""));
+    let expected = "[2024=10 2025=0 2026=30 | General]";
+    assert_eq!(everywhere(&workbook)[0], expected);
+}
+
+/// A scatter chart whose file stores other positions than its cells hold stays as stored: a word
+/// among the values is no point beside a position it never had.
+#[test]
+fn a_word_is_no_point_beside_a_position_the_cells_do_not_hold() {
+    let positions = three("numCache", ["1", "2", "3"]);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", positions);
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    for (position, middle) in [("2", Some(0.0)), ("20", None)] {
+        let cells = [
+            (0, "A5", "1"),
+            (0, "A6", position),
+            (0, "A7", "3"),
+            (0, "B5", "10"),
+            (0, "B6", "open"),
+            (0, "B7", "30"),
+        ];
+        let workbook = file_with_chart(&series, &cells, ("", ""));
+        let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+        let part = parts.iter_mut().find(|(path, _)| path == CHART_PART);
+        let bytes = &mut part.unwrap().1;
+        let mut chart = String::from_utf8(std::mem::take(bytes)).unwrap();
+        for (bar, scatter) in [
+            ("barChart", "scatterChart"),
+            ("strRef", "numRef"),
+            ("c:cat>", "c:xVal>"),
+            ("c:val>", "c:yVal>"),
+        ] {
+            assert!(chart.contains(bar));
+            chart = chart.replace(bar, scatter);
+        }
+        *bytes = chart.into_bytes();
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let drawn = space.unwrap().plot_groups[0].series[0].clone();
+        assert_eq!(drawn.x_values, Some(vec![1.0, 2.0, 3.0]));
+        let value = drawn.values[1];
+        assert_eq!(value.is_finite().then_some(value), middle, "{position}");
+    }
 }
 
 #[test]
@@ -1589,7 +1730,7 @@ fn a_format_given_before_a_move_reaches_a_chart_with_formats_at_its_points() {
     }
 }
 
-/// A word typed into the blank gives no point, which hides that it was edited.
+/// A word typed into the blank counts as zero and leaves the format of the numbers beside it.
 #[test]
 fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
     let values = three("numCache", ["0.1", "", "0.3"]);
@@ -1601,7 +1742,7 @@ fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
     for address in ["B5", "B7"] {
         format_cell(&mut workbook, address, "0%");
     }
-    assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
+    assert_everywhere(&workbook, "[Q1=0.1 Q2=0 Q3=0.3 | 0%]");
 }
 
 /// Whether a chart came in with its own points is asked once, not with every key typed.

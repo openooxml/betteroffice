@@ -47,6 +47,7 @@ const toolbarGroups: Record<Format, [string, string[]][]> = {
     ['Borders', ['Borders']],
     ['Merge cells', ['Merge cells']],
     ['Alignment', ['Horizontal alignment', 'Vertical alignment', 'Text wrapping']],
+    ['Insert image', ['Insert image', 'Remove image']],
   ],
   pptx: [
     ['History', ['Undo', 'Redo']],

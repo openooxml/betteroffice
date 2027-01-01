@@ -31,6 +31,7 @@ from .edits import (
     PptxSlideSizeStep,
     PptxSlideHiddenStep,
     PptxUngroupShapesStep,
+    PptxSlideTransitionStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -129,6 +130,7 @@ __all__ = [
     "PptxSlideSizeStep",
     "PptxSlideHiddenStep",
     "PptxUngroupShapesStep",
+    "PptxSlideTransitionStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -437,6 +439,15 @@ class Presentation:
     ) -> dict[str, Any]:
         return self._inner.set_slide_background_json(
             slide, json.dumps(None if background is None else dict(background), allow_nan=False),
+        )
+
+    def set_slide_transition(
+        self, slides: "SlideKey | Sequence[SlideKey]", transition: "Mapping[str, Any] | None",
+    ) -> dict[str, Any]:
+        """Give one or more slides the same transition, as one undo step; None removes it."""
+        keys = [slides] if isinstance(slides, (int, str)) else list(slides)
+        return self._inner.set_slide_transition_json(
+            keys, json.dumps(None if transition is None else dict(transition), allow_nan=False),
         )
 
     def add_picture(
@@ -797,6 +808,17 @@ class Presentation:
 
     def delete_paragraph_break(self, story_id: str, index: int) -> TextEdit:
         return self._inner.delete_paragraph_break(story_id, index)
+
+    def set_paragraph_bullet(
+        self, story_id: str, start: int, end: int, bullet: "dict[str, Any] | None",
+    ) -> TextEdit:
+        """Number or bullet the paragraphs a range touches.
+
+        ``bullet`` is ``{"type": "autoNumber", "scheme": "arabicPeriod"}``,
+        ``{"type": "character", "value": "•"}`` or ``{"type": "none"}``. ``None``
+        restores the inherited bullet.
+        """
+        return self._inner.set_paragraph_bullet(story_id, start, end, json.dumps(bullet))
 
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: "str | None",

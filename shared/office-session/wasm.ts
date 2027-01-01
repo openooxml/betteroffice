@@ -1,5 +1,6 @@
 import { isClientMessage, type HostMessage } from './protocol';
 import { markEngineLoadError } from './engineLoad';
+import { engineStartError } from './engineSupport';
 import { fetchWasm } from './fetchWasm';
 import type { SessionTransport } from './transport';
 import { readWasmSync } from './readWasmAsset';
@@ -109,5 +110,5 @@ export function createWorkerWasmInitializer(
       }
     }
   }
-  return (input) => load(input).catch((error: unknown) => { throw markEngineLoadError(error); });
+  return (input) => load(input).catch((error: unknown) => { throw markEngineLoadError(engineStartError(error)); });
 }

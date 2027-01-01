@@ -6,6 +6,7 @@ import type {
   CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandFrameRequest, WorkbookCommandSelection,
 } from '@betteroffice/xlsx/worker';
 
+import { SheetPictureRefusal } from '../worker/sheetPicture';
 import { refusalCause, refusedEdit, type XlsxRefusalCause } from './refusalCause';
 import { isSheetProtectedMessage, SHEET_PROTECTED_MESSAGE, WorkerInputRefusal } from './workerInputErrors';
 import { isWorkbookCalculationContextCommand, SET_WORKBOOK_CALCULATION_CONTEXT } from '../../../../shared/office-session/workbookCalculationContext';
@@ -213,6 +214,8 @@ interface PeerlessTicket extends PeerlessWorkerCommandTicket {
   lease?: object;
   outcome?: CommandStatus;
   failure?: { error: unknown };
+  /** Input behind it keeps its place but does not hang on its outcome: a declined picture takes nothing along. */
+  apart?: boolean;
 }
 
 interface PeerlessEntry {
@@ -222,6 +225,8 @@ interface PeerlessEntry {
   target: XlsxRangeTarget | null;
   after?: PeerlessWorkerCommandTicket | number;
   draftDependency?: PeerlessTicket;
+  /** Undo and redo mean the step in front of them: what stood there when they were pressed. */
+  steps?: Set<PeerlessTicket>;
   ticket: PeerlessTicket;
   result: ReturnType<typeof deferred<CommandStatus>>;
   frame?: WorkbookCommandFrameRequest;
@@ -501,7 +506,7 @@ export function createPeerlessWorkerInputCoordinator(
   };
   const dependencyFailed = (entry: PeerlessEntry) => {
     const after = entry.after;
-    return typeof after === 'object' && (after as PeerlessTicket).failure;
+    return typeof after === 'object' && !(after as PeerlessTicket).apart && (after as PeerlessTicket).failure;
   };
   const receive = (status: CommandStatus) => {
     const entry = outstanding.get(status.seq);
@@ -580,6 +585,7 @@ export function createPeerlessWorkerInputCoordinator(
               try {
                 entry.input = input && structuredClone(commandSelection(input, entry.selection));
                 entry.target = entry.input && commandTarget(entry.input);
+                entry.ticket.apart = entry.input?.kind === 'addPicture';
                 entry.prepare = undefined;
                 if (entry.draft && entry.input?.kind === 'editCell') {
                   entry.draft = Object.freeze({ ...entry.draft, value: entry.input.payload.args[3] });
@@ -589,6 +595,7 @@ export function createPeerlessWorkerInputCoordinator(
               pump();
             }, (error) => {
               if (lease !== cycle || blocked !== entry) return;
+              entry.ticket.apart = error instanceof SheetPictureRefusal;
               if (error instanceof XlsxHostRefusalError && entry.draft) refuse(entry, entry.draft, error);
               else cancel(entry, error);
               blocked = null;
@@ -596,18 +603,22 @@ export function createPeerlessWorkerInputCoordinator(
             });
             break;
           }
+          // They wait for a picture that has no answer yet; declined, it left them nothing to do.
+          const picture = [...entry.steps ?? []].filter(({ apart }) => apart).pop();
+          if (picture?.failure) entry.input = null;
+          else if (picture && !picture.outcome) break;
           if (outstanding.size >= maxOutstanding) break;
           const dependency = typeof entry.after === 'object' ? entry.after as PeerlessTicket : undefined;
           if (dependency?.lease && dependency.lease !== cycle) {
             queue.shift(); cancel(entry, new XlsxCommandAdmissionError('document-replaced')); continue;
           }
           const draftOutcome = entry.draftDependency?.outcome?.status;
-          const afterSeq = dependency?.outcome || draftOutcome === 'applied' || draftOutcome === 'noop' ? undefined :
+          const afterSeq = dependency?.outcome || dependency?.apart || draftOutcome === 'applied' || draftOutcome === 'noop' ? undefined :
             typeof entry.after === 'number' ? entry.after : entry.after?.seq ?? undefined;
           if (typeof entry.after === 'number' && (!Number.isSafeInteger(entry.after) || entry.after <= 0 || entry.after >= nextSeq)) {
             queue.shift(); cancel(entry, new WorkerInputRefusal('Invalid command dependency')); continue;
           }
-          if (dependency && !dependency.outcome && afterSeq === undefined) break;
+          if (dependency && !dependency.outcome && !dependency.apart && afterSeq === undefined) break;
           if (!entry.input) {
             if (afterSeq !== undefined && outstanding.has(afterSeq)) break;
             queue.shift();
@@ -704,6 +715,10 @@ export function createPeerlessWorkerInputCoordinator(
         draft: value ? Object.freeze({ ...value }) : null,
         target,
         after, draftDependency: draftDependency?.lease === cycle && draftDependency.seq === after ? draftDependency : undefined,
+        steps: input?.kind === 'undo' || input?.kind === 'redo'
+          ? new Set([...preceding, ...outstanding.values(), ...queue.slice(0, insertion ?? queue.length)]
+            .flatMap((ahead) => 'ticket' in ahead ? [ahead.ticket] : []))
+          : undefined,
         ticket, result, fence, prepare, gate, dispatch: options.dispatch,
         frame: structuredClone('frame' in options ? options.frame : hooks.frame?.()),
         selection: structuredClone(options.selection),
@@ -885,10 +900,11 @@ export function createPeerlessWorkerInputCoordinator(
         const earlier = [...ahead, ...outstanding.values()];
         if (fence === 'settled' || fence === 'read') await lease.wait(Promise.allSettled(earlier.map(({ ticket }) => ticket.result)));
         else {
-          // Text sheet protection refused, and a move cancelled with the entry before it, hold nothing back.
+          // Text sheet protection refused, a declined picture, and a move cancelled with the entry before it, hold nothing back.
           await lease.wait(Promise.all(earlier.map((entry) => entry.ticket.result.catch((error) => {
-            const passes = error instanceof PeerlessWorkerCommandRefusal && (refusedItself(entry, error)
-              ? error.code === 'sheet-protected' && (entry.input?.kind ?? 'editCell') === 'editCell' : isMove(entry.input));
+            const passes = error instanceof SheetPictureRefusal || error instanceof PeerlessWorkerCommandRefusal && (refusedItself(entry, error)
+              ? entry.input?.kind === 'addPicture' || error.code === 'sheet-protected' && (entry.input?.kind ?? 'editCell') === 'editCell'
+              : isMove(entry.input));
             if (!passes) throw error;
           }))));
           // An entry cancelled with the one before it may never have been outstanding.

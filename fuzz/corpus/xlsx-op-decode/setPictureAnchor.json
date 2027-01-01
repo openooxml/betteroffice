@@ -1,0 +1,1 @@
+{"type":"setPictureAnchor","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"to":{"kind":"absolute","pos":{"x":1,"y":2},"extent":{"cx":3,"cy":4}}}

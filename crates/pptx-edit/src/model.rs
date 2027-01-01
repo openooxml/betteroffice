@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
-pub use pptx_parse::{CommentFlavor, TextCaps};
+pub use pptx_parse::{
+    CommentFlavor, SlideTransition, TextCaps, TransitionDirection, TransitionEffect,
+    TransitionMotion, TransitionOrientation, TransitionSpeed,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -90,6 +93,12 @@ pub struct ParagraphSnapshot {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet_json: Option<String>,
+    /// The left margin in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_left: Option<i64>,
+    /// The first-line indent in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent: Option<i64>,
     pub runs: Vec<TextRunSnapshot>,
 }
 
@@ -282,6 +291,8 @@ pub struct SlideSnapshot {
     /// `background` stands for the slide whatever `p:bg` that part holds.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_edited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<SlideTransition>>,
     pub shapes: Vec<ShapeSnapshot>,
 }
 
@@ -648,6 +659,14 @@ pub struct SlideHiddenReceipt {
     pub after: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTransitionReceipt {
+    /// The slides whose transition was different.
+    pub changed_slides: Vec<String>,
+    pub after: Option<SlideTransition>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
@@ -728,6 +747,8 @@ pub enum EditError {
     InvalidGeometry(String),
     #[error("invalid slide size {width} by {height}: each side must be 914400 to 51206400 EMU")]
     InvalidSlideSize { width: i64, height: i64 },
+    #[error("invalid slide transition: {0}")]
+    InvalidTransition(String),
     #[error("invalid fill: {0}")]
     InvalidFill(String),
     #[error("invalid shape adjustment: {0}")]
@@ -735,7 +756,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "adding tables, changing the slide size, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, changing the slide size or a transition, numbering or bulleting paragraphs, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

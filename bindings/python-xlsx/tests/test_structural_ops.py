@@ -1,3 +1,4 @@
+import base64
 import io
 import pickle
 import re
@@ -121,9 +122,47 @@ def test_typed_ops_cover_every_public_tag_the_engine_decodes(sample_bytes):
         typing.get_args(typing.get_type_hints(op)["type"])[0]
         for op in typing.get_args(op_types.XlsxOp)
     }
-    assert len(typed) == 31
+    assert len(typed) == 34
     assert typed.isdisjoint(ACCEPTED_UNTYPED_TAGS | INTERNAL_TAGS)
     assert typed | ACCEPTED_UNTYPED_TAGS | INTERNAL_TAGS == accepted
+
+
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQcEgAAAFEAMELjZZCAAAAAElFTkSuQmCC"
+
+
+def test_a_picture_is_inserted_saved_and_undone(sample_bytes):
+    at = {"col": 1, "colOff": 0, "row": 1, "rowOff": 0}
+    anchor = {"kind": "oneCell", "from": at, "extent": {"cx": 95250, "cy": 95250}}
+    add = {
+        "type": "addPicture",
+        "sheet": 0,
+        "picture": "logo",
+        "anchor": anchor,
+        "contentType": "image/png",
+        "data": PIXEL,
+        "altText": "Logo",
+    }
+    workbook = bo.Workbook.open(sample_bytes)
+    assert workbook.apply_ops([add]).applied is True
+
+    def saved():
+        with zipfile.ZipFile(io.BytesIO(workbook.save())) as package:
+            names = package.namelist()
+            drawings = [name for name in names if name.startswith("xl/drawings/drawing")]
+            text = "".join(package.read(name).decode() for name in drawings)
+            return len([name for name in names if name.startswith("xl/media/")]), text
+
+    media, text = saved()
+    assert media == 1 and 'descr="Logo"' in text
+    with zipfile.ZipFile(io.BytesIO(workbook.save())) as package:
+        part = next(name for name in package.namelist() if name.startswith("xl/media/"))
+        assert package.read(part) == base64.b64decode(PIXEL)
+    assert workbook.undo().applied is True
+    assert saved()[0] == 0
+
+    shared = bo.Workbook.open_collaborative(sample_bytes, client_id=7)
+    with pytest.raises(bo.CollaborativeStructureError):
+        shared.apply_ops([add])
 
 
 def test_apply_ops_refuses_the_internal_ops_as_every_binding_does(sample_bytes):

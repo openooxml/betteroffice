@@ -1,5 +1,6 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
+import { newPictureId, ownEdges, ownPictureDraft, replayPictureId } from '../pictures';
 import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
@@ -18,6 +19,10 @@ export const WORKBOOK_REPLAY_MUTATORS = {
   applyFormat: true,
   moveChart: true,
   resizeChart: true,
+  addPicture: true,
+  movePicture: true,
+  resizePicture: true,
+  removePicture: true,
   moveRange: true,
   undo: true,
   redo: true,
@@ -26,7 +31,8 @@ export const WORKBOOK_REPLAY_MUTATORS = {
 
 export type WorkbookReplayMethod = keyof typeof WORKBOOK_REPLAY_MUTATORS;
 
-type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' | 'moveChart' | 'resizeChart';
+type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' |
+  'moveChart' | 'resizeChart' | 'addPicture' | 'movePicture' | 'resizePicture' | 'removePicture';
 type WithoutLast<P extends unknown[]> = P extends [...infer Head, unknown] ? Head : P;
 /** Replayed arguments; a direct write's trailing `XlsxWriteOptions` never replays. */
 type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteMethod
@@ -374,6 +380,23 @@ export function validFormatConventions(value: unknown): value is FormatConventio
       typeof value.formulaLocale === 'string' && /^[A-Za-z0-9-]{2,35}$/.test(value.formulaLocale));
 }
 
+const insertionIds = new WeakMap<WorkbookReplayOp, string>();
+
+export function stampPictureOp(op: WorkbookReplayOp): WorkbookReplayOp {
+  if (op.method === 'resizePicture') {
+    const [sheet, picture, edges] = op.args;
+    return { ...op, args: [sheet, picture, ownEdges(edges)] };
+  }
+  if (op.method !== 'addPicture' || 'pictureId' in op) return op;
+  const pictureId = insertionIds.get(op) ?? newPictureId();
+  insertionIds.set(op, pictureId);
+  const args: typeof op.args = [...op.args];
+  const draft = args[2];
+  if (draft) args[2] = ownPictureDraft(draft);
+  const stamped = { ...op, args, pictureId };
+  return stamped;
+}
+
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
   if (value.formatConventions !== undefined && (value.method !== 'editCell' || !validFormatConventions(value.formatConventions))) return false;
@@ -409,9 +432,21 @@ function validOp(value: unknown): boolean {
       return args.length === 3 && integer(args[0]) && typeof args[1] === 'string' &&
         record(args[2]) && integer(args[2].rows) && integer(args[2].columns) &&
         Array.isArray(args[2].formats) && Array.from(args[2].formats).every(capturedCellFormat);
+    case 'addPicture':
+      return typeof value.pictureId === 'string' && value.pictureId.trim().length > 0 && !value.pictureId.includes('#') &&
+        args.length === 3 && integer(args[0]) && typeof args[1] === 'string' && record(args[2]) &&
+        typeof args[2].contentType === 'string' && args[2].bytes instanceof Uint8Array &&
+        strictOptionalFields(args[2], {
+          contentType: field => typeof field === 'string', bytes: field => field instanceof Uint8Array,
+          width: finite, height: finite, altText: field => typeof field === 'string',
+        });
+    case 'removePicture':
+      return args.length === 2 && integer(args[0]) && typeof args[1] === 'string';
+    case 'movePicture':
     case 'moveChart':
       return args.length === 4 && integer(args[0]) && typeof args[1] === 'string' &&
         args.slice(2).every(finite);
+    case 'resizePicture':
     case 'resizeChart':
       return args.length === 3 && integer(args[0]) && typeof args[1] === 'string' &&
         record(args[2]) && ['left', 'top', 'right', 'bottom'].every((edge) =>
@@ -468,6 +503,15 @@ export function applyWorkbookReplayOp(
     case 'applyFormat': return handle.applyFormat(...op.args);
     case 'moveChart': return handle.moveChart(...op.args);
     case 'resizeChart': return handle.resizeChart(...op.args);
+    case 'addPicture': {
+      if (!('pictureId' in op)) throw new TypeError('Missing picture ID');
+      const [sheet, at, picture] = op.args;
+      const draft = { ...picture, [replayPictureId]: op.pictureId };
+      return handle.addPicture(sheet, at, draft);
+    }
+    case 'movePicture': return handle.movePicture(...op.args);
+    case 'resizePicture': return handle.resizePicture(...op.args);
+    case 'removePicture': return handle.removePicture(...op.args);
     case 'moveRange': return handle.moveRange(...op.args);
     case 'fillRange': return handle.fillRange(...op.args);
     case 'undo': return handle.undo(...op.args);

@@ -21,7 +21,7 @@ impl DocxAgentDocument {
         };
         let application = match copy.apply_edits(&request)? {
             Ok(application) => application,
-            Err(refusal) => return Err(Error::refusal(&self.document, refusal)?),
+            Err(refusal) => return Err(Error::refusal(&self.document, refusal)?.placed()),
         };
         let changes = self.document.with_session(|doc, ids| {
             copy.with_session(|staged, staged_ids| -> Result<Vec<ProposalChange>> {

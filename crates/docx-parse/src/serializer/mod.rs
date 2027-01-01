@@ -39,6 +39,8 @@ pub mod xml_writer;
 pub use context::{
     DroppedParagraph, DroppedStructure, KeptParagraph, S13SaveReport, SerializerContext,
 };
+#[doc(hidden)]
+pub use field_data::{FieldOrigins, like_ones_beside, with_other_field_data};
 pub use foundation::{
     BorderSide, serialize_border, serialize_conditional_format_style, serialize_table_grid,
 };
@@ -73,6 +75,8 @@ pub use s10::{
 };
 pub use s11::{S11SerializeRequest, S11SerializeResponse, serialize_s11_wire};
 pub use s12::{S12SerializeRequest, S12SerializeResponse, serialize_s12_wire};
+#[doc(hidden)]
+pub use s13::TAKEN_OVER;
 #[doc(hidden)]
 pub use s13::write_docx_s13_parts_with_complete_changes;
 pub use s13::{

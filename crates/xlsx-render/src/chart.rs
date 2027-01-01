@@ -539,6 +539,7 @@ fn visible_charts<'a>(
                 clip,
                 movable: !matches!(chart.anchor, ChartAnchor::Absolute { .. }),
                 resizable: matches!(chart.anchor, ChartAnchor::TwoCell { .. }),
+                order: None,
             },
         });
     }

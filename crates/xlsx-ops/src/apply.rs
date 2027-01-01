@@ -11,6 +11,8 @@ use xlsx_model::{
     DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Table, Workbook,
 };
 
+mod pictures;
+
 use crate::add_table::{NewTable, add_table, validate_restore};
 use crate::formatting::{mutate_number_format, patch_cell_format};
 use crate::op::{CellState, Op};
@@ -637,6 +639,9 @@ fn apply_in_place_with_cell_restoration(
                 styles: old,
             }]))
         }
+        Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. } => {
+            pictures::apply(wb, op, restore_cells)
+        }
         Op::SetCharts { sheet, charts } => {
             let sheet_ref = sheet_mut(wb, *sheet)?;
             let old = std::mem::replace(&mut sheet_ref.charts, charts.clone());
@@ -979,48 +984,46 @@ fn apply_in_place_with_cell_restoration(
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
         Op::InsertRows { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
-            Ok(with_tables(
-                insert_rows(wb, *sheet, *at, *count, op)?,
-                wb,
-                tables,
-            ))
+            let inverse = insert_rows(wb, *sheet, *at, *count, op)?;
+            let inverse = pictures::remap(wb, *sheet, op, restore_cells, inverse)?;
+            Ok(with_tables(inverse, wb, tables))
         }
         Op::DeleteRows { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
-            Ok(with_tables(
-                delete_rows(wb, *sheet, *at, *count, op)?,
-                wb,
-                tables,
-            ))
+            let inverse = delete_rows(wb, *sheet, *at, *count, op)?;
+            let inverse = pictures::remap(wb, *sheet, op, restore_cells, inverse)?;
+            Ok(with_tables(inverse, wb, tables))
         }
         Op::InsertCols { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
-            Ok(with_tables(
-                insert_cols(wb, *sheet, *at, *count, op)?,
-                wb,
-                tables,
-            ))
+            let inverse = insert_cols(wb, *sheet, *at, *count, op)?;
+            let inverse = pictures::remap(wb, *sheet, op, restore_cells, inverse)?;
+            Ok(with_tables(inverse, wb, tables))
         }
         Op::DeleteCols { sheet, at, count } => {
             let tables = shifted_tables(wb, op)?;
-            Ok(with_tables(
-                delete_cols(wb, *sheet, *at, *count, op)?,
-                wb,
-                tables,
-            ))
+            let inverse = delete_cols(wb, *sheet, *at, *count, op)?;
+            let inverse = pictures::remap(wb, *sheet, op, restore_cells, inverse)?;
+            Ok(with_tables(inverse, wb, tables))
         }
         Op::MoveRows {
             sheet,
             row,
             count,
             before,
-        } => move_rows(wb, *sheet, *row, *count, *before, op),
+        } => {
+            let inverse = move_rows(wb, *sheet, *row, *count, *before, op)?;
+            pictures::remap(wb, *sheet, op, restore_cells, inverse)
+        }
         Op::MoveCols {
             sheet,
             col,
             count,
             before,
-        } => move_cols(wb, *sheet, *col, *count, *before, op),
+        } => {
+            let inverse = move_cols(wb, *sheet, *col, *count, *before, op)?;
+            pictures::remap(wb, *sheet, op, restore_cells, inverse)
+        }
         Op::RestoreArrayFormula {
             sheet,
             anchor,
@@ -3185,6 +3188,7 @@ fn remove_sheet(wb: &mut Workbook, index: usize) -> Result<InvertedOp, OpError> 
             styles: removed.row_styles,
         });
     }
+    pictures::restore_sheet(wb, sheet, removed.pictures.into_inner(), &mut inv)?;
     if !removed.charts.is_empty() {
         inv.push(Op::SetCharts {
             sheet,

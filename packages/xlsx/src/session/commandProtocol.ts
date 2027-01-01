@@ -329,7 +329,7 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         if (command.kind === 'applyEdits' && !batchValue(payload.args)) throw new WorkbookCommandRefusal('invalid-command');
         validateWorkbookReplayEnvelope({ sequence: command.seq,
           calculation: payload.calculation ?? { nowSerial: 0, randSeed: 0 },
-          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions } });
+          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions, pictureId: payload.pictureId } });
       } catch (error) {
         if (command.kind !== 'applyEdits' && (!(error instanceof Error) || error.name !== 'WorkbookReplayValidationError')) throw error;
         valid = false;

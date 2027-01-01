@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyInsideLockedBlockControl, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -360,7 +360,7 @@ export function currentYrsTableTarget(session: YrsSession): YrsTableTarget | nul
 /** Turns the text of the selected cells; `false` outside a table and in a control that locks its contents. */
 export function setYrsCellTextDirection(session: YrsSession, direction: 'btLr' | 'tbRl' | null): boolean {
   const target = currentYrsTableTarget(session);
-  if (!target || storyInsideLockedBlockControl(session, target.focused.story)) return false;
+  if (!target || session.contentLocked(target.focused.story)) return false;
   session.setCellTextFormat(target.range, { textDirection: direction });
   return true;
 }
@@ -544,6 +544,7 @@ export function setYrsTableProperty(
   key: string,
   value: unknown
 ): boolean {
+  if (session.contentLocked(table.story)) return false;
   let offset = 0;
   let tableIndex = 0;
   for (const segment of session.storySegments(table.story)) {

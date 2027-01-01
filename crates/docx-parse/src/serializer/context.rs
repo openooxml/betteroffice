@@ -167,6 +167,15 @@ impl DirectionScopes {
     }
 }
 
+/// What the source holds around a text box.
+#[derive(Clone, Debug)]
+pub(crate) struct TextBoxSource {
+    /// Its `mc:AlternateContent`.
+    pub(crate) wrapper: String,
+    /// The run it is in, if that one holds nothing else besides its properties.
+    pub(crate) run: Option<String>,
+}
+
 /// Per-serialization state. Generated identities are taken only from the
 /// injected seed; serializers never consult ambient randomness or a clock.
 #[derive(Clone, Debug)]
@@ -176,6 +185,7 @@ pub struct SerializerContext {
     rendered_page_breaks: Vec<bool>,
     chart_drawings: HashMap<String, String>,
     group_drawings: HashMap<String, String>,
+    text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
@@ -187,6 +197,8 @@ pub struct SerializerContext {
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
+    /// The opened parts that the lines written name the fields of.
+    pub(super) opened_fields: HashMap<String, super::field_data::OpenedFields>,
     pub(super) in_spanning_result: bool,
     /// Whether the header that is written still has the picture watermark its source shows.
     pub(super) keeps_picture: bool,
@@ -251,6 +263,7 @@ impl SerializerContext {
             rendered_page_breaks: Vec::new(),
             chart_drawings: HashMap::new(),
             group_drawings: HashMap::new(),
+            text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
@@ -262,6 +275,7 @@ impl SerializerContext {
             deletion: false,
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
+            opened_fields: HashMap::new(),
             in_spanning_result: false,
             keeps_picture: false,
             in_revision: false,
@@ -354,6 +368,24 @@ impl SerializerContext {
 
     pub(crate) fn group_drawing(&self, id: &str) -> Option<&str> {
         self.group_drawings.get(id).map(String::as_str)
+    }
+
+    /// Source `mc:AlternateContent` elements around a text box in one story part, keyed as
+    /// [`Self::set_group_drawings`] keys groups.
+    pub(crate) fn set_text_box_wrappers(&mut self, wrappers: HashMap<String, TextBoxSource>) {
+        self.text_box_wrappers = Arc::new(wrappers);
+    }
+
+    pub(crate) fn text_box_source(&self, id: &str) -> Option<&TextBoxSource> {
+        self.text_box_wrappers.get(id)
+    }
+
+    /// A context without this one's sources and records, for XML that is only compared.
+    pub(crate) fn scratch(&self) -> Result<Self, ParseError> {
+        Self::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: self.now.clone(),
+        })
     }
 
     /// Records a non-fatal save diagnostic for the caller to report.
