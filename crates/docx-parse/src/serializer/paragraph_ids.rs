@@ -70,6 +70,9 @@ pub struct S13StayedUnits {
     /// Whether somebody decided on its mark that it goes, where the mark had to stay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub went: bool,
+    /// Whether this is known for the markers beside passages alone: nothing is put back by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markers_only: bool,
 }
 
 impl S13StayedUnits {

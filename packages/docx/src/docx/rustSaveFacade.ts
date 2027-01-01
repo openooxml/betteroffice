@@ -91,6 +91,8 @@ export interface RustParagraphIds {
       joinedBehind?: boolean;
       /** Whether somebody decided on its mark that it goes, where the mark had to stay. */
       went?: boolean;
+      /** Whether this is known for the markers beside passages alone: nothing is put back by it. */
+      markersOnly?: boolean;
     }>;
   }>;
 }
