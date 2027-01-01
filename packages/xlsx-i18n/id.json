@@ -240,6 +240,7 @@
     "recoveryFailed": "Buku kerja yang dipulihkan tidak dapat diunduh. Coba lagi.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "browserTooOld": "Versi browser ini terlalu lama untuk editor.",
     "failedToSave": "Buku kerja tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "slowSave": "Penyimpanan memerlukan waktu lebih lama dari biasanya.",
     "reloadPage": "Muat ulang halaman",

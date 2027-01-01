@@ -9,6 +9,8 @@ engine. Includes canvas painting, viewport, hit-testing, accessibility, and clip
 bun add @betteroffice/xlsx
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 No peer dependencies.
 
 ## Usage

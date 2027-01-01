@@ -240,6 +240,7 @@
     "recoveryFailed": "Không thể tải xuống sổ làm việc đã khôi phục. Hãy thử lại.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "browserTooOld": "Trình duyệt này quá cũ để dùng trình chỉnh sửa.",
     "failedToSave": "Không thể lưu sổ làm việc. Các thay đổi của bạn vẫn còn ở đây.",
     "slowSave": "Quá trình lưu đang mất nhiều thời gian hơn bình thường.",
     "reloadPage": "Tải lại trang",
