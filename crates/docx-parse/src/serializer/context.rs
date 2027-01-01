@@ -197,6 +197,8 @@ pub struct SerializerContext {
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
+    /// The opened parts that the lines written name the fields of.
+    pub(super) opened_fields: HashMap<String, super::field_data::OpenedFields>,
     pub(super) in_spanning_result: bool,
     /// Whether the header that is written still has the picture watermark its source shows.
     pub(super) keeps_picture: bool,
@@ -276,6 +278,7 @@ impl SerializerContext {
             deletion: false,
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
+            opened_fields: HashMap::new(),
             in_spanning_result: false,
             keeps_picture: false,
             in_revision: false,

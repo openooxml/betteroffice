@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use serde::{Deserialize, Serialize};
+
 use crate::paragraph_identity::{
     ParagraphOccurrence, Tag, attribute, paragraph_occurrences, parse_paragraph_id, tags, unescaped,
 };
@@ -45,7 +47,40 @@ struct Mark<'a> {
     data: Option<Data<'a>>,
     /// The code of the field it begins, and whether one of the field's marks holds data.
     begins: Option<(String, bool)>,
+    within: Within,
 }
+
+/// What a field character or simple field stands in within its paragraph.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Within {
+    #[default]
+    Paragraph,
+    /// A tracked change.
+    Change,
+    /// A content control or a link.
+    Other,
+    /// A field that begins or ends in another line.
+    Lines,
+}
+
+/// Which fields of the opened file those of a line are, as a session knows them: the ordinal of the
+/// line each was opened in, its rank there and how many that line had.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FieldOrigins {
+    pub part: String,
+    pub fields: Vec<(u32, u32, u32)>,
+}
+
+/// The data one field holds: the code of the field, and the data at each of its marks.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HeldData {
+    code: String,
+    marks: Vec<Option<(Option<String>, String)>>,
+}
+
+/// What the fields of each line of a part hold, by the ordinal of the line, and what they stand in.
+#[derive(Clone, Debug, Default)]
+pub(super) struct OpenedFields(BTreeMap<u32, Vec<(Within, Option<HeldData>)>>);
 
 #[derive(Clone, Copy, PartialEq)]
 struct Data<'a> {
@@ -116,6 +151,15 @@ fn data_in<'a>(xml: &'a str, tags: &[Tag<'a>], at: usize) -> Option<Data<'a>> {
 }
 
 impl Paragraph<'_> {
+    /// What one of its [`outer_fields`](Self::outer_fields) stands in.
+    fn within(&self, (reads, marks): &(String, Range<usize>)) -> Within {
+        if reads.ends_with([END, CLOSE]) {
+            self.marks[marks.start].within
+        } else {
+            Within::Lines
+        }
+    }
+
     fn data(&self) -> impl Iterator<Item = Data<'_>> {
         self.marks.iter().filter_map(|mark| mark.data)
     }
@@ -188,6 +232,8 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
     let mut open: Vec<(usize, usize)> = Vec::new();
     // The last paragraph read of each open story, cell, note and text box, and if it is a box.
     let mut stories: Vec<(Option<usize>, bool)> = vec![(None, false)];
+    // The paragraph of each open content control and link in one.
+    let mut around: Vec<(usize, Within)> = Vec::new();
     for (at, tag) in tags.iter().enumerate() {
         if tag.name == "w:p" {
             if tag.end {
@@ -222,6 +268,18 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
         let Some(&paragraph) = inside.last() else {
             continue;
         };
+        let within = match name {
+            "sdt" | "hyperlink" => Within::Other,
+            "ins" | "del" | "moveFrom" | "moveTo" => Within::Change,
+            _ => Within::Paragraph,
+        };
+        if within != Within::Paragraph && !tag.empty {
+            if tag.end {
+                around.pop();
+            } else {
+                around.push((paragraph, within));
+            }
+        }
         let value = |name| attribute(tag, name).and_then(|range| unescaped(xml, range));
         let mark = match name {
             "fldSimple" if tag.end => CLOSE,
@@ -278,11 +336,15 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
         }
         if mark != CLOSE {
             let data = data_in(xml, &tags, at);
+            let holds = |kind| around.contains(&(paragraph, kind));
+            let kinds = [Within::Other, Within::Change];
+            let within = kinds.into_iter().find(|kind| holds(*kind));
             all[paragraph].marks.push(Mark {
                 tag: tag.range.clone(),
                 empty: tag.empty,
                 data,
                 begins: begins.then_some((code, false)),
+                within: within.unwrap_or_default(),
             });
             if data.is_some()
                 && let Some(&(paragraph, mark)) = open.last()
@@ -708,6 +770,103 @@ fn line_feeds(data: &str) -> Cow<'_, str> {
     }
 }
 
+/// The fields of an opened line, if a plan that names `count` of them names each. Nobody sees more
+/// than there are, but not every session looks into a change, and a control or a link shows some of
+/// its fields as words. So beside one in those nothing is certain.
+fn planned<T>(fields: Vec<(Within, T)>, count: usize) -> Option<Vec<T>> {
+    let seen = |(within, _): &(Within, T)| matches!(within, Within::Paragraph | Within::Change);
+    let all = fields.len() == count && fields.iter().all(seen);
+    all.then(|| fields.into_iter().map(|(_, field)| field).collect())
+}
+
+/// Leaves of the `lines` of a part, by their ordinals, those whose fields held anything else than
+/// the ones at their places in `source`. It has to be certain what they held; where it is not for
+/// those places, the line counts as one with other data.
+#[doc(hidden)]
+pub fn with_other_field_data(source: &str, lines: &mut Vec<(u32, FieldOrigins)>) {
+    let opened = OpenedFields::new(source);
+    lines.retain(|(ordinal, origins)| {
+        let held = |field| opened.as_ref()?.held(field);
+        let count = origins.fields.len() as u32;
+        let mut fields = (0..).zip(&origins.fields);
+        origins.fields.iter().all(|field| held(*field).is_some())
+            && fields.any(|(rank, field)| held(*field) != held((*ordinal, rank, count)))
+    });
+}
+
+impl OpenedFields {
+    pub(super) fn new(xml: &str) -> Option<Self> {
+        let (lines, places) = (paragraphs(xml)?, paragraph_occurrences(xml)?);
+        let held = |line: &Paragraph<'_>, (reads, marks): (String, Range<usize>)| {
+            let (code, _) = line.marks[marks.start].begins.as_ref()?;
+            let marks = line.marks[marks].iter().map(|mark| {
+                let data = mark.data?;
+                Some((data.space.map(str::to_owned), data.text.to_owned()))
+            });
+            let (code, marks) = (code.clone(), marks.collect::<Vec<_>>());
+            // One that ends in a later line has marks there, too.
+            let whole = reads.ends_with([END, CLOSE]);
+            (whole && marks.iter().any(Option::is_some)).then_some(HeldData { code, marks })
+        };
+        let of = |line: &Paragraph<'_>| -> Vec<_> {
+            let fields = line.outer_fields().into_iter();
+            fields
+                .map(|field| (line.within(&field), held(line, field)))
+                .collect()
+        };
+        if lines.len() != places.len() {
+            return None;
+        }
+        let lines = lines.iter().zip(&places);
+        let lines = lines.filter(|(line, _)| line.data().next().is_some());
+        Some(Self(
+            lines
+                .map(|(line, place)| (place.ordinal, of(line)))
+                .collect(),
+        ))
+    }
+
+    /// What an opened field held, if anything. `None` if its line reads in another way here.
+    fn held(&self, (line, rank, count): (u32, u32, u32)) -> Option<Option<&HeldData>> {
+        let Some(line) = self.0.get(&line) else {
+            return Some(None);
+        };
+        let line = line.iter().map(|(within, held)| (*within, held.as_ref()));
+        planned(line.collect(), count as usize)?
+            .get(rank as usize)
+            .copied()
+    }
+
+    /// The written `line` with what its fields held, if there is anything to put into it, and if it
+    /// is certain of each of them.
+    pub(super) fn put_back(&self, line: &str, origins: &FieldOrigins) -> Option<String> {
+        let lines = paragraphs(line)?;
+        let line_read = lines.first()?;
+        let fields = line_read.outer_fields();
+        // One that is named may have been written as words, and another one stand there.
+        let free = fields
+            .iter()
+            .all(|field| line_read.within(field) == Within::Paragraph);
+        (free && fields.len() == origins.fields.len()).then_some(())?;
+        let mut inserted = Vec::new();
+        for ((_, marks), origin) in fields.into_iter().zip(&origins.fields) {
+            let Some(held) = self.held(*origin)? else {
+                continue;
+            };
+            let marks = &line_read.marks[marks];
+            let (code, _) = marks.first()?.begins.as_ref()?;
+            (marks.len() == held.marks.len() && *code == held.code).then_some(())?;
+            for (mark, held) in marks.iter().zip(&held.marks) {
+                if let Some((space, text)) = held.as_ref().filter(|_| mark.data.is_none()) {
+                    let space = space.as_deref();
+                    inserted.push((mark, Data { space, text }));
+                }
+            }
+        }
+        (!inserted.is_empty()).then(|| with_data(line, &inserted))
+    }
+}
+
 /// `xml` with each data in its mark.
 fn with_data(xml: &str, inserted: &[(&Mark<'_>, Data<'_>)]) -> String {
     let more: usize = inserted.iter().map(|(_, data)| data.text.len() + 80).sum();
@@ -845,79 +1004,6 @@ mod tests {
         lines.sort_unstable();
         lines.dedup();
         lines
-    }
-
-    #[test]
-    fn a_line_beside_one_that_goes_is_named_where_it_reads_like_it_with_other_data() {
-        let simple = |shown: &str, data: &str| {
-            let data = match data {
-                "" => String::new(),
-                data => format!("<w:fldData>{data}</w:fldData>"),
-            };
-            let shown = text(shown);
-            format!("<w:fldSimple w:instr=\" X \">{data}{shown}</w:fldSimple>")
-        };
-        let lines = |lines: &[&String]| {
-            let lines = lines.iter().zip(1..);
-            part(
-                &lines
-                    .map(|(line, id)| (id, (*line).clone()))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let none: [u32; 0] = [];
-        for [one, two, bare] in [
-            [cite("(1)", "MTEx"), cite("(1)", "MjIy"), cite("(1)", "")],
-            [
-                simple("(1)", "MTEx"),
-                simple("(1)", "MjIy"),
-                simple("(1)", ""),
-            ],
-        ] {
-            // Whatever else stands in the two lines, and over others that go.
-            let (first, last) = (text("A ") + &one, two.clone() + &text(" b"));
-            let source = lines(&[&first, &last]);
-            assert_eq!(lines_beside(&source, &[0]), [1]);
-            assert_eq!(lines_beside(&source, &[1]), [0]);
-            let (middle, end) = (text("Mid"), text("End"));
-            let source = lines(&[&first, &middle, &last, &end]);
-            assert_eq!(lines_beside(&source, &[1, 2]), [0]);
-            assert_eq!(lines_beside(&source, &[0, 1]), [2]);
-            // A line between them that stays keeps the two apart.
-            assert_eq!(lines_beside(&source, &[0]), none);
-            assert_eq!(lines_beside(&source, &[2]), none);
-            assert_eq!(lines_beside(&source, &[]), none);
-            // The same data is the right one.
-            assert_eq!(lines_beside(&lines(&[&one, &one]), &[1]), none);
-            // One that held none must not get any, and one that is left bare shows none.
-            let source = lines(&[&bare, &one]);
-            assert_eq!(lines_beside(&source, &[0]), [1]);
-            assert_eq!(lines_beside(&source, &[1]), none);
-        }
-        // Another number, another code and other marks around it.
-        for other in [
-            simple("(2)", "MjIy"),
-            cite("(1)", "MjIy"),
-            simple("[1]", "MjIy"),
-        ] {
-            let source = lines(&[&simple("(1)", "MTEx"), &other]);
-            assert_eq!(lines_beside(&source, &[0]), none, "{source}");
-        }
-        // Of two fields in each line only the one whose data is other.
-        let [same, two] = ["MTEx", "MjIy"].map(|data| simple("(1)", data));
-        let source = lines(&[
-            &(same.clone() + &simple("(2)", "Mw==")),
-            &(two + &simple("(2)", "Mw==")),
-        ]);
-        assert_eq!(other_ones(&source, &[1]), [((0, 2, 0), (1, 2, 0))]);
-        // The same data in the line between is no reason, the one behind it is.
-        let source = lines(&[&same, &same, &simple("(1)", "MjIy")]);
-        assert_eq!(other_ones(&source, &[1, 2]), [((0, 1, 0), (2, 1, 0))]);
-        // A cell keeps its own lines.
-        let cells = [simple("(1)", "MTEx"), simple("(1)", "MjIy")];
-        let cells = cells.map(|cell| format!("<w:tc>{}</w:tc>", paragraph(&(0, cell))));
-        let source = body(&format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cells.concat()));
-        assert_eq!(lines_beside(&source, &[1]), none);
     }
 
     #[test]
@@ -1510,6 +1596,167 @@ mod tests {
             }
         }
         assert!(kept > 100 && states > 10_000, "{kept} {bare} of {states}");
+    }
+
+    #[test]
+    fn a_line_beside_one_that_goes_is_named_where_it_reads_like_it_with_other_data() {
+        let simple = |shown: &str, data: &str| {
+            let data = match data {
+                "" => String::new(),
+                data => format!("<w:fldData>{data}</w:fldData>"),
+            };
+            let shown = text(shown);
+            format!("<w:fldSimple w:instr=\" X \">{data}{shown}</w:fldSimple>")
+        };
+        let lines = |lines: &[&String]| {
+            let lines = lines.iter().zip(1..);
+            part(
+                &lines
+                    .map(|(line, id)| (id, (*line).clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let none: [u32; 0] = [];
+        for [one, two, bare] in [
+            [cite("(1)", "MTEx"), cite("(1)", "MjIy"), cite("(1)", "")],
+            [
+                simple("(1)", "MTEx"),
+                simple("(1)", "MjIy"),
+                simple("(1)", ""),
+            ],
+        ] {
+            // Whatever else stands in the two lines, and over others that go.
+            let (first, last) = (text("A ") + &one, two.clone() + &text(" b"));
+            let source = lines(&[&first, &last]);
+            assert_eq!(lines_beside(&source, &[0]), [1]);
+            assert_eq!(lines_beside(&source, &[1]), [0]);
+            let (middle, end) = (text("Mid"), text("End"));
+            let source = lines(&[&first, &middle, &last, &end]);
+            assert_eq!(lines_beside(&source, &[1, 2]), [0]);
+            assert_eq!(lines_beside(&source, &[0, 1]), [2]);
+            // A line between them that stays keeps the two apart.
+            assert_eq!(lines_beside(&source, &[0]), none);
+            assert_eq!(lines_beside(&source, &[2]), none);
+            assert_eq!(lines_beside(&source, &[]), none);
+            // The same data is the right one.
+            assert_eq!(lines_beside(&lines(&[&one, &one]), &[1]), none);
+            // One that held none must not get any, and one that is left bare shows none.
+            let source = lines(&[&bare, &one]);
+            assert_eq!(lines_beside(&source, &[0]), [1]);
+            assert_eq!(lines_beside(&source, &[1]), none);
+        }
+        // Another number, another code and other marks around it.
+        for other in [
+            simple("(2)", "MjIy"),
+            cite("(1)", "MjIy"),
+            simple("[1]", "MjIy"),
+        ] {
+            let source = lines(&[&simple("(1)", "MTEx"), &other]);
+            assert_eq!(lines_beside(&source, &[0]), none, "{source}");
+        }
+        // Of two fields in each line only the one whose data is other.
+        let [same, two] = ["MTEx", "MjIy"].map(|data| simple("(1)", data));
+        let source = lines(&[
+            &(same.clone() + &simple("(2)", "Mw==")),
+            &(two + &simple("(2)", "Mw==")),
+        ]);
+        assert_eq!(other_ones(&source, &[1]), [((0, 2, 0), (1, 2, 0))]);
+        // The same data in the line between is no reason, the one behind it is.
+        let source = lines(&[&same, &same, &simple("(1)", "MjIy")]);
+        assert_eq!(other_ones(&source, &[1, 2]), [((0, 1, 0), (2, 1, 0))]);
+        // A cell keeps its own lines.
+        let cells = [simple("(1)", "MTEx"), simple("(1)", "MjIy")];
+        let cells = cells.map(|cell| format!("<w:tc>{}</w:tc>", paragraph(&(0, cell))));
+        let source = body(&format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cells.concat()));
+        assert_eq!(lines_beside(&source, &[1]), none);
+    }
+
+    #[test]
+    fn a_line_takes_what_its_fields_held() {
+        let endnote = |shown: &str, data: &str| {
+            let inner = mark("begin", data) + &code("ADDIN EN.CITE.DATA") + &mark("end", "");
+            let begin = mark("begin", data) + &code(CITE) + &inner;
+            begin + &mark("separate", "") + &text(shown) + &mark("end", "")
+        };
+        let simple = |data: &str| {
+            let data = match data {
+                "" => String::new(),
+                data => format!(r#"<w:fldData xml:space="preserve">{data}</w:fldData>"#),
+            };
+            let shown = text("(1)");
+            format!(r#"<w:fldSimple w:instr=" {CITE} ">{data}{shown}</w:fldSimple>"#)
+        };
+        // Two kinds in one line, and a field without data.
+        let opened = OpenedFields::new(&part(&[
+            (1, text("One ") + &endnote("(1)", "MTEx") + &simple("MjIy")),
+            (2, text("Two") + &cite("(3)", "")),
+            (3, cite("(1)", "MzMz") + &cite("(3)", "")),
+        ]));
+        let opened = opened.unwrap();
+        let line = |data: [&str; 2], shown: &str| {
+            let words = text("Onex ") + &endnote(shown, data[0]) + &simple(data[1]);
+            format!("<w:p>{words}</w:p>")
+        };
+        let bare = line(["", ""], "(9)");
+        let put = |line: &str, fields: &[(u32, u32, u32)]| {
+            let (part, fields) = (String::new(), fields.to_vec());
+            opened.put_back(line, &FieldOrigins { part, fields })
+        };
+        let [one, two] = [(0, 0, 2), (0, 1, 2)];
+        // What they show does not matter, nor what stands around them.
+        let whole = Some(line(["MTEx", "MjIy"], "(9)"));
+        assert_eq!(put(&bare, &[one, two]), whole);
+        // One that holds data keeps its own.
+        assert_eq!(put(&line(["QUFB", "QkJC"], "(1)"), &[one, two]), None);
+        // Beside a field in a content control, a link or a change nothing is certain.
+        let page = mark("begin", "") + &code("PAGE") + &mark("separate", "") + &mark("end", "");
+        for around in [
+            ["<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>"],
+            [r#"<w:hyperlink w:anchor="x">"#, "</w:hyperlink>"],
+            [r#"<w:ins w:id="1">"#, "</w:ins>"],
+        ] {
+            let beside = format!("{}</w:p>", around.join(&page));
+            let line = bare.replace("</w:p>", &beside);
+            assert_eq!(put(&line, &[one, two]), None, "{around:?}");
+            assert_eq!(put(&line, &[one, two, (1, 0, 1)]), None, "{around:?}");
+        }
+        // Another number of fields here or there, or another kind: nothing is put in.
+        for other in [
+            &[one][..],
+            &[two, one],
+            &[(0, 0, 3), two],
+            &[(2, 0, 2), two],
+        ] {
+            assert_eq!(put(&bare, other), None, "{other:?}");
+        }
+        // One opened in a change is told where each field of its line is named.
+        let change = format!(r#"<w:ins w:id="1">{}</w:ins>"#, cite("(1)", "MTEx"));
+        let opened = OpenedFields::new(&part(&[(1, change + &cite("(1)", "MjIy"))])).unwrap();
+        let held = |rank, count| opened.held((0, rank, count)).flatten().is_some();
+        assert!(held(0, 2) && held(1, 2) && !held(0, 1));
+    }
+
+    #[test]
+    fn a_line_holds_other_data_only_where_it_is_certain() {
+        let control = format!(
+            "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+            cite("(1)", "MzMz")
+        );
+        let source = part(&[
+            (1, cite("(1)", "MTEx")),
+            (2, cite("(1)", "MjIy")),
+            (3, cite("(1)", "MTEx")),
+            (4, control + &cite("(1)", "NDQ0")),
+        ]);
+        let other = |line: u32, fields: &[(u32, u32, u32)]| {
+            let (part, fields) = (String::new(), fields.to_vec());
+            let mut lines = vec![(line, FieldOrigins { part, fields })];
+            with_other_field_data(&source, &mut lines);
+            !lines.is_empty()
+        };
+        assert!(other(0, &[(1, 0, 1)]) && other(0, &[(0, 0, 1), (1, 0, 1)]));
+        assert!(!other(0, &[(0, 0, 1)]) && !other(0, &[(2, 0, 1)]));
+        assert!(!other(0, &[(3, 1, 2)]) && !other(0, &[(3, 0, 1)]));
     }
 
     #[test]

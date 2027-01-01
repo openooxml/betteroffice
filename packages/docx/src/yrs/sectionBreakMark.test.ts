@@ -342,6 +342,7 @@ const FRONTS = {
   'words with settings the editor does not hold': [SET, ''],
   'the end of a table of contents': [mark('end'), ENTRY],
   'words and the end of a table of contents': [SET + mark('end'), ENTRY],
+  'a citation with its data': [`<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">PEVuZE5vdGU+</w:fldData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r>${mark('separate')}<w:r><w:t>(1)</w:t></w:r>${mark('end')}`, ''],
 } as const;
 
 for (const [name, [front, ahead]] of Object.entries(FRONTS)) for (const second of ['', 'Second']) for (const one of [true, false]) {

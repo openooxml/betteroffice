@@ -265,7 +265,7 @@ fn deleting_between_brackets_and_greater_than_keeps_saved_text_well_formed() {
 }
 
 #[test]
-fn a_line_that_took_over_a_like_citation_is_saved_without_its_data_and_named() {
+fn a_line_that_took_over_a_like_citation_is_saved_with_the_data_of_that_one() {
     let cite = |long: bool, id: u32, data: &str| {
         let data = format!(r#"<w:fldData xml:space="preserve">{data}</w:fldData>"#);
         let field = if long {
@@ -282,9 +282,9 @@ fn a_line_that_took_over_a_like_citation_is_saved_without_its_data_and_named() {
     // Without an undo manager the document collects what is deleted. The first range leaves the
     // words of the second line under the ID of the first one, the second its own.
     for (long, range, data) in [
-        (false, (0, 2), None),
-        (true, (0, 2), None),
-        (false, (1, 3), Some("QUFB")),
+        (false, (0, 2), "QkJC"),
+        (true, (0, 2), "QkJC"),
+        (false, (1, 3), "QUFB"),
     ] {
         let body = [cite(long, 1, "QUFB"), cite(long, 2, "QkJC")].concat();
         let doc = EditingDoc::new(7);
@@ -299,24 +299,23 @@ fn a_line_that_took_over_a_like_citation_is_saved_without_its_data_and_named() {
         assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
         assert!(xml.contains(UNTOUCHED), "{xml}");
         for held in ["QUFB", "QkJC"] {
-            assert_eq!(xml.contains(held), data == Some(held), "{xml}");
+            assert_eq!(xml.contains(held), data == held, "{xml}");
         }
         let dropped = &saved.report.structure_dropped;
-        let named = serde_json::to_string(dropped).unwrap().contains("fldData");
-        assert_eq!(named, data.is_none(), "{dropped:?}");
+        assert!(
+            !serde_json::to_string(dropped).unwrap().contains("fldData"),
+            "{dropped:?}"
+        );
     }
 }
 
 #[test]
 fn a_line_that_took_over_a_like_citation_is_saved_whatever_came_with_it() {
-    for (front, told) in [
-        ("<w:r><w:tab/></w:r>", true),
-        ("<w:r><w:br/></w:r>", true),
-        (r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#, true),
-        (
-            r#"<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>"#,
-            false,
-        ),
+    for front in [
+        "<w:r><w:tab/></w:r>",
+        "<w:r><w:br/></w:r>",
+        r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#,
+        r#"<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>"#,
     ] {
         let cite = |id: u32, data: &str| {
             format!(
@@ -337,7 +336,7 @@ fn a_line_that_took_over_a_like_citation_is_saved_whatever_came_with_it() {
         let xml = document_xml(&saved.bytes);
         assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
         assert!(xml.contains(UNTOUCHED), "{xml}");
-        assert!(!told || !xml.contains("fldData"), "{xml}");
+        assert!(xml.contains("QkJC") && !xml.contains("QUFB"), "{xml}");
     }
 }
 
