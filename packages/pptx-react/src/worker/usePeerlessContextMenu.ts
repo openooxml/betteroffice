@@ -1,11 +1,13 @@
 import { useCallback, useEffect, type RefObject } from 'react';
-import { indexGeometry } from '@betteroffice/pptx/worker';
+import { findLine, indexGeometry } from '@betteroffice/pptx/worker';
+import { letterPosition, mixedLetters } from '../../../../shared/pptxLineLetters';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
 import type { PptxCommandStore } from '../commands/types';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { pptxContextMenuEntries, type PptxContextMenuTarget } from '../contextMenu/menus';
 import { useMenuTranslation } from '../i18n/useMenuTranslation';
+import { localPoint } from '../interactions';
 import { hitConfirmedGeometry, peerlessKnownState } from './peerlessViewStore';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
@@ -56,12 +58,19 @@ export function usePeerlessContextMenu(run: PeerlessPresentation | null, command
         if (!hit) return null;
         const selected = view.selection;
         if (hit.kind === 'text') {
-          target = indexGeometry(frame.displayList).hits.some(({ primitive, clips }) =>
+          const geometry = indexGeometry(frame.displayList);
+          target = geometry.hits.some(({ primitive, clips }) =>
             primitive.shapeId === hit.shapeId && primitive.kind === 'textBox' && primitive.storyId === hit.storyId &&
             clips.some((clip) => clip.kind === 'table')) ? 'table' : 'text';
+          // Beside text of the other direction a position is no side of the selection, the letter on it is.
+          const line = findLine(geometry, { slideId: frame.frame.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
+            anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' });
+          const letters = line && mixedLetters(line.line);
+          const on = letters && letterPosition(letters, line.transforms.reduce((local, part) => localPoint(part, local), point).x);
+          const within = (start: number, end: number) => on ? on.letter >= start && on.letter < end : hit.position >= start && hit.position <= end;
           const same = selected && selected.kind !== 'object' && selected.kind !== 'shape' &&
             selected.slideId === frame.frame.slideId && selected.shapeId === hit.shapeId && selected.storyId === hit.storyId &&
-            hit.position >= Math.min(selected.anchor, selected.focus) && hit.position <= Math.max(selected.anchor, selected.focus);
+            within(Math.min(selected.anchor, selected.focus), Math.max(selected.anchor, selected.focus));
           if (!same) {
             ready = () => {
               const next = run.store.getSnapshot().selection;

@@ -16,6 +16,7 @@ import type { DocxSavedDocument } from './saveYrsDocx';
 import type { Checkpoint } from '../../../../shared/office-session/commands/types';
 import type { ReplyError } from '../../../../shared/office-session/protocol';
 import type { SessionFailureCode } from '../../../../shared/office-session/types';
+import type { DocxShapeProperties } from './shapeDraft';
 import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandFrame, DocxCommandSelection, DocxSelectionPointIntent, DocxCommandInitReply, DocxCommandInitRequest, DocxCommandViewportRequest, DocxHostImage, DocxSvgMedia } from './residentCommandProtocol';
 import type { YrsEngineApplyProfile, YrsLoc, YrsResidentCaretSnapshot, YrsResidentWorkerSnapshot, YrsSelection, YrsSelectionText, YrsStickyPosition } from './index';
 import type { DocxClipboardSlice } from './clipboardFragment';
@@ -136,6 +137,12 @@ export type DocxDocumentRead = {
 } | {
     kind: 'listContentControls';
     options: DocxContentControlsOptions;
+}
+/** The shape with a drawing ID, or the selected one. */
+ | {
+    kind: 'shape';
+    id?: string;
+    selection?: DocxCommandSelection | null;
 } | {
     kind: 'findContentControls';
     query: DocxContentControlQuery;
@@ -208,6 +215,8 @@ export type DocxDocumentRead = {
     kind: 'stickyAnchors';
     locs: YrsLoc[];
     version: string;
+    /** @internal The words to stand at each place, a unit for a letter: where they do not, there is no anchor. */
+    words?: readonly (string | null)[];
 } | {
     kind: 'navigationTarget';
     story: string;
@@ -311,6 +320,7 @@ export interface DocxDocumentReadValues {
     exportStructuredWithPages: string;
     listContentControls: DocxContentControlsResult;
     findContentControls: DocxContentControlsResult;
+    shape: DocxShapeProperties | null;
     rangeHighlights: DocxRangeHighlights | null;
     reviewSnapshot: DocxReviewSnapshot | null;
     commentInsertionRange: ResidentCommentInsertionRange;

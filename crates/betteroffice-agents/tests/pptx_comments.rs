@@ -560,7 +560,7 @@ fn a_reply_joins_its_thread_and_a_thread_is_resolved_and_opened() {
         deck.reply_comment("comment:9", "a", &cleo())
             .unwrap_err()
             .code,
-        "UNKNOWN_COMMENT"
+        "UNKNOWN_REF"
     );
     assert_eq!(
         deck.reply_comment(&first.id, " ", &cleo())

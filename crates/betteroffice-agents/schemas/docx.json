@@ -2451,6 +2451,77 @@
           "target"
          ],
          "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "match": {
+           "type": "string"
+          },
+          "newText": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "match",
+          "newText"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "newText": {
+           "type": "string"
+          },
+          "oldText": {
+           "type": "string"
+          },
+          "ref": {
+           "type": "string"
+          },
+          "revision": {
+           "maximum": 4294967295,
+           "minimum": 0,
+           "type": "integer"
+          },
+          "start": {
+           "minimum": 0,
+           "type": [
+            "integer",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "ref",
+          "revision",
+          "oldText",
+          "newText"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "newText": {
+           "type": "string"
+          },
+          "paragraph": {
+           "type": "string"
+          },
+          "revision": {
+           "maximum": 4294967295,
+           "minimum": 0,
+           "type": "integer"
+          }
+         },
+         "required": [
+          "paragraph",
+          "revision",
+          "newText"
+         ],
+         "type": "object"
         }
        ]
       },
@@ -2788,7 +2859,7 @@
        "story": "body"
       }
      },
-     "proposal": "proposal1"
+     "proposal": "8c3e51f0:proposal1"
     },
     {
      "around": {
@@ -2803,7 +2874,7 @@
       },
       "scale": 2
      },
-     "proposal": "proposal1",
+     "proposal": "8c3e51f0:proposal1",
      "view": "stacked"
     }
    ],
@@ -3000,5 +3071,5 @@
    }
   }
  },
- "version": "5d14e5be575e89af"
+ "version": "fa6487aaef5a8079"
 }

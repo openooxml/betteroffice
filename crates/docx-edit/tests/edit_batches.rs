@@ -2719,6 +2719,7 @@ fn save_numbered_insertion(
     }
     let paragraph_ids = S13ParagraphIds {
         spliced_parts: vec![S13SplicedPart {
+            breaks: None,
             part: part.part,
             sha256: part.sha256,
             paragraphs: part

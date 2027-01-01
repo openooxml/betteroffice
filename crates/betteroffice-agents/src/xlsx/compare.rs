@@ -214,7 +214,7 @@ impl XlsxAgentWorkbook {
         for request in requests {
             let edits = request.into_iter().map(|change| {
                 Ok(CellEdit {
-                    sheet: catalog.id(change.sheet)?,
+                    sheet: Some(catalog.id(change.sheet)?),
                     cell: change.at.to_a1(),
                     input: change.input.clone(),
                 })
@@ -746,9 +746,11 @@ fn rehearse<'a>(
         return Ok((Vec::new(), None));
     }
     let saved = book.save()?;
+    let standalone = (!book.is_collaborative()).then(|| book.recovery_checkpoint(0, None));
     let mut trial = Trial {
         depends: depends(&saved)?,
         saved,
+        state: standalone.and_then(std::result::Result::ok),
         checks: Counter::new(0),
         passed: Counter::new(false),
         skipped: RefCell::default(),
@@ -794,6 +796,9 @@ fn checks_depend_on_results(saved: &[u8]) -> Result<bool> {
 /// How changes are typed into a copy.
 struct Trial {
     saved: Vec<u8>,
+    /// The workbook with the results it has now, which its file may lack. Absent where it is shared
+    /// or too large.
+    state: Option<Vec<u8>>,
     /// Every request needs a full check, not only one.
     depends: bool,
     checks: Counter<usize>,
@@ -817,7 +822,10 @@ impl Trial {
     ) -> Result<(Workbook, Vec<Request<'a>>, Vec<Refusal<'a>>)> {
         let mut wrong = Vec::new();
         loop {
-            let mut copy = Workbook::open(&self.saved)?;
+            let mut copy = match &self.state {
+                Some(state) => Workbook::restore_recovery_checkpoint(state)?.0,
+                None => Workbook::open(&self.saved)?,
+            };
             self.skipped.take();
             let (taken, refused) = self.enter(&mut copy, &changes)?;
             let misread = self.misread(&copy, &taken.concat())?;

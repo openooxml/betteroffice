@@ -822,6 +822,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-pdf",
+ "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-render",

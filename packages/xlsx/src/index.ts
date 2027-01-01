@@ -26,6 +26,7 @@ export type {
   TextRun,
   ImageCmd,
   ImageCrop,
+  ImageTurn,
   DrawCmd,
   DisplayList,
   GridMeta,

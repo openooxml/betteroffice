@@ -132,7 +132,7 @@ pub use xlsx_ops::{
 pub use xlsx_parse::translate_formula;
 pub use xlsx_render::{
     Align, ChartA11yAttrs, ChartRegion, ChartResize, DisplayList, DrawCmd, GridGeometry, GridMeta,
-    HyperlinkRegion, ImageCrop, PathStroke, PrintMetrics, Rect, RenderError, Viewport,
+    HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PrintMetrics, Rect, RenderError, Viewport,
     resolve_chart_anchor, viewport_for_range, viewport_for_used_range,
     viewport_for_used_range_within,
 };

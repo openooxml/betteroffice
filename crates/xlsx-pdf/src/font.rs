@@ -1,16 +1,20 @@
 //! Wasm-safe text shaping and placement for the XLSX PDF painter.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use ooxml_text::{FontId, FontStore, PathCmd, ShapedGlyph};
+use ooxml_text::{
+    BaseDirection, FontId, FontStore, PathCmd, ShapeDirection, ShapedGlyph, bidi_paragraphs,
+    visual_order_for_levels,
+};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::os2::SelectionFlags;
 use skrifa::raw::types::Version16Dot16;
 use skrifa::{FontRef, MetadataProvider};
 use unicode_segmentation::UnicodeSegmentation;
-use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign};
+use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign, has_right_to_left};
 
 use crate::fmath;
 use crate::geom::{Color, Paint, Path, PathSeg, Point, Rect, Transform};
@@ -332,6 +336,17 @@ pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
         .unwrap_or_default()
 }
 
+/// [`shape`] for a piece of a line whose writing direction is known.
+pub(crate) fn shape_towards(
+    face: RunFace<'_>,
+    text: &str,
+    direction: ShapeDirection,
+) -> Vec<ShapedGlyph> {
+    let size = face.units_per_em() as f32;
+    ooxml_text::shape_with_direction(face.store, face.id, text, size, &[], direction)
+        .unwrap_or_default()
+}
+
 pub(crate) fn total_advance(glyphs: &[ShapedGlyph]) -> i32 {
     glyphs.iter().fold(0i32, |total, glyph| {
         total.saturating_add(glyph.x_advance as i32)
@@ -385,6 +400,12 @@ pub(crate) trait TextTarget {
     }
 
     fn fill_limit_exceeded(&mut self) {}
+
+    /// A line of a cell, or a piece of it in its own style, begins.
+    fn line_begins(&mut self) {}
+
+    /// Where in its line's text the glyphs that follow begin.
+    fn text_starts_at(&mut self, _: usize) {}
 
     /// Whether a number uses its cell's padding before it turns into `####`.
     fn numbers_use_padding(&self) -> bool {
@@ -526,7 +547,121 @@ fn paint_decorations(
         }
     }
 }
-fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<(usize, &'a str)> {
+/// Part of a line that one face draws: its text in reading order, its glyphs from left to right.
+struct Segment<'a> {
+    face: usize,
+    start: usize,
+    text: &'a str,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+/// A piece of a line in one face and one writing direction.
+struct Piece {
+    face: usize,
+    text: Range<usize>,
+    direction: ShapeDirection,
+}
+
+/// The parts of a line from left to right, for a line that starts at the left as on the screen.
+fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Segment<'a>> {
+    let shaped = |face, text: &str, direction| {
+        with_face(faces, stack, face, |face| {
+            shape_towards(face, text, direction)
+        })
+    };
+    if !has_right_to_left(text) {
+        let mut start = 0;
+        let parts = by_face(faces, stack, text).into_iter();
+        return parts
+            .map(|(face, text)| {
+                let part = Segment {
+                    face,
+                    start,
+                    text,
+                    glyphs: shaped(face, text, ShapeDirection::Auto),
+                };
+                start += text.len();
+                part
+            })
+            .collect();
+    }
+    let pieces = visual_pieces(faces, stack, text);
+    let mut segments = Vec::new();
+    for neighbours in pieces.chunk_by(|a, b| a.face == b.face) {
+        for part in text_parts(neighbours) {
+            let start = part.iter().map(|piece| piece.text.start).min();
+            let start = start.unwrap_or(0);
+            let mut glyphs = Vec::new();
+            for piece in part {
+                let offset = (piece.text.start - start) as u32;
+                let shaped = shaped(piece.face, &text[piece.text.clone()], piece.direction);
+                glyphs.extend(shaped.into_iter().map(|glyph| ShapedGlyph {
+                    cluster: glyph.cluster + offset,
+                    ..glyph
+                }));
+            }
+            let length: usize = part.iter().map(|piece| piece.text.len()).sum();
+            segments.push(Segment {
+                face: part[0].face,
+                start,
+                text: &text[start..start + length],
+                glyphs,
+            });
+        }
+    }
+    segments
+}
+
+/// Cuts pieces that are neighbours on the line where they are apart in the text.
+fn text_parts(pieces: &[Piece]) -> Vec<&[Piece]> {
+    let mut reading: Vec<_> = (0..pieces.len()).collect();
+    reading.sort_unstable_by_key(|&index| pieces[index].text.start);
+    let mut stretch = vec![0; pieces.len()];
+    for pair in reading.windows(2) {
+        let apart = pieces[pair[0]].text.end != pieces[pair[1]].text.start;
+        stretch[pair[1]] = stretch[pair[0]] + usize::from(apart);
+    }
+    let mut parts = Vec::new();
+    let mut rest = pieces;
+    for same in stretch.chunk_by(|a, b| a == b) {
+        let (part, after) = rest.split_at(same.len());
+        parts.push(part);
+        rest = after;
+    }
+    parts
+}
+
+fn visual_pieces(faces: &[FontFace], stack: &FontStack, text: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for paragraph in bidi_paragraphs(text, BaseDirection::Ltr) {
+        let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
+        for index in visual_order_for_levels(&levels) {
+            let run = paragraph.runs[index];
+            let direction = if run.is_rtl() {
+                ShapeDirection::Rtl
+            } else {
+                ShapeDirection::Ltr
+            };
+            let first = pieces.len();
+            let mut start = run.start;
+            for (face, part) in by_face(faces, stack, &text[run.start..run.end]) {
+                let text = start..start + part.len();
+                start = text.end;
+                pieces.push(Piece {
+                    face,
+                    text,
+                    direction,
+                });
+            }
+            if run.is_rtl() {
+                pieces[first..].reverse();
+            }
+        }
+    }
+    pieces
+}
+
+fn by_face<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<(usize, &'a str)> {
     let mut segments: Vec<(usize, &str)> = Vec::new();
     let mut start = 0;
     for (offset, cluster) in text.grapheme_indices(true) {
@@ -572,9 +707,8 @@ pub(crate) fn with_face<R>(
     }
 }
 
-fn segment_width(face: RunFace<'_>, text: &str, size: f32) -> f32 {
-    let glyphs = shape(face, text);
-    total_advance(&glyphs) as f32 * size * PX_PER_PT / face.units_per_em() as f32
+fn segment_width(face: RunFace<'_>, glyphs: &[ShapedGlyph], size: f32) -> f32 {
+    total_advance(glyphs) as f32 * size * PX_PER_PT / face.units_per_em() as f32
 }
 
 pub(crate) fn measure_text_with_fonts(
@@ -588,7 +722,11 @@ pub(crate) fn measure_text_with_fonts(
     }
     segments(faces, stack, text)
         .into_iter()
-        .map(|(index, text)| with_face(faces, stack, index, |face| segment_width(face, text, size)))
+        .map(|segment| {
+            with_face(faces, stack, segment.face, |face| {
+                segment_width(face, &segment.glyphs, size)
+            })
+        })
         .sum()
 }
 
@@ -616,16 +754,17 @@ pub struct TextRun<'a> {
 
 /// paint one shaped, single-line run, clipped strictly to the run's clip rect.
 pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
+    pixmap.line_begins();
     if run.faces.is_empty() {
-        with_embedded(|face| paint_text_face(pixmap, run, face));
+        with_embedded(|face| paint_text_face(pixmap, run, &shape(face, run.text), face));
         return;
     }
     let segments = segments(run.faces, run.stack, run.text);
     let advances: Vec<f32> = segments
         .iter()
-        .map(|&(index, text)| {
-            with_face(run.faces, run.stack, index, |face| {
-                segment_width(face, text, run.font_size_pt)
+        .map(|segment| {
+            with_face(run.faces, run.stack, segment.face, |face| {
+                segment_width(face, &segment.glyphs, run.font_size_pt)
             })
         })
         .collect();
@@ -635,32 +774,37 @@ pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
         Align::Center => run.x - width / 2.0,
         Align::Right => run.x - width,
     };
-    for ((index, text), advance) in segments.into_iter().zip(advances) {
-        let selected = run.faces.get(index);
+    for (segment, advance) in segments.iter().zip(advances) {
+        pixmap.text_starts_at(segment.start);
+        let selected = run.faces.get(segment.face);
         let part = TextRun {
             x,
-            text,
+            text: segment.text,
             align: Align::Left,
             bold: run.bold && selected.is_none_or(|face| !face.bold),
             italic: run.italic && selected.is_none_or(|face| !face.italic),
             ..*run
         };
-        with_face(run.faces, run.stack, index, |face| {
-            paint_text_face(pixmap, &part, face);
+        with_face(run.faces, run.stack, segment.face, |face| {
+            paint_text_face(pixmap, &part, &segment.glyphs, face);
         });
         x += advance;
     }
 }
 
-fn paint_text_face(pixmap: &mut impl TextTarget, run: &TextRun, face: RunFace<'_>) {
+fn paint_text_face(
+    pixmap: &mut impl TextTarget,
+    run: &TextRun,
+    glyphs: &[ShapedGlyph],
+    face: RunFace<'_>,
+) {
     if run.clip.w <= 0.0 || run.clip.h <= 0.0 {
         return;
     }
 
     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
-    let glyphs = shape(face, run.text);
 
-    let total = total_advance(&glyphs);
+    let total = total_advance(glyphs);
     let pen = match run.align {
         Align::Left => run.x,
         Align::Center => run.x - total as f32 * scale / 2.0,
@@ -683,14 +827,14 @@ fn paint_text_face(pixmap: &mut impl TextTarget, run: &TextRun, face: RunFace<'_
 
     if fully_inside {
         paint_run(
-            pixmap, face, &glyphs, pen, run, scale, &paint, run_width, 0.0, 0.0,
+            pixmap, face, glyphs, pen, run, scale, &paint, run_width, 0.0, 0.0,
         );
         return;
     }
 
     pixmap.clipped(run.clip, |scratch, ox, oy| {
         paint_run(
-            scratch, face, &glyphs, pen, run, scale, &paint, run_width, ox, oy,
+            scratch, face, glyphs, pen, run, scale, &paint, run_width, ox, oy,
         );
     });
 }
@@ -812,19 +956,20 @@ fn paint_rotated_text_with_face(
         }
         for (segment, segment_offset) in &segments {
             let mut span_offset = *segment_offset;
-            for (index, text) in self::segments(run.faces, run.stack, segment) {
-                let selected = run.faces.get(index);
-                let advance = with_face(run.faces, run.stack, index, |face| {
+            scratch.line_begins();
+            for segment in self::segments(run.faces, run.stack, segment) {
+                scratch.text_starts_at(segment.start);
+                let selected = run.faces.get(segment.face);
+                let advance = with_face(run.faces, run.stack, segment.face, |face| {
                     let scale = run.font_size_pt * PX_PER_PT / face.units_per_em() as f32;
                     let part = TextRun {
-                        text,
+                        text: segment.text,
                         bold: run.bold && selected.is_none_or(|face| !face.bold),
                         italic: run.italic && selected.is_none_or(|face| !face.italic),
                         ..*run
                     };
-                    let glyphs = shape(face, text);
                     let mut pen = 0.0_f32;
-                    let positions = glyphs.iter().map(|pos| {
+                    let positions = segment.glyphs.iter().map(|pos| {
                         let x = span_offset + pen + pos.x_offset * scale - run_width / 2.0;
                         let y = -pos.y_offset * scale - center_y_local;
                         pen += pos.x_advance * scale;

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditFailureCode, EditRequest, Error, InlineNode, ParagraphContent,
-    SaveOptions, SessionSaveError, Unsupported, get_paragraph_text,
+    ChangeTarget, Document, EditFailureCode, EditRequest, Error, InlineNode, OpError,
+    ParagraphContent, SaveOptions, SessionSaveError, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -1141,4 +1141,32 @@ fn every_range_edit_is_saved_exactly_or_refused_unchanged() {
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     assert!(saves > 200 && refusals > 200 && later > 150);
+}
+
+#[test]
+fn a_paragraph_in_locked_contents_is_refused_at_the_call_and_a_field_in_them_is_not() {
+    const FIELD_ID: &str = "1A000020";
+    let control = |properties: &str, content: &str| {
+        format!(
+            "<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+        )
+    };
+    let line = |id: &str, text: &str| {
+        format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    };
+    let inside = line(ID, "Locked") + &control("", &line(FIELD_ID, "Field"));
+    for lock in ["contentLocked", "sdtContentLocked"] {
+        let source = package_with(&control(&format!(r#"<w:lock w:val="{lock}"/>"#), &inside));
+        let mut document = Document::open(&source).unwrap();
+        let refused = document.replace_paragraph_text(ID, "Changed");
+        assert!(
+            matches!(refused, Err(Error::Operation(OpError::LockedSdt))),
+            "{lock}: {refused:?}"
+        );
+        document.replace_paragraph_text("1A000099", "Free").unwrap();
+        let saved = document_xml(&document.save().unwrap());
+        assert!(saved.contains("Locked") && saved.contains("Free"));
+        assert!(!saved.contains("Changed"));
+        document.replace_paragraph_text(FIELD_ID, "Filled").unwrap();
+    }
 }

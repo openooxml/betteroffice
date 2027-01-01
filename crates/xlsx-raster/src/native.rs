@@ -154,6 +154,15 @@ pub fn render_png_with_fonts_and_images(
     fonts: &RasterFonts,
     images: &ImageMap<'_>,
 ) -> Result<Vec<u8>, String> {
+    render_png_report(dl, fonts, images).map(|sheet| sheet.bytes)
+}
+
+/// [`render_png_with_fonts_and_images`], naming the pictures it leaves out.
+pub fn render_png_report(
+    dl: &DisplayList,
+    fonts: &RasterFonts,
+    images: &ImageMap<'_>,
+) -> Result<RenderedSheet, String> {
     let w = (dl.width.ceil() as u32).max(1);
     let h = (dl.height.ceil() as u32).max(1);
     let mut pixmap = Pixmap::new(w, h).ok_or_else(|| "invalid pixmap size".to_string())?;
@@ -345,7 +354,10 @@ pub fn render_png_with_fonts_and_images(
         }
     }
 
-    ooxml_raster::encode_png(pixmap, w, h)
+    Ok(RenderedSheet {
+        bytes: ooxml_raster::encode_png(pixmap, w, h)?,
+        skipped_pictures: pictures.into_skipped(),
+    })
 }
 
 pub(crate) fn paint_label(

@@ -340,10 +340,13 @@ export function applyYrsToolbarFormatting(
   if (!selection) return false;
   const { context, range } = selection;
   const cells = selectedYrsToolbarCells(session, range);
-  const ranges = cells ? cellSelectionRanges(session, cells) : isCollapsed(range) ? [] : [range];
+  const ranges = (cells ? cellSelectionRanges(session, cells) : isCollapsed(range) ? [] : [range])
+    .flatMap((target) => session.openParts(target)).filter((part) => !isCollapsed(part));
+  // Several texts, or open controls in the place of the locked text around them.
+  const across = cells !== null || session.contentLocked(range.story);
   const format = (edit: () => void): boolean => {
     if (ranges.length === 0) return false;
-    if (cells) inOneUndoStep(session, edit);
+    if (across) inOneUndoStep(session, edit);
     else edit();
     return true;
   };
@@ -356,16 +359,23 @@ export function applyYrsToolbarFormatting(
     action === 'superscript' ||
     action === 'subscript'
   ) {
-    return cells ? format(() => toggleAcross(session, ranges, action))
+    return across ? format(() => toggleAcross(session, ranges, action))
       : each((target) => session.toggleMark(target, { type: action }));
   }
   if (action === 'strikethrough') {
-    return cells ? format(() => toggleAcross(session, ranges, 'strike'))
+    return across ? format(() => toggleAcross(session, ranges, 'strike'))
       : each((target) => session.formatRange(target, { strike: context.strike !== true }));
   }
   if (action === 'clearFormatting') return each((target) => session.clearFormatting(target));
+  const paragraphs = session.openParts(range);
+  if (paragraphs.length === 0) return false;
+  const eachParagraph = (apply: (target: YrsStoryRange) => void): boolean => {
+    if (paragraphs.length > 1) inOneUndoStep(session, () => paragraphs.forEach(apply));
+    else apply(paragraphs[0]!);
+    return true;
+  };
   if (action === 'bulletList' || action === 'numberedList') {
-    applyListToggle(session, range, action === 'bulletList' ? 'bullet' : 'numbered', suggesting);
+    applyListToggle(session, paragraphs, action === 'bulletList' ? 'bullet' : 'numbered', suggesting);
     return true;
   }
   if (action === 'indent' || action === 'outdent') {
@@ -373,36 +383,30 @@ export function applyYrsToolbarFormatting(
     return true;
   }
   if (action === 'setRtl' || action === 'setLtr') {
-    session.setParagraphAttrs(range, { bidi: action === 'setRtl' }, suggesting);
-    return true;
+    return eachParagraph((target) => session.setParagraphAttrs(target, { bidi: action === 'setRtl' }, suggesting));
   }
 
   if (typeof action !== 'object') return false;
   switch (action.type) {
     case 'alignment':
-      session.setParagraphAttrs(range, { alignment: action.value }, suggesting);
-      return true;
+      return eachParagraph((target) => session.setParagraphAttrs(target, { alignment: action.value }, suggesting));
     case 'lineSpacing':
-      session.setParagraphAttrs(
-        range,
+      return eachParagraph((target) => session.setParagraphAttrs(
+        target,
         { lineSpacing: action.value, lineSpacingRule: 'auto' },
         suggesting
-      );
-      return true;
+      ));
     case 'paragraphSpacing':
-      session.setParagraphAttrs(range, paragraphSpacingAttrs(action), suggesting);
-      return true;
+      return eachParagraph((target) => session.setParagraphAttrs(target, paragraphSpacingAttrs(action), suggesting));
     case 'applyStyle':
-      session.applyParagraphStyle(range, action.value, suggesting);
-      return true;
+      return eachParagraph((target) => session.applyParagraphStyle(target, action.value, suggesting));
     case 'fontFamily':
       return each((target) =>
         session.formatRange(target, { fontFamily: { ascii: action.value, hAnsi: action.value } })
       );
     case 'fontSize':
       if (
-        !cells &&
-        ranges.length > 0 &&
+        !across &&
         effectiveFontSize(context) === action.value * 2 &&
         (context.fontSize != null || !hasExplicitFontSize(session, selection))
       ) {

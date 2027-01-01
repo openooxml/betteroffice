@@ -496,10 +496,7 @@ fn what_is_no_comment_or_no_answer_is_refused() {
     let mut book = open_xlsx(&workbook()).unwrap();
     let (before, by) = (all(&book), cleo());
     let code = |refused: Result<String, DocumentToolError>| refused.unwrap_err().code;
-    assert_eq!(
-        code(book.reply_comment("{T9}", "a", &by)),
-        "UNKNOWN_COMMENT"
-    );
+    assert_eq!(code(book.reply_comment("{T9}", "a", &by)), "UNKNOWN_REF");
     assert_eq!(
         code(book.reply_comment(&before[1].id, "a", &by)),
         "UNSUPPORTED"

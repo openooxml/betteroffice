@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import JSZip from 'jszip';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
   createYrsInputPositionMap,
@@ -322,5 +323,84 @@ describe('toolbar formatting over a multi-cell selection', () => {
       session.selectionContext({ ...body, start: { ...body.start, offset: 4 } }).bold,
       ...stories.flat().map((story) => context(story).bold),
     ]).toEqual([true, false, false, false, false, false, false, false]);
+  });
+});
+
+describe('a selection over locked contents in the in-page editor', () => {
+  const line = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const control = (id: number, lock: string, content: string) =>
+    `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+
+  async function opened(body?: string) {
+    const zip = new JSZip();
+    zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    const held = control(9, '<w:lock w:val="contentLocked"/>', line('Locked words') + control(10, '', line('Field words')) + line('Locked end'));
+    zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body ?? line('Before') + held + line('After')}<w:sectPr/></w:body></w:document>`);
+    const session = await createYrsSession();
+    sessions.push(session);
+    session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
+    session.beginUndoCapture();
+    const at = (text: string) => {
+      const story = session.storyIds().find((id) => session.paragraphs(id).some((entry) => entry.text === text))!;
+      return { story, paraId: session.paragraphs(story).find((entry) => entry.text === text)!.paraId };
+    };
+    const select = (from: string, to: string) => {
+      const { story } = at(from);
+      session.setSelection({ ...at(from), offset: 0 }, { ...at(to), offset: session.paragraphSpans(story).find((span) => span.paraId === at(to).paraId)!.length });
+    };
+    const press = (action: FormattingAction) => {
+      const { story } = session.selection()!.head;
+      return applyYrsToolbarFormatting(session, createYrsInputPositionMap(story, session.paragraphSpans(story)), action);
+    };
+    const bold = () => ['Before', 'Locked words', 'Field words', 'Locked end', 'After'].filter((text) => session.storySegments(at(text).story)
+      .some((segment) => segment.kind === 'text' && segment.text === text && segment.attributes.bold != null));
+    return { session, at, select, press, bold };
+  }
+
+  test('bold reaches the open text, comes off again and is one undo', async () => {
+    for (const [from, to, open] of [['Before', 'After', ['Before', 'Field words', 'After']], ['Locked words', 'Locked end', ['Field words']]] as const) {
+      const { session, select, press, bold } = await opened();
+      select(from, to);
+      expect(press('bold')).toBe(true);
+      expect(bold()).toEqual([...open]);
+      session.addUndoBoundary();
+      expect(press('bold')).toBe(true);
+      expect(bold()).toEqual([]);
+      expect(session.undo()).toBe(true);
+      expect(bold()).toEqual([...open]);
+    }
+  });
+
+  test('a cell beside one with only locked text takes the format, and a next one too', async () => {
+    const cell = (content: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${content}</w:tc>`;
+    const value = control(9, '<w:lock w:val="contentLocked"/>', line('Value')) + '<w:p/>';
+    for (const cells of [cell(line('Label')) + cell(value), cell(value) + cell(line('Label'))]) {
+      const { session, at, press } = await opened(`${line('Before')}<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>${line('After')}`);
+      session.setSelection({ ...at('Label'), offset: 2 });
+      session.setCellSelection({ anchor: { story: 'body', tableIndex: 0, row: 0, column: 0 }, head: { story: 'body', tableIndex: 0, row: 0, column: 1 } });
+      const has = (text: string, key: string) => session.storySegments(at(text).story).some((segment) => segment.kind === 'text' && segment.text === text && segment.attributes[key] != null);
+      for (const [action, key] of [['bold', 'bold'], ['strikethrough', 'strike'], [{ type: 'fontSize', value: 20 }, 'fontSize']] as [FormattingAction, string][]) {
+        expect(press(action)).toBe(true);
+        expect([has('Label', key), has('Value', key)]).toEqual([true, false]);
+      }
+    }
+  });
+
+  test('a selection without open text stays as it is, and bullets and alignment reach the open control', async () => {
+    const { session, at, select, press } = await opened();
+    select('Locked words', 'Locked words');
+    const before = session.encodeStateVector();
+    for (const action of ['bold', 'strikethrough', 'clearFormatting', 'bulletList', { type: 'alignment', value: 'center' }, { type: 'fontSize', value: 20 }] as FormattingAction[]) {
+      let changed = false;
+      try { changed = press(action); } catch (error) { expect(error).toMatchObject({ code: 'locked-target' }); }
+      expect([action, changed]).toEqual([action, false]);
+    }
+    expect(session.encodeStateVector()).toEqual(before);
+    select('Locked words', 'Locked end');
+    expect(press('bulletList')).toBe(true);
+    expect(press({ type: 'alignment', value: 'center' })).toBe(true);
+    const properties = (text: string) => session.paragraphs(at(text).story).find((entry) => entry.text === text)!.properties;
+    expect(['Locked words', 'Field words', 'Locked end'].map((text) => [properties(text).numPr != null, properties(text).alignment ?? null]))
+      .toEqual([[false, null], [true, 'center'], [false, null]]);
   });
 });

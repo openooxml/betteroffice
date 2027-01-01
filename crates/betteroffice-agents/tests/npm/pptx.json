@@ -1,0 +1,1954 @@
+{
+  "file": "crates/betteroffice-agents/tests/npm/demo.pptx",
+  "calls": [
+    {
+      "method": "outline",
+      "with": [
+        {}
+      ],
+      "answer": {
+        "version": "…1",
+        "size": {
+          "emu": {
+            "x": 0,
+            "y": 0,
+            "width": 12192000,
+            "height": 6858000
+          },
+          "points": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 540
+          }
+        },
+        "slides": [
+          {
+            "index": 1,
+            "id": "slide:0:256",
+            "layoutId": "ppt/slideLayouts/slideLayout1.xml",
+            "layoutName": "BetterOffice Blank",
+            "title": "BETTEROFFICE  /  OPEN OOXML",
+            "titleTruncated": false,
+            "shapes": [
+              {
+                "id": "slide:0:256:shape:0",
+                "type": "shape",
+                "name": "Cobalt rail",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 0,
+                    "y": 0,
+                    "width": 228600,
+                    "height": 6858000
+                  },
+                  "points": {
+                    "x": 0,
+                    "y": 0,
+                    "width": 18,
+                    "height": 540
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:1",
+                "type": "shape",
+                "name": "Deck label",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 533400,
+                    "width": 2971800,
+                    "height": 426720
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 42,
+                    "width": 234,
+                    "height": 33.6
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "BETTEROFFICE  /  OPEN OOXML",
+                  "length": 27,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:2",
+                "type": "shape",
+                "name": "Title",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 1219200,
+                    "width": 6096000,
+                    "height": 1981200
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 96,
+                    "width": 480,
+                    "height": 156
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Office files,\nwithout the office.",
+                  "length": 33,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:3",
+                "type": "shape",
+                "name": "Subtitle",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 3276600,
+                    "width": 5715000,
+                    "height": 1066800
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 258,
+                    "width": 450,
+                    "height": 84
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "A Rust-native editing engine for DOCX, XLSX, and PPTX. Local-first, collaborative, and entirely yours.",
+                  "length": 102,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:4",
+                "type": "shape",
+                "name": "WASM label",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 4572000,
+                    "width": 1188720,
+                    "height": 487680
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 360,
+                    "width": 93.6,
+                    "height": 38.4
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "WASM",
+                  "length": 4,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:5",
+                "type": "shape",
+                "name": "CRDT label",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 2096760,
+                    "y": 4572000,
+                    "width": 1188720,
+                    "height": 487680
+                  },
+                  "points": {
+                    "x": 165.0992125984252,
+                    "y": 360,
+                    "width": 93.6,
+                    "height": 38.4
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "CRDT",
+                  "length": 4,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:6",
+                "type": "shape",
+                "name": "No uploads label",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 3431520,
+                    "y": 4572000,
+                    "width": 1752600,
+                    "height": 487680
+                  },
+                  "points": {
+                    "x": 270.1984251968504,
+                    "y": 360,
+                    "width": 138,
+                    "height": 38.4
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "NO UPLOADS",
+                  "length": 10,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:7",
+                "type": "shape",
+                "name": "Cover statement",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 5334000,
+                    "width": 5334000,
+                    "height": 609600
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 420,
+                    "width": 420,
+                    "height": 48
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Parse. Edit. Collaborate. Render. All in one resident model.",
+                  "length": 60,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:8",
+                "type": "group",
+                "name": "BetterOffice editor preview",
+                "nameTruncated": false,
+                "geometry": "group",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 14,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 7112000,
+                    "y": 610000,
+                    "width": 4320000,
+                    "height": 5480000
+                  },
+                  "points": {
+                    "x": 560,
+                    "y": 48.031496062992126,
+                    "width": 340.15748031496065,
+                    "height": 431.496062992126
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:0:256:shape:8.0",
+                "type": "shape",
+                "name": "Preview field",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": "slide:0:256:shape:8",
+                "depth": 1,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 0,
+                    "y": 0,
+                    "width": 4320000,
+                    "height": 5480000
+                  },
+                  "points": {
+                    "x": 0,
+                    "y": 0,
+                    "width": 340.15748031496065,
+                    "height": 431.496062992126
+                  }
+                },
+                "coordinateSpace": "group",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              }
+            ],
+            "shapeCount": 24,
+            "nextShapeOffset": 10
+          },
+          {
+            "index": 2,
+            "id": "slide:1:257",
+            "layoutId": "ppt/slideLayouts/slideLayout1.xml",
+            "layoutName": "BetterOffice Blank",
+            "title": "ONE NATIVE STACK",
+            "titleTruncated": false,
+            "shapes": [
+              {
+                "id": "slide:1:257:shape:0",
+                "type": "shape",
+                "name": "Title accent",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 533400,
+                    "width": 99060,
+                    "height": 457200
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 42,
+                    "width": 7.8,
+                    "height": 36
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:1",
+                "type": "shape",
+                "name": "Section label",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 990600,
+                    "y": 510540,
+                    "width": 2514600,
+                    "height": 381000
+                  },
+                  "points": {
+                    "x": 78,
+                    "y": 40.2,
+                    "width": 198,
+                    "height": 30
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "ONE NATIVE STACK",
+                  "length": 16,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:2",
+                "type": "shape",
+                "name": "Title",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 990600,
+                    "width": 10668000,
+                    "height": 762000
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 78,
+                    "width": 840,
+                    "height": 60
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Three formats. One resident engine.",
+                  "length": 35,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:3",
+                "type": "shape",
+                "name": "Subtitle",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 1676400,
+                    "width": 9144000,
+                    "height": 533400
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 132,
+                    "width": 720,
+                    "height": 42
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "No conversions. No round-trips. Every edit stays inside the file model.",
+                  "length": 71,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:4",
+                "type": "shape",
+                "name": "Format connector",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 2133600,
+                    "y": 3261360,
+                    "width": 7894320,
+                    "height": 22860
+                  },
+                  "points": {
+                    "x": 168,
+                    "y": 256.8,
+                    "width": 621.6,
+                    "height": 1.8
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:5",
+                "type": "shape",
+                "name": "DOCX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "DOCX\nflow layout",
+                  "length": 16,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:6",
+                "type": "shape",
+                "name": "XLSX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 4495800,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 354,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "XLSX\ncalculation grid",
+                  "length": 21,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:7",
+                "type": "shape",
+                "name": "PPTX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 8229600,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 648,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "PPTX\nslide canvas",
+                  "length": 17,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:8",
+                "type": "shape",
+                "name": "Engine panel",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 3657600,
+                    "width": 10668000,
+                    "height": 2438400
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 288,
+                    "width": 840,
+                    "height": 192
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:9",
+                "type": "shape",
+                "name": "Engine label",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 1066800,
+                    "y": 3886200,
+                    "width": 3505200,
+                    "height": 381000
+                  },
+                  "points": {
+                    "x": 84,
+                    "y": 306,
+                    "width": 276,
+                    "height": 30
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "RUST CORE  /  ONE MODEL",
+                  "length": 23,
+                  "truncated": false
+                }
+              }
+            ],
+            "shapeCount": 18,
+            "nextShapeOffset": 10
+          },
+          {
+            "index": 3,
+            "id": "slide:2:258",
+            "layoutId": "ppt/slideLayouts/slideLayout1.xml",
+            "layoutName": "BetterOffice Blank",
+            "title": "LIVE COLLABORATION",
+            "titleTruncated": false,
+            "shapes": [
+              {
+                "id": "slide:2:258:shape:0",
+                "type": "shape",
+                "name": "Title accent",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 533400,
+                    "width": 99060,
+                    "height": 457200
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 42,
+                    "width": 7.8,
+                    "height": 36
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:1",
+                "type": "shape",
+                "name": "Section label",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 990600,
+                    "y": 510540,
+                    "width": 2514600,
+                    "height": 381000
+                  },
+                  "points": {
+                    "x": 78,
+                    "y": 40.2,
+                    "width": 198,
+                    "height": 30
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "LIVE COLLABORATION",
+                  "length": 18,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:2",
+                "type": "shape",
+                "name": "Title",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 1066800,
+                    "width": 5334000,
+                    "height": 1600200
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 84,
+                    "width": 420,
+                    "height": 126
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Multiplayer,\nminus the server tax.",
+                  "length": 34,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:3",
+                "type": "shape",
+                "name": "Subtitle",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 2667000,
+                    "width": 5105400,
+                    "height": 762000
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 210,
+                    "width": 402,
+                    "height": 60
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Every keystroke lands locally first. Peers exchange only updates, then converge on the same file.",
+                  "length": 97,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:4",
+                "type": "shape",
+                "name": "Local first step",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 3543300,
+                    "width": 4953000,
+                    "height": 685800
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 279,
+                    "width": 390,
+                    "height": 54
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "01   Edit locally\nResident model. Instant feedback.",
+                  "length": 51,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:5",
+                "type": "shape",
+                "name": "Exchange updates step",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 4381500,
+                    "width": 4953000,
+                    "height": 685800
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 345,
+                    "width": 390,
+                    "height": 54
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "02   Exchange updates\nCompact binary deltas. Nothing else.",
+                  "length": 58,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:6",
+                "type": "shape",
+                "name": "Converge step",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 5219700,
+                    "width": 4953000,
+                    "height": 685800
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 411,
+                    "width": 390,
+                    "height": 54
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "03   Converge everywhere\nOne state across every peer.",
+                  "length": 53,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:7",
+                "type": "shape",
+                "name": "Live session panel",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 6400800,
+                    "y": 609600,
+                    "width": 5029200,
+                    "height": 5486400
+                  },
+                  "points": {
+                    "x": 504,
+                    "y": 48,
+                    "width": 396,
+                    "height": 432
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:8",
+                "type": "shape",
+                "name": "Live session title",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 6781800,
+                    "y": 838200,
+                    "width": 2362200,
+                    "height": 457200
+                  },
+                  "points": {
+                    "x": 534,
+                    "y": 66,
+                    "width": 186,
+                    "height": 36
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Q3 launch deck",
+                  "length": 14,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:2:258:shape:9",
+                "type": "shape",
+                "name": "Peer one",
+                "nameTruncated": false,
+                "geometry": "ellipse",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 10058400,
+                    "y": 838200,
+                    "width": 342900,
+                    "height": 342900
+                  },
+                  "points": {
+                    "x": 792,
+                    "y": 66,
+                    "width": 27,
+                    "height": 27
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              }
+            ],
+            "shapeCount": 23,
+            "nextShapeOffset": 10
+          }
+        ],
+        "total": 3,
+        "nextOffset": null,
+        "layouts": [
+          {
+            "id": "ppt/slideLayouts/slideLayout1.xml",
+            "name": "BetterOffice Blank",
+            "type": "blank",
+            "masterId": "ppt/slideMasters/slideMaster1.xml",
+            "placeholders": [],
+            "nameTruncated": false,
+            "placeholderCount": 0,
+            "nextPlaceholderOffset": null
+          }
+        ],
+        "nextLayoutOffset": null,
+        "ids": "Opened slide IDs use slide:<0-based index>:<source ID>; the middle number is the original 0-based index. Shape and slide IDs remain stable during this session, including after moves. Table structure edits refresh cell story IDs and refs. Opened exports receive fresh IDs."
+      }
+    },
+    {
+      "method": "outline",
+      "with": [
+        {
+          "offset": 1,
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "size": {
+          "emu": {
+            "x": 0,
+            "y": 0,
+            "width": 12192000,
+            "height": 6858000
+          },
+          "points": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 540
+          }
+        },
+        "slides": [
+          {
+            "index": 2,
+            "id": "slide:1:257",
+            "layoutId": "ppt/slideLayouts/slideLayout1.xml",
+            "layoutName": "BetterOffice Blank",
+            "title": "ONE NATIVE STACK",
+            "titleTruncated": false,
+            "shapes": [
+              {
+                "id": "slide:1:257:shape:0",
+                "type": "shape",
+                "name": "Title accent",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 533400,
+                    "width": 99060,
+                    "height": 457200
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 42,
+                    "width": 7.8,
+                    "height": 36
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:1",
+                "type": "shape",
+                "name": "Section label",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 990600,
+                    "y": 510540,
+                    "width": 2514600,
+                    "height": 381000
+                  },
+                  "points": {
+                    "x": 78,
+                    "y": 40.2,
+                    "width": 198,
+                    "height": 30
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "ONE NATIVE STACK",
+                  "length": 16,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:2",
+                "type": "shape",
+                "name": "Title",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 990600,
+                    "width": 10668000,
+                    "height": 762000
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 78,
+                    "width": 840,
+                    "height": 60
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "Three formats. One resident engine.",
+                  "length": 35,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:3",
+                "type": "shape",
+                "name": "Subtitle",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 1676400,
+                    "width": 9144000,
+                    "height": 533400
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 132,
+                    "width": 720,
+                    "height": 42
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "No conversions. No round-trips. Every edit stays inside the file model.",
+                  "length": 71,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:4",
+                "type": "shape",
+                "name": "Format connector",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 2133600,
+                    "y": 3261360,
+                    "width": 7894320,
+                    "height": 22860
+                  },
+                  "points": {
+                    "x": 168,
+                    "y": 256.8,
+                    "width": 621.6,
+                    "height": 1.8
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:5",
+                "type": "shape",
+                "name": "DOCX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "DOCX\nflow layout",
+                  "length": 16,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:6",
+                "type": "shape",
+                "name": "XLSX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 4495800,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 354,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "XLSX\ncalculation grid",
+                  "length": 21,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:7",
+                "type": "shape",
+                "name": "PPTX card",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 8229600,
+                    "y": 2286000,
+                    "width": 3200400,
+                    "height": 990600
+                  },
+                  "points": {
+                    "x": 648,
+                    "y": 180,
+                    "width": 252,
+                    "height": 78
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "PPTX\nslide canvas",
+                  "length": 17,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:8",
+                "type": "shape",
+                "name": "Engine panel",
+                "nameTruncated": false,
+                "geometry": "roundRect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 762000,
+                    "y": 3657600,
+                    "width": 10668000,
+                    "height": 2438400
+                  },
+                  "points": {
+                    "x": 60,
+                    "y": 288,
+                    "width": 840,
+                    "height": 192
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "",
+                  "length": 0,
+                  "truncated": false
+                }
+              },
+              {
+                "id": "slide:1:257:shape:9",
+                "type": "shape",
+                "name": "Engine label",
+                "nameTruncated": false,
+                "geometry": "rect",
+                "parentId": null,
+                "depth": 0,
+                "childCount": 0,
+                "placeholder": null,
+                "position": {
+                  "emu": {
+                    "x": 1066800,
+                    "y": 3886200,
+                    "width": 3505200,
+                    "height": 381000
+                  },
+                  "points": {
+                    "x": 84,
+                    "y": 306,
+                    "width": 276,
+                    "height": 30
+                  }
+                },
+                "coordinateSpace": "slide",
+                "text": {
+                  "text": "RUST CORE  /  ONE MODEL",
+                  "length": 23,
+                  "truncated": false
+                }
+              }
+            ],
+            "shapeCount": 18,
+            "nextShapeOffset": 10
+          }
+        ],
+        "total": 3,
+        "nextOffset": 2,
+        "layouts": [
+          {
+            "id": "ppt/slideLayouts/slideLayout1.xml",
+            "name": "BetterOffice Blank",
+            "type": "blank",
+            "masterId": "ppt/slideMasters/slideMaster1.xml",
+            "placeholders": [],
+            "nameTruncated": false,
+            "placeholderCount": 0,
+            "nextPlaceholderOffset": null
+          }
+        ],
+        "nextLayoutOffset": null,
+        "ids": "Opened slide IDs use slide:<0-based index>:<source ID>; the middle number is the original 0-based index. Shape and slide IDs remain stable during this session, including after moves. Table structure edits refresh cell story IDs and refs. Opened exports receive fresh IDs."
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "every",
+          "limit": 2
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p18",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:3",
+            "story": "story:slide:1:257:shape:3:0",
+            "start": 32,
+            "text": "Every",
+            "context": "No conversions. No round-trips. Every edit stays inside the file model.",
+            "match": "…2"
+          },
+          {
+            "ref": "p57",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:3",
+            "story": "story:slide:2:258:shape:3:0",
+            "start": 0,
+            "text": "Every",
+            "context": "Every keystroke lands locally first. Peers exchange only updates, then converge on th",
+            "match": "…3"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "every",
+          "limit": 2,
+          "cursor": {
+            "$": "/2/nextCursor"
+          }
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p62",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:6",
+            "story": "story:slide:2:258:shape:6:0",
+            "start": 14,
+            "text": "every",
+            "context": "03   Converge everywhere",
+            "match": "…4"
+          },
+          {
+            "ref": "p63",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:6",
+            "story": "story:slide:2:258:shape:6:0",
+            "start": 17,
+            "text": "every",
+            "context": "One state across every peer.",
+            "match": "…5"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "PARSE",
+          "caseSensitive": true
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p26",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:10",
+            "story": "story:slide:1:257:shape:10:0",
+            "start": 0,
+            "text": "PARSE",
+            "context": "PARSE",
+            "match": "…6"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "every",
+          "story": "nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_STORY"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Office files,"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p2",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:2",
+            "story": "story:slide:0:256:shape:2:0",
+            "start": 0,
+            "text": "Office files,",
+            "context": "Office files,",
+            "match": "…7"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "p2",
+        "slide": 1,
+        "slideId": "slide:0:256",
+        "shapeId": "slide:0:256:shape:2",
+        "story": "story:slide:0:256:shape:2:0",
+        "version": "…1",
+        "text": "Office files,",
+        "start": 0,
+        "end": 13,
+        "length": 13,
+        "nextStart": null,
+        "editable": true
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {
+          "start": 7,
+          "length": 5
+        }
+      ],
+      "answer": {
+        "ref": "p2",
+        "slide": 1,
+        "slideId": "slide:0:256",
+        "shapeId": "slide:0:256:shape:2",
+        "story": "story:slide:0:256:shape:2:0",
+        "version": "…1",
+        "text": "files",
+        "start": 7,
+        "end": 12,
+        "length": 13,
+        "nextStart": 12,
+        "editable": true
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_REF"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Ship ideas,"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.7",
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "text": "Ship ideas,",
+            "context": "Ship ideas,",
+            "match": "…8"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/10/matches/0/match"
+              },
+              "newText": "Share ideas,"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "oldText": "Ship ideas,",
+            "newText": "Share ideas,"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "pending",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "oldText": "Ship ideas,",
+            "newText": "Share ideas,"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…10",
+          "changedSlides": 1,
+          "changedStories": 1
+        }
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "refused": "PROPOSAL_CLOSED"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/10/matches/0/match"
+              },
+              "newText": "Late"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": "nowhere",
+              "newText": "Late"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_MATCH"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "edits": [
+            {
+              "type": "replaceText",
+              "storyId": {
+                "$": "/6/matches/0/story"
+              },
+              "start": 0,
+              "end": 6,
+              "text": "Your"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…11",
+        "author": "Ann Lee",
+        "note": "Shorter",
+        "status": "pending",
+        "version": "…10",
+        "changes": [
+          {
+            "ref": "slide:0:256:shape:2",
+            "slide": 1,
+            "story": "",
+            "start": 0,
+            "oldText": "Office files,\nwithout the office.",
+            "newText": "Your files,\nwithout the office.",
+            "kind": "content",
+            "slideId": "slide:0:256"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        },
+        {
+          "id": "…11",
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "status": "pending",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/19/id"
+        }
+      ],
+      "answer": {
+        "id": "…11",
+        "author": "Ann Lee",
+        "note": "Shorter",
+        "status": "pending",
+        "version": "…10",
+        "changes": [
+          {
+            "ref": "slide:0:256:shape:2",
+            "slide": 1,
+            "story": "",
+            "start": 0,
+            "oldText": "Office files,\nwithout the office.",
+            "newText": "Your files,\nwithout the office.",
+            "kind": "content",
+            "slideId": "slide:0:256"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/19/id"
+        }
+      ],
+      "answer": {
+        "id": "…11",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…12",
+          "changedSlides": 1,
+          "changedStories": 0
+        }
+      }
+    },
+    {
+      "method": "review",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Your files,"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p2",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:2",
+            "story": "story:slide:0:256:shape:2:0",
+            "start": 0,
+            "text": "Your files,",
+            "context": "Your files,",
+            "match": "…13"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…12",
+        "truncated": false
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "edits": [
+            {
+              "type": "replaceText",
+              "storyId": {
+                "$": "/6/matches/0/story"
+              },
+              "start": 0,
+              "end": 4,
+              "text": "Our"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…14",
+        "author": "Ann Lee",
+        "note": "Shorter",
+        "status": "pending",
+        "version": "…12",
+        "changes": [
+          {
+            "ref": "slide:0:256:shape:2",
+            "slide": 1,
+            "story": "",
+            "start": 0,
+            "oldText": "Your files,\nwithout the office.",
+            "newText": "Our files,\nwithout the office.",
+            "kind": "content",
+            "slideId": "slide:0:256"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/25/id"
+        }
+      ],
+      "answer": {
+        "id": "…14",
+        "status": "rejected"
+      }
+    }
+  ]
+}

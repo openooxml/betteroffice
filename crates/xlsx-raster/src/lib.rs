@@ -7,7 +7,9 @@ mod picture;
 use std::collections::{HashMap, hash_map::Entry};
 
 pub use font::measure_text;
-pub use picture::{ImageMap, MAX_FRAME_IMAGE_PIXELS, MAX_IMAGE_PIXELS};
+pub use picture::{
+    ImageMap, MAX_FRAME_IMAGE_PIXELS, MAX_IMAGE_PIXELS, PictureReason, SkippedPicture,
+};
 
 use tiny_skia::{
     Color, FillRule, IntRect, Mask, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, StrokeDash,
@@ -15,6 +17,13 @@ use tiny_skia::{
 };
 
 use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, Rect as DlRect};
+
+/// A rendered sheet and the pictures it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedSheet {
+    pub bytes: Vec<u8>,
+    pub skipped_pictures: Vec<SkippedPicture>,
+}
 
 const WRAPPED_ASCENT_PER_PT: f32 = xlsx_render::geometry::PX_PER_PT as f32 * 0.7;
 const WRAPPED_DESCENT_PER_PT: f32 = xlsx_render::geometry::PX_PER_PT as f32 * 0.2;
@@ -47,6 +56,12 @@ pub fn render_png(dl: &DisplayList) -> Result<Vec<u8>, String> {
 #[cfg(not(feature = "fonts"))]
 /// [`render_png`], painting each image command from `images`.
 pub fn render_png_with_images(dl: &DisplayList, images: &ImageMap<'_>) -> Result<Vec<u8>, String> {
+    render_png_report(dl, images).map(|sheet| sheet.bytes)
+}
+
+#[cfg(not(feature = "fonts"))]
+/// [`render_png_with_images`], naming the pictures it leaves out.
+pub fn render_png_report(dl: &DisplayList, images: &ImageMap<'_>) -> Result<RenderedSheet, String> {
     let w = (dl.width.ceil() as u32).max(1);
     let h = (dl.height.ceil() as u32).max(1);
     let mut pixmap = Pixmap::new(w, h).ok_or_else(|| "invalid pixmap size".to_string())?;
@@ -367,7 +382,10 @@ pub fn render_png_with_images(dl: &DisplayList, images: &ImageMap<'_>) -> Result
         }
     }
 
-    ooxml_raster::encode_png(pixmap, w, h)
+    Ok(RenderedSheet {
+        bytes: ooxml_raster::encode_png(pixmap, w, h)?,
+        skipped_pictures: pictures.into_skipped(),
+    })
 }
 
 fn pattern_tile(pattern: xlsx_render::PatternType, fg: &str, bg: &str) -> Result<Pixmap, String> {
@@ -2000,8 +2018,8 @@ mod rich_text_tests;
 mod native;
 #[cfg(feature = "fonts")]
 pub use native::{
-    RasterFonts, render_png, render_png_with_fonts, render_png_with_fonts_and_images,
-    render_png_with_images,
+    RasterFonts, render_png, render_png_report, render_png_with_fonts,
+    render_png_with_fonts_and_images, render_png_with_images,
 };
 
 #[cfg(test)]
