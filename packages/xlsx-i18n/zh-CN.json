@@ -164,7 +164,6 @@
       "cellSelectionRequired": "请先选择单元格。",
       "imageSelectionRequired": "请先选择图片。",
       "unsupportedSelection": "选中图表或图片时不可用。",
-      "imageTooLarge": "图片大于 8 MB。",
       "imageUnsupported": "无法插入此图片。",
       "multipleCellsRequired": "请选择多个单元格。",
       "multipleColumnsRequired": "请选择多列。",
