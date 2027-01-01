@@ -18,7 +18,7 @@ const notInNpm = (...names: string[]) => Object.fromEntries(names.map(name => [n
 const each = (reason: string, ...names: string[]) => Object.fromEntries(names.map(name => [name, reason]));
 const inEveryFormat = [
   'comments', 'dryRun', 'check', 'checkpoint', 'restore', 'discardCheckpoint', 'changesSince',
-  'readFrom', 'anchorAt', 'hitTest', 'renderAround', 'renderLabeled', 'renderChange',
+  'readFrom', 'anchorAt', 'hitTest', 'renderAround', 'renderLabeled', 'renderChange', 'verifyAgainst',
 ];
 
 /**

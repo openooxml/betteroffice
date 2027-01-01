@@ -16,7 +16,7 @@ published yet: names and shapes may still change.
 | Try | `dry_run`: what an edit batch would change, on a private copy |
 | Propose | `propose` (`propose_cells` in workbooks) with the `match` or `cell` that `grep` gives, `review`, `accept`, `reject`, `discard` |
 | Go back | `checkpoint`, `restore`, `changes_since` |
-| Save | `export`, `verify`: which parts of the original file are gone, and of which elements it has fewer |
+| Save | `export`, `verify` opens the result again, `verify_against` says which parts of a file are gone, and of which elements it has fewer |
 | Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |
 | Accept with comments (PowerPoint, Excel) | `accept_attributed`: accept with a comment of the author on each change of a slide that stays, or on each changed cell |
 

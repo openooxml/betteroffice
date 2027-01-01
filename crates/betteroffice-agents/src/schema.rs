@@ -213,6 +213,7 @@ mod tests {
             (word, "propose", read::<docx::ProposeRequest>),
             (word, "dryRun", read::<DryRunRequest<docx_edit::EditStep>>),
             (word, "accept", read::<docx::AcceptOptions>),
+            (word, "verify", read::<crate::VerifyOptions>),
             (word, "comments", read::<CommentOptions>),
             (word, "outline", read::<docx::OutlineOptions>),
             (word, "overview", read::<docx::OverviewOptions>),

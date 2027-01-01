@@ -369,7 +369,11 @@ impl Document {
         self.dirty == Dirty::Clean && self.default_limits
     }
 
-    pub(crate) fn source_bytes(&self) -> &[u8] {
+    /// The file this document was opened from.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn source_bytes(&self) -> &[u8] {
         &self.source
     }
 
