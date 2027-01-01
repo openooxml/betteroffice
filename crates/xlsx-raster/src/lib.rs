@@ -744,14 +744,14 @@ fn path_coord(value: f64) -> Result<f32, String> {
 }
 
 #[cfg(not(feature = "fonts"))]
-fn measure_piece(piece: &xlsx_render::TextPiece, part: &str) -> f32 {
-    font::measure_text(part, piece.font_size)
+fn measure_piece(text: &str, _: &[xlsx_render::TextPiece], piece: &xlsx_render::TextPiece) -> f32 {
+    font::measure_text(&text[piece.range.clone()], piece.font_size)
 }
 
 #[cfg(not(feature = "fonts"))]
 fn paint_pieces(
     pixmap: &mut Pixmap,
-    measured: &mut PieceWidths<impl FnMut(&xlsx_render::TextPiece, &str) -> f32>,
+    measured: &mut PieceWidths<impl MeasurePiece>,
     (x, y): (f32, f32),
     align: Align,
     clip: &DlRect,
@@ -760,14 +760,15 @@ fn paint_pieces(
 ) -> Result<(), String> {
     let widths: Vec<f32> = pieces
         .iter()
-        .map(|piece| measured.width(piece, &text[piece.range.clone()]))
+        .map(|piece| measured.width(text, pieces, piece))
         .collect();
-    let mut pen = aligned_left(x, align, widths.iter().sum());
-    for (piece, width) in pieces.iter().zip(widths) {
+    let left = aligned_left(x, align, widths.iter().sum());
+    let places = xlsx_render::piece_places(pieces, &widths, left);
+    for (piece, x) in pieces.iter().zip(places) {
         font::paint_text(
             pixmap,
             &font::TextRun {
-                x: pen,
+                x,
                 y,
                 text: &text[piece.range.clone()],
                 font_size_pt: piece.font_size,
@@ -783,13 +784,17 @@ fn paint_pieces(
                 dashed_underline: false,
             },
         );
-        pen += width;
     }
     Ok(())
 }
 
-/// The widths of the parts of one text command's pieces, each part measured
-/// once in its piece's face while the command's lines break and paint.
+/// The width of a piece of a text on the line it stands on.
+trait MeasurePiece: FnMut(&str, &[xlsx_render::TextPiece], &xlsx_render::TextPiece) -> f32 {}
+impl<M: FnMut(&str, &[xlsx_render::TextPiece], &xlsx_render::TextPiece) -> f32> MeasurePiece for M {}
+
+/// The widths of the parts of one text command's pieces while the command's
+/// lines break and paint. A part that reads from left to right is measured
+/// once in its piece's face; the others join with the letters next to them.
 struct PieceWidths<M> {
     measure: M,
     widths: HashMap<PieceFace, HashMap<String, f32>>,
@@ -798,7 +803,7 @@ struct PieceWidths<M> {
 /// A piece's family, bold, italic and size bits.
 type PieceFace = (Option<std::sync::Arc<str>>, bool, bool, u32);
 
-impl<M: FnMut(&xlsx_render::TextPiece, &str) -> f32> PieceWidths<M> {
+impl<M: MeasurePiece> PieceWidths<M> {
     fn new(measure: M) -> Self {
         Self {
             measure,
@@ -806,7 +811,16 @@ impl<M: FnMut(&xlsx_render::TextPiece, &str) -> f32> PieceWidths<M> {
         }
     }
 
-    fn width(&mut self, piece: &xlsx_render::TextPiece, part: &str) -> f32 {
+    fn width(
+        &mut self,
+        text: &str,
+        line: &[xlsx_render::TextPiece],
+        piece: &xlsx_render::TextPiece,
+    ) -> f32 {
+        if piece.is_rtl() {
+            return (self.measure)(text, line, piece);
+        }
+        let part = &text[piece.range.clone()];
         let face = (
             piece.font_family.clone(),
             piece.bold,
@@ -819,7 +833,7 @@ impl<M: FnMut(&xlsx_render::TextPiece, &str) -> f32> PieceWidths<M> {
         }
         #[cfg(test)]
         count(&PIECE_MEASURES);
-        let width = (self.measure)(piece, part);
+        let width = (self.measure)(text, line, piece);
         widths.insert(part.to_owned(), width);
         width
     }
@@ -832,11 +846,13 @@ fn wrapped_lines(
     wrap: &xlsx_render::TextWrap,
     text: &str,
     pieces: &[xlsx_render::TextPiece],
-    measured: &mut PieceWidths<impl FnMut(&xlsx_render::TextPiece, &str) -> f32>,
+    measured: &mut PieceWidths<impl MeasurePiece>,
     clip: Option<DlRect>,
 ) -> Vec<(f32, Vec<xlsx_render::TextPiece>)> {
-    let mut lines = xlsx_render::wrap_run_lines(text, pieces, wrap.width, |piece, part| {
-        measured.width(piece, part)
+    let mut lines = xlsx_render::wrap_piece_lines(text, pieces, wrap.width, |line| {
+        line.iter()
+            .map(|piece| measured.width(text, line, piece))
+            .sum()
     });
     let count = xlsx_render::wrap::wrapped_lines_kept(lines.len(), wrap);
     lines.truncate(count);

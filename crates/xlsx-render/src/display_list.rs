@@ -76,6 +76,10 @@ pub struct TextRun {
     pub color: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<TextRunBaseline>,
+    /// The level of the run's writing direction (UAX #9), odd from right to left. Set on every run
+    /// of a text with a right-to-left character, and then the runs cover all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bidi_level: Option<u8>,
 }
 
 impl TextRun {

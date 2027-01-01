@@ -85,7 +85,9 @@ pub use print_page::{
 };
 pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
-pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
+#[doc(hidden)]
+pub use text_runs::wrap_piece_lines;
+pub use text_runs::{TextPiece, has_right_to_left, piece_places, run_pieces, wrap_run_lines};
 
 /// The source runs of the text stored in a cell, as UTF-8 byte ranges into
 /// it, or `None` when it has none.
@@ -3094,10 +3096,10 @@ impl<'a> CellLabels<'a> {
                 match lookup(at) {
                     Some(runs)
                         if *text == **value
-                            && !has_right_to_left(&text)
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
-                        text_runs::cell_runs(&text, runs, styles, use_link_style)
+                        let runs = text_runs::cell_runs(&text, runs, styles, use_link_style);
+                        text_runs::directed(&text, runs, false)
                     }
                     _ => Vec::new(),
                 }
