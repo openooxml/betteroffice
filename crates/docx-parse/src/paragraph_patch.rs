@@ -39,6 +39,19 @@ pub struct ParagraphPatchV1 {
     pub front: Option<u32>,
 }
 
+impl ParagraphPatchV1 {
+    /// Whether it writes the paragraph in front as it stands in the source, whatever that holds:
+    /// nobody edited it since it was joined.
+    pub(crate) fn takes_front_as_it_is(&self) -> bool {
+        self.front.is_some()
+            && self.control_text.is_none()
+            && self.atom_edits.is_empty()
+            && self.text_edits.is_empty()
+            && self.run_edits.is_empty()
+            && self.para_deltas.is_empty()
+    }
+}
+
 /// Whether the inherited values a patch carries are known to match the styles the paragraph
 /// takes now. Where they are not, a changed run property keeps its explicit value instead of
 /// being removed in favour of the inherited one.

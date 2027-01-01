@@ -2178,14 +2178,7 @@ fn patched_paragraphs(
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
         patch_context.keeps_picture = context.keeps_picture;
-        // A joined line nobody edited since is its source, whatever that holds.
-        let untouched = patch.front.is_some()
-            && patch.control_text.is_none()
-            && patch.atom_edits.is_empty()
-            && patch.text_edits.is_empty()
-            && patch.run_edits.is_empty()
-            && patch.para_deltas.is_empty();
-        let result = if untouched {
+        let result = if patch.takes_front_as_it_is() {
             Ok(source[span].to_owned())
         } else {
             patch_paragraph_v1(&source[span], patch, &patch_context)
@@ -2788,18 +2781,26 @@ impl StoryParts<'_> {
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
         let fronts = super::splice::fronts(part);
-        for (at, gone, ahead) in part.breaks.iter().flat_map(|told| &told.lines) {
-            // Those that are gone are of its own source, not of that of the one in front.
-            let gone = match fronts.contains_key(at) {
-                true => Vec::new(),
-                false => gone.clone(),
-            };
+        let told = part.breaks.iter().flat_map(|told| &told.lines);
+        let told: BTreeMap<u32, _> = told.map(|(at, gone, ahead)| (*at, (gone, ahead))).collect();
+        let edited: Vec<u32> = patched.keys().copied().collect();
+        for at in edited.into_iter().filter(|_| !told.is_empty()) {
+            // Those that are gone are of the source it is written from.
+            let source = fronts.get(&at).unwrap_or(&at);
+            let gone = told
+                .get(source)
+                .map_or_else(Vec::new, |(gone, _)| (*gone).clone());
+            let ahead = told
+                .get(&at)
+                .map_or_else(Vec::new, |(_, ahead)| (*ahead).clone());
+            if gone.is_empty() && ahead.is_empty() {
+                continue;
+            }
             // One whose breaks the patch moved is written from the model.
-            if let Some(line) = patched.remove(at)
-                && let Some(line) =
-                    super::splice::line_with_told_breaks(&line, &(*at, gone, ahead.clone()))
+            if let Some(line) = patched.remove(&at)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, &(at, gone, ahead))
             {
-                patched.insert(*at, line);
+                patched.insert(at, line);
             }
         }
         if let (Some(source), Some(told), false) = (source, &part.breaks, fronts.is_empty()) {

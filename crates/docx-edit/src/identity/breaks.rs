@@ -492,7 +492,8 @@ fn told_breaks<'a>(
     for (_, ordinal, [opened, opens]) in lines {
         match (opened, opens) {
             (true, false) => told.entry(*ordinal).or_default().0.push(0),
-            (false, true) => return None,
+            // It has that setting from the line joined with it.
+            (false, true) => _ = hold_others.insert(*ordinal),
             _ => {}
         }
     }

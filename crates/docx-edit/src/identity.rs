@@ -6367,47 +6367,77 @@ impl EditingDoc {
                         let mut hidden = hidden.iter().take_while(|(at, _)| *at < now.end);
                         Some(hidden.any(|(_, of)| *of != own && Some(*of) != front))
                     };
-                    // A page break that opens a line is a setting of its mark: where the body holds
-                    // no other break, nothing is told.
-                    let opens_no_more = |ordinal: u32| {
-                        let key = part.backed.get(&ordinal)?.first()?.as_str();
-                        let (_, was) = seeded_units.get(key)?;
-                        let (_, now) = live_units.get(key)?;
-                        Some(now.segments.is_some() && breaks::opens(was) && !breaks::opens(now))
-                    };
-                    // Whether each break of a line that a join left in it closes the joined line too.
-                    let breaks_close = |ordinal: u32| {
+                    // The numbers of the breaks that a line written from the source of `front` has to
+                    // lose, where each that stands in it now is known: one put in front of it, one of
+                    // that source in its place, or one that closes its own source and so this line. A
+                    // page break that opens a line is a setting of its mark, which the joined line has
+                    // from `front`, and is told only where the body holds another break.
+                    let joined_breaks = |own: u32, front: &JoinedFront| -> Option<Vec<u32>> {
                         let breaks_of_line = docx_parse::serializer::breaks_of_line;
-                        let (breaks, _) = source_paragraph(ordinal).and_then(breaks_of_line)?;
-                        let Some(told) = &spliced.breaks else {
-                            return Some(breaks.len() == 1 && opens_no_more(ordinal)?);
-                        };
-                        let gone = told.lines.iter().filter(|(at, ..)| *at == ordinal);
-                        let gone: Vec<u32> = gone.flat_map(|(_, gone, _)| gone.clone()).collect();
-                        let left = (0u32..).zip(breaks).filter(|(at, _)| !gone.contains(at));
-                        let left: Vec<bool> = left.map(|(_, of)| of.closes).collect();
-                        let key = part.backed.get(&ordinal)?.first()?;
+                        let (of_front, _) =
+                            source_paragraph(front.ordinal).and_then(breaks_of_line)?;
+                        let (of_own, _) = source_paragraph(own).and_then(breaks_of_line)?;
+                        if of_front.is_empty() && of_own.is_empty() {
+                            return (!written_anew.contains(&own)).then(Vec::new);
+                        }
+                        let key = part.backed.get(&own)?.first()?;
+                        let (_, was) = seeded_units.get(key.as_str())?;
                         let (_, now) = live_units.get(key.as_str())?;
-                        let width = inline_width(now.segments.as_deref()?);
+                        let segments = now.segments.as_deref()?;
+                        let opening = [front.unit, *was].map(breaks::opens);
+                        let Some(told) = &spliced.breaks else {
+                            let known = [of_front.len(), of_own.len()] == opening.map(usize::from);
+                            return (known && breaks::opens(now) == opening[0]).then(Vec::new);
+                        };
+                        let line = told.lines.iter().find(|(at, ..)| *at == own);
+                        let (gone, new) = line.map_or((&[][..], &[][..]), |(_, gone, new)| {
+                            (gone.as_slice(), new.as_slice())
+                        });
                         let stand = plan.break_places.iter().flatten();
                         let stand = stand.filter(|(kind, line, _)| *kind != "opens" && line == key);
-                        let stand: Vec<bool> = stand.map(|(.., [at, ..])| *at == width).collect();
-                        Some(left.len() == stand.len() && left.iter().chain(&stand).all(|at| *at))
+                        let stand = stand.map(|(kind, _, [at, ..])| (*kind == "page", *at));
+                        let mut stand: Vec<(bool, u32)> = stand.collect();
+                        for page in new {
+                            stand.remove(stand.iter().position(|of| *of == (*page, 0))?);
+                        }
+                        let width = inline_width(segments);
+                        let left = (0u32..).zip(&of_own).filter(|(number, _)| {
+                            !gone.contains(number) && !(opening[1] && *number == 0)
+                        });
+                        let left: Vec<_> = left.map(|(_, of)| of).collect();
+                        for of in left.into_iter().rev() {
+                            let closes = of.closes && stand.pop()? == (of.page, width);
+                            closes.then_some(())?;
+                        }
+                        let opens = breaks::opens(now).then_some((true, 0));
+                        let mut stand = opens.into_iter().chain(stand).peekable();
+                        // Where the place of one is not known, all have to be there.
+                        if stand.clone().any(|(_, at)| at == u32::MAX) {
+                            let kinds = of_front.iter().map(|of| of.page);
+                            return stand.map(|(page, _)| page).eq(kinds).then(Vec::new);
+                        }
+                        let lost = (0u32..).zip(&of_front);
+                        let lost =
+                            lost.filter(|(_, of)| stand.next_if_eq(&(of.page, of.at)).is_none());
+                        let lost: Vec<u32> = lost.map(|(number, _)| number).collect();
+                        stand.next().is_none().then_some(lost)
                     };
+                    // What is told of the breaks of the sources each such line is written from.
+                    let (known_breaks, mut joined_told) =
+                        (RefCell::new(HashMap::new()), Vec::new());
+                    let other_fields = |ordinal: u32| told.contains(&ordinal);
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            // Nothing is told of the breaks in the source of the one in front, and
-                            // of this one it gets those that close it.
                             let front = front_of(ordinal).filter(|front| {
-                                let holds = |at| source_paragraph(at).is_none_or(holds_break);
-                                !written_anew.contains(&ordinal)
-                                    && !holds(front.ordinal)
-                                    && (!holds(ordinal) || breaks_close(ordinal) == Some(true))
-                                    && took_hidden(ordinal, Some(front.ordinal)) != Some(true)
+                                let breaks = joined_breaks(ordinal, front);
+                                breaks.is_some_and(|lost| {
+                                    known_breaks.borrow_mut().insert(ordinal, lost);
+                                    took_hidden(ordinal, Some(front.ordinal)) != Some(true)
+                                })
                             });
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
@@ -6693,9 +6723,10 @@ impl EditingDoc {
                         });
                         if front.is_some() {
                             // Fields of the line in front are its own there.
-                            let own_fields = fields_of.get(&own) == Some(&ordinal);
+                            let own_fields = fields_of.get(&own) == Some(&ordinal)
+                                || unchanged && !other_fields(own);
                             match patch {
-                                Ok(_) if modelled => {}
+                                Ok(_) if modelled && !unchanged => {}
                                 Ok(patch) if own_fields || !edited.contains(&own) => {
                                     spliced.legacy_paragraphs.retain(|line| line.ordinal != own);
                                     spliced.paragraph_patches.push(ParagraphPatchV1 {
@@ -6703,6 +6734,14 @@ impl EditingDoc {
                                         front: Some(ordinal),
                                         ..patch
                                     });
+                                    let lost = known_breaks.borrow_mut().remove(&own);
+                                    joined_told.extend(lost.map(|lost| (ordinal, lost)));
+                                    if seeded_units
+                                        .get(key.as_str())
+                                        .is_some_and(|(_, was)| breaks::opens(was))
+                                    {
+                                        joined_told.push((own, vec![0]));
+                                    }
                                 }
                                 Err(reason) if !edited.contains(&own) => {
                                     refused.insert(own, reason);
@@ -6764,6 +6803,21 @@ impl EditingDoc {
                             }
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
+                    }
+                    if let Some(told) = &mut spliced.breaks {
+                        for (ordinal, lost) in
+                            joined_told.into_iter().filter(|(_, lost)| !lost.is_empty())
+                        {
+                            match told.lines.iter_mut().find(|(at, ..)| *at == ordinal) {
+                                Some((_, gone, _)) => {
+                                    gone.extend(lost);
+                                    gone.sort_unstable();
+                                    gone.dedup();
+                                }
+                                None => told.lines.push((ordinal, lost, Vec::new())),
+                            }
+                        }
+                        told.lines.sort_unstable_by_key(|(at, ..)| *at);
                     }
                     for line in &mut spliced.legacy_paragraphs {
                         line.front = front_of(line.ordinal).map(|front| front.ordinal);

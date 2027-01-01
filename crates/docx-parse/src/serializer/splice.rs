@@ -3832,7 +3832,11 @@ fn keeps_unusual_spots(
     let joined: BTreeSet<&u32> = fronts.values().collect();
     let removed = part.removed.iter().filter(|at| !joined.contains(at));
     let source = |at: &u32| fronts.get(at).copied().unwrap_or(*at);
-    !patched.keys().any(|at| spots.needs_model(source(at)))
+    let copied = part.paragraph_patches.iter();
+    let copied = copied.filter(|patch| patch.takes_front_as_it_is());
+    let copied: BTreeSet<u32> = copied.map(|patch| patch.ordinal).collect();
+    let mut edited = patched.keys().filter(|at| !copied.contains(at));
+    !edited.any(|at| spots.needs_model(source(at)))
         && spots.admits(
             anchors.chain(removed.copied()),
             !part.table_patches.is_empty(),
