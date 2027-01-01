@@ -20,6 +20,7 @@ files/docx/serializer/index.api.d.ts
 files/docx/settingsParser.api.d.ts
 files/docx/structuredExport.api.d.ts
 files/docx/unzip.api.d.ts
+files/docx/usualPartNames.api.d.ts
 files/docx/wrapTypes.api.d.ts
 files/docx/zipContainer.api.d.ts
 files/fontPackDiagnostics.api.d.ts

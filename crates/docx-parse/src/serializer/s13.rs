@@ -2463,6 +2463,7 @@ impl StoryParts<'_> {
                 let mut xml = xml?;
                 if let (Some(source), Some(mut written)) = (source, written) {
                     super::unread::keep(source, part, &mut written, &mut xml);
+                    super::field_changes::put_back(source, part, &mut written, &mut xml);
                 }
                 let xml = keep(xml);
                 let touched = self.edited(path, part);
@@ -2873,6 +2874,7 @@ impl StoryParts<'_> {
         super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
+        super::field_changes::put_back(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }

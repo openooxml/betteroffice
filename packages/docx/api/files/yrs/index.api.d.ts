@@ -92,6 +92,7 @@ export { marksKeyToYrsAttrs, yrsAttrsToMarksKey } from './yrsToDocument';
 export * from './paragraphIdentity';
 export { proposalRevisionPreview, type DocxOccurrence, type DocxProposalFailure, type DocxProposalInput, type DocxProposalRecord, type DocxProposalRegistryState, type DocxProposalRequest, type DocxProposalResult, type DocxProposalSnapshot, type DocxProposalState, type DocxProposalStateRequest, type DocxProposalWithdrawRequest, } from './proposals';
 export { captureSessionSave, saveYrsDocx, writeSessionSave, type DocxDroppedStructure, type DocxKeptParagraph, type DocxSavedDocument, type DocxCommentSaveIdentity, type DocxCommentSaveBaseline, type DocxSaveOptions, type DocxSavedParagraph, type DocxSessionSave, } from './saveYrsDocx';
+export { withUsualPartNames } from '../docx/usualPartNames';
 export { headerFooterDisplayRIds, headerFooterStory, sessionSourcePackage } from './sessionInternals';
 export { PeerMetadataError, peerMetadataTags } from './peerMetadata';
 export { DirtyProjectionStories, dirtyProjectionStory, EditorDirtyStories, hostSaveMetadata, mergeDocxHostMetadata, proposalProjectionStories, editorSaveKeptUnchanged, editorSaveStructureDropped, saveEditorDocument, serialWorkerSaves, type EditorSaveRecord, } from './editorSave';

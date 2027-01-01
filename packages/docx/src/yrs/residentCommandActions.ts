@@ -2198,8 +2198,8 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
   };
   /**
    * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
-   * nothing, and what was typed or clicked behind it goes on. So does an equation that is not valid. Control+Backspace
-   * selected a word for it: that goes back too.
+   * nothing, and what was typed or clicked behind it goes on. Control+Backspace selected a word for it: that goes back too.
+   * An equation that is not valid changes nothing either.
    */
   const declined = <T extends DocxCommandApplyResult>(result: T, { kind, inputTime }: DocxCommandEnvelope, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) => {
     if (result.status !== 'refused' || !staysAtCaret(kind) || !at || !sameSelection(standing, at)) return result;

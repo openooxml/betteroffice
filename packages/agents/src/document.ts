@@ -1020,7 +1020,7 @@ export class DocxAgentDocument {
       const paragraphs = reopened.overview().paragraphs;
       const source = this.session.materializeDocx()?.originalBuffer;
       if (!structure || !source || !after) return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(structure ? [] : ['structure'])], structureDropped: dropped, keptUnchanged: kept };
-      const original = new Uint8Array(source);
+      const original = await this.underUsualPartNames(new Uint8Array(source));
       this.sourceCounts ??= await sourceModelCounts(original, engine.module);
       const report = await compareDocxStructure(original, bytes, this.sourceCounts, after);
       return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen', 'structure'], structure: report, unchecked: ['visual fidelity', 'semantic correctness'], structureDropped: dropped, keptUnchanged: kept };
@@ -2045,16 +2045,25 @@ export class DocxAgentDocument {
     }
   }
 
+  /** `bytes` with the part names a save gives, which a source may not have. */
+  private async underUsualPartNames(bytes: Uint8Array): Promise<Uint8Array> {
+    const { module } = await engineFor(this.session, 'docx');
+    return module.yrs.withUsualPartNames(bytes);
+  }
+
   private async checkCommentPart(allowLegacy = false): Promise<CommentSource | undefined> {
     const source = this.session.materializeDocx()?.originalBuffer;
     if (!source) return;
-    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) this.commentPartCheck = { source, allowLegacy, check: readCommentPart(source, allowLegacy) };
+    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) {
+      const check = this.underUsualPartNames(new Uint8Array(source)).then(bytes => readCommentPart(new Uint8Array(bytes).buffer, allowLegacy));
+      this.commentPartCheck = { source, allowLegacy, check };
+    }
     return this.commentPartCheck.check;
   }
 
   private commentBaselineBytes(version: number, deletion = false): Promise<Uint8Array> {
     if (this.commentPackageBaseline?.version !== version || this.commentPackageBaseline.deletion !== deletion) {
-      this.commentPackageBaseline = { version, deletion, bytes: deletion ? this.exportBytes(undefined, false) : this.export() };
+      this.commentPackageBaseline = { version, deletion, bytes: (deletion ? this.exportBytes(undefined, false) : this.export()).then(bytes => this.underUsualPartNames(bytes)) };
     }
     return this.commentPackageBaseline.bytes;
   }
