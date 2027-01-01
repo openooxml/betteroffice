@@ -16,6 +16,7 @@ import initWasmModule, {
 import type { InitInput } from './generated/pptx_wasm.js';
 import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '@betteroffice/shared/office-session/readWasmAsset';
+import { engineStartError } from '@betteroffice/shared/office-session/engineSupport';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
 import type { PngFontFace } from '@betteroffice/shared/office-session/pngFonts';
 import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
@@ -600,6 +601,8 @@ export function initWasm(
     },
     (error: unknown) => {
       initialization = undefined;
+      const failure = engineStartError(error);
+      if (failure !== error) throw failure;
       throw asset && engineKind !== 'native' ? packagedWasmError(asset, error) : toError(error);
     }
   );

@@ -2,6 +2,7 @@ import type { CollaborationPipeHost } from '@betteroffice/shared/collaboration-p
 import type { PipeCommandPayload, PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import { createSessionHost, type SessionHost } from '@betteroffice/shared/office-session/host';
+import { engineStartError } from '@betteroffice/shared/office-session/engineSupport';
 import { setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { deferReply, isHostMessage, transferable } from '@betteroffice/shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
@@ -458,7 +459,9 @@ export function createWorkbookSessionHost(
       const retainPeerHydration = 'retainPeerHydration' in input && input.retainPeerHydration === true;
       retainedHydration = retainPeerHydration;
       let wasm = input.wasm;
-      if (retainPeerHydration && wasm instanceof ArrayBuffer) wasm = await WebAssembly.compile(wasm);
+      if (retainPeerHydration && wasm instanceof ArrayBuffer) {
+        wasm = await WebAssembly.compile(wasm).catch((error: unknown) => { throw engineStartError(error); });
+      }
       setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(wasm, { png: input.png });

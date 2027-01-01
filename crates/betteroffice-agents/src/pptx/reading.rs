@@ -170,7 +170,7 @@ fn summary(deck: &Presentation, slide: &SlideSnapshot, index: usize) -> SlideSum
 }
 
 impl PptxAgentPresentation {
-    fn selected(&self, ids: &[String]) -> Result<ReadResponse> {
+    pub(super) fn selected(&self, ids: &[String]) -> Result<ReadResponse> {
         let request = ReadRequest {
             slide_ids: Some(ids.to_vec()),
         };

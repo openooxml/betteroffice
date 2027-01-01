@@ -98,6 +98,7 @@ dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
+ "betteroffice-drawingml",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-raster",
  "betteroffice-opc",
@@ -414,6 +415,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -667,8 +669,8 @@ dependencies = [
  "betteroffice-vsdx-render",
  "image",
  "png",
- "rustybuzz",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 
@@ -682,12 +684,13 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
+ "unicode-script",
 ]
 
 [[package]]
@@ -729,6 +732,7 @@ dependencies = [
 name = "betteroffice-xlsx"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
@@ -787,12 +791,14 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -819,9 +825,9 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
 ]

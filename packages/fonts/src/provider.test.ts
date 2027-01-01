@@ -5,7 +5,7 @@ import { createFontProvider as createCdnFontProvider } from './cdn';
 import { spyOnFontFetch } from './fontFetch.test-support';
 import {
   BASE_LATIN_FONTS, createFontProvider, registerBundledFontFace,
-  resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
+  BUNDLED_FONTS, resolveBundledFamilyFace, resolveGlyphFallbackFace, resolveLastResortFace,
   resolveLightVariantFace, resolveMetricCompatFace, resolveScriptFallbackFace,
   type BundledFontFace, type FontDecoder,
 } from './index';
@@ -222,4 +222,23 @@ test('shared face loaders keep conditional fallback and measurement metadata sep
   expect(raw).not.toBe(measured);
   expect(provider.resolveFamily('Selawik', false, false)).toBe(raw);
   expect(provider.resolve('Segoe UI', false, false)).toBe(measured);
+});
+
+test('only a family without any face, by its name or its widths, falls back to a general one', () => {
+  const provider = fontProvider(async () => new ArrayBuffer(16));
+  const names = [...new Set(BUNDLED_FONTS.filter(face => !face.script).flatMap(face => [face.family, face.metricCompatWith ?? face.family]))];
+  let read = 0;
+  for (const name of names) for (const weight of ['', ' Thin', ' Light', ' Medium', ' Black', ' ExtraBold', '-Heavy']) {
+    for (const [bold, italic] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+      if (weight && !resolveMetricCompatFace(name, false, italic)) continue;
+      expect(provider.isGeneralFallback!(name + weight, bold, italic), name + weight).toBe(false);
+      read += 1;
+    }
+  }
+  expect(read).toBeGreaterThan(400);
+  for (const family of ['Verdana', 'Aptos Narrow', 'Noto Naskh Arabic']) expect(provider.isGeneralFallback!(family, true, false), family).toBe(false);
+  for (const family of ['Garden', 'Garden Light', 'Garden Black', 'Montserrat SemiBold', 'Menlo']) {
+    expect(provider.isGeneralFallback!(family, false, false), family).toBe(true);
+  }
+  expect(provider.resolveLastResort('Garden', false, false, 'word')).toBe(provider.resolveFamily('Liberation Sans', false, false)!);
 });

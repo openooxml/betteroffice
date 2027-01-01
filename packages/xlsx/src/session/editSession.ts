@@ -11,6 +11,7 @@ import {
   type WorkbookCommandTicket, type WorkbookSubmitOptions,
 } from './commandProtocol';
 import { registerPostedReads } from './postedReads';
+import { stampPicturePayload } from './clientRecovery';
 
 type SessionOptions<X> = WorkerEditSessionOptions<unknown, WorkbookEditPayload,
   WorkbookCommandSelection, Partial<WorkbookEditState>, WorkbookCommandFrame, X>;
@@ -264,8 +265,9 @@ export function createWorkbookEditSession<X = unknown>(options: Omit<SessionOpti
       const native: { ticket?: WorkbookCommandTicket } = {};
       nativeTickets.add(native);
       try {
-        if (options.normalizePayload) {
-          const normalized = options.normalizePayload(payload.payload);
+        const captured = stampPicturePayload(kind, payload.payload);
+        if (options.normalizePayload || captured !== payload.payload) {
+          const normalized = options.normalizePayload ? options.normalizePayload(captured) : captured;
           payload = { ...payload, payload: normalized, ...(payload.compatibility ? {
             compatibility: { ...payload.compatibility, payload: normalized } as WorkbookCommand,
           } : {}) };
@@ -283,6 +285,8 @@ export function createWorkbookEditSession<X = unknown>(options: Omit<SessionOpti
     runAfterEdits: (call) => runAfter(call, false),
     async command(input) {
       validateWorkbookCommandEnvelope(input);
+      const stamped = stampPicturePayload(input.kind, input.payload);
+      if (stamped !== input.payload) input = { ...input, payload: stamped } as WorkbookCommand;
       if (options.onAdmit) input = structuredClone(input);
       checkActive();
       if (input.session !== identity.session || input.incarnation !== identity.incarnation ||

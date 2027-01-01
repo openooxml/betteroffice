@@ -240,6 +240,7 @@
     "recoveryFailed": "Kurtarılan çalışma kitabı indirilemedi. Yeniden deneyin.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "browserTooOld": "Bu tarayıcı düzenleyici için çok eski.",
     "failedToSave": "Çalışma kitabı kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "slowSave": "Kaydetme işlemi normalden uzun sürüyor.",
     "reloadPage": "Sayfayı yeniden yükle",

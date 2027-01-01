@@ -20,6 +20,7 @@ import {
   clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
+  isLockedContentRefusal,
   sameYrsSelection,
   tableBoundaryDeleteTarget,
   withYrsSelectionCause,
@@ -324,11 +325,12 @@ function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRan
   };
 }
 
-/** Runs `operation`; the engine's refusal of a write into a table cell with no story is dropped when nothing was written. */
+/** Runs `operation`; the engine's refusal of a table in a locked control or of a cell with no story is dropped when nothing was written. */
 function declineCellRefusal(session: YrsSession | null, operation: () => void | Promise<void>): void | Promise<void> {
   const version = readSessionVersion(session);
   const decline = (error: unknown): void => {
-    if (version === null || !isCellHasNoStoryRefusal(error) || readSessionVersion(session) !== version) throw error;
+    const refused = isCellHasNoStoryRefusal(error) || isLockedContentRefusal(error);
+    if (version === null || !refused || readSessionVersion(session) !== version) throw error;
   };
   try {
     const result = operation();

@@ -17,6 +17,7 @@ mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod merge_overlap;
 mod own_values;
+mod pictures;
 mod preserved_fragments;
 #[cfg(feature = "pdf")]
 #[path = "print.rs"]
@@ -811,10 +812,14 @@ struct ChartCache {
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
     /// the pictures each sheet shows now.
     shown: HashMap<usize, ShownPictures>,
+    /// whether the drawing of a source sheet can be edited, after whether the whole file was read
+    /// to say so.
+    edits_drawing: HashMap<usize, (bool, bool)>,
 }
 
 struct ShownPictures {
     epoch: u64,
+    editable: bool,
     pictures: Arc<Vec<SheetPicture>>,
     /// where in `pictures` the box plots are whose cells are not read yet.
     unread: Vec<usize>,
@@ -1214,6 +1219,9 @@ impl Workbook {
         model.styles.read_declared_number_formats();
         validate_model(&model)?;
         validate_chart_source(&model, source_package.is_some())?;
+        if client_id.is_some() && model.sheets.iter().any(|sheet| !sheet.pictures.is_empty()) {
+            return Err(Error::CollaborativeStructureOperation);
+        }
         let active_sheet = if (active_sheet.0 as usize) < model.sheets.len() {
             active_sheet
         } else {
@@ -1259,9 +1267,11 @@ impl Workbook {
             }
             retain_array_formulas(&model, &mut projected);
             if client_id.is_none() {
-                for (source, target) in model.sheets.iter().zip(&mut projected.sheets) {
-                    target.hidden_col_widths = source.hidden_col_widths.clone();
-                    target.hidden_row_heights = source.hidden_row_heights.clone();
+                projected.picture_media = model.picture_media;
+                for (source, target) in model.sheets.into_iter().zip(&mut projected.sheets) {
+                    target.pictures = source.pictures;
+                    target.hidden_col_widths = source.hidden_col_widths;
+                    target.hidden_row_heights = source.hidden_row_heights;
                 }
             } else {
                 derive_source_hidden_sizes(&mut projected, &structure.sheet_keys, Some(&model));
@@ -2094,6 +2104,7 @@ impl Workbook {
                         .filter(|_| !self.is_collaborative()),
                     self.active_sheet,
                     false,
+                    &self.picture_plan(&self.model),
                 )?;
                 if parts
                     .iter()
@@ -2108,6 +2119,7 @@ impl Workbook {
             None => self.rezip(&xlsx_parse::serialize_workbook_with_active_sheet(
                 &self.model,
                 self.active_sheet,
+                &self.picture_plan(&self.model),
             )?),
         }
     }
@@ -3229,6 +3241,7 @@ impl Workbook {
             options,
             FormulaEntry::Carried,
             &moved_answers,
+            false,
             &mut |_| {},
         )?;
         if result.applied {
@@ -3374,7 +3387,14 @@ impl Workbook {
         ops: Vec<Op>,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
-        self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], &mut |_| {})
+        self.apply_ops_marked(
+            ops,
+            options,
+            FormulaEntry::Introduced,
+            &[],
+            false,
+            &mut |_| {},
+        )
     }
 
     /// [`Workbook::apply_ops`] with its stages timed by `now`.
@@ -3385,7 +3405,7 @@ impl Workbook {
         now: &mut impl FnMut() -> f64,
     ) -> Result<(MutationResult, EditProfile)> {
         profiled(now, |mark| {
-            self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], mark)
+            self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], false, mark)
         })
     }
 
@@ -3396,7 +3416,7 @@ impl Workbook {
         ops: Vec<Op>,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
-        self.apply_ops_marked(ops, options, FormulaEntry::Carried, &[], &mut |_| {})
+        self.apply_ops_marked(ops, options, FormulaEntry::Carried, &[], false, &mut |_| {})
     }
 
     fn apply_ops_marked(
@@ -3405,6 +3425,7 @@ impl Workbook {
         options: CalculationOptions,
         entry: FormulaEntry,
         moved_answers: &[MovedAnswer],
+        allow_protected: bool,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         if ops.is_empty() {
@@ -3417,7 +3438,7 @@ impl Workbook {
             origins,
             axes,
             auxiliary_changed,
-        } = self.stage_ops(&mut ops, entry, preview, false)?;
+        } = self.stage_ops(&mut ops, entry, preview, allow_protected)?;
         let mut staged = apply;
         let model = &mut staged.model;
         if !auxiliary_changed
@@ -3516,11 +3537,12 @@ impl Workbook {
             refuse_created_table_shift(staged, op)?;
             self.ensure_table_formulas_stay(staged, op)?;
             self.ensure_data_tables_stay(staged, op)?;
-            drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
+            drawings_move |= self.ensure_drawings_follow(staged, &origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
+            self.validate_picture_target(staged, &origins, &axes, op)?;
             validate_insert_capacity(staged, op)?;
             // a row or column edit writes no formula, so the answer to the one before it still holds
             let tracks = edited_tracks_sheet(op).filter(|_| !taken);
@@ -3623,6 +3645,7 @@ impl Workbook {
         for (index, cells) in filled.into_iter().rev() {
             ops.splice(index..index, cells);
         }
+        self.settle_pictures(&mut preview, &origins, &axes);
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
@@ -4023,6 +4046,7 @@ impl Workbook {
             }
             None => self.recalculate_scope(scope, &rewritten, options),
         };
+        self.settle_restored_pictures();
         self.publish(update);
         Ok(MutationResult {
             applied: true,
@@ -4153,6 +4177,7 @@ impl Workbook {
             }
             None => self.recalculate_scope(scope, &rewritten, options),
         };
+        self.settle_restored_pictures();
         self.publish(update);
         Ok(MutationResult {
             applied: true,
@@ -5252,7 +5277,8 @@ impl Workbook {
             validate_range(range)?;
         }
         let geometry = self.sheet_geometry(sheet)?;
-        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
+        let pictures = self.sheet_pictures(sheet);
+        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options, &pictures)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
@@ -5261,7 +5287,7 @@ impl Workbook {
             &[],
             &geometry,
             None,
-            &self.sheet_pictures(sheet),
+            &pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&owner, chart),
             |rows, cols| {
@@ -5420,6 +5446,7 @@ impl Workbook {
     /// share, through a copied sheet, cannot move for one of them alone.
     fn ensure_drawings_follow(
         &self,
+        model: &WorkbookModel,
         origins: &[Option<usize>],
         axes: &[Option<xlsx_parse::SheetAxes>],
         op: &Op,
@@ -5457,7 +5484,13 @@ impl Workbook {
                 "{part} references cells this edit would move, and it cannot be rewritten"
             ))
         };
-        match package.drawings_after_shift(*origin, sheet_axes, shift) {
+        let edits = &require_sheet(model, sheet)?.pictures;
+        let pictures = if edits.is_empty() {
+            Vec::new()
+        } else {
+            self.effective_pictures(model, origins, axes, sheet)
+        };
+        match package.drawings_after_shift(*origin, sheet_axes, shift, edits, &pictures) {
             Err(part) => Err(refused(part)),
             Ok(true) if copied => Err(refused(package.drawing_part(*origin).unwrap_or_default())),
             Ok(moves) => Ok(moves),
@@ -6477,6 +6510,9 @@ impl Workbook {
                 }
                 Op::SetCharts { .. }
                 | Op::SetChartAnchor { .. }
+                | Op::AddPicture { .. }
+                | Op::SetPictureAnchor { .. }
+                | Op::RemovePicture { .. }
                 | Op::SetDefinedNames { .. }
                 | Op::SetTables { .. }
                 | Op::RestoreTable { .. }
@@ -7350,6 +7386,9 @@ fn refuse_created_table_shift(model: &WorkbookModel, op: &Op) -> Result<()> {
 fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
     for op in ops {
         match op {
+            Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. } => {
+                return Err(Error::CollaborativeStructureOperation);
+            }
             Op::AddSheet { index, .. } if *index == sheets => sheets += 1,
             Op::AddSheet { .. } => return Err(Error::CollaborativeSheetPosition),
             Op::SetDefinedName { name, .. } | Op::DeleteDefinedName { name, .. }
@@ -7709,6 +7748,9 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
         | Op::SetChartAnchor { sheet, .. }
+        | Op::AddPicture { sheet, .. }
+        | Op::SetPictureAnchor { sheet, .. }
+        | Op::RemovePicture { sheet, .. }
         | Op::MergeCells { sheet, .. }
         | Op::UnmergeCells { sheet, .. }
         | Op::PatchRangeStyle { sheet, .. }
@@ -7989,6 +8031,9 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 ));
             }
         }
+        Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. } => {
+            pictures::validate(model, op)?;
+        }
         Op::SetChartAnchor {
             sheet,
             frame,
@@ -8131,6 +8176,17 @@ fn validate_insert_capacity(model: &WorkbookModel, op: &Op) -> Result<()> {
 /// An insertion that would push a marker a chart must move off the grid is
 /// refused: clamping it would resize an object whose `editAs` forbids resizing.
 fn refuse_off_grid_chart_anchors(sheet: &Sheet, op: &Op, axis: &str) -> Result<()> {
+    let fits = |anchor| insertion_keeps_chart_anchor_on_grid(anchor, op);
+    if !sheet.pictures.is_empty()
+        && (sheet.pictures.added.iter().any(|p| !fits(p.anchor))
+            || sheet
+                .pictures
+                .changed
+                .values()
+                .any(|p| !p.removed && !fits(p.anchor)))
+    {
+        return Err(Error::InvalidOperation(pictures::BOUNDS.into()));
+    }
     if sheet
         .charts
         .iter()
@@ -8192,6 +8248,14 @@ fn cells_in(range: CellRange) -> impl Iterator<Item = CellRef> {
 /// this crate cannot create one. A chart-bearing model with no source package
 /// would save as a workbook that lost every chart, so it is refused instead.
 fn validate_chart_source(model: &WorkbookModel, has_source_package: bool) -> Result<()> {
+    if !has_source_package
+        && model
+            .sheets
+            .iter()
+            .any(|sheet| !sheet.pictures.changed.is_empty())
+    {
+        return Err(Error::InvalidOperation(pictures::STALE.into()));
+    }
     if has_source_package || model.sheets.iter().all(|sheet| sheet.charts.is_empty()) {
         return Ok(());
     }
@@ -9598,22 +9662,27 @@ impl Workbook {
         view: Option<(&GridGeometry, &Viewport)>,
     ) -> Arc<Vec<SheetPicture>> {
         let index = sheet.0 as usize;
-        let (Some(origin), Some(package), Some(model)) = (
-            self.preserved.origins.get(index).copied().flatten(),
-            self.source_package.as_ref(),
-            self.model.sheets.get(index),
-        ) else {
+        let Some(model) = self.model.sheets.get(index) else {
             return Arc::default();
         };
-        let authored = self.source_pictures(package, origin);
-        if authored.is_empty() {
+        let origin = self.preserved.origins.get(index).copied().flatten();
+        let (origin, authored) = match (origin, self.source_package.as_ref()) {
+            (Some(origin), Some(package)) => (origin, self.source_pictures(package, origin)),
+            _ => Default::default(),
+        };
+        if authored.is_empty() && model.pictures.added.is_empty() {
             return authored;
         }
+        let editable = self.edits_pictures(sheet, &authored);
         let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
         let shown = match cache.shown.entry(index) {
-            Entry::Occupied(entry) if entry.get().epoch == self.model_epoch => entry.into_mut(),
+            Entry::Occupied(entry)
+                if (entry.get().epoch, entry.get().editable) == (self.model_epoch, editable) =>
+            {
+                entry.into_mut()
+            }
             entry => entry
-                .insert_entry(self.shown_pictures(sheet, origin, &authored))
+                .insert_entry(self.shown_pictures((sheet, model), origin, &authored, editable))
                 .into_mut(),
         };
         let due: Vec<usize> = shown
@@ -9700,16 +9769,17 @@ impl Workbook {
     /// cells its box plots name.
     fn shown_pictures(
         &self,
-        sheet: SheetId,
+        (sheet, model): (SheetId, &Sheet),
         origin: usize,
         authored: &[SheetPicture],
+        editable: bool,
     ) -> ShownPictures {
         let axes = self
             .preserved
             .axes
             .get(sheet.0 as usize)
             .and_then(Option::as_ref);
-        let pictures: Vec<SheetPicture> = authored
+        let mut pictures: Vec<SheetPicture> = authored
             .iter()
             .filter_map(|picture| {
                 let mut picture = picture.clone();
@@ -9725,14 +9795,15 @@ impl Workbook {
                         return None;
                     }
                 }
-                if let Some(axes) = axes {
-                    picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
-                }
+                picture.anchor = pictures::source_anchor(model, &picture, axes)?;
                 self.current_picture(sheet, picture)
             })
             .collect();
+        pictures.extend(pictures::added_pictures(model));
+        pictures::name(model, &mut pictures, editable);
         ShownPictures {
             epoch: self.model_epoch,
+            editable,
             unread: (0..pictures.len())
                 .filter(|&at| matches!(pictures[at].content, PictureContent::BoxPlot(_)))
                 .collect(),
@@ -9861,6 +9932,9 @@ impl Workbook {
     /// The encoded bytes of the image an `image` draw command names by `asset_id`.
     pub fn media_bytes(&self, asset_id: &str) -> Result<Vec<u8>> {
         let missing = || Error::InvalidOperation(format!("no picture draws {asset_id}"));
+        if let Some(data) = self.model.picture_media.get(asset_id) {
+            return Ok(data.to_vec());
+        }
         let package = self.source_package.as_ref().ok_or_else(missing)?;
         let holds = |pictures: &[SheetPicture]| {
             pictures.iter().any(|picture| {
@@ -9946,6 +10020,7 @@ fn png_viewport(
     sheet: &Sheet,
     geometry: &GridGeometry,
     options: &RenderOptions,
+    pictures: &[SheetPicture],
 ) -> Result<(Viewport, u32, u32)> {
     let mut viewport = match options.range {
         Some(range) => viewport_for_range_with_geometry(geometry, range),
@@ -9953,6 +10028,9 @@ fn png_viewport(
             renderable(sheet, geometry, grown, options.scale)
         }),
     };
+    if options.range.is_none() {
+        pictures::grow_viewport(&mut viewport, sheet, geometry, pictures, options.scale);
+    }
     viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
     viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
     validate_viewport(&viewport)?;
@@ -10079,7 +10157,10 @@ impl CalculationScope {
             | Op::RestoreColStyles { .. }
             | Op::RestoreRowStyles { .. }
             | Op::SetCharts { .. }
-            | Op::SetChartAnchor { .. } => Self::Kept,
+            | Op::SetChartAnchor { .. }
+            | Op::AddPicture { .. }
+            | Op::SetPictureAnchor { .. }
+            | Op::RemovePicture { .. } => Self::Kept,
             Op::SetCell { sheet, at, cell } => {
                 let style = model
                     .sheet(*sheet)

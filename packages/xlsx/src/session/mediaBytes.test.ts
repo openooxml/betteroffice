@@ -34,6 +34,46 @@ beforeAll(async () => {
   bytes = await zip.generateAsync({ type: 'uint8array' });
 });
 
+for (const kind of ['movePicture', 'resizePicture'] as const) {
+  test(`${kind} refuses a ${kind === 'movePicture' ? 'pinned' : 'rotated'} picture without ending the session`, async () => {
+    const zip = await JSZip.loadAsync(bytes);
+    const path = 'xl/drawings/drawing1.xml';
+    const drawing = await zip.file(path)!.async('string');
+    zip.file(path, kind === 'movePicture'
+      ? drawing.replace(/<xdr:twoCellAnchor>[\s\S]*?<\/xdr:to>/,
+        '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="914400" cy="457200"/>')
+        .replace('</xdr:twoCellAnchor>', '</xdr:absoluteAnchor>')
+      : drawing.replace('<xdr:spPr/>', '<xdr:spPr><a:xfrm rot="5400000"/></xdr:spPr>'));
+    const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const saved = await session.save();
+      const id = `${path}#0`;
+      const envelope = { ...session.commandIdentity, seq: 1, basis: session.confirmedBasis };
+      const status = await session.submit(kind === 'movePicture'
+        ? { ...envelope, kind, payload: { args: [0, id, 10, 10] } }
+        : { ...envelope, kind, payload: { args: [0, id, { left: 0, top: 0, right: 20, bottom: 10 }] } });
+      expect(status).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+      expect(await session.save()).toEqual(saved);
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+}
+
+test('a picture edit following a row shift in one raw batch refuses the whole batch', async () => {
+  const session = await createTestWorkbookSession(bytes);
+  try {
+    const saved = await session.save();
+    const from = { kind: 'twoCell', edit_as: 'twoCell', from: { col: 1, colOff: 0, row: 2, rowOff: 0 },
+      to: { col: 3, colOff: 0, row: 5, rowOff: 0 } };
+    const ops = [{ type: 'insertRows', sheet: 0, at: 0, count: 1 },
+      { type: 'removePicture', sheet: 0, picture: 'xl/drawings/drawing1.xml#0', part: MEDIA, from }];
+    expect(await session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis,
+      kind: 'applyOps', payload: { args: [ops] } })).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+    expect(await session.save()).toEqual(saved);
+    expect(session.failure).toBeUndefined();
+  } finally { await session.dispose(); }
+});
+
 test('a session serves the image part a picture on the frame names', async () => {
   const session = await createTestWorkbookSession(bytes);
   try {

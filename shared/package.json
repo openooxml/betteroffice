@@ -60,6 +60,7 @@
     "./office-session/deferredWorker": "./office-session/deferredWorker.ts",
     "./office-session/docxReview": "./office-session/docxReview.ts",
     "./office-session/engineLoad": "./office-session/engineLoad.ts",
+    "./office-session/engineSupport": "./office-session/engineSupport.ts",
     "./office-session/fetchWasm": "./office-session/fetchWasm.ts",
     "./office-session/fontCdn": "./office-session/fontCdn.ts",
     "./office-session/fontCdnRuntime": "./office-session/fontCdnRuntime.ts",

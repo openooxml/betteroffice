@@ -160,18 +160,21 @@ impl PackageSlot {
                 .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .collect::<HashSet<_>>();
             let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                wanted.contains(&name.trim_start_matches('/').to_ascii_lowercase())
+                let name = name.trim_start_matches('/').to_ascii_lowercase();
+                wanted.contains(&name) || name.contains("drawing") && name.ends_with(".xml")
             }) else {
                 return true;
             };
             let holds = |bytes: &[u8], needle: &[u8]| {
                 bytes.windows(needle.len()).any(|window| window == needle)
             };
-            parts.iter().any(|(_, bytes)| {
+            parts.iter().any(|(name, bytes)| {
                 holds(bytes, b"dataValidation")
                     || holds(bytes, b"comments")
                     || holds(bytes, b"threadedComment")
                     || holds(bytes, b"vmlDrawing")
+                    || name.to_ascii_lowercase().contains("drawing")
+                        && xlsx_parse::names_cells(bytes)
             })
         })
     }
@@ -301,6 +304,56 @@ impl PackageSlot {
         }
         pictures.extend(xlsx_parse::sheet_pictures(&parts, path, theme));
         pictures
+    }
+
+    /// Whether the whole file has been read.
+    pub(crate) fn is_parsed(&self) -> bool {
+        match self {
+            Self::Present(_) => true,
+            Self::Deferred { rebuilt, .. } => rebuilt.get().is_some(),
+        }
+    }
+
+    /// Whether the pictures on source sheet `sheet` can be edited. A deferred package answers from
+    /// the links between its parts; the edit itself reads the whole file and can still refuse.
+    pub(crate) fn edits_drawing(&self, sheet: usize) -> bool {
+        let edits = |package: &PreservedPackage| {
+            PreservedPackage::picture_drawing(Some(package), Some(sheet), &Default::default(), true)
+                .is_ok()
+        };
+        let (source, facts) = match self {
+            Self::Present(package) => return edits(package),
+            Self::Deferred {
+                source,
+                facts,
+                rebuilt,
+                ..
+            } => match rebuilt.get() {
+                Some(package) => return package.as_ref().is_ok_and(edits),
+                None => (source, PackageFactsView::from_facts(facts)),
+            },
+        };
+        let sheets = (0..facts.source_sheet_count()).filter_map(|at| facts.source_sheet_part(at));
+        let links: Vec<(&str, String)> = sheets
+            .map(|path| (path, xlsx_parse::relationship_part_of(path)))
+            .collect();
+        let rels = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+            links.iter().any(|(_, rels)| same_part(name, rels))
+        })
+        .unwrap_or_default();
+        let drawings = |path: &str, link: &str| {
+            let (_, rels) = rels.iter().find(|(name, _)| same_part(name, link))?;
+            xlsx_parse::sheet_drawing_targets(rels, path)
+        };
+        let Some(own) = facts.source_sheet_part(sheet) else {
+            return false;
+        };
+        let (mut held, mut others) = (Vec::new(), Vec::new());
+        for (path, link) in &links {
+            let found = drawings(path, link).unwrap_or_default();
+            if *path == own { &mut held } else { &mut others }.extend(found);
+        }
+        held.len() < 2 && !held.iter().any(|drawing| others.contains(drawing))
     }
 
     /// The bytes of source part `path`.
@@ -738,7 +791,14 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
                     r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="952500" cy="952500"/>
                     <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3" name="Picture"/><xdr:cNvPicPr/>
                     </xdr:nvPicPr><xdr:blipFill><a:blip r:embed="image"/></xdr:blipFill>
-                    <xdr:spPr/></xdr:pic><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#,
+                    <xdr:spPr/></xdr:pic><xdr:clientData/></xdr:absoluteAnchor>
+                    <xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>
+                    <xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                    <xdr:ext cx="190500" cy="95250"/>
+                    <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="4" name="Logo" descr="Our logo"/>
+                    <xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="image"/>
+                    </xdr:blipFill><xdr:spPr><a:xfrm rot="5400000"/></xdr:spPr></xdr:pic>
+                    <xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#,
                 ),
                 "xl/drawings/_rels/drawing1.xml.rels" => (
                     "</Relationships>",
@@ -768,6 +828,11 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
             command,
             xlsx_render::DrawCmd::Image { asset_id, .. } if &**asset_id == "xl/media/image1.png"
         )));
+        let regions: Vec<_> = deferred.pictures.iter().collect();
+        let can: Vec<_> = regions.iter().map(|r| (r.movable, r.resizable)).collect();
+        assert_eq!(can, [(false, false), (true, false)]);
+        assert_eq!(regions[1].label, "Our logo");
+        assert!(regions[0].order < regions[1].order);
         assert_eq!(deferred, present.display_list(&viewport).unwrap());
         assert_eq!(
             workbook.media_bytes("xl/media/image1.png").unwrap(),

@@ -1,6 +1,7 @@
 import initWasmModule, { VsdxDocument, VsdxRenderer, rendererVersion, decodeFontFace as decodePackedFontFace } from './generated/vsdx_wasm.js';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
 import { GlyphCache } from '@betteroffice/shared/glyphCache';
+import { engineStartError } from '@betteroffice/shared/office-session/engineSupport';
 import { glyphSources } from '../render/text';
 import { renderPng as renderEnginePng } from './enginePng';
 import { wasmAssetUrl } from './asset';
@@ -76,7 +77,7 @@ let initialization: Promise<void> | undefined;
 export function initWasm(input: WasmInitInput = wasmAssetUrl()): Promise<void> {
   if (initialized) return Promise.resolve();
   if (initialization) return initialization;
-  initialization = initWasmModule({ module_or_path: input }).then(() => { initialized = true; }, error => { initialization = undefined; throw toError(error); });
+  initialization = initWasmModule({ module_or_path: input }).then(() => { initialized = true; }, error => { initialization = undefined; throw toError(engineStartError(error)); });
   return initialization;
 }
 function ownFace(face: VsdxFontFace): VsdxFontFace { return { family: face.family, bold: face.bold ?? false, italic: face.italic ?? false, bytes: face.bytes.slice() }; }

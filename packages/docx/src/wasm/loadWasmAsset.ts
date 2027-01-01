@@ -23,6 +23,7 @@
 
 import { readWasmSync as readAssetSync } from '@betteroffice/shared/office-session/readWasmAsset';
 import { fetchWasm } from '@betteroffice/shared/office-session/fetchWasm';
+import { engineStartError } from '@betteroffice/shared/office-session/engineSupport';
 
 export type WasmSyncInput = BufferSource | WebAssembly.Module;
 export type WasmAsyncInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -241,7 +242,8 @@ export function createWasmModuleState(options: {
       (error: unknown) => {
         pending = undefined;
         compiled = undefined;
-        throw error instanceof Error ? error : new Error(String(error));
+        const failure = engineStartError(error);
+        throw failure instanceof Error ? failure : new Error(String(failure));
       }
     );
     return pending;

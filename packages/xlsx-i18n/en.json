@@ -240,6 +240,7 @@
     "recoveryFailed": "The recovered workbook couldn't be downloaded. Try again.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
+    "browserTooOld": "This browser is too old for the editor.",
     "failedToSave": "The workbook could not be saved. Your changes are still here.",
     "slowSave": "Saving is taking longer than usual.",
     "reloadPage": "Reload page",

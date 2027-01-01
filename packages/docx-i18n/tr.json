@@ -610,6 +610,7 @@
     "failedToLoadUnsupported": "Bu belge, bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor.",
     "editorUnavailable": "Düzenleyici yüklenemedi",
     "editorUnavailableDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "browserTooOld": "Bu tarayıcı düzenleyici için çok eski.",
     "reloadPage": "Sayfayı yeniden yükle",
     "unableToParse": "Belge ayrıştırılamadı",
     "somethingWentWrong": "Bir şeyler ters gitti",

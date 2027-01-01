@@ -40,6 +40,10 @@ export interface ResidentFontRequirement {
   scripts?: FontScript[];
   characters?: string[];
   characterBits?: string;
+  /** Families that draw this one, in order of preference, when it has no face of its own. */
+  alternates?: string[];
+  /** Whether only an embedded or app face of an alternate may be used, not a stand-in for it. */
+  exactAlternates?: boolean;
 }
 
 /** @internal */
@@ -50,12 +54,19 @@ export function fontRequirementCharacters(requirement: ResidentFontRequirement):
 /** The requirement of the regular default family, the one layout draws the tracked paragraph mark in. */
 const PARAGRAPH_MARK_KEY = 'calibri|0|0';
 
+/** The first family of a list, unquoted: the one a painter looks up. */
+function paintedFamily(families: string): string {
+  const [, quoted, plain] = /^\s*(?:["']([^"']*)["']|([^,]*))/.exec(families) ?? [];
+  return (quoted ?? plain ?? families).trim() || families;
+}
+
 function mergeRequirements(requirements: ResidentFontRequirement[]): ResidentFontRequirement[] {
   const merged = new Map<string, ResidentFontRequirement>();
   for (const requirement of requirements) {
     const characters = fontRequirementCharacters(requirement);
     const known = merged.get(requirement.key);
     merged.set(requirement.key, known ? {
+      ...requirement,
       ...known,
       scripts: [...new Set([...(known.scripts ?? []), ...(requirement.scripts ?? [])])],
       characters: [...new Set([...(known.characters ?? []), ...characters])],
@@ -157,6 +168,65 @@ export function createRustMeasureSource(options: {
       : undefined },
   );
   let compat: CompatibilityFlags | undefined;
+  /** The families that may put their own face in front of this one's chain: only where it, and the name it is painted under, would end at a general fallback. */
+  const alternatesFor = ({ family, bold, italic, alternates, exactAlternates }: ResidentFontRequirement) =>
+    alternates?.length && ![family, paintedFamily(family)].some(name => hosted?.has(name.trim().toLowerCase()) || (exactAlternates
+      ? registry.getCachedFamilyFace(name, bold, italic) !== undefined
+      : !registry.fallsBack(name, bold, italic))) ? alternates : [];
+
+  /** Loads the family and its alternates up to the first usable one; whether any was new. */
+  const prepareFamily = async (requirement: ResidentFontRequirement) => {
+    const { family, bold, italic, alternates, exactAlternates } = requirement;
+    let changed = false;
+    const load = async (name: string, alternate?: 'own' | 'supplied') => {
+      const cached = registry.getCachedFontIdChain(name, bold, italic, false, alternate);
+      if (cached) return cached;
+      const ids = await registry.getFontIdChain(name, bold, italic, alternate);
+      changed = true;
+      return ids;
+    };
+    try {
+      await load(family);
+      if (alternates?.length) await load(paintedFamily(family));
+      for (const name of alternatesFor(requirement)) {
+        const ids = await load(name, exactAlternates ? 'supplied' : 'own');
+        if (ids.length) break;
+      }
+    } catch {}
+    return changed;
+  };
+
+  /** The faces tried for a requirement before the base Latin ones; `undefined` until those that decide it settle. */
+  const cachedFaces = (requirement: ResidentFontRequirement, consume = false) => {
+    const { family, bold, italic, scripts, alternates, exactAlternates } = requirement;
+    if (alternates?.length && !registry.getCachedFontIdChain(paintedFamily(family), bold, italic, false)) return undefined;
+    let familyIds = registry.getCachedFontIdChain(family, bold, italic, consume);
+    if (familyIds === undefined) return undefined;
+    let coverageUnknown = hostedCoverageUnknown(family);
+    for (const name of alternatesFor(requirement)) {
+      const ids = registry.getCachedFontIdChain(name, bold, italic, consume, exactAlternates ? 'supplied' : 'own');
+      if (ids === undefined) return undefined;
+      const [face] = ids;
+      if (face === undefined) continue;
+      familyIds = [face, ...familyIds.filter(id => id !== face)];
+      coverageUnknown = hostedCoverageUnknown(name);
+      break;
+    }
+    const scriptIds = implicit && hosted?.has(family.trim().toLowerCase()) ? [] :
+      registry.getCachedScriptFallbackIds(scripts ?? [], consume, family);
+    if (scriptIds === undefined) return undefined;
+    return { familyIds, scriptIds, earlier: [...familyIds, ...scriptIds], coverageUnknown };
+  };
+
+  const cachedChain = (requirement: ResidentFontRequirement, consume = false) => {
+    const faces = cachedFaces(requirement, consume);
+    if (!faces) return undefined;
+    const { family, bold, italic, characters, key } = requirement;
+    const backstopIds = faces.coverageUnknown ? [] :
+      registry.getCachedBaseLatinIds(family, bold, italic, characters, faces.earlier, key);
+    if (backstopIds === undefined) return undefined;
+    return { ...faces, backstopIds };
+  };
 
   return {
     async progressiveFonts() {
@@ -180,56 +250,29 @@ export function createRustMeasureSource(options: {
     },
 
     async prepareFontRequirements(requirements): Promise<boolean> {
-      requirements = mergeRequirements(requirements);
-      const settled = await Promise.all(
-        requirements.flatMap((requirement) => [
-          (async () => {
+      const settled = await Promise.all(mergeRequirements(requirements).map(async requirement => {
+        const { family, bold, italic, scripts, characters, key } = requirement;
+        const changes = await Promise.all([
+          prepareFamily(requirement),
+          ...Array.from(new Set(scripts ?? []), async script => {
             try {
-              const cached = registry.getCachedFontIdChain(
-                requirement.family,
-                requirement.bold,
-                requirement.italic,
-                false,
-              );
-              if (cached !== undefined) return false;
-              await registry.getFontIdChain(
-                requirement.family,
-                requirement.bold,
-                requirement.italic,
-              );
-              return true;
-            } catch {
-              return false;
-            }
-          })(),
-          ...Array.from(new Set(requirement.scripts ?? []), async (script) => {
-            try {
-              if (hosted?.has(requirement.family.trim().toLowerCase())) {
-                await registry.getFontIdChain(requirement.family, requirement.bold, requirement.italic);
+              if (hosted?.has(family.trim().toLowerCase())) {
+                await registry.getFontIdChain(family, bold, italic);
                 if (implicit) return false;
               }
-              if (
-                registry.getCachedScriptFallbackIds([script], false, requirement.family) !==
-                undefined
-              )
-                return false;
-              await registry.getScriptFallbackIds([script], requirement.family);
+              if (registry.getCachedScriptFallbackIds([script], false, family) !== undefined) return false;
+              await registry.getScriptFallbackIds([script], family);
               return true;
             } catch {
               return false;
             }
           }),
-        ]),
-      );
-      const backstops = await Promise.all(requirements.map(async (requirement) => {
-        if (hostedCoverageUnknown(requirement.family)) return false;
-        const earlier = [
-          ...(registry.getCachedFontIdChain(requirement.family, requirement.bold, requirement.italic, false) ?? []),
-          ...(implicit && hosted?.has(requirement.family.trim().toLowerCase()) ? [] :
-            registry.getCachedScriptFallbackIds(requirement.scripts ?? [], false, requirement.family) ?? []),
-        ];
-        return registry.prepareBaseLatin(requirement.family, requirement.bold, requirement.italic,
-          requirement.characters ?? [], earlier, requirement.key);
+        ]);
+        const faces = cachedFaces(requirement);
+        if (faces && !faces.coverageUnknown) {
+          changes.push(await registry.prepareBaseLatin(family, bold, italic, characters ?? [], faces.earlier, key));
+        }
+        return changes.some(Boolean);
       }));
       if (options.progressive && options.fill?.length) {
         // No chain names these faces, so measurement and the reported change stay as the requirements make them.
@@ -237,7 +280,7 @@ export function createRustMeasureSource(options: {
         const ids = await registry.getSlicedScriptFallbackIds(options.fill).catch(() => []);
         if (current === generation) for (const id of ids) fillIds.add(id);
       }
-      return settled.some(Boolean) || backstops.some(Boolean);
+      return settled.some(Boolean);
     },
 
     measurementConfigForRequirements(
@@ -246,49 +289,11 @@ export function createRustMeasureSource(options: {
     ): ResidentMeasurementConfig | undefined {
       const marked = own.some((requirement) => requirement.key === PARAGRAPH_MARK_KEY);
       requirements = mergeRequirements(requirements);
-      const settled = requirements.map((requirement) => ({
-        requirement,
-        familyIds: registry.getCachedFontIdChain(
-          requirement.family,
-          requirement.bold,
-          requirement.italic,
-          false,
-        ),
-        scriptIds: implicit && hosted?.has(requirement.family.trim().toLowerCase()) ? [] : registry.getCachedScriptFallbackIds(
-          requirement.scripts ?? [],
-          false,
-          requirement.family,
-        ),
-      }));
-      if (
-        settled.some(
-          ({ requirement, familyIds, scriptIds }) =>
-            familyIds === undefined || scriptIds === undefined ||
-            (!hostedCoverageUnknown(requirement.family) &&
-              registry.getCachedBaseLatinIds(requirement.family, requirement.bold, requirement.italic,
-                requirement.characters, [...familyIds, ...scriptIds], requirement.key) === undefined),
-        )
-      )
-        return undefined;
+      if (requirements.some(requirement => !cachedChain(requirement))) return undefined;
       const fontChains: Record<string, number[]> = {};
       let markFace: number | undefined;
-      for (const { requirement } of settled) {
-        const familyIds = registry.getCachedFontIdChain(
-          requirement.family,
-          requirement.bold,
-          requirement.italic,
-        );
-        const scriptIds = implicit && hosted?.has(requirement.family.trim().toLowerCase()) ? [] : registry.getCachedScriptFallbackIds(
-          requirement.scripts ?? [],
-          true,
-          requirement.family,
-        );
-        if (familyIds === undefined || scriptIds === undefined)
-          return undefined;
-        const backstopIds = hostedCoverageUnknown(requirement.family) ? [] :
-          registry.getCachedBaseLatinIds(requirement.family, requirement.bold, requirement.italic,
-            requirement.characters, [...familyIds, ...scriptIds], requirement.key);
-        if (backstopIds === undefined) return undefined;
+      for (const requirement of requirements) {
+        const { familyIds, scriptIds, backstopIds } = cachedChain(requirement, true)!;
         if (implicit && familyIds.length === 0 && backstopIds.length === 0) continue;
         const chain = Array.from(familyIds);
         for (const id of scriptIds) if (!chain.includes(id)) chain.push(id);
@@ -323,20 +328,15 @@ export function createRustMeasureSource(options: {
       const chains = new Map<string, FontCoverage[] | null>();
       const settled = new Map<string, Set<string>>();
       for (const requirement of mergeRequirements(requirements)) {
+        const chain = cachedChain(requirement);
+        if (!chain) continue;
         settled.set(requirement.key, registry.settledBaseLatinCharacters(requirement.key));
-        const familyIds = registry.getCachedFontIdChain(requirement.family, requirement.bold, requirement.italic, false);
-        const scriptIds = implicit && hosted?.has(requirement.family.trim().toLowerCase()) ? [] :
-          registry.getCachedScriptFallbackIds(requirement.scripts ?? [], false, requirement.family);
-        if (familyIds === undefined || scriptIds === undefined) continue;
-        const earlier = [...familyIds, ...scriptIds];
+        const { earlier, coverageUnknown, backstopIds } = chain;
         const coverage = earlier.map(id => registry.coverageOf(id));
-        if (hostedCoverageUnknown(requirement.family) || earlier.length === 0 || coverage.some(covers => !covers)) {
+        if (coverageUnknown || earlier.length === 0 || coverage.some(covers => !covers)) {
           chains.set(requirement.key, null);
           continue;
         }
-        const backstopIds = registry.getCachedBaseLatinIds(requirement.family, requirement.bold, requirement.italic,
-          requirement.characters, earlier, requirement.key);
-        if (backstopIds === undefined) continue;
         chains.set(requirement.key, [...coverage, ...backstopIds.map(id => registry.coverageOf(id))]
           .filter((covers): covers is FontCoverage => covers !== undefined));
       }

@@ -121,6 +121,7 @@ async function bundledProvider(
       return !hosted.has(familyKey(family)) && allowed(manager.resolveLastResortFace(family, bold, italic, office))
         ? provider.resolveLastResort(family, bold, italic, office) : baseLatinLoader(bold, italic);
     },
+    isGeneralFallback: (family, bold, italic) => !hosted.has(familyKey(family)) && provider.isGeneralFallback?.(family, bold, italic) === true,
     resolveBaseLatin: baseLatinLoader,
   };
 }
@@ -150,6 +151,7 @@ function withoutSlices(provider: FontProvider, appFaces: EmbeddedFontFace[]): Fo
     resolveLastResort: (family, bold, italic, office) =>
       loadWhole(provider.resolveLastResort(family, bold, italic, office)) ?? baseLatinLoader(bold, italic),
     resolveBaseLatin: (bold, italic) => loadWhole(provider.resolveBaseLatin?.(bold, italic)) ?? baseLatinLoader(bold, italic),
+    isGeneralFallback: (...args) => provider.isGeneralFallback?.(...args) === true,
   };
 }
 

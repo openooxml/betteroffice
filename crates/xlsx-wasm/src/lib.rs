@@ -477,6 +477,37 @@ impl XlsxDocument {
         self.inner.resize_chart_json(args).map_err(map_engine_error)
     }
 
+    #[wasm_bindgen(js_name = picturesJson)]
+    pub fn pictures_json(&self, sheet: u32) -> Result<String, JsValue> {
+        self.inner.pictures_json(sheet).map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = addPictureJson)]
+    pub fn add_picture_json(&mut self, args: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.inner
+            .add_picture_json(args, bytes)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = movePictureJson)]
+    pub fn move_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner.move_picture_json(args).map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = resizePictureJson)]
+    pub fn resize_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner
+            .resize_picture_json(args)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = removePictureJson)]
+    pub fn remove_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner
+            .remove_picture_json(args)
+            .map_err(map_engine_error)
+    }
+
     #[wasm_bindgen(js_name = pngDisplayListJson)]
     pub fn png_display_list_json(&self, viewport_json: &str) -> Result<String, JsValue> {
         self.inner
