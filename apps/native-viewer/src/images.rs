@@ -8,12 +8,19 @@ use docx_parse::{
     parse_docx_relationship_parts, resolve_relationship_target,
 };
 use docx_raster::{ImageMap, ImageScope, MAX_DATA_URL_BYTES, NoteKind, scoped_image_key};
+use ooxml_drawingml::camera::QuarterTurn;
 use vello::peniko::ImageData;
+
+#[derive(Clone)]
+pub struct Picture {
+    pub image: ImageData,
+    pub quarter_turn: Option<QuarterTurn>,
+}
 
 pub struct ImageRegistry {
     pub raw: ImageMap,
-    decoded: HashMap<String, ImageData>,
-    data_urls: RefCell<HashMap<String, Option<ImageData>>>,
+    decoded: HashMap<String, Picture>,
+    data_urls: RefCell<HashMap<String, Option<Picture>>>,
 }
 
 impl ImageRegistry {
@@ -85,7 +92,7 @@ impl ImageRegistry {
         })
     }
 
-    pub fn get(&self, scope: ImageScope<'_>, rel_id: &str) -> Option<ImageData> {
+    pub fn get(&self, scope: ImageScope<'_>, rel_id: &str) -> Option<Picture> {
         if rel_id.starts_with("data:") {
             if let Some(image) = self.data_urls.borrow().get(rel_id) {
                 return image.clone();
@@ -101,7 +108,7 @@ impl ImageRegistry {
     }
 }
 
-fn decode_data_url(source: &str) -> Option<ImageData> {
+fn decode_data_url(source: &str) -> Option<Picture> {
     let (metadata, payload) = source.split_once(',')?;
     if !metadata.ends_with(";base64") {
         return None;
@@ -116,9 +123,12 @@ fn decode_data_url(source: &str) -> Option<ImageData> {
     decode_image(&bytes)
 }
 
-fn decode_image(bytes: &[u8]) -> Option<ImageData> {
+fn decode_image(bytes: &[u8]) -> Option<Picture> {
     let mut unlimited = u64::MAX;
-    crate::picture_decode::decode_bounded(bytes, true, &mut unlimited).ok()
+    Some(Picture {
+        image: crate::picture_decode::decode_bounded(bytes, &mut unlimited).ok()?,
+        quarter_turn: QuarterTurn::read(bytes),
+    })
 }
 
 fn relationship_owner(path: &str) -> Option<String> {
@@ -205,8 +215,8 @@ mod tests {
         let registry = ImageRegistry::load(&package).unwrap();
         let first = registry.get(ImageScope::Body, &source).unwrap();
         let second = registry.get(ImageScope::Body, &source).unwrap();
-        assert_eq!((first.width, first.height), (160, 80));
-        assert_eq!((second.width, second.height), (160, 80));
+        assert_eq!((first.image.width, first.image.height), (160, 80));
+        assert_eq!((second.image.width, second.image.height), (160, 80));
         assert_eq!(registry.data_urls.borrow().len(), 1);
     }
 }

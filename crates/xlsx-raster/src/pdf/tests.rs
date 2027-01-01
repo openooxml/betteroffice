@@ -302,6 +302,54 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
 }
 
 #[test]
+fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
+    let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    for (orientation, w, h, upright) in [
+        (6, 40.0, 20.0, false),
+        (6, 30.0, 25.0, false),
+        (3, 20.0, 40.0, false),
+        (6, 20.0, 40.0, true),
+    ] {
+        photo[30] = orientation;
+        let frame = frame(vec![DrawCmd::Image {
+            x: 20.0,
+            y: 5.0,
+            w,
+            h,
+            asset_id: "photo".into(),
+            crop: ImageCrop::default(),
+            clip: None,
+        }]);
+        let images = ImageMap::from([("photo", photo.as_slice())]);
+        let mut painter = SheetPdfPainter::default();
+        painter
+            .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let at = ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &ops[at] else {
+            unreachable!()
+        };
+        if upright {
+            let Op::Transform(Affine([a, b, c, d, ..])) = ops[at - 1] else {
+                panic!("{ops:?}")
+            };
+            assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+            assert_eq!(
+                [rect.x, rect.y, rect.width, rect.height],
+                [10.0, 15.0, h, w]
+            );
+        } else {
+            assert_eq!([rect.x, rect.y, rect.width, rect.height], [20.0, 5.0, w, h]);
+        }
+    }
+}
+
+#[test]
 fn picture_crop_clips_the_same_encoded_asset_across_pages() {
     let png = crate::render_png(&frame(Vec::new())).unwrap();
     let frame = frame(vec![DrawCmd::Image {

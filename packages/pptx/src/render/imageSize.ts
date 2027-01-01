@@ -36,7 +36,6 @@ export function rasterImageSize(bytes: Uint8Array): ImageSize | undefined {
       height = data.getUint16(28, true) & 0x3fff;
     }
   } else if (data.getUint16(0) === 0xffd8) {
-    let rotated = false;
     for (let offset = 2; offset + 4 <= bytes.length;) {
       if (bytes[offset++] !== 0xff) return;
       while (bytes[offset] === 0xff) offset += 1;
@@ -46,31 +45,12 @@ export function rasterImageSize(bytes: Uint8Array): ImageSize | undefined {
       if (offset + 2 > bytes.length) return;
       const length = data.getUint16(offset);
       if (length < 2 || offset + length > bytes.length) return;
-      if (marker === 0xe1) rotated = rotated || exifRotated(bytes.subarray(offset + 2, offset + length));
       if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && length >= 7) {
         height = data.getUint16(offset + 3);
         width = data.getUint16(offset + 5);
       }
       offset += length;
     }
-    if (rotated) [width, height] = [height, width];
   }
   return width > 0 && height > 0 ? { width, height } : undefined;
-}
-
-function exifRotated(bytes: Uint8Array): boolean {
-  if (bytes.length < 14 || ![0x45, 0x78, 0x69, 0x66, 0, 0].every((byte, index) => bytes[index] === byte)) return false;
-  const data = new DataView(bytes.buffer, bytes.byteOffset + 6, bytes.byteLength - 6);
-  const little = data.getUint16(0) === 0x4949;
-  if ((!little && data.getUint16(0) !== 0x4d4d) || data.getUint16(2, little) !== 42) return false;
-  const offset = data.getUint32(4, little);
-  if (offset > data.byteLength - 2) return false;
-  const count = data.getUint16(offset, little);
-  for (let index = 0; index < count; index += 1) {
-    const at = offset + 2 + index * 12;
-    if (at > data.byteLength - 12) return false;
-    if (data.getUint16(at, little) === 0x0112 && data.getUint16(at + 2, little) === 3 && data.getUint32(at + 4, little) === 1)
-      return [5, 6, 7, 8].includes(data.getUint16(at + 8, little));
-  }
-  return false;
 }

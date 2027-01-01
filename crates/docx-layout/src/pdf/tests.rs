@@ -56,6 +56,49 @@ pub(super) fn png_pixel() -> Vec<u8> {
 }
 
 #[test]
+fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+    let mut bytes = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    for (orientation, w, h, rotation, upright) in [
+        (6, 40, 20, 0, false),
+        (6, 40, 20, 90, false),
+        (6, 30, 25, 0, false),
+        (3, 20, 40, 0, false),
+        (6, 20, 40, 0, true),
+        (6, 20, 40, 90, true),
+    ] {
+        bytes[30] = orientation;
+        let mut picture = image(&inline_picture("image/jpeg", &bytes), w as f32, h as f32);
+        picture["rotationDeg"] = json!(rotation);
+        let mut resources = Resources::new(None, None, None);
+        let page = paint_display(&display_page(vec![picture]), &mut resources).unwrap();
+        let at = page
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &page.ops[at] else {
+            unreachable!()
+        };
+        let (w, h) = (w as f32 * PT, h as f32 * PT);
+        if upright {
+            let Op::Transform(ooxml_pdf::Affine([a, b, c, d, ..])) = page.ops[at - 1] else {
+                panic!("{:?}", page.ops)
+            };
+            assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+            assert_eq!([rect.width, rect.height], [h, w]);
+            let middle = 10.0 * PT;
+            assert_eq!(
+                [rect.x + h / 2.0, rect.y + w / 2.0],
+                [middle + w / 2.0, middle + h / 2.0]
+            );
+        } else {
+            assert!(!matches!(page.ops[at - 1], Op::Transform(_)));
+            assert_eq!([rect.width, rect.height], [w, h]);
+        }
+    }
+}
+
+#[test]
 fn warning_kind_names_cover_every_variant_without_duplicates() {
     let variants = [
         PdfWarningKind::TextShadowDropped,
@@ -403,6 +446,34 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     .unwrap();
     assert!(!output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
     assert_eq!(resources.warnings[0].kind, PdfWarningKind::ImageUndecodable);
+}
+
+#[test]
+fn a_photo_stored_on_its_side_and_a_png_without_its_closing_chunk_share_a_page() {
+    let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    photo[30] = 6;
+    let mut png = png_pixel();
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let page = display_page(vec![
+        image(&inline_picture("image/jpeg", &photo), 20.0, 40.0),
+        image(&inline_picture("image/png", &png), 20.0, 40.0),
+    ]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let ops = &resources.document.pages[0].ops;
+    let drawn: Vec<_> = (0..ops.len())
+        .filter(|&at| matches!(ops[at], Op::Image { .. }))
+        .map(|at| matches!(ops[at - 1], Op::Transform(_)))
+        .collect();
+    assert_eq!(drawn, [true, false]);
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let pictures = output
+        .bytes
+        .windows(b"/Subtype /Image".len())
+        .filter(|window| window == b"/Subtype /Image");
+    assert_eq!(pictures.count(), 2);
 }
 
 #[test]
