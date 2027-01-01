@@ -4,6 +4,7 @@ import { en } from '@betteroffice/docx-i18n/en';
 import type { LocaleStrings } from '@betteroffice/docx-i18n';
 import { WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
+import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
 import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
@@ -125,6 +126,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   onTableChangeRefused?(): void;
   /** The worker refused a break that would move the end of a section. */
   onSectionEndRefused?(): void;
+  openTableSort?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -267,7 +269,8 @@ export function createPeerlessShellController(initial: Options) {
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
-        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection']),
+        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection',
+        'sortTable', 'openTableSort']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? (caret ? view?.editState?.effectiveFormatting?.fontFamily
           ?? (paragraphText?.fontFamily ? null : defaultText?.fontFamily) : null) ?? null,
@@ -760,6 +763,15 @@ export function createPeerlessShellController(initial: Options) {
               shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
             return { ok: true, status: 'opened' };
           }
+          case 'sortTable': {
+            const { keys, header, rows } = args as Extract<DocxCommandArgs['tableAction'], { type: 'sortTable' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'sort',
+              patch: { keys, header, rows, language: resolvedLocale(options.i18n?._lang) } } });
+          }
+          case 'openTableSort':
+            if (!options.openTableSort) break;
+            options.openTableSort();
+            return { ok: true, status: 'opened' };
           default: break;
         }
       }

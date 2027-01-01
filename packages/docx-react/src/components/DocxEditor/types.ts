@@ -63,6 +63,8 @@ export interface TableContextInfo {
   tableIndent?: number;
   tableCaption?: string;
   tableDescription?: string;
+  headerRow?: boolean;
+  cells?: { anchor: { row: number }; head: { row: number } };
   rowHeight?: DocxTableValue['rowHeight'];
   rowCantSplit?: boolean;
   columnWidth?: number;

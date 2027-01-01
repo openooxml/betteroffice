@@ -49,6 +49,7 @@ import type { DocxProposalRegistry, DocxProposalRegistryState, DocxProposalReque
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxCellNavigationPlan } from './residentCommandCells';
 import type { DocxTableCommandTarget } from './residentCommandTables';
+import type { DocxTableSortKey } from './tableSort';
 import type { DocxPartTarget, ResidentPartTarget, ResidentPartGeometry } from './residentParts';
 import type { SectionProperties, Watermark, FootnoteProperties, EndnoteProperties } from '../types/document';
 import type { DocxSectionMargins } from './residentSections';
@@ -66,6 +67,16 @@ export interface DocxStoredMarks {
   paraId: string;
   clear: boolean;
   delta: YrsInlineFormatDelta;
+}
+
+/** Orders the rows of a table by up to three columns, the first being the most important. */
+export interface DocxTableSortPatch {
+  keys: DocxTableSortKey[];
+  /** The first of the sorted rows stays where it is. Rows that repeat on every page always do. */
+  header: boolean;
+  rows: 'all' | 'selected';
+  /** Language tag that numbers, dates and letters are read in; English when omitted. */
+  language?: string;
 }
 
 /** A row height in twips, or `auto` for the height its content needs. */
@@ -117,6 +128,8 @@ export interface DocxCommandTableContext {
   /** Title and description of the table for screen readers. */
   tableCaption?: string;
   tableDescription?: string;
+  /** Whether the table formats its first row as a header. */
+  headerRow?: boolean;
   /** Height of the selected rows; left out when it differs among them. */
   rowHeight?: DocxRowHeight;
   /** Whether the selected rows stay on one page; left out when it differs among them. */
@@ -443,6 +456,7 @@ export interface DocxCommandPayloads {
     | { op: 'patch'; patch: DocxTablePatch }
     | { op: 'equalRows'; patch?: undefined }
     | { op: 'format'; patch: { table?: DocxTablePatch; rows?: DocxTableRowPatch; columns?: DocxTableColumnPatch; cells?: DocxTableCellPatch } }
+    | { op: 'sort'; patch: DocxTableSortPatch }
   );
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };

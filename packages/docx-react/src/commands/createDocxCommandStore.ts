@@ -73,8 +73,11 @@ export interface DocxDeferredCommand {
 
 /** A command whose arguments are chosen later, such as in a prompt, bound to what it opened for. */
 export interface DocxPendingCommand<K extends DocxCommandId> {
-  /** Runs like `execute` once the document and target the command opened for are current. */
-  execute(args: DocxCommandArgs[K]): Promise<DocxCommandResult>;
+  /**
+   * Runs like `execute` once the document and target the command opened for are current. `refuse` is
+   * asked last, after input accepted before this call, and keeps the command from running.
+   */
+  execute(args: DocxCommandArgs[K], refuse?: () => DocxCommandResult | null): Promise<DocxCommandResult>;
 }
 
 /** Editor-owned implementation behind a command store. */
@@ -559,7 +562,8 @@ export function createDocxCommandController(): DocxCommandController {
       prepare(id, target) {
         const origin = capture(target);
         return {
-          execute: (args) => run(id, args, (env, clipboardText) => binding!.perform(id, args, env, clipboardText), origin, scope),
+          execute: (args, refuse) => run(id, args,
+            (env, clipboardText) => refuse?.() ?? binding!.perform(id, args, env, clipboardText), origin, scope),
         };
       },
     });
@@ -597,9 +601,9 @@ export function createDocxCommandController(): DocxCommandController {
     prepare(id, target) {
       const origin = capture(target);
       return {
-        execute: (args) => {
+        execute: (args, refuse) => {
           const current = binding;
-          return run(id, args, (env, clipboardText) => current!.perform(id, args, env, clipboardText), origin);
+          return run(id, args, (env, clipboardText) => refuse?.() ?? current!.perform(id, args, env, clipboardText), origin);
         },
       };
     },

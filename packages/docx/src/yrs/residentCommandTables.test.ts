@@ -5,11 +5,12 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { readTableFragment } from './clipboardFragment';
 import { projectDocxEditState } from './residentCommandEditState';
 import { readResidentProperties } from './residentProperties';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 import { unzipContainer } from '../wasm/opc';
-import type { TableCommandIntent } from './residentCommandTables';
+import { resolveTableTarget, type TableCommandIntent } from './residentCommandTables';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -1047,6 +1048,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
     ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
     ['setTableHeaderRows', { count: 1 }],
   ];
@@ -1226,6 +1228,325 @@ test('suggesting_delete_table_row_stamps_a_revision_that_reject_restores', async
   expect(cellText(arm, cellStory(arm, 'C'))).toBe('C');
 }, TIMEOUT);
 
+const people = paragraph('Before') + table([
+  cell('Name') + cell('Amount'), cell('Żak') + cell('5,00 zł'), cell('Łoś') + cell('1 200,00 zł'),
+  cell('Lis') + cell('5,00 zł'), cell('Ćma') + cell('30,00 zł'),
+]) + paragraph('After');
+const unsorted = ['Name', 'Żak', 'Łoś', 'Lis', 'Ćma'];
+const firstColumn = (arm: Arm) => payload(arm)!.rows.map((row) => cellText(arm, row.cells[0]!.story));
+const sortBy = (arm: Arm, patch: object, extra: object = {}) => execute(arm, tableCommand(arm, 'setTableProperties', {
+  op: 'sort', patch: { header: true, rows: 'all', language: 'pl', ...patch }, ...extra,
+}));
+
+const tableStyle = (id: string, properties: string) => '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+  `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>${properties}</w:style></w:styles>`;
+
+async function reopened(arm: Arm): Promise<Arm> {
+  const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+  return openCommandEngine([], { bytes: new Uint8Array(saved) });
+}
+
+test('sorting_by_two_columns_moves_whole_rows_and_undoes_in_one_step', async () => {
+  const arm = await inCell('Lis', people);
+  const before = payload(arm)!;
+  const keys = [{ column: 1, direction: 'descending', type: 'number' }, { column: 0, direction: 'ascending', type: 'text' }];
+  const applied = sortBy(arm, { keys });
+  expect(applied.status).toBe('applied');
+  expect(cellText(arm, validFocus(arm, applied).story)).toBe('Lis');
+  const order = ['Name', 'Łoś', 'Ćma', 'Lis', 'Żak'];
+  expect(firstColumn(arm)).toEqual(order);
+  expect(payload(arm)!.rows).toEqual([0, 2, 4, 3, 1].map((row) => before.rows[row]!));
+  const saved = await reopened(arm);
+  expect(payload(saved)!.rows.map((row) => row.cells.map((entry) => cellText(saved, entry.story)))).toEqual([
+    ['Name', 'Amount'], ['Łoś', '1 200,00 zł'], ['Ćma', '30,00 zł'], ['Lis', '5,00 zł'], ['Żak', '5,00 zł'],
+  ]);
+  expect(sortBy(arm, { keys }).status).toBe('noop');
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(order);
+}, TIMEOUT);
+
+/** The selected rows as the editor shows them, which have to be those the next command takes. */
+function selectedRows(arm: Arm): number[] {
+  const { first, last } = projectDocxEditState(arm.engine, arm.state).tableContext!.selectedRows!;
+  const { anchor, head } = resolveTableTarget(arm.engine, arm.state.selection!)!.range;
+  expect([first, last]).toEqual([Math.min(anchor.row, head.row), Math.max(anchor.row, head.row)]);
+  return [first, last];
+}
+
+test('after_a_sort_the_rows_shown_as_selected_are_those_the_next_command_takes', async () => {
+  const keys = [{ column: 0, direction: 'ascending' }];
+  for (const caret of ['b', 'a', 'd', 'c']) {
+    const arm = await inCell(caret, table(['b', 'a', 'd', 'c'].map((text) => cell(text) + cell('1'))) + paragraph('After'));
+    selectCells(arm, [0, 0], [3, 1]);
+    expect(sortBy(arm, { keys, header: false, rows: 'selected' }).status).toBe('applied');
+    expect(firstColumn(arm)).toEqual(['a', 'b', 'c', 'd']);
+    expect(selectedRows(arm)).toEqual([0, 3]);
+    expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'selected' }).status).toBe('applied');
+    expect(firstColumn(arm)).toEqual(['d', 'c', 'b', 'a']);
+    for (const step of [undo, undo, redo]) {
+      expect(step(arm).status).toBe('applied');
+      selectedRows(arm);
+    }
+  }
+  const watching = await inCell('a', table(['b', 'a', 'd', 'c'].map((text) => cell(text) + cell('1'))) + paragraph('After'));
+  selectCells(watching, [0, 0], [2, 0]);
+  expect(selectedRows(watching)).toEqual([0, 2]);
+  watching.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [0, 2, 3, 1]);
+  expect(selectedRows(watching)).toEqual([3, 3]);
+}, TIMEOUT);
+
+test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
+  const arm = await inCell('Lis', people);
+  const by = (column: number, type?: string) => [{ column, direction: 'ascending', ...(type ? { type } : {}) }];
+  for (const [patch, reason] of [
+    [{ keys: by(1, 'number'), header: false }, 'not-a-number'], [{ keys: by(0, 'date') }, 'not-a-date'],
+    [{ keys: by(5) }, 'invalid-cell-target'], [{ keys: by(0), rows: 'selected' }, 'too-few-rows'],
+    [{ keys: [] }, 'invalid-payload'], [{ keys: [...by(0), ...by(0), ...by(0), ...by(0)] }, 'invalid-payload'],
+    [{ keys: by(0, 'color') }, 'invalid-payload'], [{ keys: by(-1) }, 'invalid-payload'],
+    [{ keys: by(0), language: 'en_US' }, 'invalid-payload'], [{ keys: by(0), rows: 'some' }, 'invalid-payload'],
+  ] as const) expect([reason, sortBy(arm, patch)]).toMatchObject([reason, { status: 'refused', reason }]);
+  const keys = by(0);
+  expect(sortBy(arm, { keys }, { suggesting: { name: 'W', date: '2026-01-01' } })).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+  expect(sortBy(arm, { keys }, { expectVersion: 'earlier' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
+  expect(firstColumn(arm)).toEqual(unsorted);
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below', suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
+  expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(undo(arm).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
+  expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [0, 2, 1, 3, 4])).toThrow('suggested rows');
+  expect(firstColumn(arm)).toEqual(unsorted);
+
+  const merged = await inCell('C', table([cell('A', '<w:gridSpan w:val="2"/>'), cell('B') + cell('C'), cell('D') + cell('E')]) + paragraph('After'));
+  expect(sortBy(merged, { keys })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
+}, TIMEOUT);
+
+const RANGES: [name: string, start: string, end: string][] = [
+  ['bookmark', '<w:bookmarkStart w:id="5" w:name="span"/>', '<w:bookmarkEnd w:id="5"/>'],
+  ['comment', '<w:commentRangeStart w:id="0"/>', '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'],
+  ['permission', '<w:permStart w:id="9" w:edGrp="everyone"/>', '<w:permEnd w:id="9"/>'],
+  ['field', '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>',
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'],
+];
+const ranged = (before: string, text: string, after: string) => cell(text).replace('<w:p>', `<w:p>${before}`).replace('</w:p>', `${after}</w:p>`);
+
+test.each(RANGES)('a_%s_over_two_rows_keeps_them_from_being_sorted', async (_, start, end) => {
+  const keys = [{ column: 0, direction: 'ascending' }];
+  const arm = await inCell('b', table([ranged(start, 'c', ''), cell('b'), ranged('', 'a', end)], 1) + paragraph('After'));
+  expect(sortBy(arm, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+  expect(firstColumn(arm).slice(1)).toEqual(['b', 'a']);
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 1, 0])).toThrow('share a range');
+
+  // Rows 1 and 3 stay, but row 2 would leave the range between them.
+  const crossed = await inCell('d', table([cell('c'), ranged(start, 'b', ''), cell('a'), ranged('', 'd', end), cell('e')], 1) + paragraph('After'));
+  expect(sortBy(crossed, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+  expect(() => crossed.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 1, 0, 3, 4])).toThrow('share a range');
+
+  // The rows outside the range can be sorted.
+  const beside = await inCell('b', table([ranged(start, 'x', ''), ranged('', 'y', end), cell('b'), cell('a')], 1) + paragraph('After'));
+  selectCells(beside, [2, 0], [3, 0]);
+  expect(sortBy(beside, { keys, header: false, rows: 'selected' }).status).toBe('applied');
+  expect(firstColumn(beside).slice(2)).toEqual(['a', 'b']);
+}, TIMEOUT);
+
+test.each(RANGES)('a_%s_within_a_row_does_not_keep_it_from_being_sorted', async (name, start, end) => {
+  const arm = await inCell('b', table([ranged(start, 'c', end), cell('b'), cell('a')], 1) + paragraph('After'));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(payload(arm)!.rows.map((row) => arm.engine.paragraphs(row.cells[0]!.story)[0]!.text.replace('\ufffc', ''))).toEqual(['a', 'b', name === 'field' ? '' : 'c']);
+}, TIMEOUT);
+
+test.each(RANGES)('a_%s_around_the_table_does_not_keep_it_from_being_sorted', async (_, start, end) => {
+  const outside = (marker: string) => `<w:p>${marker}</w:p>`;
+  const arm = await inCell('b', outside(start) + table([cell('c'), cell('b'), cell('a')], 1) + outside(end));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['a', 'b', 'c']);
+}, TIMEOUT);
+
+test('a_bookmark_between_rows_keeps_the_table_from_being_sorted', async () => {
+  const bodyXml = table([cell('c'), cell('b'), cell('a')], 1).replace('</w:tr><w:tr>', '</w:tr><w:bookmarkStart w:id="6" w:name="rows"/><w:tr>')
+    .replace('</w:tbl>', '<w:bookmarkEnd w:id="6"/></w:tbl>') + paragraph('After');
+  expect(sortBy(await inCell('b', bodyXml), { keys: [{ column: 0, direction: 'ascending' }], header: false }))
+    .toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+}, TIMEOUT);
+
+test('sorting_the_selected_rows_leaves_the_others', async () => {
+  const arm = await inCell('Żak', people);
+  selectCells(arm, [1, 0], [3, 1]);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false, rows: 'selected' }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['Name', 'Lis', 'Łoś', 'Żak', 'Ćma']);
+}, TIMEOUT);
+
+test('rows_repeated_on_every_page_stay_first', async () => {
+  const arm = await inCell('b', (table([cell('x') + cell('1'), cell('b') + cell('2'), cell('a') + cell('3')]) + paragraph('After'))
+    .replace('<w:tr>', '<w:tr><w:trPr><w:tblHeader/></w:trPr>'));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['x', 'a', 'b']);
+}, TIMEOUT);
+
+test('rows_set_to_repeat_stay_first_until_they_repeat_no_longer', async () => {
+  const arm = await inCell('c', table([cell('d'), cell('c'), cell('b'), cell('a')], 1) + paragraph('After'));
+  const repeat = (count: number) => expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count })).status).toBe('applied');
+  const sorted = (from: Arm) => [firstColumn(from), payload(from)!.rows.map((row) => row.trPr?.isHeader === true)];
+  const by = (direction: string, header: boolean) => expect(sortBy(arm, { keys: [{ column: 0, direction }], header }).status).toBe('applied');
+  repeat(2);
+  by('ascending', true);
+  expect(sorted(arm)).toEqual([['d', 'c', 'a', 'b'], [true, true, false, false]]);
+  by('descending', false);
+  expect(sorted(arm)).toEqual([['d', 'c', 'b', 'a'], [true, true, false, false]]);
+  expect(sorted(await reopened(arm))).toEqual(sorted(arm));
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [1, 0, 2, 3])).toThrow('headers');
+  repeat(0);
+  by('ascending', true);
+  expect(firstColumn(arm)).toEqual(['d', 'a', 'b', 'c']);
+  by('ascending', false);
+  expect(sorted(arm)).toEqual([['a', 'b', 'c', 'd'], [false, false, false, false]]);
+}, TIMEOUT);
+
+test('a_row_takes_its_height_its_page_setting_and_its_turned_text_along_when_sorted', async () => {
+  const arm = await inCell('b', table([cell('c'), cell('b'), cell('a')], 1) + paragraph('After'));
+  const format = { op: 'format', patch: { rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 2600 }, cells: { textDirection: 'btLr' } } };
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', format)).status).toBe('applied');
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  await inCellOn(arm, 'c');
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: true }).status).toBe('applied');
+  for (const from of [arm, await reopened(arm)]) {
+    const { grid, rows } = payload(from)!;
+    expect(grid).toEqual([2600]);
+    expect(rows.map((row) => [cellText(from, row.cells[0]!.story), row.trPr?.height ?? null, row.trPr?.heightRule ?? null,
+      (row.trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false, row.cells[0]!.tcPr?.textDirection ?? null]))
+      .toEqual([['a', null, null, false, null], ['c', null, null, false, null], ['b', 567, 'exact', true, 'btLr']]);
+  }
+}, TIMEOUT);
+
+test('rows_joined_by_a_merge_are_not_sorted', async () => {
+  const keys = [{ column: 0, direction: 'descending' }];
+  const refused = (arm: Arm) => {
+    const before = payload(arm);
+    expect(sortBy(arm, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
+    expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 0, 1])).toThrow('merged cells');
+    expect(payload(arm)).toEqual(before);
+  };
+  const arm = await inCell('A', table([cell('A') + cell('B'), cell('C') + cell('D'), cell('E') + cell('F')]) + paragraph('After'));
+  selectCells(arm, [0, 0], [1, 1]);
+  expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})).status).toBe('applied');
+  const saved = await reopened(arm);
+  for (const from of [arm, saved]) {
+    expect(payload(from)!.rows.map((row) => row.cells.length)).toEqual([1, 0, 2]);
+    await inCellOn(from, 'E');
+    refused(from);
+  }
+  // A covered row that holds text of its own keeps its cells, which Word hides.
+  const merged = (merge: string, first: string, second: string) => cell(first, merge) + cell(second, merge);
+  const hidden = await inCell('E', table([merged('<w:vMerge w:val="restart"/>', 'A', 'B'), merged('<w:vMerge/>', 'C', 'D'), cell('E') + cell('F')]) + paragraph('After'));
+  expect(payload(hidden)!.rows.map((row) => row.cells.length)).toEqual([2, 2, 2]);
+  refused(hidden);
+}, TIMEOUT);
+
+test('a_diagonal_border_moves_with_its_cell_and_not_into_a_row_added_beside_it', async () => {
+  const line = (side: string) => `<w:tcBorders><w:${side} w:val="single" w:sz="8" w:space="0" w:color="0000FF"/></w:tcBorders>`;
+  const arm = await inCell('b', table([cell('c', line('tl2br')), cell('b', line('tr2bl')), cell('a')], 1) + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  const drawn = (from: Arm) => payload(from)!.rows.map(({ cells: [entry] }) => {
+    const borders = entry!.tcPr?.borders as YrsCellBorders | null | undefined;
+    return [cellText(from, entry!.story), !!borders?.tl2br, !!borders?.tr2bl];
+  });
+  const other = await openCommandEngine(['Other']);
+  other.engine.insertTableFragment({ story: 'body', paraId: other.engine.paragraphs('body')[0]!.paraId!, offset: 0 }, readTableFragment({
+    tablePayload: arm.engine.tablePayload, storySegments: arm.engine.geometryReader.storySegments,
+  }, { story: 'body', tableIndex: 0 }));
+  for (const from of [arm, await reopened(arm), other, await reopened(other)]) {
+    expect(drawn(from)).toEqual([['a', false, false], ['b', false, true], ['c', true, false], ['', false, false]]);
+  }
+}, TIMEOUT);
+
+test('sorting_keeps_the_banding_of_the_table_style_and_saves_none_of_it', async () => {
+  const stylesXml = tableStyle('Banded', '<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr>');
+  const own = '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>';
+  const bodyXml = table([cell('c') + cell('1'), cell('b', own) + cell('2'), cell('a') + cell('3'), cell('d') + cell('4')])
+    .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Banded"/><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>') + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml });
+  await inCellOn(arm, 'c');
+  const fills = (from: Arm) => payload(from)!.rows.map((row) => row.cells.map((entry) => entry.tcPr?.backgroundColor ?? null));
+  expect(fills(arm)).toEqual([['DDEEFF', 'DDEEFF'], ['FF0000', null], ['DDEEFF', 'DDEEFF'], [null, null]]);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['a', 'b', 'c', 'd']);
+  const sorted = [['DDEEFF', 'DDEEFF'], ['FF0000', null], ['DDEEFF', 'DDEEFF'], [null, null]];
+  expect(fills(arm)).toEqual(sorted);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false }).status).toBe('applied');
+  const descending = [['DDEEFF', 'DDEEFF'], [null, null], ['FF0000', 'DDEEFF'], [null, null]];
+  expect(fills(arm)).toEqual(descending);
+  expect(fills(await reopened(arm))).toEqual(descending);
+}, TIMEOUT);
+
+test.each([
+  ['a_theme', '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Test"><a:accent1><a:srgbClr val="00FF00"/></a:accent1></a:clrScheme></a:themeElements></a:theme>', 'CCFFCC'],
+  ['no_theme', undefined, null],
+])('a_cell_sorted_to_where_one_had_its_own_shading_takes_the_style_color_with_%s', async (_, themeXml, color) => {
+  const stylesXml = tableStyle('Banded', '<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="D9E2F3" w:themeFill="accent1" w:themeFillTint="33"/></w:tcPr></w:tblStylePr>');
+  const bodyXml = table([cell('b', '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>'), cell('a'), cell('c')], 1)
+    .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Banded"/><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>') + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml, themeXml });
+  await inCellOn(arm, 'a');
+  const fills = (from: Arm) => payload(from)!.rows.map((row) => row.cells[0]!.tcPr?.backgroundColor ?? null);
+  const band = fills(arm)[2];
+  expect(band).toMatch(/^[0-9A-F]{6}$/);
+  if (color) expect(band).toBe(color);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(fills(arm)).toEqual([band, 'FF0000', band]);
+  expect(fills(await reopened(arm))).toEqual([band, 'FF0000', band]);
+}, TIMEOUT);
+
+const direct = (span = '') => `${span}<w:tcBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="00FF00"/></w:tcBorders>` +
+  '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/><w:vAlign w:val="bottom"/>';
+const single = table([cell('c'), cell('f', direct()), cell('b', direct())], 1);
+test.each([
+  ['an_inserted_row', single, 'insertTableRow', { side: 'below' }, [['b*'], ['c'], ['f*'], ['*']]],
+  ['an_inserted_column', single, 'insertTableColumn', { side: 'right' }, [['b*', '*'], ['c', ''], ['f*', '*']]],
+  ['a_split_cell', table([cell('c') + cell('d'), cell('f', direct('<w:gridSpan w:val="2"/>')), cell('b', direct()) + cell('e')]),
+    'splitTableCell', { rows: 1, columns: 2 }, [['b*', 'e'], ['c', 'd'], ['f*', '*']]],
+] as const)('%s_keeps_the_formatting_it_took_over_when_sorted', async (_, rows, kind, change, expected) => {
+  const arm = await inCell('f', rows + paragraph('Between') + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, kind, change)).status).toBe('applied');
+  const paraId = arm.engine.paragraphs('body').find((entry) => entry.text === 'After')!.paraId;
+  const copied = readTableFragment({
+    tablePayload: arm.engine.tablePayload, storySegments: arm.engine.geometryReader.storySegments,
+  }, { story: 'body', tableIndex: 0 });
+  arm.engine.insertTableFragment({ story: 'body', paraId, offset: 0 }, copied);
+  // The last row goes first, in the table and in its pasted copy.
+  const order = expected.length === 4 ? [3, 0, 1, 2] : [2, 0, 1];
+  for (const tableIndex of [0, 1]) arm.engine.reorderTableRows({ story: 'body', tableIndex }, order);
+  const shown = (from: Arm, index: number) => payload(from, 'body', index)!.rows.map((row) => row.cells.map(({ story, tcPr }) => {
+    const { backgroundColor, verticalAlign, borders } = (tcPr ?? {}) as { backgroundColor?: string; verticalAlign?: string; borders?: YrsCellBorders };
+    const own = [backgroundColor === 'FF0000', verticalAlign === 'bottom', borders?.top?.color?.rgb === '00FF00'];
+    expect(new Set(own).size).toBe(1);
+    return cellText(from, story!) + (own[0] ? '*' : '');
+  }));
+  const saved = await reopened(arm);
+  for (const from of [arm, saved]) for (const index of [0, 1]) expect(shown(from, index)).toEqual(expected as unknown as string[][]);
+}, TIMEOUT);
+
+test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', async () => {
+  for (const [look, headerRow] of [
+    ['', true], ['<w:tblLook w:val="0400"/>', false], ['<w:tblLook w:val="0020"/>', true], ['<w:tblLook w:firstRow="0" w:noVBand="1"/>', false],
+  ] as const) {
+    const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr>${look}</w:tblPr><w:tblGrid>`));
+    expect([look, projectDocxEditState(arm.engine, arm.state).tableContext?.headerRow]).toEqual([look, headerRow]);
+  }
+  // The look of the style counts where the table has none.
+  const stylesXml = tableStyle('Plain', '<w:tblPr><w:tblLook w:val="0400"/></w:tblPr>');
+  for (const [look, headerRow] of [['', false], ['<w:tblLook w:val="0020"/>', true]] as const) {
+    const bodyXml = body.replace('<w:tblGrid>', `<w:tblPr><w:tblStyle w:val="Plain"/>${look}</w:tblPr><w:tblGrid>`);
+    const arm = await openCommandEngine([], { bodyXml, stylesXml });
+    await inCellOn(arm, 'A');
+    expect([look, projectDocxEditState(arm.engine, arm.state).tableContext?.headerRow]).toEqual([look, headerRow]);
+  }
+}, TIMEOUT);
+
 const ada = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
 const bob = { name: 'Bob', date: '2026-01-02T00:00:00Z' };
 const rowMarks = (arm: Arm) => payload(arm)!.rows.map((row) => (row.trPr?.trDel as { author: string } | undefined)?.author ?? null);
@@ -1288,6 +1609,7 @@ test('suggesting_refuses_table_commands_that_record_no_revision', async () => {
     const before = arm.engine.encodeState();
     for (const [kind, extra] of [
       ['insertTableColumn', { side: 'right' }], ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
+      ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
     ] as const) {
       for (const last of [first, first + 1]) {
         selectCells(arm, [0, first], [1, last]);
@@ -1329,7 +1651,8 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
   setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
-    { op: 'patch', patch: { indent: 200, caption: 'Title', description: 'Text' } }],
+    { op: 'patch', patch: { indent: 200, caption: 'Title', description: 'Text' } },
+    { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
   setTableHeaderRows: [{ count: 1 }],
   autoFitTable: [{}],
 };
