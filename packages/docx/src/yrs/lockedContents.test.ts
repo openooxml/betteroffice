@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createYrsSession, type YrsSession, type YrsStoryRange } from './index';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
-import { createResidentDocxCommandHooks } from './residentCommandActions';
+import { createResidentCollaboration } from './residentCollaboration';
+import { createResidentDocxCommandHooks, staysAtCaret } from './residentCommandActions';
 import { createResidentCommandHost } from './residentCommandHost';
 import type { DocxCommandIntent, DocxCommandKind, DocxCommandPayloads } from './residentCommandProtocol';
 import {
@@ -257,41 +258,163 @@ test('after a refused command the next letter stands where the caret was', async
   }
 }, TIMEOUT);
 
-test('a key in locked contents does nothing and lets what was pressed behind it go on, and a program is refused', async () => {
-  for (const inputTime of [5, undefined]) {
-    const { opened, at } = await arm(LOCKED[0]!);
-    const init = { session: 'd1-worker', incarnation: 1, epoch: 1, readOnly: false,
-      fonts: [], layoutInput: '{}', layoutWithRegions: true, layoutRevision: 1, extras: '{}' };
-    const host = createResidentCommandHost({ init, registry: { handlers: {}, policies: {} }, hooks: {
-      ...createResidentDocxCommandHooks(opened.engine, init),
-      frame: ({ coversThroughSeq }) => ({ coversThroughSeq, revision: coversThroughSeq + 1, payload: {
-        frame: new ArrayBuffer(0), caret: { frameEpoch: coversThroughSeq + 1, caretRect: null }, layoutRevision: 1,
-      } }),
-      snapshot: () => opened.engine.encodeState(),
-    } });
-    await host.initial();
-    const send = async (seq: number, kind: DocxCommandKind, payload: object, time?: number) => {
-      const intent = { session: 'd1-worker', incarnation: 1, seq, basis: { epoch: 1, version: 0 }, kind, payload,
-        ...(seq > 1 ? { afterSeq: seq - 1 } : {}), ...(time === undefined ? {} : { inputTime: time }) } as DocxCommandIntent;
-      host.policy(intent);
-      const reply = await host.handler(undefined, intent);
-      const { status, reason } = (isTransferResult(reply) ? reply.value : reply).outcomes[0]!;
-      return [status, reason];
-    };
-    const locked = at('Beside words'), field = at('Field words');
-    const sent = [
-      await send(1, 'select', { selection: selection(locked.paraId, 2, 2, locked.story) }),
-      await send(2, 'insertText', { text: 'x' }, inputTime),
-      await send(3, 'select', { selection: selection(field.paraId, 2, 2, field.story) }),
-      await send(4, 'insertText', { text: 'n' }, inputTime),
-    ];
-    const cancelled = ['cancelled', 'dependency-refused'];
-    expect(sent.slice(1)).toEqual(inputTime === undefined ? [['refused', 'locked-target'], cancelled, cancelled]
-      : [['noop', 'locked-target'], ['noop', undefined], ['applied', undefined]]);
-    expect(opened.engine.paragraphs(locked.story)[0]!.text).toBe('Beside words');
-    expect(opened.engine.paragraphs(field.story)[0]!.text).toBe(inputTime === undefined ? 'Field words' : 'Fineld words');
+type AtALock = { payload: object; cell?: true; versioned?: true };
+/**
+ * Every command: one that is given at the caret and leaves it there, with how it is sent in locked contents, in a line or in a
+ * cell; `elsewhere` for one that takes the caret to another place; `target` for one that names what it changes; or `free` for
+ * one that changes no contents. Only the first lets what is behind it go on.
+ */
+const AT_A_LOCK: { [K in DocxCommandKind]: AtALock | 'elsewhere' | 'target' | 'free' } = {
+  insertText: { payload: { text: 'x' } }, replaceSelection: { payload: { text: 'x' } }, deleteBackward: { payload: {} }, deleteForward: { payload: {} },
+  paragraphBreak: { payload: {} }, lineBreak: { payload: {} }, insertPageBreak: { payload: {} }, insertSectionBreak: { payload: { type: 'nextPage' } },
+  toggleMark: { payload: { mark: { type: 'bold' } } }, toggleStrike: { payload: {} }, clearFormatting: { payload: {} },
+  formatSelection: { payload: { delta: { italic: true } } }, formatRange: { payload: { delta: { italic: true } } },
+  setParagraphAttrs: { payload: { attrs: { alignment: 'center' } } }, applyParagraphStyle: { payload: { styleId: 'Heading1' } },
+  toggleList: { payload: { kind: 'bullet' } }, changeIndent: { payload: { direction: 'increase' } },
+  setTabStops: { payload: { tabs: [{ position: 720, alignment: 'left' }] }, versioned: true }, removeTabStop: { payload: { positionTwips: 720 }, versioned: true },
+  insertImage: { payload: { image: { src: PICTURE, alt: 'picture', width: 40, height: 20 } } }, insertShape: { payload: { shape: { preset: 'rect', width: 914400, height: 457200 } } },
+  pasteFragment: { payload: { fragment: { paragraphs: [{ text: 'pasted', runs: [{ text: 'pasted' }] }] } } },
+  insertTableRow: { payload: { side: 'below' }, cell: true }, insertTableColumn: { payload: { side: 'right' }, cell: true },
+  autoFitTable: { payload: {}, cell: true },
+  setTableCellShading: { payload: { color: 'FF0000' }, cell: true }, setTableBorders: { payload: { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }, cell: true },
+  setTableHeaderRows: { payload: { count: 1 }, cell: true }, setTableProperties: { payload: { op: 'patch', patch: { justification: 'center' } }, cell: true },
+  navigateCell: 'elsewhere', insertFootnote: 'elsewhere', insertTable: 'elsewhere', deleteTableRow: 'elsewhere', deleteTableColumn: 'elsewhere', deleteTable: 'elsewhere',
+  mergeTableCells: 'elsewhere', splitTableCell: 'elsewhere',
+  moveEmbed: 'target', resizeObject: 'target', moveObject: 'target', setObjectProperties: 'target', setShape: 'target', setHyperlink: 'target',
+  setContentControlValue: 'target', addRepeatingItem: 'target', removeRepeatingItem: 'target', deleteFootnote: 'target', replacePasteFragment: 'target',
+  applyEdits: 'target', replaceMatches: 'target', propose: 'target', setProposalStates: 'target', withdrawProposals: 'target', acceptRevision: 'target', rejectRevision: 'target',
+  undo: 'free', redo: 'free', refreshPageNumbers: 'free',
+  navigate: 'free', select: 'free', selectPoint: 'free', extendSelection: 'free', selectTableCells: 'free',
+  setSectionProperties: 'free', setNoteProperties: 'free', setWatermark: 'free', setSectionMargins: 'free', openPart: 'free', ensurePart: 'free', removePart: 'free',
+  addComment: 'free', updateComment: 'free', setCommentRanges: 'free', removeComment: 'free',
+  applyRemoteUpdate: 'free', applyRemoteUpdateChunks: 'free', collabPipe: 'free',
+  setRenderEnvironment: 'free', setFontEnvironment: 'free', setReadOnly: 'free',
+};
+
+async function atALock(shared = false) {
+  const row = `<w:tr>${[paragraph('Locked cell'), control('<w:id w:val="11"/>', paragraph('Peer field')) + paragraph('Locked peer')].map(cellOf).join('')}</w:tr>`;
+  const opened = await openCommandEngine([], { bodyXml: paragraph('Open words') + control(`<w:id w:val="9"/>${LOCKED[0]}`, paragraph('Beside words') +
+    `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${row}</w:tbl>` + control('<w:id w:val="10"/>', paragraph('Field words')) + paragraph('Behind words')) });
+  const init = { session: 'd1-worker', incarnation: 1, epoch: 1, readOnly: false,
+    fonts: [], layoutInput: '{}', layoutWithRegions: true, layoutRevision: 1, extras: '{}' };
+  const environment = { collaboration: true, readSelectionLayout: () => { throw new Error('No layout'); } } as never;
+  const host = createResidentCommandHost({ init, registry: { handlers: {}, policies: {} }, hooks: {
+    ...(shared ? createResidentCollaboration(opened.engine).wrap(createResidentDocxCommandHooks(opened.engine, init, environment) as never)
+      : createResidentDocxCommandHooks(opened.engine, init)),
+    frame: ({ coversThroughSeq }) => ({ coversThroughSeq, revision: coversThroughSeq + 1, payload: {
+      frame: new ArrayBuffer(0), caret: { frameEpoch: coversThroughSeq + 1, caretRect: null }, layoutRevision: 1,
+    } }),
+    snapshot: () => opened.engine.encodeState(),
+  } });
+  await host.initial();
+  let seq = 0, version = 0;
+  /** Sends a command that hangs on the one before it and knows its version, or on `after` and knows `seen`. */
+  const send = async (kind: DocxCommandKind, payload: object, { after = seq, seen = version } = {}) => {
+    const intent = { session: 'd1-worker', incarnation: 1, seq: ++seq, basis: { epoch: 1, version: seen }, kind, payload,
+      ...(after > 0 ? { afterSeq: after } : {}) } as DocxCommandIntent;
+    host.policy(intent);
+    const reply = await host.handler(undefined, intent);
+    const ack = isTransferResult(reply) ? reply.value : reply, { status, reason, declined } = ack.outcomes[0]!;
+    version = ack.version;
+    return [status, ...(reason ? [reason] : []), ...(declined ? ['declined'] : [])];
+  };
+  const reader = { storyIds: () => opened.engine.geometryReader.storyIds(), paragraphs: (story: string) => opened.engine.paragraphs(story) };
+  const at = (text: string, from: number, to = from) => { const { story, paraId } = find(reader, text); return selection(paraId, from, to, story); };
+  const words = () => reader.storyIds().flatMap((story) => opened.engine.paragraphs(story)).map(({ text }) => text).filter(Boolean).sort();
+  return { opened, send, at, words };
+}
+const DECLINED = ['noop', 'locked-target', 'declined'], CANCELLED = ['cancelled', 'dependency-refused'];
+const WORDS = ['Behind words', 'Beside words', 'Field words', 'Locked cell', 'Locked peer', 'Open words', 'Peer field'];
+
+test('behind a command at the caret that a lock refuses everything goes on, and behind one at a place of its own nothing does', async () => {
+  for (const [kind, entry] of Object.entries(AT_A_LOCK) as [DocxCommandKind, (typeof AT_A_LOCK)[DocxCommandKind]][]) {
+    expect([kind, staysAtCaret(kind)]).toEqual([kind, typeof entry !== 'string']);
+    if (typeof entry === 'string') continue;
+    for (const own of [false, true]) {
+      const { opened, send, at, words } = await atALock();
+      const chosen = entry.cell ? at('Locked cell', 1) : at('Beside words', 1, 3);
+      await send('select', { selection: own ? at('Open words', 2) : chosen });
+      const sent = [
+        await send(kind, { ...entry.payload, ...(own || kind === 'formatRange' ? { selection: chosen } : {}),
+          ...(entry.versioned ? { expectVersion: opened.engine.proposalEngine.version() } : {}) }),
+        await send('select', { selection: at('Field words', 2) }), await send('insertText', { text: 'n' }),
+      ];
+      expect([kind, own, ...sent]).toEqual([kind, own, ...(own ? [['refused', 'locked-target'], CANCELLED, CANCELLED] : [DECLINED, ['noop'], ['applied']])]);
+      expect([kind, own, words()]).toEqual([kind, own, WORDS.map((text) => text === 'Field words' && !own ? 'Fineld words' : text).sort()]);
+      closeCommandEngines();
+    }
+  }
+}, TIMEOUT * 4);
+
+test('nothing goes on behind a refused command that a person did not give at the caret that stands', async () => {
+  // A proposal for a locked word, while the caret stands in open text.
+  const proposal = await atALock();
+  await proposal.send('select', { selection: proposal.at('Open words', 2) });
+  const { paragraphs } = proposal.opened.engine.paragraphIdentities();
+  const { paraId } = proposal.at('Beside words', 0).focus;
+  const proposed = await proposal.send('propose', { expectVersion: proposal.opened.engine.proposalEngine.version(), proposals: [{
+    id: 'one', op: 'replaceText', paragraph: paragraphs.find(({ session }) => session?.paraId === paraId)!.session, search: 'Beside', replaceWith: 'Under', suggest: { author: 'Ada', date: '2026-01-01' },
+  }] });
+  expect(proposed).toEqual(['refused', 'locked-target']);
+  expect(await proposal.send('deleteForward', {})).toEqual(CANCELLED);
+  expect(proposal.words()).toEqual(WORDS);
+  closeCommandEngines();
+  // Tab in the last cell of a locked table would add a row and go there; the chosen words of the field stay.
+  const tab = await atALock();
+  await tab.send('select', { selection: tab.at('Peer field', 0, 4) });
+  expect(await tab.send('navigateCell', { direction: 'forward', extend: false, createLastRow: true })).toEqual(['refused', 'locked-target']);
+  expect(await tab.send('insertText', { text: 'x' })).toEqual(CANCELLED);
+  expect(tab.words()).toEqual(WORDS);
+  closeCommandEngines();
+  // A format for where the first command left the caret, after the second one has moved it.
+  const format = await atALock();
+  await format.send('select', { selection: format.at('Beside words', 0, 6) });
+  await format.send('select', { selection: format.at('Open words', 2) });
+  expect(await format.send('toggleMark', { mark: { type: 'bold' } }, { after: 1 })).toEqual(['refused', 'locked-target']);
+  expect(await format.send('deleteForward', {})).toEqual(CANCELLED);
+  expect(format.words()).toEqual(WORDS);
+  closeCommandEngines();
+}, TIMEOUT);
+
+test('behind every kind of key that a lock refuses the next ones go on', async () => {
+  const keys: Record<string, (arm: Awaited<ReturnType<typeof atALock>>) => Promise<string[][]>> = {
+    'a letter that replaces the ones before it': async ({ send }) => [await send('insertText', { text: 'x', replaceBefore: 'Be' })],
+    'an input method': async ({ send, at }) => [await send('replaceSelection', { text: 'ㄱ', selection: at('Beside words', 2) }),
+      await send('insertText', { text: '가', replaceBefore: 'ㄱ' }), await send('insertText', { text: '각', replaceBefore: '가' })],
+    'a letter typed before the edit of another person arrived': async ({ opened, send, at }) => {
+      const peer = await createYrsSession({ clientId: 9103 });
+      sessions.push(peer);
+      peer.loadState(opened.engine.encodeState());
+      peer.applyRawOps(at('Beside words', 0).focus.story, [{ op: 'insert', index: 0, text: 'AB' }]);
+      const update = peer.encodeStateAsUpdate().slice().buffer;
+      expect(await send('applyRemoteUpdate', { update }, { after: 0 })).toEqual(['applied']);
+      return [await send('insertText', { text: 'x' }, { after: 1, seen: 0 })];
+    },
+  };
+  for (const [name, press] of Object.entries(keys)) {
+    const arm = await atALock(true);
+    await arm.send('select', { selection: arm.at('Beside words', 2) });
+    const sent = await press(arm);
+    expect([name, sent]).toEqual([name, sent.map(() => DECLINED)]);
+    expect([name, await arm.send('select', { selection: arm.at('Field words', 2) }), await arm.send('insertText', { text: 'n' })]).toEqual([name, ['noop'], ['applied']]);
+    expect([name, arm.words()]).toEqual([name, expect.arrayContaining(['Fineld words'])]);
     closeCommandEngines();
   }
+}, TIMEOUT);
+
+test('a paste choice behind a paste that a lock refuses leaves the paste before it alone', async () => {
+  const { send, at, words } = await atALock();
+  const fragment = (text: string) => ({ fragment: { paragraphs: [{ text, runs: [{ text }] }] } });
+  await send('select', { selection: at('Field words', 2) });
+  expect(await send('pasteFragment', fragment('first'))).toEqual(['applied']);
+  const pasted = words();
+  expect(pasted).toContain('Fifirsteld words');
+  await send('select', { selection: at('Beside words', 2) });
+  expect(await send('pasteFragment', fragment('second'))).toEqual(DECLINED);
+  await send('select', { selection: at('Fifirsteld words', 7) });
+  expect(await send('replacePasteFragment', fragment('second'))).toEqual(['refused', 'paste-changed']);
+  expect(words()).toEqual(pasted);
+  closeCommandEngines();
 }, TIMEOUT);
 
 test('a control that can only not be deleted takes every command', async () => {

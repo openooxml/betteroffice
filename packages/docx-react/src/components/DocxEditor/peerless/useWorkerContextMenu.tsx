@@ -73,7 +73,7 @@ function watchMenuPaste(result: PeerlessAdmissionResult, refuse: (error: unknown
     refuse(new Error(result.reason));
   } else {
     void result.ticket.ack.then(outcome => {
-      if (outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {
+      if (outcome.declined || outcome.status === 'refused' || outcome.status === 'cancelled' || outcome.committed === false) {
         refuse(new Error(outcome.reason ?? 'Paste was refused'));
       }
     }, refuse);
