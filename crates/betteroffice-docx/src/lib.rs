@@ -12,6 +12,8 @@ mod document;
 mod error;
 #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 mod font;
+#[cfg(feature = "raster")]
+mod kept_layout;
 #[cfg(feature = "pdf")]
 mod pdf;
 #[cfg(feature = "raster")]

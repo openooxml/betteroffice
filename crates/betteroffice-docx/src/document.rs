@@ -107,6 +107,8 @@ pub struct Document {
     pub(crate) font_manager: Arc<FontManager>,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+    #[cfg(feature = "raster")]
+    pub(crate) kept_layouts: Mutex<crate::kept_layout::KeptLayouts>,
 }
 
 #[derive(Clone)]
@@ -252,6 +254,8 @@ impl Document {
                 font_manager: Arc::new(font_manager),
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
+                #[cfg(feature = "raster")]
+                kept_layouts: Mutex::default(),
             };
             let mut document = document;
             document.version_nonce = session::version_nonce(&document.seed);
@@ -281,7 +285,7 @@ impl Document {
         }
         self.dirty = Dirty::ModelChanged;
         self.client_id = None;
-        self.generation += 1;
+        self.changed();
         self.nesting_depth = self
             .nesting_depth
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
@@ -327,6 +331,8 @@ impl Document {
             font_manager: Arc::clone(&self.font_manager),
             #[cfg(feature = "raster")]
             images: self.images.fork(),
+            #[cfg(feature = "raster")]
+            kept_layouts: Mutex::default(),
         })
     }
 
@@ -347,6 +353,15 @@ impl Document {
 
     pub fn into_model(mut self) -> DocumentModel {
         self.model.0.take().unwrap()
+    }
+
+    /// Moves the document on to its next version and lets go of what was laid out before.
+    pub(crate) fn changed(&mut self) {
+        self.generation += 1;
+        #[cfg(feature = "raster")]
+        {
+            self.kept_layouts = Mutex::default();
+        }
     }
 
     /// Whether the model is unchanged since an open under the default limits.
@@ -539,7 +554,7 @@ impl Document {
             if self.dirty == Dirty::Clean {
                 self.dirty = Dirty::LoggedEdits;
             }
-            self.generation += 1;
+            self.changed();
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {

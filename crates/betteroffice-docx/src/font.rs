@@ -37,7 +37,9 @@ pub(crate) struct FontRegistry {
     own: HashSet<(String, ooxml_text::FontId)>,
     #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
     alternate_faces: HashMap<String, (ooxml_text::FontId, String)>,
-    registrations: usize,
+    pub(crate) registrations: usize,
+    /// How often a face a family could be drawn with did not load.
+    pub(crate) unloaded: usize,
 }
 
 /// The stand-in a chain key draws instead of the family it names.
@@ -494,7 +496,11 @@ impl Document {
                 .resolve(family, need.bold, need.italic, &[], LastResortOffice::Word)
                 .into_iter()
                 .next()?;
-            let base = fonts.register_bytes(&face.load().ok()?).ok()?;
+            let loaded = face.load().ok();
+            let Some(base) = loaded.and_then(|bytes| fonts.register_bytes(&bytes).ok()) else {
+                fonts.unloaded += 1;
+                return None;
+            };
             let id = fonts.measured_as(base, face.measure_as.as_deref().unwrap_or(family));
             fonts.registrations += 1;
             let used = if family.eq_ignore_ascii_case(&face.family) {
