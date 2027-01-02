@@ -2,8 +2,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text};
+use yrs::{Any, Map, MapRef, Out, ReadTxn};
 
 use crate::batch::DocumentVersion;
 use crate::heading::{OutlineInputs, current_inputs, resolve_heading};

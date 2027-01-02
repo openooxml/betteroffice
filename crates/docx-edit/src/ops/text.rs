@@ -4,8 +4,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
+use yrs::{Any, Map, MapPrelim, Out, ReadTxn, TextRef, Transact, TransactionMut};
 
 use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS, STRUCTURAL_ATTRS};
 use crate::op::{LocRange, OpError, OpResult, Receipt, loc_in_bounds, loc_range_in_txn};
@@ -439,7 +440,7 @@ fn suggest_delete(
     mut projection: Option<&mut IndexedReplacement>,
 ) -> (DeleteOutcome, bool) {
     let (start, end) = (range.start, range.end);
-    let ends = SuggestionEnds::behind(story, txn, DEL, end, chunks, indexed);
+    let ends = SuggestionEnds::behind(story, txn, DEL, start..end, chunks, indexed);
     let final_pilcrow = chunks
         .iter()
         .any(|chunk| {
@@ -782,6 +783,7 @@ impl EditingDoc {
             &chunks,
             ins.as_ref(),
             indexed.as_ref(),
+            false,
         );
         let mut end = at.index;
         for run in runs.iter().filter(|run| !run.text.is_empty()) {
@@ -1208,6 +1210,7 @@ impl EditingDoc {
             &chunks,
             revision.as_ref(),
             indexed.as_ref(),
+            false,
         );
         let mut changes = Vec::new();
         if len > 0 {
@@ -1409,6 +1412,7 @@ impl EditingDoc {
             &chunks,
             revision.as_ref(),
             None,
+            false,
         );
         let mut changes = Vec::new();
         if len > 0 {
@@ -1502,6 +1506,7 @@ impl EditingDoc {
             &chunks,
             ins.as_ref(),
             None,
+            false,
         );
         let embed = story.insert_embed_with_attributes(
             &mut txn,
@@ -1549,6 +1554,7 @@ impl EditingDoc {
             &chunks,
             ins.as_ref(),
             None,
+            false,
         );
         story.insert_with_attributes(&mut txn, at.index, "\t", stamped_attrs(formatting, ins));
         ends.write(&mut txn, &story, at.index + 1);

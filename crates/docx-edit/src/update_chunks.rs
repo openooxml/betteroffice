@@ -782,6 +782,7 @@ mod peer_decoder_tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    use crate::reading_order::StoryText as _;
     use yrs::block::{ItemContent, ItemPtr, Prelim};
     use yrs::branch::BranchPtr;
     use yrs::encoding::write::Write;
@@ -789,8 +790,8 @@ mod peer_decoder_tests {
     use yrs::updates::decoder::{Decoder, DecoderV1};
     use yrs::updates::encoder::{Encode, Encoder, EncoderV1};
     use yrs::{
-        Any, Array, ArrayPrelim, Doc, Map, MapPrelim, OffsetKind, Options, Text, TextPrelim,
-        Transact, TransactionMut, WriteTxn, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim,
+        Any, Array, ArrayPrelim, Doc, Map, MapPrelim, OffsetKind, Options, TextPrelim, Transact,
+        TransactionMut, WriteTxn, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim,
     };
 
     use super::*;
@@ -1411,11 +1412,12 @@ mod tests {
 
     #[test]
     fn every_yrs_content_kind_splits_into_complete_parts() {
+        use crate::reading_order::StoryText as _;
         use std::sync::Arc;
         use yrs::types::Attrs;
         use yrs::{
-            Array, ClientID, Doc, MapPrelim, OffsetKind, Options, Text, WriteTxn, Xml,
-            XmlElementPrelim, XmlFragment, XmlTextPrelim,
+            Array, ClientID, Doc, MapPrelim, OffsetKind, Options, WriteTxn, Xml, XmlElementPrelim,
+            XmlFragment, XmlTextPrelim,
         };
 
         let replica = |client_id: u64| {

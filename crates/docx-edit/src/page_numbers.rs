@@ -1,11 +1,12 @@
 use std::sync::Mutex;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::{Encoder, EncoderV1};
 use yrs::{
     ClientID, Doc, Hook, IdSet, Map, MapRef, Options, Out, ReadTxn, SharedRef, Snapshot,
-    StateVector, Text, Transact, TransactionMut, Update,
+    StateVector, Transact, TransactionMut, Update,
 };
 
 use crate::page_references::field_update;

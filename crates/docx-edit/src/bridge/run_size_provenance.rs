@@ -479,7 +479,8 @@ mod tests {
     }
 
     fn assert_word_toc(direct: Option<usize>, inside_sdt: bool) {
-        use yrs::{Out, Text, Transact};
+        use crate::reading_order::StoryText as _;
+        use yrs::{Out, Transact};
 
         let env = RenderEnv {
             paragraph_style_font_sizes: BTreeMap::from([("TOC1".to_owned(), 10.0)]),
@@ -588,7 +589,8 @@ mod tests {
     type Proofs = Vec<Option<([u8; 32], bool)>>;
 
     fn toc_proofs(bytes: &[u8], story_id: &str, reseed: bool) -> (Proofs, serde_json::Value) {
-        use yrs::{Out, Text, Transact};
+        use crate::reading_order::StoryText as _;
+        use yrs::{Out, Transact};
 
         let env = RenderEnv {
             paragraph_style_font_sizes: BTreeMap::from([("TOC1".to_owned(), 10.0)]),

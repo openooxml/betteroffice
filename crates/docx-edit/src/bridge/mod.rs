@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use docx_layout::display_list::{InlineSdtWidgetAttrs, StructuralRevisionKind};
 use docx_layout::drawing::{ShapeFill, ShapeStroke, ShapeTransform};
 use docx_layout::label_mark::mark_label;
@@ -53,7 +54,7 @@ use docx_parse::{drawingml::resolve_color_value_to_hex, scalars::ColorValue};
 use serde_json::Value;
 use yrs::types::Attrs;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Transact};
 
 use super::{COMMENTS, DEL, EditError, EditingDoc, INS, decode_anchor, is_pilcrow, story_ref};
 use crate::list_definitions::{effective_list_state, resolve_list_identity, written_numbering};
@@ -7695,7 +7696,7 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
-    use yrs::{Any, Text, Transact};
+    use yrs::{Any, Transact};
 
     use super::*;
     use crate::{EditCtx, FormatPolicy, Position, RawOp, SimpleFormat, StoryRange};

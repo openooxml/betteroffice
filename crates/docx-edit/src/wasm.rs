@@ -3575,13 +3575,14 @@ impl EditSession {
 mod tests {
     use super::*;
     use crate::presence::encode_sticky;
+    use crate::reading_order::StoryText as _;
     use crate::session::args::{index_loc, loc_index};
     use crate::{
         EditCtx, EditRequest, EditingDoc, FormatPolicy, ParagraphRef, Position, RawOp,
         SegmentContent, StoryRange, TriState, UndoSession, story_ref,
     };
     use serde_json::Value;
-    use yrs::{Any, Assoc, IndexedSequence, Map, ReadTxn, Transact};
+    use yrs::{Any, Assoc, Map, ReadTxn, Transact};
 
     #[test]
     fn collapsed_command_positions_share_sticky_walks() {

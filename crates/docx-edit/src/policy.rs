@@ -4,8 +4,9 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
 
 use crate::batch::EditFailureCode;
 use crate::content_controls::lock_state;

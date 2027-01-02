@@ -44,9 +44,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
+use crate::reading_order::StoryText as _;
 use ooxml_drawingml::json::{Map as JsonMap, OldText, Value, to_text};
 use yrs::types::{ToJson, text::YChange};
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
 
 use crate::identity::{OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID};
 use crate::op::OpError;

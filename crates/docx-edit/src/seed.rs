@@ -4,6 +4,7 @@ use std::fmt;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use docx_parse::serializer::{XmlWriter, escape_xml, js_number};
 use ooxml_opc::PackageBytes;
 use serde::de::{MapAccess, SeqAccess, Visitor};
@@ -11,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use yrs::types::Attrs;
 use yrs::{
-    Any, Array as _, Assoc, BranchID, ID, IndexedSequence, Map as YrsMap, Out, ReadTxn,
-    StickyIndex, Text as _, TextRef, Transact,
+    Any, Array as _, Assoc, BranchID, ID, Map as YrsMap, Out, ReadTxn, StickyIndex, TextRef,
+    Transact,
 };
 
 use crate::control_source::safety_key;
@@ -1267,7 +1268,7 @@ impl SourceMetadata {
             return false;
         }
         StickyIndex::from_id(ID::new(mark.client, first), Assoc::After)
-            .get_offset(txn)
+            .reading_offset(txn)
             .is_some_and(|offset| {
                 offset.index == start
                     && offset.branch.id() == AsRef::<yrs::branch::Branch>::as_ref(story).id()

@@ -11,13 +11,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::types::Attrs;
 use yrs::types::text::YChange;
-use yrs::{
-    Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut,
-};
+use yrs::{Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, TextRef, Transact, TransactionMut};
 
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
@@ -2875,15 +2874,9 @@ impl EditingDoc {
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
-        let ends = SuggestionEnds::at(&story, &txn, at.index, None);
-        let table = story.insert_embed_with_attributes(
-            &mut txn,
-            at.index,
-            MapPrelim::default(),
-            insertion_attrs(None, None),
-        );
+        let ends = SuggestionEnds::at(&story, &txn, at.index, None, true);
+        let table = story.insert_kind(&mut txn, at.index, "table", insertion_attrs(None, None));
         ends.write(&mut txn, &story, at.index + 1);
-        table.insert(&mut txn, KIND_KEY, "table");
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(
             locator,
@@ -3068,11 +3061,9 @@ impl EditingDoc {
         };
         let (_, columns) = anchors(&data)?;
         ensure_grid(&mut data, columns);
-        let ends = SuggestionEnds::at(parent, txn, index, embed_attrs.get(INS));
-        let table =
-            parent.insert_embed_with_attributes(txn, index, MapPrelim::default(), embed_attrs);
+        let ends = SuggestionEnds::at(parent, txn, index, embed_attrs.get(INS), true);
+        let table = parent.insert_kind(txn, index, "table", embed_attrs);
         ends.write(txn, parent, index + 1);
-        table.insert(txn, KIND_KEY, "table");
         write_table(txn, &table, &data);
         Ok(data)
     }

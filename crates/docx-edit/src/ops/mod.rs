@@ -14,9 +14,10 @@ mod tests;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::types::text::{Diff, YChange};
+use yrs::{Any, Assoc, Map, MapRef, Out, ReadTxn, StickyIndex, TextRef, TransactionMut};
 
 use crate::{
     DEL, INS, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, StoryRange, is_pilcrow, map_string,
@@ -341,9 +342,17 @@ pub(crate) fn chunk_at<T: ReadTxn>(
 }
 
 pub(crate) fn snapshot<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Chunk> {
+    chunks_of(story.diff(txn, YChange::identity), txn)
+}
+
+/// `snapshot` in the order the units are stored in, as the marks between them go.
+fn stored_chunks<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Chunk> {
+    chunks_of(yrs::Text::diff(story, txn, YChange::identity), txn)
+}
+
+fn chunks_of<T: ReadTxn>(units: Vec<Diff<YChange>>, txn: &T) -> Vec<Chunk> {
     let mut offset = 0;
-    story
-        .diff(txn, YChange::identity)
+    units
         .into_iter()
         .map(|diff| {
             let chunk = chunk_at(&diff.insert, diff.attributes.as_deref(), offset, txn);
@@ -483,7 +492,7 @@ impl Surroundings {
     fn read<T: ReadTxn>(story: &TextRef, txn: &T, index: u32, end: u32) -> Self {
         let mut around = Self::default();
         let mut offset = 0;
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in yrs::Text::diff(story, txn, YChange::identity) {
             offset += out_len(&diff.insert);
             if offset < index {
                 continue;
@@ -543,11 +552,13 @@ struct SuggestionEnd {
     /// The first character behind the suggestion.
     at: u32,
     len: u32,
+    /// That character, if the story holds a line out of order.
+    kept: Option<StickyIndex>,
 }
 
 impl SuggestionEnds {
-    /// The ends around units with the stamp `ins` that take the place of `range`. `chunks` hold the
-    /// units on both sides of it.
+    /// The ends around units with the stamp `ins`, a `block` or others, that take the place of
+    /// `range`. `chunks` hold the units on both sides of it.
     pub(crate) fn around<T: ReadTxn>(
         story: &TextRef,
         txn: &T,
@@ -555,57 +566,112 @@ impl SuggestionEnds {
         chunks: &[Chunk],
         ins: Option<&Any>,
         indexed: Option<&IndexedStory>,
+        block: bool,
+    ) -> Self {
+        Self::of(
+            story,
+            txn,
+            (range, block),
+            chunks,
+            indexed,
+            |ends, range, chunks, indexed| {
+                let before = range.start.checked_sub(1);
+                let Some(before) = before.and_then(|before| holder(chunks, before)) else {
+                    return;
+                };
+                for key in SUGGESTIONS {
+                    let stamp = before.attrs.get(key);
+                    if before.attr_active(key) && (key != INS || stamp != ins) {
+                        ends.find(story, txn, key, range.end, true, chunks, indexed);
+                    }
+                }
+            },
+        )
+    }
+
+    /// The ends that `find` finds around `range`. The marks of a suggestion stand between the units
+    /// as they are stored, so with a line out of order `find` is given the stored places of `range`.
+    fn of<T: ReadTxn>(
+        story: &TextRef,
+        txn: &T,
+        (range, block): (std::ops::Range<u32>, bool),
+        chunks: &[Chunk],
+        indexed: Option<&IndexedStory>,
+        find: impl Fn(&mut Self, std::ops::Range<u32>, &[Chunk], Option<&IndexedStory>),
     ) -> Self {
         let mut ends = Self::default();
-        let before = range.start.checked_sub(1);
-        let Some(before) = before.and_then(|before| holder(chunks, before)) else {
+        let Some(ranges) = story.stored(txn, range.clone(), block) else {
+            find(&mut ends, range, chunks, indexed);
             return ends;
         };
-        for key in SUGGESTIONS {
-            let stamp = before.attrs.get(key);
-            if before.attr_active(key) && (key != INS || stamp != ins) {
-                ends.find(story, txn, key, range.end, true, chunks, indexed);
-            }
+        let chunks = stored_chunks(story, txn);
+        for range in ranges {
+            find(&mut ends, range, &chunks, None);
+        }
+        for end in &mut ends.ends {
+            end.kept = yrs::IndexedSequence::sticky_index(story, txn, end.at, Assoc::After);
         }
         ends
     }
 
     /// [`SuggestionEnds::around`] for a unit inserted at `index` by an edit that has not read the
     /// units on both sides.
-    pub(crate) fn at<T: ReadTxn>(story: &TextRef, txn: &T, index: u32, ins: Option<&Any>) -> Self {
+    pub(crate) fn at<T: ReadTxn>(
+        story: &TextRef,
+        txn: &T,
+        index: u32,
+        ins: Option<&Any>,
+        block: bool,
+    ) -> Self {
         let chunks = snapshot_range(story, txn, index.saturating_sub(1), index.saturating_add(1));
-        Self::around(story, txn, index..index, &chunks, ins, None)
+        Self::around(story, txn, index..index, &chunks, ins, None, block)
     }
 
-    /// The end of a suggestion that starts at `at`. Suggesting a change of the kind `key` for the
-    /// units right before it writes that start anew.
+    /// The end of a suggestion that starts right behind `range`. Suggesting a change of the kind
+    /// `key` for the units of `range` writes that start anew.
     pub(crate) fn behind<T: ReadTxn>(
         story: &TextRef,
         txn: &T,
         key: &'static str,
-        at: u32,
+        range: std::ops::Range<u32>,
         chunks: &[Chunk],
         indexed: Option<&IndexedStory>,
     ) -> Self {
-        let mut ends = Self::default();
-        ends.find(story, txn, key, at, false, chunks, indexed);
-        ends
+        Self::of(
+            story,
+            txn,
+            (range, false),
+            chunks,
+            indexed,
+            |ends, range, chunks, indexed| {
+                ends.find(story, txn, key, range.end, false, chunks, indexed);
+            },
+        )
     }
 
-    /// The end of the suggestion of the kind `key` of which a part stays behind `at` when the units
-    /// before it lose that suggestion.
+    /// The end of the suggestion of the kind `key` of which a part stays behind `range` when the
+    /// units of `range` lose that suggestion.
     pub(crate) fn inside<T: ReadTxn>(
         story: &TextRef,
         txn: &T,
         key: &'static str,
-        at: u32,
+        range: std::ops::Range<u32>,
         chunks: &[Chunk],
     ) -> Self {
-        let before = at.checked_sub(1).and_then(|before| holder(chunks, before));
-        if before.is_some_and(|before| before.attr_active(key)) {
-            return Self::behind(story, txn, key, at, chunks, None);
-        }
-        Self::default()
+        Self::of(
+            story,
+            txn,
+            (range, false),
+            chunks,
+            None,
+            |ends, range, chunks, _| {
+                let before = range.end.checked_sub(1);
+                let before = before.and_then(|before| holder(chunks, before));
+                if before.is_some_and(|before| before.attr_active(key)) {
+                    ends.find(story, txn, key, range.end, false, chunks, None);
+                }
+            },
+        )
     }
 
     /// Finds the end from `at` on. With `opened`, the edit opens the suggestion again even when all
@@ -638,7 +704,8 @@ impl SuggestionEnds {
             chunks.find_map(|chunk| end(&chunk))
         } else {
             let mut offset = 0;
-            story.diff(txn, YChange::identity).iter().find_map(|diff| {
+            let units = yrs::Text::diff(story, txn, YChange::identity);
+            units.iter().find_map(|diff| {
                 let start = offset;
                 offset += out_len(&diff.insert);
                 (offset > at)
@@ -655,6 +722,7 @@ impl SuggestionEnds {
                 inside,
                 at,
                 len,
+                kept: None,
             });
         }
     }
@@ -668,12 +736,20 @@ impl SuggestionEnds {
         }
         let len = story.len(txn);
         for end in self.ends {
-            let at = end.at + len - self.story_len;
-            if edited > at || at + end.len > len {
+            let at = match &end.kept {
+                // The edit may have taken that character out, and the next one may be suggested.
+                Some(kept) => kept.get_offset(txn).map(|place| place.index).filter(|at| {
+                    holder(&stored_chunks(story, txn), *at)
+                        .is_some_and(|chunk| !chunk.attr_active(end.key))
+                }),
+                None => Some(end.at + len - self.story_len).filter(|at| edited <= *at),
+            };
+            let Some(at) = at.filter(|at| at + end.len <= len) else {
                 continue;
-            }
+            };
             let mut mark = |key: &str, value: Any| {
-                story.format(txn, at, end.len, Attrs::from([(Arc::from(key), value)]));
+                let mark = Attrs::from([(Arc::from(key), value)]);
+                yrs::Text::format(story, txn, at, end.len, mark);
             };
             // yrs writes no end next to the one that stands. A mark of another key in between makes
             // it write the new end right behind the suggestion's last unit, in front of what
@@ -711,6 +787,39 @@ pub(crate) fn remove_units(
     chunks: &[Chunk],
     after: After,
 ) {
+    let Some(ranges) = story.stored(txn, index..index + len, false) else {
+        return remove_stored(txn, story, index, len, chunks, after);
+    };
+    remove_all_stored(txn, story, ranges);
+}
+
+/// [`remove_units`] for units of several places, by where they are stored: a line end that goes
+/// moves the blocks around it, so nothing is looked for after the first is gone.
+pub(crate) fn remove_all_stored(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    mut ranges: Vec<std::ops::Range<u32>>,
+) {
+    if ranges.is_empty() {
+        return;
+    }
+    let chunks = stored_chunks(story, txn);
+    ranges.sort_unstable_by_key(|range| std::cmp::Reverse(range.start));
+    for range in ranges {
+        let len = range.end - range.start;
+        remove_stored(txn, story, range.start, len, &chunks, After::Changed);
+    }
+}
+
+/// [`remove_units`] by the places the units are stored at.
+fn remove_stored(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    index: u32,
+    len: u32,
+    chunks: &[Chunk],
+    after: After,
+) {
     let unit = |at: u32| {
         chunks
             .iter()
@@ -722,7 +831,7 @@ pub(crate) fn remove_units(
     let text_after =
         unit(index + len).is_some_and(|chunk| matches!(chunk.kind, ChunkKind::Text(_)));
     if !formatted_before || text_after {
-        story.remove_range(txn, index, len);
+        yrs::Text::remove_range(story, txn, index, len);
         return;
     }
     let end = index + len;
@@ -731,7 +840,7 @@ pub(crate) fn remove_units(
         After::Changed => None,
     }
     .unwrap_or_else(|| Surroundings::read(story, txn, index, end));
-    story.remove_range(txn, index, len);
+    yrs::Text::remove_range(story, txn, index, len);
     keys.extend(embeds.iter().flat_map(|attrs| attrs.keys().cloned()));
     let mut restores: Vec<(u32, u32, Attrs)> = Vec::new();
     for (at, was) in (index..).zip(&embeds) {
@@ -745,7 +854,7 @@ pub(crate) fn remove_units(
         }
     }
     for (start, len, attrs) in restores {
-        story.format(txn, start, len, attrs);
+        yrs::Text::format(story, txn, start, len, attrs);
     }
 }
 

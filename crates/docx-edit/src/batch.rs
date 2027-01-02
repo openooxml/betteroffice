@@ -10,11 +10,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::reading_order::StoryText as _;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
-use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
+use yrs::{Any, Map, Out, ReadTxn, StateVector, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
     ContentControlSelector, ControlRecord, ControlValue, Inventory, Site, ValueUnavailable,

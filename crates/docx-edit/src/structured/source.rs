@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::reading_order::StoryText as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::types::{DeepObservable, Event, PathSegment};
-use yrs::{Assoc, ID, IndexScope, ReadTxn, StickyIndex, Text, Transact};
+use yrs::{Assoc, ID, IndexScope, ReadTxn, StickyIndex, Transact};
 
 use super::{Anchor, BreakType, Revision, StoryKind};
 use crate::control_source::{

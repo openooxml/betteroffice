@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use ooxml_diff::{DiffKind, DiffLimits, LimitFallback};
 use unicode_segmentation::UnicodeSegmentation;
 use yrs::types::Attrs;
-use yrs::{Any, Text, Transact};
+use yrs::{Any, Transact};
 
 use super::align::{Budget, Exhausted};
 use super::format::ComplexScript;

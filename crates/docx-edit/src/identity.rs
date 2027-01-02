@@ -29,6 +29,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::reading_order::StoryText as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use docx_parse::paragraph_identity::{
@@ -45,7 +46,7 @@ use yrs::branch::Branch;
 use yrs::types::text::YChange;
 use yrs::types::{Delta, EntryChange, Event};
 use yrs::{
-    Any, BranchID, DeepObservable, Doc, Map, MapRef, Observable, Out, ReadTxn, Subscription, Text,
+    Any, BranchID, DeepObservable, Doc, Map, MapRef, Observable, Out, ReadTxn, Subscription,
     TextRef, Transact, Transaction, TransactionMut,
 };
 

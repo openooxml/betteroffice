@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox};
 use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
 use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
@@ -30,7 +31,7 @@ use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
 use yrs::types::text::YChange;
-use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, Out, ReadTxn, Transact};
 
 use super::parse_source_part;
 use super::revision_ids::{RevisionIdsError, SaveRevisionIds, assign_projected_revision_ids};
@@ -3406,7 +3407,7 @@ impl EditingDoc {
             let id = yrs::ID::new(mark.client, first + offset);
             let sticky = yrs::StickyIndex::from_id(id, yrs::Assoc::After);
             sticky
-                .get_offset(&txn)?
+                .reading_offset(&txn)?
                 .index
                 .checked_sub(bounds.start + offset)
         };

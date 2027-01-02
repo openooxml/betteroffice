@@ -36,17 +36,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::Attrs;
 use yrs::updates::decoder::Decode;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, TextRef, TransactionMut};
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::paragraph::{TABS, sync_original_formatting};
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
-    After, Chunk, ChunkKind, SuggestionEnds, inherit_block_revisions, is_move_pair, remove_units,
-    snapshot,
+    After, Chunk, ChunkKind, SuggestionEnds, inherit_block_revisions, is_move_pair,
+    remove_all_stored, remove_units, snapshot,
 };
 use crate::queries::{OMML, revision_parts};
 use crate::structured::RevisionKind;
@@ -693,7 +694,8 @@ fn resolve_story(
         ResolveMode::Accept => INS,
         ResolveMode::Reject => DEL,
     };
-    let ends = span.map(|(_, end)| SuggestionEnds::inside(story, txn, kept, end, &chunks));
+    let ends =
+        span.map(|(start, end)| SuggestionEnds::inside(story, txn, kept, start..end, &chunks));
     remove_resolved_move_ranges(txn, story_id, &chunks, mode, (span_start, span_end), filter);
     let final_pilcrow = chunks.iter().rev().find_map(|chunk| match chunk.kind {
         ChunkKind::Pilcrow(_) => Some(chunk.start),
@@ -725,6 +727,20 @@ fn resolve_story(
     }
     let mut removed = 0;
     let mut next_block_revisions = None;
+    // In a story with a line out of order a line end that goes moves blocks, so there nothing goes
+    // before the walk is over.
+    let mut going = crate::reading_order::known(story).then(Vec::new);
+    let mut take_out = |txn: &mut TransactionMut<'_>, from: u32, to: u32| {
+        changes.push(Change::Remove { from, to });
+        removed += to - from;
+        match &mut going {
+            Some(going) => match story.stored(txn, from..to, false) {
+                Some(ranges) => going.extend(ranges),
+                None => going.push(from..to),
+            },
+            None => remove_units(txn, story, from, to - from, &chunks, After::Changed),
+        }
+    };
     // Reverse walk so physical removals never shift the indices still to be visited.
     for (slot, chunk) in chunks.iter().enumerate().rev() {
         let overlap_start = chunk.start.max(span_start);
@@ -763,12 +779,7 @@ fn resolve_story(
                         }
                     }
                     doc.mark_deleted_mark(txn, map);
-                    remove_units(txn, story, chunk.start, 1, &chunks, After::Changed);
-                    changes.push(Change::Remove {
-                        from: chunk.start,
-                        to: chunk.start + 1,
-                    });
-                    removed += 1;
+                    take_out(txn, chunk.start, chunk.start + 1);
                     continue;
                 }
                 for (ppr_key, attr_key, ppr_stamp, attr_stamp) in [
@@ -824,19 +835,7 @@ fn resolve_story(
                         ResolveMode::Accept => record(resolved, del.as_ref()),
                         ResolveMode::Reject => record(resolved, ins.as_ref()),
                     }
-                    remove_units(
-                        txn,
-                        story,
-                        overlap_start,
-                        overlap_end - overlap_start,
-                        &chunks,
-                        After::Changed,
-                    );
-                    changes.push(Change::Remove {
-                        from: overlap_start,
-                        to: overlap_end,
-                    });
-                    removed += overlap_end - overlap_start;
+                    take_out(txn, overlap_start, overlap_end);
                     if overlap_start > chunk.start || overlap_end < chunk.end() {
                         next_block_revisions = None;
                     }
@@ -893,6 +892,7 @@ fn resolve_story(
             }
         }
     }
+    remove_all_stored(txn, story, going.unwrap_or_default());
     if let Some(carry) = carry {
         carry.apply(txn, &changes, &[]);
     }

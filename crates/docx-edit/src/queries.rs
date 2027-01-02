@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use unicode_segmentation::UnicodeSegmentation;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Map, Out, ReadTxn, TextRef, Transact};
 
 use crate::empty_cells::EmptyCell;
 use crate::op::{Loc, LocRange, OpError, OpResult, global_of_loc, loc_in_bounds, para_bounds};

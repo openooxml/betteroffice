@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
 use yrs::block::{BLOCK_ITEM_STRING_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN};
@@ -13,8 +14,8 @@ use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathS
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::{Encode, Encoder};
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, Map, MapRef, Observable, Out, ReadTxn,
-    Snapshot, StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    Any, Assoc, ClientID, Doc, ID, Map, MapRef, Observable, Out, ReadTxn, Snapshot, StateVector,
+    StickyIndex, Subscription, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -768,7 +769,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         }
         // Only a unit that is there has a place before and one behind it.
         let place = |side| {
-            let place = StickyIndex::from_id(id, side).get_offset(self.txn)?;
+            let place = StickyIndex::from_id(id, side).reading_offset(self.txn)?;
             (place.branch.id() == AsRef::<Branch>::as_ref(&story).id()).then_some(place.index)
         };
         let before = undone.then(|| place(Assoc::After)).flatten()?;
@@ -783,7 +784,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         if self.lives(id) {
             return self.offset(name, &story, id)?.checked_add(1);
         }
-        let end = StickyIndex::from_id(id, Assoc::Before).get_offset(self.txn)?;
+        let end = StickyIndex::from_id(id, Assoc::Before).reading_offset(self.txn)?;
         (end.branch.id() == AsRef::<Branch>::as_ref(&story).id()).then_some(end.index)
     }
 
@@ -826,7 +827,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         };
         let id = |clock| ID::new(origin.client, clock);
         let written = |clock| {
-            let unit = StickyIndex::from_id(id(clock), Assoc::After).get_offset(self.txn);
+            let unit = StickyIndex::from_id(id(clock), Assoc::After).reading_offset(self.txn);
             unit.is_some_and(|unit| unit.branch.id() == BranchID::Nested(origin))
         };
         let end = *places.last()?;
@@ -883,7 +884,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
             (id.clock - clock < *width).then(|| offset + id.clock - clock)
         });
         indexed.or_else(|| {
-            let offset = StickyIndex::from_id(id, Assoc::After).get_offset(self.txn)?;
+            let offset = StickyIndex::from_id(id, Assoc::After).reading_offset(self.txn)?;
             (offset.branch.id() == AsRef::<Branch>::as_ref(story).id()).then_some(offset.index)
         })
     }
@@ -1384,10 +1385,11 @@ struct StoryBounds {
 }
 
 impl StoryBounds {
+    /// Everything as it is stored, which is how the changes of a commit count.
     fn new(story: &TextRef, txn: &impl ReadTxn) -> Option<Self> {
         let mut bounds = Self::default();
         let (mut start, mut at) = (0u32, 0u32);
-        for diff in story.diff(txn, YChange::identity) {
+        for diff in yrs::Text::diff(story, txn, YChange::identity) {
             let end = at.checked_add(crate::out_len(&diff.insert))?;
             if diff.attributes.as_deref().is_some_and(suggests) {
                 bounds.suggested.insert(start);
@@ -1535,9 +1537,10 @@ impl Watch {
                         };
                         let bounds = crate::op::para_bounds(&text, txn);
                         for anchor in keys.iter().filter_map(|key| anchors.get(key)).flatten() {
-                            if let (Some(start), Some(end)) =
-                                (anchor.start.get_offset(txn), anchor.end.get_offset(txn))
-                            {
+                            if let (Some(start), Some(end)) = (
+                                anchor.start.reading_offset(txn),
+                                anchor.end.reading_offset(txn),
+                            ) {
                                 touched.recorded_range(&bounds, start.index, end.index);
                             }
                         }
@@ -1606,7 +1609,7 @@ fn touch_raw_mark(txn: &TransactionMut<'_>, value: &Out, touched: &mut Touched) 
             return None;
         };
         let text = crate::story_text(txn, story)?;
-        let offset = StickyIndex::decode_v1(at).ok()?.get_offset(txn)?;
+        let offset = StickyIndex::decode_v1(at).ok()?.reading_offset(txn)?;
         let bounds = crate::op::para_bounds(&text, txn);
         Some((bounds, offset.index))
     })();
@@ -2604,6 +2607,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_block_stored_behind_text_is_counted_where_it_is_asked_for() {
+        let doc = EditingDoc::new(7);
+        doc.create_story("body", "abcdef", "Normal", "left")
+            .unwrap();
+        let story = body(doc.yrs_doc());
+        {
+            let mut txn = doc.yrs_doc().transact_mut();
+            let table = MapPrelim::from([(crate::KIND_KEY, "table")]);
+            yrs::Text::insert_embed(&story, &mut txn, 2, table);
+            yrs::Text::insert(&story, &mut txn, 5, "xyz");
+        }
+        // Places of units as the line is read.
+        indexed_as_walked(doc.yrs_doc(), &story);
+        // What a commit took out as it is stored: `a`, then `b` and the table, then the table.
+        let txn = doc.yrs_doc().transact();
+        let bounds = StoryBounds::new(&story, &txn).unwrap();
+        let only = [(0, 1), (1, 3), (2, 3)].map(|(from, to)| bounds.block_only(from, to));
+        assert_eq!(only, [false, false, true]);
+    }
+
     fn body(doc: &Doc) -> TextRef {
         crate::story_text(&doc.transact(), "body").unwrap()
     }
@@ -2633,7 +2657,7 @@ mod tests {
                 assert_eq!(first, ID::new(client, clock));
                 for at in 0..width {
                     let id = ID::new(client, clock + at);
-                    let walked = StickyIndex::from_id(id, Assoc::After).get_offset(&txn);
+                    let walked = StickyIndex::from_id(id, Assoc::After).reading_offset(&txn);
                     assert_eq!(walked.unwrap().index, offset + at);
                     seen += 1;
                 }

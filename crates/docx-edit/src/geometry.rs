@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::reading_order::StoryText as _;
 use serde::Serialize;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, Transact};
 
 use crate::bridge::inline_sdt_size;
 use crate::empty_cells::{EmptyCell, named_cell_ids};
@@ -566,8 +567,8 @@ fn revision_ranges<T: ReadTxn>(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use yrs::MapPrelim;
     use yrs::types::Attrs;
-    use yrs::{MapPrelim, Text};
 
     fn story(doc: &EditingDoc, id: &str, segments: Value) {
         doc.create_story(id, "", "Normal", "left").unwrap();
@@ -767,7 +768,7 @@ mod tests {
         assert_eq!(
             actual["body"],
             json!({"contentStart": 0, "size": 25, "paragraphs": [
-                {"paraId": "p", "displayStart": 9, "length": 8, "leading": 4}
+                {"paraId": "p", "displayStart": 11, "length": 6, "leading": 6}
             ]})
         );
         assert_eq!(actual["body:sdt0"]["contentStart"], 3);

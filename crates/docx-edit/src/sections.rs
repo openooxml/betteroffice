@@ -1,7 +1,8 @@
+use crate::reading_order::StoryText as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 use yrs::types::text::YChange;
-use yrs::{Any, Map, Out, ReadTxn, Text};
+use yrs::{Any, Map, Out, ReadTxn};
 
 use crate::{EditCtx, EditingDoc, map_string, story_ref};
 

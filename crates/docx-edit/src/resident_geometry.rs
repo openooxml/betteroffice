@@ -825,11 +825,12 @@ impl EditingDoc {
 mod tests {
     use super::*;
     use crate::bridge::{RenderEnv, yrs_doc_to_mapped_layout_blocks};
+    use crate::reading_order::StoryText as _;
     use crate::{EditCtx, FormatPolicy, KIND_KEY, Position, StoryRange, story_ref};
     use docx_layout::types::{LayoutBlock, Run};
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
-    use yrs::{MapPrelim, Text, Transact};
+    use yrs::{MapPrelim, Transact};
 
     fn story(doc: &EditingDoc, id: &str, segments: Value) {
         doc.create_story(id, "", "Normal", "left").unwrap();

@@ -120,10 +120,11 @@ fn delete_only_update_v1(deletions: &IdSet) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reading_order::StoryText as _;
     use yrs::types::Attrs;
     use yrs::updates::decoder::Decode;
     use yrs::{
-        Any, ClientID, Doc, GetString, ID, Map, Options, StateVector, Subscription, Text, Transact,
+        Any, ClientID, Doc, GetString, ID, Map, Options, StateVector, Subscription, Transact,
     };
 
     fn replica(client: u64) -> Doc {

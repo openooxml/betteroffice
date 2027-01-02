@@ -44,6 +44,10 @@ fn put(doc: &EditingDoc, ctx: &EditCtx, index: u32, text: &str) {
         .unwrap();
 }
 
+fn unit_behind(doc: &EditingDoc, ctx: &EditCtx, kind: &str) {
+    doc.insert_embed(ctx, at(END), kind, Vec::new()).unwrap();
+}
+
 fn bold() -> InlineFormatDelta {
     InlineFormatDelta {
         bold: Patch::Set(true),
@@ -61,7 +65,7 @@ const KINDS: [Named; 2] = [
     }),
 ];
 
-const BEHIND: [Named; 8] = [
+const BEHIND: [Named; 13] = [
     ("plain text", |doc, clock| {
         put(doc, &clock.plain("Dora"), END, "Y");
     }),
@@ -89,13 +93,22 @@ const BEHIND: [Named; 8] = [
             .unwrap();
     }),
     ("a suggested column break", |doc, clock| {
-        doc.insert_embed(
-            &clock.suggesting("Dora"),
-            at(END),
-            "columnBreak",
-            Vec::new(),
-        )
-        .unwrap();
+        unit_behind(doc, &clock.suggesting("Dora"), "columnBreak");
+    }),
+    ("a column break", |doc, clock| {
+        unit_behind(doc, &clock.plain("Dora"), "columnBreak");
+    }),
+    ("a page break", |doc, clock| {
+        unit_behind(doc, &clock.plain("Dora"), "pageBreak");
+    }),
+    ("a suggested page break", |doc, clock| {
+        unit_behind(doc, &clock.suggesting("Dora"), "pageBreak");
+    }),
+    ("a suggested picture", |doc, clock| {
+        unit_behind(doc, &clock.suggesting("Dora"), "image");
+    }),
+    ("a suggested field", |doc, clock| {
+        unit_behind(doc, &clock.suggesting("Dora"), "field");
     }),
 ];
 
@@ -315,6 +328,13 @@ fn concurrent_edits_around_a_suggestion_add_up() {
     for kind in &KINDS {
         for &(behind, at_once) in &behind {
             for edit in &EDITS {
+                // Two page breaks of one moment would have one name here.
+                if at_once
+                    && edit.0.contains("page break")
+                    && behind.is_some_and(|third| third.0.contains("page break"))
+                {
+                    continue;
+                }
                 for decision in [None, Some(true), Some(false)] {
                     for clients in [[201, 202, 203, 204], [204, 203, 202, 201]] {
                         let case = Case {

@@ -1,6 +1,7 @@
+use crate::reading_order::StoryText as _;
 use crate::{EditCtx, EditingDoc, map_string};
 use serde_json::{Map as JsonMap, Value};
-use yrs::{Map, MapPrelim, ReadTxn, Text, Transact};
+use yrs::{Map, MapPrelim, ReadTxn, Transact};
 
 pub(crate) const DOCUMENT_PROPERTIES: &str = "documentProperties";
 

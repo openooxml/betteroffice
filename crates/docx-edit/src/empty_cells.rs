@@ -5,8 +5,9 @@
 
 use std::collections::HashSet;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, TextRef, Transact};
 
 use crate::{
     EditError, EditResult, EditingDoc, KIND_KEY, OpError, OpResult, PARA_ID, PILCROW_KIND, STORIES,

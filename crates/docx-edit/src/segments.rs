@@ -5,9 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::Attrs;
 use yrs::types::text::YChange;
-use yrs::{Any, Out, ReadTxn, Text, TextRef};
+use yrs::{Any, Out, ReadTxn, TextRef};
 
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len};
 

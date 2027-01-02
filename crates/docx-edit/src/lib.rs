@@ -60,13 +60,14 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, Delta, Event, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Any, Assoc, ClientID, DeepObservable, Doc, In, Map, MapPrelim, MapRef, OffsetKind, Options,
-    Out, ReadTxn, StateVector, StickyIndex, Subscription, Text, TextPrelim, TextRef, Transact,
+    Out, ReadTxn, StateVector, StickyIndex, Subscription, TextPrelim, TextRef, Transact,
     TransactionAcqError, Update,
 };
 
@@ -129,6 +130,7 @@ mod queries;
 mod raw;
 mod read_state;
 pub mod read_types;
+pub(crate) mod reading_order;
 mod remote_cleanup;
 mod repeating_controls;
 #[doc(hidden)]
@@ -1057,6 +1059,8 @@ struct SavedRevisionIds {
 
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
+    /// Goes before `doc`, whose stories it knows by address.
+    _reading: reading_order::Held,
     doc: Doc,
     page_numbers: Arc<page_numbers::Fields>,
     pub(crate) package_depth: Cell<usize>,
@@ -1186,13 +1190,18 @@ impl EditingDoc {
         // yrs runs deep observers before the after_transaction observer above, so they read the
         // epoch the commit started from.
         let committed = Arc::clone(&epoch);
+        let reading = reading_order::Held::default();
+        let held = reading.share();
         let story_revision_sub = doc
             .get_or_insert_map(STORIES)
             .observe_deep(move |txn, events| {
-                stamped
-                    .lock()
-                    .unwrap()
-                    .stamp(txn, events, true, committed.load(Ordering::Relaxed));
+                let mut stamped = stamped.lock().unwrap();
+                let typed = stamped
+                    .replacement
+                    .as_ref()
+                    .map(|(story, _)| story.as_str());
+                reading_order::note(&held, txn, events, typed);
+                stamped.stamp(txn, events, true, committed.load(Ordering::Relaxed));
                 identity::StoryStateCache::evict_root_changes(&cached, txn, events);
             });
         let stamped = Arc::clone(&story_revisions);
@@ -1213,6 +1222,7 @@ impl EditingDoc {
         let seen = identity::SeenCell::default();
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
+            _reading: reading,
             doc,
             page_numbers: Arc::default(),
             package_depth: Cell::new(0),
@@ -3340,7 +3350,7 @@ fn resolve_comment_anchor<T: ReadTxn>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yrs::IndexedSequence;
+    use crate::reading_order::StoryPlace as _;
     use yrs::types::ToJson;
 
     const DATE: &str = "2026-07-13T12:00:00Z";
@@ -4621,8 +4631,8 @@ mod tests {
         let txn = a.doc.transact();
         assert_eq!(
             (
-                after.get_offset(&txn).unwrap().index,
-                before.get_offset(&txn).unwrap().index
+                after.reading_offset(&txn).unwrap().index,
+                before.reading_offset(&txn).unwrap().index
             ),
             (2, 1)
         );
