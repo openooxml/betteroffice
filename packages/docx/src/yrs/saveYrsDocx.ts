@@ -23,7 +23,7 @@ import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import { withAddedFootnotes, withoutUnusedFootnotes } from './addedFootnotes';
 import { modelReferences } from './noteSave';
-import { mainDocument, withoutMissingHeadersFooters } from './headerFooterSave';
+import { correctedHeadersFooters, endsInSectionBreak, lackingReferences, listedSections, mainDocument, removedHeadersFooters, withLivingHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -31,7 +31,7 @@ import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectio
 import { breaksInTheirPlaces, breaksUntold, toldBreaks } from './breakPlaces';
 import { savedBreaks, type WrittenAnew } from './savedBreaks';
 import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
-import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
+import { headerFooterStory, sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
   DocxParagraphIdentitySnapshot,
@@ -1027,11 +1027,15 @@ async function writeSessionSaveInternal(
 const headerFooterReferences = (sections: readonly (SectionProperties | undefined)[]): string[] =>
   sections.flatMap((section) => [...(section?.headerReferences ?? []), ...(section?.footerReferences ?? [])].map(({ rId }) => rId));
 
+/** The settings each section of the body of `document` has itself. */
+const authoredSections = ({ package: { document } }: Document): (SectionProperties | undefined)[] =>
+  [...document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
+
 /** The headers and footers the sections of `session` name and the opened `document` neither holds nor names. */
-function addedHeaderFooterReferences(session: YrsSession, { package: { headers, footers, document } }: Document): Set<string> {
-  const marks = document.content.map((block) => block.type === 'paragraph' ? block.sectionProperties : undefined);
+function addedHeaderFooterReferences(session: YrsSession, source: Document): Set<string> {
+  const { headers, footers, document } = source.package;
   const opened = new Set([...(headers?.keys() ?? []), ...(footers?.keys() ?? []),
-    ...headerFooterReferences([...marks, ...(document.sections ?? []).map(({ properties }) => properties), document.finalSectionProperties])]);
+    ...headerFooterReferences([...authoredSections(source), ...(document.sections ?? []).map(({ properties }) => properties)])]);
   return new Set(headerFooterReferences((session.listSections?.() ?? []).map(({ authored }) => authored)).filter((id) => !opened.has(id)));
 }
 
@@ -1063,6 +1067,24 @@ function withAddedHeadersFooters(document: Document, listed: ResidentPartMetadat
 }
 
 /**
+ * What the finished file of `session` lacks at this moment: the references of its sections to the headers and footers that `listed` shows in
+ * them and the opened `source` does not have, and which headers and footers of `source` were removed. Null when nothing.
+ */
+function headerFooterChanges(session: YrsSession, source: Document, listed: ResidentPartMetadata) {
+  if (endsInSectionBreak(source)) return null;
+  const { headers, footers } = source.package;
+  const hasText = (rId: string) => session.hasStory(headerFooterStory(session, rId));
+  const added = new Set([...(listed.headers ?? []), ...(listed.footers ?? [])].map(([id]) => id).filter((id) => !headers?.has(id) && !footers?.has(id)));
+  const removed = removedHeadersFooters({ headers, footers }, withLivingHeadersFooters({
+    headers: listed.headers && new Map(listed.headers), footers: listed.footers && new Map(listed.footers),
+  }, { headers, footers }, hasText), hasText);
+  for (const id of added) if (!hasText(id)) removed.add(id);
+  const lacking = added.size ? lackingReferences((session.listSections?.() ?? []).slice(0, -1),
+    listedSections(listed.body), added, hasText) : null;
+  return removed.size || lacking ? { removed, lacking } : null;
+}
+
+/**
  * Saves a session opened from DOCX bytes and reports each saved paragraph's
  * persisted anchor, read from the same projection the bytes are written
  * from and kept only where the written part holds its Word paragraph ID.
@@ -1083,9 +1105,10 @@ export async function saveYrsDocx(
     throw new Error('saveYrsDocx requires a session opened from DOCX bytes');
   }
   const listed = sessionPartMetadata(session);
+  const opened = base;
   const added = listed && addedHeaderFooterReferences(session, base);
   if (listed) base = withAddedHeadersFooters(base, listed);
-  const opened = base;
+  const beforeNotes = base;
   base = withAddedFootnotes(base, opened, session.storyIds());
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
   let capture = captureSessionSaveInternal(session, options.useLocalProvenance);
@@ -1127,9 +1150,15 @@ export async function saveYrsDocx(
   const projected = checkedProjection(session, () =>
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
-  const document = base === opened ? projected
+  const document = base === beforeNotes ? projected
     : withoutUnusedFootnotes(projected, opened, modelReferences(projected.package.document.content));
   const footnotesAdded = (document.package.footnotes?.length ?? 0) > (opened.package.footnotes?.length ?? 0);
+  // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, whose sections
+  // name the new ones, and the model puts removed ones back into it.
+  const now = options.commentBaseline ? sessionPartMetadata(session) : listed;
+  const changes = listed ? headerFooterChanges(session, opened, listed) : null;
+  // A header that came while the save waited has no part in the file.
+  const named = now === listed || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
   const saved = await writeSessionSaveInternal(
     session,
     document,
@@ -1140,10 +1169,12 @@ export async function saveYrsDocx(
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
   );
-  if (!added?.size) return saved;
+  if (!named?.size && !changes) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;
-  const whole = withoutMissingHeadersFooters(file, added);
-  if (whole === file) return saved;
-  console.warn('Saved without an added header or footer whose part is missing');
-  return { ...saved, bytes: new Uint8Array(whole) };
+  const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, options.commentDeletion ? null : changes?.lacking);
+  if (corrected.missing) console.warn('Saved without an added header or footer whose part is missing');
+  if (corrected.file === file) return saved;
+  const digest = await fileDigest(corrected.file);
+  if (digest) writtenFiles(session).add(digest);
+  return { ...saved, bytes: new Uint8Array(corrected.file) };
 }

@@ -330,7 +330,8 @@ export async function compareDocxStructure(source: Uint8Array, saved: Uint8Array
     if (to.names.has(name)) continue;
     const comments = COMMENT_PART.test(name) && after.comments === 0;
     const rels = name.endsWith('.rels') && !to.names.has(ownerOf(name)) && from.names.has(ownerOf(name));
-    if (!comments && !rels) lost.push({ part: name, kind: 'part', name, source: 1, saved: 0 });
+    const removed = Object.hasOwn(before.parts, name) && !Object.hasOwn(after.parts, name);
+    if (!comments && !rels && !removed) lost.push({ part: name, kind: 'part', name, source: 1, saved: 0 });
   }
 
   for (const name of partNames) {

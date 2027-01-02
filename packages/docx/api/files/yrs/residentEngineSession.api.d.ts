@@ -127,7 +127,13 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     partDocument(): Document;
     /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
     inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
-    /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+    /**
+     * Whether `section` surely names one entry of the list of sections, as found when the document was opened. None does in a text that ended in a
+     * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where a content control holds a
+     * section, which the list does not, only `final` does.
+     */
+    namesSection(section: string): boolean;
+    /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
     storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
     /** The ids of every footnote in the opened package, the separators included, and of those with a mark of their own; empty until `loadFootnotes` has run. */
