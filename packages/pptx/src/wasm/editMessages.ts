@@ -8,10 +8,11 @@ import type {
   TextReceipt, TextStyle, TextStylePatch, TransformReceipt, UngroupReceipt,
 } from '../types';
 import { readDeck } from './deckMessages';
-import schemas from './editMessages.json';
+import { command as commandSchema } from './editMessages.json';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import type { PresentationHistoryReceipt } from './loader';
-import { answerReader, asJson, requestWriter, schemaOf, unknownField } from './messages';
+import { readReceipt, writeCommand } from './messageCode.js';
+import { asJson, requestWriter, schemaOf, unknownField } from './messages';
 
 type Range = { storyId: string; start: number; end: number };
 
@@ -82,9 +83,9 @@ export type CommandKind = keyof Commands;
 export type ProfiledKind = 'insertText' | 'deleteText' | 'moveShape' | 'insertSlide' | 'addTextBox' | 'undo';
 export type ProfileOf<K extends ProfiledKind> = K extends 'undo' ? HistoryProfile : EditProfile;
 
-const commands = schemaOf(schemas.command);
-const write = requestWriter(commands);
-const read = answerReader<{ receipt: { kind: string; value: unknown }; profile?: EditProfile; history?: HistoryProfile }>(schemas.receipt);
+const commands = schemaOf(commandSchema);
+const write = requestWriter(writeCommand, commands);
+const read = readReceipt as (message: Uint8Array) => { receipt: { kind: string; value: unknown }; profile?: EditProfile; history?: HistoryProfile };
 
 /** Where a command refuses a field it does not know. */
 const CLOSED: { readonly [K in CommandKind]?: readonly string[] } = {

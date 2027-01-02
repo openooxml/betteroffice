@@ -2,15 +2,14 @@
 // crates/pptx-edit/src/engine/messages.rs from the Rust types.
 import type { ChangeHead, ChangeParts } from '../session/commandChange';
 import type { DeckSnapshot } from '../types';
-import schemas from './deckMessages.json';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import type { PresentationMetadata } from './loader';
-import { answerReader } from './messages';
+import * as read from './messageCode.js';
 
 /** Reads a whole deck, or one with a single slide. */
-export const readDeck = answerReader<DeckSnapshot>(schemas.deck);
-const change = answerReader<{ head: ChangeHead; parts: Uint8Array[] }>(schemas.change);
-const metadata = answerReader<PresentationMetadata>(schemas.metadata);
+export const readDeck = read.readDeck as (message: Uint8Array) => DeckSnapshot;
+const change = read.readChange as (message: Uint8Array) => { head: ChangeHead; parts: Uint8Array[] };
+const metadata = read.readMetadata as (message: Uint8Array) => PresentationMetadata;
 
 export const deckSnapshot = (doc: PptxDocument): DeckSnapshot => readDeck(doc.snapshotMessage());
 

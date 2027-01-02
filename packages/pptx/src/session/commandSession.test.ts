@@ -13,9 +13,9 @@ import type { PresentationCommandFailure } from '../worker';
 import type { DeckSnapshot, SlideDisplayList, SlideSnapshot } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
 import { applyUpdate, deckSnapshot, engineKind, runCommand, type PptxDocument } from '../wasm/engine';
-import editSchemas from '../wasm/editMessages.json';
+import { pooledReader } from 'hyperfly/pooled';
+import { command as commandSchema } from '../wasm/editMessages.json';
 import * as wasm from '../wasm/loader';
-import { answerReader } from '../wasm/messages';
 import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { readPart, type WireChange } from './commandChange';
@@ -2245,6 +2245,7 @@ test('p1_text_preflight_reads_only_the_touched_story', async () => {
   const session = await open(['alpha', 'beta', 'gamma']);
   const read = spyOn(session.handle(), 'readContent');
   const storyRead = spyOn(session.handle(), 'story');
+  const formatted = spyOn(wasm, 'presentationStoryFormatting');
   try {
     const story = content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!;
     const inserted = await session.rpc.call.command(envelope(session.state, 1, insert(selection(story), 'AA')));
@@ -2256,10 +2257,12 @@ test('p1_text_preflight_reads_only_the_touched_story', async () => {
     const invalid = await session.rpc.call.command(envelope(broken, 3, insert(selection(story, 999), 'bad')));
     expect(invalid.outcomes).toEqual([{ seq: 3, status: 'refused', reason: 'invalid-offset', committed: false }]);
     expect(read).not.toHaveBeenCalled();
-    expect(storyRead.mock.calls).toEqual([[story.storyId], [story.storyId]]);
+    // Once for each edit: the text comes with its formatting.
+    expect(storyRead).not.toHaveBeenCalled();
+    expect(formatted.mock.calls.map(([, { storyId }]) => storyId)).toEqual([story.storyId, story.storyId]);
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult)
       .stories.map((value) => value.text)).toEqual(['AA\nalpha', 'beta', 'gamma']);
-  } finally { read.mockRestore(); storyRead.mockRestore(); await session.dispose(); }
+  } finally { read.mockRestore(); storyRead.mockRestore(); formatted.mockRestore(); await session.dispose(); }
 });
 
 test('p1_confirmed_ranges_rebase_unlinked_mutations_and_other_story_is_unchanged', async () => {
@@ -2659,7 +2662,7 @@ for (const failure of ['partial edit', 'trap']) test(`a ${failure} during insert
 
 const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
 
-const readCommand = answerReader<{ command: string }>(editSchemas.command);
+const readCommand = pooledReader<{ command: string }>(JSON.parse(commandSchema));
 
 /** Questions go through the door of the commands too: they are answered. */
 function trapInsertion(document: PptxDocument, when: 'before' | 'after') {

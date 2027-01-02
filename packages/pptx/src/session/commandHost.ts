@@ -535,10 +535,14 @@ export function registerPresentationCommandHandlers(
     if (metadata && slides) metadata = { ...metadata, slides };
     const tables = new Map<string, NonNullable<PresentationCommandEditState['toolbar']['table']>>();
     const resize = new Map<string, boolean>();
+    const snapshots = new Map<string, StorySnapshot>();
     const visit = (shapes: readonly ShapeSnapshot[], topLevel: boolean) => {
       for (const shape of shapes) {
         const graphic = shape.graphic as { type?: string; grid?: unknown[] } | null;
-        for (const story of shape.textStories) resize.set(story.id, graphic?.type !== 'table' && topLevel && canResizeShape(shape));
+        for (const story of shape.textStories) {
+          resize.set(story.id, graphic?.type !== 'table' && topLevel && canResizeShape(shape));
+          snapshots.set(story.id, story);
+        }
         if (graphic?.type === 'table' && Array.isArray(graphic.grid) && graphic.grid.length) {
           const columns = graphic.grid.length;
           (shape.textStories ?? []).forEach((story, index) => tables.set(story.id, {
@@ -555,7 +559,7 @@ export function registerPresentationCommandHandlers(
       const keys = slideStoryKeys.get(story.slideId) ?? new Set<string>();
       keys.add(key);
       slideStoryKeys.set(story.slideId, keys);
-      stories.set(key, { text: story, snapshot: presentation().story(story.storyId), echoRanges: [],
+      stories.set(key, { text: story, snapshot: snapshots.get(story.storyId) ?? presentation().story(story.storyId), echoRanges: [],
         canResize: resize.get(story.storyId) ?? false,
         table: tables.get(story.storyId) ?? null,
         source: new Map((sources.get(story.storyId) ?? []).map((paragraph) => {
@@ -776,10 +780,14 @@ export function registerPresentationCommandHandlers(
       value.documentEpoch, value.incarnation]);
   }
 
+  /** How the engine stopped while nobody waited: whoever asks next hears of it. */
+  let stopped: unknown;
+
   function presentation(): PresentationHandle {
     if (failedSeq !== undefined) throw new CommandOutcomeUnknown(failedSeq, 'Presentation command session has failed');
     if (disposed) throw new Error('Presentation command session is disposed');
     if (!handle || !identity || !metadata) throw new Error('Presentation command session is not open');
+    if (stopped) throw stopped;
     return handle;
   }
 
@@ -892,7 +900,7 @@ export function registerPresentationCommandHandlers(
         return field.end <= start || field.start >= end;
       });
     }
-    const snapshot = presentation().story(value.storyId);
+    const snapshot = presentationStoryFormatting(presentation(), value);
     let text = '';
     const paragraphs = snapshot.paragraphs.map((paragraph, index) => {
       if (index > 0) text += '\n';
@@ -938,9 +946,24 @@ export function registerPresentationCommandHandlers(
         return ranges;
       }, []);
     }
-    cached.snapshot = snapshot;
-    cached.formatting = undefined;
+    cached.snapshot = cached.formatting = snapshot;
     cached.text = { ...cached.text, text, paragraphs };
+  }
+
+  /** Asks, once nobody waits, for what the first key in a text of the shown slide needs. */
+  function prepareShownTexts(): void {
+    setTimeout(() => {
+      if (disposed || readOnly || activeSlideId === null) return;
+      for (const key of [...slideStoryKeys.get(activeSlideId) ?? []].slice(0, 8)) {
+        const story = stories.get(key)!;
+        try {
+          story.formatting ??= presentationStoryFormatting(presentation(), story.text);
+        } catch (error) {
+          if (isEngineTrap(error)) stopped = error;
+          return;
+        }
+      }
+    });
   }
 
   function formattingAt(at: PresentationCommandSelection): FormattingProjection {
@@ -2408,6 +2431,7 @@ export function registerPresentationCommandHandlers(
           [...result.transfer, ...(recoveryUpdate ? [recoveryUpdate] : [])]);
         sourceLayouts = prepareSourceLayouts(source, this.scheduler);
         sourceLayouts.start();
+        prepareShownTexts();
         return reply;
       } catch (error) {
         dispose();

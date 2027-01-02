@@ -176,9 +176,8 @@ packages, for decoder redistribution.
 The Word engines, in `@betteroffice/docx`, in `@betteroffice/docx-native` and in the
 Python package `betteroffice-docx`, and the wasm engines of `@betteroffice/pptx` link
 `hyperfly-core` and `hyperfly-derive`. So do the drawing and text crates that every
-engine is built with. The npm packages of both formats bundle the pooled reader and
-writer of the npm package `hyperfly`,
-https://github.com/eliahilse/hyperfly.
+engine is built with. The npm package `@betteroffice/docx` bundles the pooled reader
+and writer of the npm package `hyperfly`, https://github.com/eliahilse/hyperfly.
 
 Copyright 2025-2026 Elia Hilse
 

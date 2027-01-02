@@ -10,7 +10,6 @@ import { engineKind, type PptxDocument as Document } from '../wasm/engine';
 import * as fontRequests from '../wasm/fontRequests';
 import * as wasm from '../wasm/loader';
 import limits from '../wasm/messageLimits.json';
-import { schemaOf } from '../wasm/messages';
 import * as recoveryUpdates from '../wasm/recoveryUpdates';
 import type { ShapeRect } from '../types';
 import { readPart, type DeckPart } from './commandChange';
@@ -352,7 +351,7 @@ test('stale_target_removed_or_replaced', async () => {
       const { PptxDocument } = await import('../wasm/engine');
       const snapshotSpy = spyOn(PptxDocument.prototype, slideDoor)
         .mockReturnValue(engineKind === 'native' ? JSON.stringify(snapshot) as never
-          : pooledWriter(schemaOf(schemas.deck)(), { limits }).write(snapshot));
+          : pooledWriter(JSON.parse(schemas.deck), { limits }).write(snapshot));
       restoreSnapshot = () => snapshotSpy.mockRestore();
       const move = spyOn(session.handle(), 'moveShape');
       try {
