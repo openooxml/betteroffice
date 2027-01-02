@@ -6535,6 +6535,30 @@ impl EditingDoc {
                                 leaves_out(xml, source.fields_in_changes, passages)
                             })
                     };
+                    let name = |units: &[UnitState], at: usize| {
+                        written_as(&source, index, &spliced, &by_key, units, at)
+                    };
+                    let stayed = spliced.changed.iter().chain(&spliced.removed);
+                    let stayed = stayed.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
+                    let stayed: Vec<S13StayedUnits> = stayed.collect();
+                    // A line that took in words of another one takes in what that one hides between
+                    // them too, which no patch of its own source holds: not beside a passage, nor
+                    // where its source holds what the model does not write.
+                    let mut takes_in = HashSet::new();
+                    for line in stayed.iter().filter(|_| !every) {
+                        let others = line.runs.iter().filter_map(|run| match run.paragraph {
+                            S13WrittenParagraph::Source(at) if at != line.ordinal => Some(at),
+                            _ => None,
+                        });
+                        let others: Vec<u32> = others
+                            .filter(|at| {
+                                !rewrite_loses_source_runs(&[*at], deciding_loses_source_runs)
+                            })
+                            .collect();
+                        if !others.is_empty() && hides(line.ordinal) {
+                            takes_in.extend(others);
+                        }
+                    }
                     // The units of the edited lines that hide such a change, by where they stand now.
                     let hidden_units = || {
                         let first = first_unit("body", &line_ends(seeded.get("body")?))?;
@@ -7004,6 +7028,11 @@ impl EditingDoc {
                                     .legacy_paragraphs
                                     .push(crate::paragraph_patch_plan::modelled_paragraph(ordinal));
                             }
+                            Ok(_) if takes_in.contains(&ordinal) => {
+                                spliced
+                                    .legacy_paragraphs
+                                    .push(crate::paragraph_patch_plan::unproven_paragraph(ordinal));
+                            }
                             Ok(patch) => {
                                 if equal.is_some() {
                                     equal_patches.push(patch);
@@ -7083,12 +7112,7 @@ impl EditingDoc {
                             legacy.detail = format!("{}, {TAKEN_OVER}", legacy.detail);
                         }
                     }
-                    let name = |units: &[UnitState], at: usize| {
-                        written_as(&source, index, &spliced, &by_key, units, at)
-                    };
-                    let edited = spliced.changed.iter().chain(&spliced.removed);
-                    let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
-                    spliced.stayed = stayed.collect::<Vec<_>>();
+                    spliced.stayed = stayed;
                     let rewritten: Vec<u32> = spliced
                         .legacy_paragraphs
                         .iter()

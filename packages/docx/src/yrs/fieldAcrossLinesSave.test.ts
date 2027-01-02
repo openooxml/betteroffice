@@ -13,9 +13,15 @@ const NAMES = ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
 const run = (inner: string) => `<w:r>${inner}</w:r>`;
 const mark = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
 let number = 0;
+const change = (name: string, author: string, day = '01') => () => `<w:${name} w:id="${number += 1}" w:author="${author}" w:date="2026-01-${day}T00:00:00Z">`;
 const DRAWN: Record<string, () => string> = {
-  '[': () => `<w:ins w:id="${number += 1}" w:author="Ada" w:date="2026-01-01T00:00:00Z">`,
+  '[': change('ins', 'Ada'),
   ']': () => '</w:ins>',
+  '+': change('ins', 'Bo'),
+  '*': change('ins', 'Ada', '02'),
+  ';': () => '</w:ins>',
+  '(': change('del', 'Bo'),
+  ')': () => '</w:del>',
   '<': () => '<w:hyperlink w:anchor="a">',
   '>': () => '</w:hyperlink>',
   '{': () => mark('begin'),
@@ -25,9 +31,12 @@ const DRAWN: Record<string, () => string> = {
   '«': () => '<w:permStart w:id="900" w:edGrp="everyone"/>',
   '»': () => '<w:permEnd w:id="900"/>',
 };
-/** The lines of a shape: `[]` an insertion, `<>` a link, `«»` a passage everybody may edit, `{=|}` the marks and the code of a field, `/` the end of a line. */
+/** The lines of a shape: `[]` an insertion, `*;` one of the same person a day later, `+;` and `()` an insertion and a deletion of somebody else's, `<>` a link, `«»` a passage everybody may edit, `{=|}` the marks and the code of a field, `/` the end of a line. */
 const body = (shape: string) => shape.split('/').map(line => {
-  const inner = line.replace(/[[\]<>{=|}«»]|[^[\]<>{=|}«»]+/g, part => DRAWN[part]?.() ?? run(`<w:t xml:space="preserve">${part}</w:t>`));
+  const inner = line.replace(/[[\]*+;()<>{=|}«»]|[^[\]*+;()<>{=|}«»]+/g, (part, at: number) => {
+    const text = line.slice(0, at).endsWith('(') ? 'w:delText' : 'w:t';
+    return DRAWN[part]?.() ?? run(`<${text} xml:space="preserve">${part}</${text}>`);
+  });
   return `<w:p w14:paraId="${(0x2b3c4d00 + (number += 1)).toString(16).toUpperCase()}" w14:textId="77777777">${inner}</w:p>`;
 }).join('');
 const drawn = (bytes: ArrayBuffer | Uint8Array) => {
@@ -38,11 +47,11 @@ const drawn = (bytes: ArrayBuffer | Uint8Array) => {
     else if (!tag.endsWith('/>')) open.push(name!);
   }
   expect(open).toEqual([]);
-  const marks: Array<[RegExp, string]> = [[/<w:instrText[^>]*>[^<]*<\/w:instrText>/g, '='], [/<w:ins [^>]*>/g, '['], [/<\/w:ins>/g, ']'], [/<w:hyperlink [^>]*>/g, '‹'], [/<\/w:hyperlink>/g, '›'], [/<w:fldChar [^>]*"begin"[^>]*>/g, '{'], [/<w:fldChar [^>]*"separate"[^>]*>/g, '|'], [/<w:fldChar [^>]*"end"[^>]*>/g, '}'], [/<w:permStart [^>]*>/g, '«'], [/<w:permEnd [^>]*>/g, '»'], [/<\/w:p>/g, '/'], [/<[^>]*>/g, ''], [/\]\[|\[\]/g, '']];
+  const marks: Array<[RegExp, string]> = [[/<w:instrText[^>]*>[^<]*<\/w:instrText>/g, '='], [/<w:ins [^>]*>/g, '['], [/<\/w:ins>/g, ']'], [/<w:del [^>]*>/g, '('], [/<\/w:del>/g, ')'], [/<w:hyperlink [^>]*>/g, '‹'], [/<\/w:hyperlink>/g, '›'], [/<w:fldChar [^>]*"begin"[^>]*>/g, '{'], [/<w:fldChar [^>]*"separate"[^>]*>/g, '|'], [/<w:fldChar [^>]*"end"[^>]*>/g, '}'], [/<w:permStart [^>]*>/g, '«'], [/<w:permEnd [^>]*>/g, '»'], [/<\/w:p>/g, '/'], [/<[^>]*>/g, ''], [/\]\[|\[\]/g, '']];
   return marks.reduce((text, [from, to]) => text.replace(from, to), xml.slice(xml.indexOf('<w:body>')));
 };
 const marksOf = (file: string) => file.replace(/[^{=|}]/g, '');
-const wordsOf = (file: string) => file.replace(/[[\]‹›{=|}]/g, '');
+const wordsOf = (file: string) => file.replace(/[[\]()‹›{=|}]/g, '');
 /** What is wrong with the fields of a file, and what stands in the code of one. */
 const faults = (file: string) => {
   const open: boolean[] = [], found: string[] = /\|\}/.test(file.replace(/[[\]‹›]/g, '')) ? ['a field that shows nothing'] : [];
@@ -195,6 +204,67 @@ describe('a field that Word put in with Track Changes on and that stands in seve
         }
       }
     });
+    for (const [name, shape] of Object.entries({
+      'the first entry': '[{=]|[One]+ more;/[Two]/[Three][}]/Last',
+      'a middle entry': '[{=]|[One]/[Two]+ more;/[Three][}]/Last',
+      'the last entry': '[{=]|[One]/[Two]/[Three]+ more;[}]/Last',
+      'the first entry, its end in a line of its own': '[{=]|[One]+ more;/[Two]/[}]/Last',
+      'words struck in the first and the last entry': '[{=]|[One] of( all)/[Two]/[Three]( too)[}]/Last',
+    })) for (const act of ['acceptChange', 'rejectChange'] as const) it(`stays after ${act} of what somebody else changed in it: ${name}, ${how}`, async () => {
+      const { session, source, document } = await opened(shape, alone);
+      const others = session.listRevisions().filter(({ author }) => author === 'Bo');
+      expect(others.length).toBeGreaterThan(0);
+      for (const { revisionId } of others) session[act]({ revisionId });
+      for (const { file, shown } of await saves(session, document, whole)) {
+        expect(marksOf(file), file).toBe(marksOf(source));
+        expect(wordsOf(file), file).toBe(shown);
+      }
+      // Once the list itself is decided, its marks go with the rest.
+      decide(act)(session);
+      type(0, 0)(session);
+      for (const { file } of await saves(session, document, whole)) expect(marksOf(file), file).toBe('');
+    });
+    it(`stays where its own first word goes and a word of somebody else stays: ${how}`, async () => {
+      for (const act of [remove(0, 'One'), (session: YrsSession) => void session.rejectChange({ revisionId: session.listRevisions().find(({ author }) => author === 'Ada')!.revisionId })]) {
+        const { session, source, document } = await opened('[{=]|[One]+ more;/[Two]/[Three][}]/Last', alone);
+        act(session);
+        expect(lines(session)[0]!.text).toBe(' more');
+        for (const { file, shown } of await saves(session, document, whole)) {
+          expect(marksOf(file), file).toBe(marksOf(source));
+          expect(wordsOf(file), file).toBe(shown);
+        }
+      }
+    });
+    for (const act of ['acceptChange', 'rejectChange'] as const) it(`stays after ${act} of a word its own author added a day later: ${how}`, async () => {
+      const { session, source, document } = await opened('[{=]|[One]* more;/[Two]/[Three]* too;[}]/Last', alone);
+      const later = session.listRevisions().filter(({ date }) => date.startsWith('2026-01-02'));
+      expect(later).toHaveLength(2);
+      for (const { revisionId } of later) session[act]({ revisionId });
+      for (const { file, shown } of await saves(session, document, whole)) {
+        expect(marksOf(file), file).toBe(marksOf(source));
+        expect(wordsOf(file), file).toBe(shown);
+      }
+    });
+    it(`goes when it is rejected and somebody else's word in it was accepted: ${how}`, async () => {
+      for (const shape of ['[{=]|[One]+ more;/[Two]/[}]/Last', '[{=]|[One]+ more;/[Two]/[Three]+ too;[}]/Last']) {
+        const { session, document } = await opened(shape, alone);
+        for (const { revisionId } of session.listRevisions().filter(({ author }) => author === 'Bo')) session.acceptChange({ revisionId });
+        decide('rejectChange')(session);
+        expect(lines(session)[0]!.text).toBe(' more');
+        for (const { file, shown } of await saves(session, document, whole)) {
+          expect(marksOf(file), file).toBe('');
+          expect(wordsOf(file), file).toBe(shown);
+        }
+      }
+    });
+    it(`stays after all is accepted where somebody else wrote its first and its last entry: ${how}`, async () => {
+      const { session, source, document } = await opened('[{=]|+One;/[Two]/+Three;[}]/Last', alone);
+      decide('acceptChange')(session);
+      for (const { file, shown } of await saves(session, document, whole)) {
+        expect(marksOf(file), file).toBe(marksOf(source));
+        expect(wordsOf(file), file).toBe(shown);
+      }
+    });
     it(`goes with the last of its entries: ${how}`, async () => {
       for (const shape of ['Head [{=]|/One/Two/[}]Next/Last', 'Head [{=]|/[One]/[Two]/[}]Next/Last']) {
         const { session, document } = await opened(shape, alone);
@@ -237,6 +307,7 @@ describe('a field that Word put in with Track Changes on and that stands in seve
       }
     });
     it(`loses no word and breaks no field in random documents somebody types in: ${how}`, async () => {
+      let stayed = 0;
       for (let seed = 1; seed <= 60; seed += 1) {
         let state = (seed * 2654435761 + (alone ? 977 : 131)) >>> 0, letter = 0;
         const below = (count: number) => {
@@ -259,6 +330,7 @@ describe('a field that Word put in with Track Changes on and that stands in seve
         }
         const inner = (text: string) => [...text.replace(/[^a-z0-9]/g, '')].sort().join('');
         const files = await saves(session, document, whole);
+        if (marksOf(files[0]!.file) === marksOf(source)) stayed += 1;
         // Somebody opens the file and goes on in it.
         const again = await opened(files[0]!.bytes, alone), count = lines(again.session).length;
         for (let act = 0; act < 3; act += 1) {
@@ -266,11 +338,19 @@ describe('a field that Word put in with Track Changes on and that stands in seve
           if (act < 2) type(line, offset)(again.session);
           else again.session.splitParagraph(place(again.session, line, offset));
         }
-        for (const { file } of [...files, ...(await saves(again.session, again.document, whole))]) {
+        for (const { file, shown } of [...files, ...(await saves(again.session, again.document, whole))]) {
           expect(faults(file), `${seed}: ${source} -> ${file}`).toEqual([]);
           expect(inner(file), `${seed}: ${source} -> ${file}`).toBe(inner(source));
+          // All that is shown stands there, line by line and in its order, among what nobody is shown.
+          const held = wordsOf(file).split('/');
+          for (const [line, text] of shown.split('/').entries()) {
+            let at = 0;
+            for (const letter of text) at = held[line]!.indexOf(letter, at) + 1 || Infinity;
+            expect(at, `${seed}, line ${line + 1}: ${shown} -> ${file}`).toBeLessThan(Infinity);
+          }
         }
       }
+      expect(stayed).toBeGreaterThan(45);
     });
   }
 });
