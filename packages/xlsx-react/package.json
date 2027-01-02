@@ -42,7 +42,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup && tsup --config tsup.shortcuts.config.ts",
+    "build": "tsdown && tsdown --config tsdown.shortcuts.config.ts",
     "typecheck": "tsc --noEmit -p ."
   },
   "dependencies": {
@@ -62,7 +62,6 @@
     "@types/react-dom": "^19.2.3",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "tsup": "^8.5.1",
     "typescript": "^6.0.3"
   },
   "license": "Apache-2.0",

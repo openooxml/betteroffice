@@ -32,7 +32,7 @@
     "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
-    "build": "tsup && tsup --config tsup.shortcuts.config.ts && bun run build:css",
+    "build": "tsdown && tsdown --config tsdown.shortcuts.config.ts && bun run build:css",
     "build:css": "tailwindcss -c ./tailwind.config.js -i ./src/styles/editor.css -o ./dist/styles.css --minify",
     "typecheck": "tsc --noEmit"
   },
@@ -89,7 +89,6 @@
     "access": "public"
   },
   "devDependencies": {
-    "tsup": "^8.0.1",
     "typescript": "^6.0.3",
     "@types/bun": "^1.0.0",
     "@types/react": "19.2.17",

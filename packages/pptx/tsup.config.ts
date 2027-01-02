@@ -2,7 +2,7 @@ import { copyFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'tsup';
-import { packageBoundary } from '../../scripts/package-boundary';
+import { packageBoundaryEsbuild } from '../../scripts/package-boundary';
 import { buildWorkerStubs } from '../../scripts/worker-stub';
 
 export default defineConfig((options) => ({
@@ -24,7 +24,7 @@ export default defineConfig((options) => ({
   clean: true,
   treeshake: true,
   minify: true,
-  esbuildPlugins: [packageBoundary(fileURLToPath(new URL('.', import.meta.url)))],
+  esbuildPlugins: [packageBoundaryEsbuild(fileURLToPath(new URL('.', import.meta.url)))],
   esbuildOptions(options) {
     options.chunkNames = 'chunk-[hash]';
   },

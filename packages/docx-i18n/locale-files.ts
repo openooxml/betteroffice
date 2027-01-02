@@ -1,5 +1,5 @@
 // Single source of truth for "which JSON files in `packages/docx-i18n/` are
-// locale data." Consumed by `tsup.config.ts` (to build one entry per locale)
+// locale data." Consumed by `tsdown.config.ts` (to build one entry per locale)
 // and `scripts/validate-i18n.mjs` (to drive codegen + validation). Keeping
 // the rule here means a future change to the BCP-47 pattern only has to land
 // in one file — the bundler and the validator can't silently diverge.

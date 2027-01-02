@@ -25,12 +25,11 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
-    "tsup": "^8.5.1",
     "typescript": "^6.0.3"
   },
   "keywords": [

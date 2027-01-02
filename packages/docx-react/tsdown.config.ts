@@ -1,16 +1,15 @@
-import { defineConfig, type Options } from 'tsup';
 import { fileURLToPath } from 'node:url';
-import { packageBoundary } from '../../scripts/package-boundary';
+import { defineConfig, type UserConfig } from 'tsdown';
+import { packageBoundary } from '../../scripts/package-boundary.ts';
 
-export const library: Options = {
+export const library: UserConfig = {
   entry: {
     index: 'src/index.ts',
     'peerless-harness': 'src/components/DocxEditor/peerless/browserHarness.ts',
     'mini-toolbar': 'src/mini-toolbar.ts',
   },
   format: ['esm'],
-  dts: true,
-  splitting: true,
+  dts: { sourcemap: false },
   sourcemap: false,
   clean: true,
   treeshake: true,
@@ -19,11 +18,8 @@ export const library: Options = {
     'globalThis.__DOCX_PEERLESS_HARNESS__': JSON.stringify(process.env.DOCX_PEERLESS_HARNESS === '1'),
   },
   external: ['react', 'react-dom', '@betteroffice/fonts'],
-  esbuildPlugins: [packageBoundary(fileURLToPath(new URL('.', import.meta.url)))],
-  injectStyle: false,
-  esbuildOptions(options) {
-    options.chunkNames = 'chunk-[hash]';
-  },
+  plugins: [packageBoundary(fileURLToPath(new URL('.', import.meta.url)))],
+  outputOptions: { chunkFileNames: 'chunk-[hash].mjs' },
 };
 
 export default defineConfig(library);
