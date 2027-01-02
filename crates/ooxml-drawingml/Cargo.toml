@@ -40,4 +40,5 @@ libm.workspace = true
 libm.workspace = true
 png = "0.18"
 proptest = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tiff = { version = "0.11" }
