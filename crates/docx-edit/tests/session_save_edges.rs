@@ -133,6 +133,19 @@ fn remove_first_body_paragraph(doc: &EditingDoc) {
     body.remove_range(&mut txn, 0, end);
 }
 
+/// Takes the last unit out of `story`, as an app that edits the shared document can.
+fn remove_last_unit(doc: &EditingDoc, story: &str) {
+    let mut txn = doc.yrs_doc().transact_mut();
+    let text: TextRef = txn
+        .get_map("stories")
+        .and_then(|stories| stories.get(&txn, story))
+        .unwrap()
+        .cast()
+        .unwrap();
+    let last = text.len(&txn) - 1;
+    text.remove_range(&mut txn, last, 1);
+}
+
 fn notes_package(references: &str) -> Vec<u8> {
     let notes = format!(
         r#"<w:footnotes {NS}><w:footnote w:id="1">{}</w:footnote><w:footnote w:id="2">{}</w:footnote></w:footnotes>"#,
@@ -150,6 +163,59 @@ fn stamp_options() -> SessionSaveOptions {
     SessionSaveOptions {
         modified_by: Some("Ada".to_owned()),
         ..SessionSaveOptions::default()
+    }
+}
+
+#[test]
+fn a_page_break_that_ends_a_cover_page_is_all_that_its_save_takes_out() {
+    const BREAK: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    for before in [String::new(), run("Date")] {
+        for first in ["", BREAK] {
+            let lines = [
+                paragraph("10000001", &format!("{}{first}", run("Title"))),
+                paragraph("10000002", &run("Author")),
+                paragraph("10000003", &format!("{before}{BREAK}")),
+            ];
+            let control = format!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:docPartObj><w:docPartGallery w:val="Cover Pages"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#,
+                lines.concat()
+            );
+            let body = format!("{control}{}", paragraph("10000004", &run("Next")));
+            let doc = open(&package(&body, true, &[]));
+            remove_last_unit(&doc, "body:sdt0");
+
+            let plan = doc.paragraph_save_plan();
+            let [part] = plan.spliced_parts.as_slice() else {
+                panic!("the document is written whole");
+            };
+            let told = part.breaks.as_ref().map(|told| told.lines.as_slice());
+            assert_eq!(told, Some([(2, vec![0], Vec::new())].as_slice()));
+            assert!(part.changed.is_empty() && part.removed.is_empty() && part.inserted.is_empty());
+        }
+    }
+}
+
+/// It is the only edit, and no line is written anew for it.
+#[test]
+fn a_page_break_deleted_from_a_control_is_never_left_in_the_file() {
+    const BREAK: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let lines = [
+        paragraph("10000002", &format!("{}{BREAK}", run("abc"))),
+        paragraph("10000003", &run("def")),
+    ];
+    let control = format!(
+        "<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>",
+        lines.concat()
+    );
+    let first = paragraph("10000001", &run("a"));
+    let doc = open(&package(&format!("{first}{control}"), true, &[]));
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body:sdt0", 4, 5))
+        .unwrap();
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(plan.touched_parts.len(), 1);
+    match doc.save_docx() {
+        Ok(saved) => assert!(!document_xml(&saved.bytes).contains("<w:br")),
+        Err(error) => assert!(matches!(error, SessionSaveError::Unsupported(_))),
     }
 }
 
