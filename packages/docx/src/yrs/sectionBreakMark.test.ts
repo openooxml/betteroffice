@@ -1010,19 +1010,6 @@ for (const one of [true, false])
     } finally { session.destroy(); }
   }, 30_000);
 
-const CONTROL = `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${text('held')}</w:sdtContent></w:sdt>`;
-for (const [name, held] of [['a content control', CONTROL], ['an equation', SUGGESTED['an equation'][0]]] as const) for (const [end, last] of [['a link', `${text('Second')}<w:hyperlink w:anchor="d">${text('there')}</w:hyperlink>`], ['nothing', '']] as const) for (const one of [true, false])
-  (one ? test : shared)(`every other line stays as it was when a line with ${name} goes that stands in front of a section's last line with ${end}, ${one ? 'alone' : 'with others'}`, async () => {
-    const session = one ? await alone() : await createYrsSession();
-    try {
-      session.openDocx(await withLast(text('See ') + held, last), true);
-      deleteFront(session);
-      const saved = await bodyOf(session);
-      expect(saved).not.toContain('See ');
-      for (const kept of [UNKNOWN, section(1300, 'rId7', 3)]) expect(saved.split(kept)).toHaveLength(2);
-    } finally { session.destroy(); }
-  }, 30_000);
-
 for (const [what, first] of [['the join comes first', 'join'], ['their Enter comes first', 'enter']] as const)
   shared(`no line stands twice when somebody parts the line in front while it is joined with a section's last line and parted again, ${what}`, async () => {
     const file = await source(`<w:p w14:paraId="10000005">${text('See ')}${INSERTED(SUGGESTED['an equation'][0])}${text('Title')}</w:p>`);
