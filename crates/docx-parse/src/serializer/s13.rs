@@ -285,7 +285,7 @@ pub fn write_docx_s13_parts_with_used_patches(
 /// Internal to this workspace's crates, with no stability promise.
 /// The write whose bytes an application is handed: as [`write_docx_s13_parts_with_used_patches`]
 /// for `complete_changes`, else as [`write_docx_s13_parts_with_report`], and every content control
-/// that holds text alone as one paragraph. The other writes keep the paragraphs of the request, for
+/// that holds text alone written as such a control is. The other writes keep what the request holds, for
 /// a caller that compares them with their source.
 #[doc(hidden)]
 pub fn write_docx_s13_parts_to_hand_out(
@@ -309,7 +309,7 @@ struct WriteMode {
     complete_changes: bool,
     /// Report what a whole write without paragraph identities drops.
     reports_unplanned: bool,
-    /// Write each content control that holds text alone as one paragraph.
+    /// Write each content control that holds text alone as such a control is.
     joins_text_controls: bool,
     /// Tell the id each new picture got.
     tells_pictures: bool,
@@ -1832,8 +1832,9 @@ fn update_core_part(options: &S13SaveOptions, package: &mut Package, now: &str) 
 /// The parts a save wrote anew, each with what that left out.
 type JoinedParts = Vec<(String, Option<super::context::DroppedStructure>)>;
 
-/// The parts whose content controls that hold text alone are more than one paragraph, with each of
-/// those written as one, and what that left out.
+/// The parts whose content controls that hold text alone hold more, with each of those written as
+/// [`with_text_controls_alone`](super::text_controls::with_text_controls_alone) does, and what that
+/// left out.
 fn joined_text_controls(
     document: &str,
     parts: &[(String, &[u8])],
@@ -1844,16 +1845,19 @@ fn joined_text_controls(
             .find(|(part, _)| part.eq_ignore_ascii_case(path))?;
         Some((path.clone(), std::str::from_utf8(bytes).ok()?))
     };
-    let links = part(&crate::relationships::relationship_part_path(document));
-    let stories = part_links::story_parts(links.map_or("", |(_, links)| links), document);
+    let links = |path: &str| {
+        let links = part(&crate::relationships::relationship_part_path(path));
+        links.map_or("", |(_, links)| links)
+    };
+    let stories = part_links::story_parts(links(document), document);
     stories
         .iter()
         .filter_map(|path| {
             let (path, xml) = part(path)?;
-            let (xml, lost) = super::text_controls::with_text_controls_joined(xml)?;
-            let lost = lost.then(|| super::context::DroppedStructure {
+            let (xml, lost) = super::text_controls::with_text_controls_alone(xml, links(&path))?;
+            let lost = (!lost.is_empty()).then(|| super::context::DroppedStructure {
                 part: path.clone(),
-                dropped: vec!["w:pPr".to_owned()],
+                dropped: lost.into_iter().map(str::to_owned).collect(),
                 paragraphs: Vec::new(),
             });
             Some((path, xml, lost))
@@ -1862,7 +1866,7 @@ fn joined_text_controls(
 }
 
 /// Internal to this workspace's crates, with no stability promise.
-/// A saved package with every content control that holds text alone written as one paragraph, the
+/// A saved package with every content control that holds text alone written as such a control is, the
 /// parts that changed for it and what it left out. `None` when none did.
 #[doc(hidden)]
 pub fn with_text_controls_joined(saved: &[u8]) -> Result<Option<(Vec<u8>, JoinedParts)>, String> {
