@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 13;
+const CODEC_VERSION: u8 = 14;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -869,7 +869,7 @@ impl Workbook {
         limit.take(
             self.pending_remote_updates
                 .iter()
-                .map(|update| update.len() + SECTION_PREFIX_BYTES)
+                .map(|update| update.bytes.len() + SECTION_PREFIX_BYTES)
                 .fold(
                     42 + 5 * SECTION_PREFIX_BYTES
                         + source.map_or(0, |source| source.len() + SECTION_PREFIX_BYTES),
@@ -965,7 +965,7 @@ impl Workbook {
         writer.option(source, |writer, source| writer.bytes(source));
         writer.var_usize(self.pending_remote_updates.len());
         for update in &self.pending_remote_updates {
-            writer.bytes(update);
+            writer.bytes(&update.bytes);
         }
         let mut bytes = writer.into_bytes();
         let digest = digest(&bytes[41..]);
@@ -1103,13 +1103,14 @@ impl Workbook {
         }
         for update in pending_remote_updates {
             validate_collaboration_size(update)?;
-            workbook.validate_pending_remote_update(update)?;
-            workbook
+            let staged = workbook
                 .authority
                 .get()?
                 .stage_updates_v1(&[update], None)
                 .map_err(authority_error)?;
-            workbook.pending_remote_updates.push(update.to_vec());
+            let waiting = workbook.waiting_update(update, staged.unshown)?;
+            workbook.validate_pending_remote_update(&waiting)?;
+            workbook.pending_remote_updates.push(waiting);
         }
         workbook.preserved = preserved;
         if let Some(bytes) = pictures {
@@ -1235,6 +1236,44 @@ mod tests {
         assert_eq!(restored.save().unwrap(), saved);
         assert!(!restored.history_state().can_undo);
         assert!(!restored.history_state().can_redo);
+    }
+
+    #[test]
+    fn recovery_checkpoint_preserves_a_filtered_table() {
+        let options = CalculationOptions::default();
+        let mut source = model();
+        source.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: SheetId(0),
+            range: CellRange::parse_a1("A1:B3").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["Region".into(), "Amount".into()],
+            style: Vec::new(),
+            created: None,
+            filtered: true,
+        });
+        for history in [false, true] {
+            let mut live = Workbook::from_model(source.clone()).unwrap();
+            let rows = Op::InsertRows {
+                sheet: SheetId(0),
+                at: 0,
+                count: 1,
+            };
+            live.apply_ops(vec![rows], options).unwrap();
+            let bytes = live
+                .recovery_checkpoint_with_history(2, None, history)
+                .unwrap();
+            let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&bytes).unwrap();
+            assert!(restored.model.tables[0].filtered);
+            assert_eq!(restored.model, live.model);
+            if history {
+                assert!(live.undo(options).unwrap().applied);
+                assert!(restored.undo(options).unwrap().applied);
+                assert!(restored.model.tables[0].filtered);
+                assert_eq!(restored.model, live.model);
+            }
+        }
     }
 
     #[test]
@@ -1816,7 +1855,14 @@ mod tests {
         workbook
             .apply_update_v1(&pending, CalculationOptions::default())
             .unwrap();
-        assert_eq!(workbook.pending_remote_updates, vec![pending]);
+        let waiting = |workbook: &Workbook| {
+            let updates = workbook.pending_remote_updates.iter();
+            updates
+                .map(|update| (update.bytes.clone(), update.awaited.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(waiting(&workbook).len(), 1);
+        assert_eq!(waiting(&workbook)[0].0, pending);
         let bytes = workbook.recovery_checkpoint(5, None).unwrap();
         let (mut restored, through_seq, _, history_reset) =
             Workbook::restore_recovery_checkpoint(&bytes).unwrap();
@@ -1827,10 +1873,7 @@ mod tests {
         assert_ne!(restored_identity.0, original_identity.0);
         assert_ne!(restored_identity.1, original_identity.1);
         assert_eq!(restored_identity.2, original_identity.2);
-        assert_eq!(
-            restored.pending_remote_updates,
-            workbook.pending_remote_updates
-        );
+        assert_eq!(waiting(&restored), waiting(&workbook));
         assert_eq!(
             restored.encode_state_vector_v1(),
             workbook.encode_state_vector_v1()

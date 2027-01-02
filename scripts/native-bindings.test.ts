@@ -994,6 +994,18 @@ echo "$answer"`);
     expect(steps.indexOf(loader)).toBeGreaterThan(steps.indexOf(testing));
   });
 
+  test('CI runs every test file of the bindings, by name or with its folder', () => {
+    const root = new URL('../bindings/', import.meta.url);
+    const folders = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => `bindings/${name}/`);
+    const files = ['bindings/', ...folders].flatMap((folder) => readdirSync(new URL(`../${folder}`, import.meta.url))
+      .filter((name) => name.endsWith('.test.ts')).map((name) => folder + name));
+    const asked = Object.values(ci.jobs).flatMap((job: any) => (job.steps ?? []).flatMap((step: any) =>
+      String(step.run ?? '').split('\n').filter((line) => line.includes('bun test ')).flatMap((line) => line.match(/(?:\$package|bindings)\/[\w./-]*/g) ?? [])
+    )).flatMap((path) => path.startsWith('$package/') ? folders.filter((folder) => folder.endsWith('-native/')).map((folder) => folder + path.slice('$package/'.length)) : [path]);
+    expect(files.length).toBeGreaterThan(30);
+    expect(files.filter((file) => !asked.some((path) => path === file || path.endsWith('/') && file.startsWith(path)))).toEqual([]);
+  });
+
   test('every native dist upload can replace the first attempt artifact', () => {
     const uploads = Object.values(dist.jobs).flatMap((job: any) =>
       (job.steps ?? []).filter((step: any) => step.uses?.startsWith('actions/upload-artifact@'))
@@ -1118,7 +1130,7 @@ echo "$answer"`);
     expect(wasm.run).toContain('bun run --filter @betteroffice/vsdx build:wasm');
     const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
     expect(parity.run).toBe(
-      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/threads.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts bindings/pptx-native/pdf.test.ts\nbun test bindings/raw-surface.test.ts\n'
+      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/ bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/pptx-native/pdf.test.ts\nbun test bindings/raw-surface.test.ts\n'
     );
     const fonts = parityJob.steps.find((step: any) => step.name === 'Build the font packages and decoder');
     expect(fonts.run).toBe('bun run build:fonts');

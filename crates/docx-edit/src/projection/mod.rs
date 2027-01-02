@@ -767,14 +767,13 @@ pub(crate) fn written_run_formatting(
     runs::written_in(paragraph, attrs, inherited, theme)
 }
 
-/// The paragraph properties an export writes for a new paragraph of pilcrow `values` in
-/// `story_id`, whose style resolves to `inherited`.
+/// The paragraph properties an export writes for a new paragraph of pilcrow `values`, whose style
+/// resolves to `inherited`.
 pub(crate) fn written_paragraph_formatting(
-    story_id: &str,
     values: &BTreeMap<String, Any>,
     inherited: Option<Value>,
 ) -> Result<Option<docx_parse::formatting::ParagraphFormatting>, ProjectionError> {
-    paragraph::written(story_id, values, inherited, None)
+    paragraph::written(values, inherited, None)
 }
 
 fn attr_string<'a>(attrs: &'a Attrs, key: &str) -> Option<&'a str> {

@@ -1136,9 +1136,7 @@ fn walk_story_chunks<T: ReadTxn>(
             .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
             .and_then(|cell| {
                 cell_paragraph
-                    .get_or_insert_with(|| {
-                        next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
-                    })
+                    .get_or_insert_with(|| next_cell_paragraph(cell, &chunks[chunk_index..], txn))
                     .as_ref()?
                     .run_attrs(cell, attributes)
             });
@@ -1165,11 +1163,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     .filter(|cell| cell.story == story_id)
                     .and_then(|cell| {
                         cell_paragraph.take().unwrap_or_else(|| {
-                            cell_text::CellParagraph::new(
-                                cell,
-                                story_id,
-                                pilcrow_values(pilcrow, txn),
-                            )
+                            cell_text::CellParagraph::new(cell, pilcrow_values(pilcrow, txn))
                         })
                     })
                     .map_or_else(
@@ -1992,7 +1986,6 @@ fn walk_story_chunks<T: ReadTxn>(
                         flip_v: None,
                         rotation_bounds: None,
                         wrap_text: None,
-                        wrap_polygon: None,
                         allow_overlap: None,
                         layout_in_cell: None,
                         no_change_aspect: None,
@@ -3196,7 +3189,6 @@ fn lower_table<T: ReadTxn>(
         layout_mode: None,
         table_layout: Some(layout_mode.unwrap_or_else(|| "autofit".to_owned())),
         width_algorithm: None,
-        style_cascade: None,
         background: None,
         justification: map_string(tbl_pr, "justification"),
         bidi: (map_bool(tbl_pr, "bidi") == Some(true)).then_some(true),
@@ -3527,7 +3519,6 @@ fn lower_image_values(
         flip_v,
         rotation_bounds,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: map_bool(values, "noChangeAspect"),
@@ -4029,7 +4020,6 @@ fn sdt_group_from_values(values: &std::collections::HashMap<String, Any>, pos: i
         repeating_item: repeating_sdt_item(map_string(values, "rawPropertiesXml").as_deref()),
         control_id: map_number(values, "id").map(|value| value as i64),
         pos: None,
-        control_state: None,
         properties: None,
     }
 }
@@ -5178,7 +5168,6 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,
@@ -5706,7 +5695,6 @@ fn flush_paragraph(
 /// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
-    story_id: &str,
     chunks: &[yrs::types::text::Diff<YChange>],
     txn: &T,
 ) -> Option<cell_text::CellParagraph> {
@@ -5714,7 +5702,7 @@ fn next_cell_paragraph<T: ReadTxn>(
         Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => Some(pilcrow_values(pilcrow, txn)),
         _ => None,
     })?;
-    cell_text::CellParagraph::new(cell, story_id, values)
+    cell_text::CellParagraph::new(cell, values)
 }
 
 pub(crate) fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
@@ -7046,7 +7034,6 @@ fn lower_math_kind(
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,

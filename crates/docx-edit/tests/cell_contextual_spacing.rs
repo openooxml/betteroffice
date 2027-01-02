@@ -432,7 +432,7 @@ fn uses_live_style_after_restyling() {
     assert_eq!(attrs(&table, 0, 0).style_id.as_deref(), Some("Other"));
     assert_eq!(edges(&table, 0, 0), KEPT);
     assert_eq!(attrs(&table, 1, 0).style_id.as_deref(), Some("Normal"));
-    assert_eq!(attrs(&table, 1, 0).contextual_spacing, Some(true));
+    assert_eq!(attrs(&table, 1, 0).contextual_spacing, None);
     assert_eq!(edges(&table, 1, 0), KEPT);
     assert_eq!(edges(&table, 2, 0), TRIMMED);
 }

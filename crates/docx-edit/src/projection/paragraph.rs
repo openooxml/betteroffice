@@ -13,6 +13,7 @@ const TRUTHY_PROPERTIES: &[&str] = &[
     "borders",
     "cnfStyle",
     "contextualSpacing",
+    "frame",
     "indentFirstLine",
     "indentLeft",
     "indentRight",
@@ -28,11 +29,16 @@ const PRESENT_PROPERTIES: &[&str] = &[
     "autoSpaceDE",
     "autoSpaceDN",
     "beforeAutospacing",
+    "keepLines",
+    "keepNext",
     "outlineLevel",
+    "snapToGrid",
     "spaceAfter",
     "spaceAfterLines",
     "spaceBefore",
     "spaceBeforeLines",
+    "suppressAutoHyphens",
+    "suppressLineNumbers",
     "widowControl",
 ];
 const AUTHORED_OVERRIDES: &[&str] = &[
@@ -77,7 +83,6 @@ pub(super) fn new(
 
 pub(super) fn formatting(
     context: &mut ProjectionContext<'_, '_>,
-    story_id: &str,
     story: &StoryState,
     properties: &ParagraphProperties,
     source: Option<&Paragraph>,
@@ -86,13 +91,12 @@ pub(super) fn formatting(
         attr_string(&properties.values, "pStyle"),
         story.table_paragraph_formatting.clone(),
     );
-    written(story_id, &properties.values, inherited, source)
+    written(&properties.values, inherited, source)
 }
 
-/// The paragraph properties an export writes for pilcrow `values` in `story_id`, given the
-/// paragraph formatting its style resolves to.
+/// The paragraph properties an export writes for pilcrow `values`, given the paragraph formatting its
+/// style resolves to.
 pub(super) fn written(
-    story_id: &str,
     values: &Attrs,
     inherited: Option<Value>,
     source: Option<&Paragraph>,
@@ -105,18 +109,10 @@ pub(super) fn written(
     }
     let numbering = attrs.get("numPr").filter(|value| !value.is_null());
     let mut inherited = inherited.and_then(|value| value.as_object().cloned());
+    // What a style gives is never the line's own. In the indents a list has a say as well.
     if let Some(resolved) = &mut inherited {
-        if numbering.is_none() && resolved.contains_key("numPr") {
-            inherited = None;
-        } else if numbering.is_some() || crate::structured::source::story_root(story_id) != story_id
-        {
-            resolved.retain(|key, _| {
-                ["autoSpaceDE", "autoSpaceDN", "adjustRightInd"].contains(&key.as_str())
-            });
-        } else {
-            resolved.remove("indentLeft");
-            resolved.remove("indentRight");
-        }
+        resolved.remove("indentLeft");
+        resolved.remove("indentRight");
     }
     let original = non_null(&attrs, "_originalFormatting")
         .map(|value| {

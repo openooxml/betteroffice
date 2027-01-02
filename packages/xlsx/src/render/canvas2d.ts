@@ -316,6 +316,7 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, ce
   ctx.font = font;
   (ctx as CanvasRenderingContext2D & { textRendering?: string }).textRendering = 'geometricPrecision';
   ctx.textBaseline = 'alphabetic';
+  if (cmd.rtl) ctx.direction = 'rtl';
   if (pieces && cmd.wrap) {
     paintWrappedPieces(ctx, cmd, cmd.wrap, pieces, newPiecePaint(font, cellScriptFamilies), bounds);
   } else if (pieces) {

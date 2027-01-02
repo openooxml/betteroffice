@@ -301,3 +301,31 @@ for (const story of ['body', 'hf:rIdHeader']) {
     expect(await saved(editorRef)).toEqual(['Body text', 'Header text']);
   });
 }
+
+for (const story of ['body', 'hf:rIdHeader']) {
+  test(`the in-page editor puts an equation in place of the selection, undoes and saves it: ${story}`, async () => {
+    const editorRef = createRef<PagedEditorRef>();
+    const bridgeRef: { current: PagedEditorCommandBridge | null } = { current: null };
+    const coreRef: { current: YrsCoreSession | null } = { current: null };
+    render(<Harness bytes={fixture()} editorRef={editorRef} bridgeRef={bridgeRef} coreRef={coreRef}
+      partEdit={story === 'body' ? undefined : { kind: 'header', rId: 'rIdHeader' }} />);
+    await until(() => !!coreRef.current?.session && !!editorRef.current?.getYrsSession() && !!bridgeRef.current);
+    const session = coreRef.current!.session!;
+    const { paraId, text } = session.paragraphs(story)[0]!;
+    const at = (offset: number) => ({ story, paraId, offset });
+    act(() => { session.setSelection(at(text.length - 4), at(text.length)); });
+    const before = session.storySegments(story);
+    act(() => {
+      expect(() => bridgeRef.current!.command({ type: 'insertEquation', omml: '<m:oMath/>' })).toThrow('invalid equation: m:oMath is empty');
+    });
+    expect(session.storySegments(story)).toEqual(before);
+    const omml = '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>';
+    act(() => { expect(bridgeRef.current!.command({ type: 'insertEquation', omml })).toBe(true); });
+    expect(session.selection()?.head).toMatchObject(at(text.length - 3));
+    const parts = unzipContainer(new Uint8Array(await act(() => repackDocx(editorRef.current!.getDocument()!))));
+    const xml = new TextDecoder().decode(parts[story === 'body' ? 'word/document.xml' : 'word/header1.xml'] as Uint8Array);
+    expect(xml.replace(/ xmlns:m="[^"]*"/g, '')).toContain(omml);
+    act(() => { expect(editorRef.current!.undo()).toBe(true); });
+    expect(await saved(editorRef)).toEqual(['Body text', 'Header text']);
+  });
+}

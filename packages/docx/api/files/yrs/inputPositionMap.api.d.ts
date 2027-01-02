@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/inputPositionMap.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsLoc } from './index';
+import type { YrsLoc, YrsSession } from './index';
 /** One native paragraph in the yrs-backed display-position projection. */
 export interface YrsInputParagraphSpan {
     paraId: string;
@@ -31,3 +31,13 @@ export declare function yrsLocToDisplayPosition(map: YrsInputPositionMap, loc: Y
 export declare function displayPositionToYrsLoc(map: YrsInputPositionMap, position: number): YrsLoc | null;
 /** Compare two Locs in document order using one live map. */
 export declare function compareYrsLocs(map: YrsInputPositionMap, a: YrsLoc, b: YrsLoc): number;
+/**
+ * @internal Where the text of `story` begins or ends. A header, a footer or a note may end with a table or a control, with no
+ * paragraph behind it, or hold nothing else: then the edge is in there.
+ */
+export declare function storyEdge(read: Pick<YrsSession, 'storyIds' | 'storySegments'> & {
+    spans(story: string): readonly {
+        paraId: string;
+        length: number;
+    }[];
+}, story: string, backward: boolean): YrsLoc | null;

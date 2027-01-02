@@ -175,6 +175,11 @@ export interface DocxEditState {
     };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
+    /** How many places a `replaceMatches` command replaced. */
+    replaced?: {
+        seq: number;
+        places: number;
+    };
     activePart?: ResidentPartTarget | null;
     readOnly: boolean;
     review?: {
@@ -201,7 +206,8 @@ export interface DocxSelectionIntent {
 }
 /** @internal */
 export type DocxNavigationIntent = {
-    unit: 'character' | 'word' | 'line' | 'paragraph' | 'document-boundary';
+    /** `story-boundary`: of the cell, the control or the part that holds the caret. */
+    unit: 'character' | 'word' | 'line' | 'paragraph' | 'document-boundary' | 'story-boundary';
     direction: 'backward' | 'forward';
     extend: boolean;
 } | {
@@ -507,6 +513,9 @@ export interface DocxCommandPayloads {
         selection?: DocxCommandSelection;
         id?: string;
         change: DocxShapeChange;
+    };
+    insertEquation: DocxSelectionIntent & {
+        omml: string;
     };
     /** Adds an empty footnote at the end of the selection and puts the caret in it. */
     insertFootnote: DocxSelectionIntent;
@@ -1034,7 +1043,7 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;

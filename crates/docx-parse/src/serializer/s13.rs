@@ -51,7 +51,7 @@ use super::parts::{
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_over,
 };
-use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::raw::{math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
 use super::splice::{
@@ -261,12 +261,34 @@ pub fn write_docx_s13_parts_with_used_patches(
     write_parts_with_patches(request, original_parts, source, mode)
 }
 
+/// Internal to this workspace's crates, with no stability promise.
+/// The write whose bytes an application is handed: as [`write_docx_s13_parts_with_used_patches`]
+/// for `complete_changes`, else as [`write_docx_s13_parts_with_report`], and every content control
+/// that holds text alone as one paragraph. The other writes keep the paragraphs of the request, for
+/// a caller that compares them with their source.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_to_hand_out(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    complete_changes: bool,
+) -> Result<SaveWithPatches, ParseError> {
+    let mode = WriteMode {
+        complete_changes,
+        reports_unplanned: !complete_changes,
+        joins_text_controls: true,
+    };
+    write_parts_with_patches(request, original_parts, source, mode)
+}
+
 #[derive(Clone, Copy, Default)]
 struct WriteMode {
     /// Each splice's `changed` names every paragraph edited in text or comment marks.
     complete_changes: bool,
     /// Report what a whole write without paragraph identities drops.
     reports_unplanned: bool,
+    /// Write each content control that holds text alone as one paragraph.
+    joins_text_controls: bool,
 }
 
 fn write_parts_with_report(
@@ -318,6 +340,10 @@ pub(crate) fn write_json_with_report(
             ParseError::Canonical(message) => message,
             error => error.to_string(),
         })?;
+        // Only a comparison names the source of every paragraph. What it is handed is compared with
+        // the original, paragraph by paragraph.
+        let compares = |save: &S13SelectiveSave| save.source_paragraphs.is_some();
+        let joins_text_controls = !request.selective.as_ref().is_some_and(compares);
         crate::xml::with_fields_in_changes(fields, || {
             write_parts(
                 request,
@@ -326,7 +352,10 @@ pub(crate) fn write_json_with_report(
                 limits,
                 depth,
                 ordinals.as_ref(),
-                WriteMode::default(),
+                WriteMode {
+                    joins_text_controls,
+                    ..WriteMode::default()
+                },
             )
         })
         .map(|(bytes, report, _)| (bytes, report))
@@ -605,7 +634,7 @@ fn write_package(
         package.set_text("word/document.xml", patched);
         keep_marks_once(&mut package, &mut context);
         update_core_part(&request.options, &mut package, context.now());
-        let bytes = rezip_package(&package, source)?;
+        let bytes = finish_package(&mut package, source, mode, &mut context)?;
         return Ok((bytes, context.take_report(), context.patched_paragraphs));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
@@ -633,8 +662,9 @@ fn write_package(
                 .ok_or_else(|| save_error("unsafe section XML patch"))?;
             package.set_text("word/document.xml", patched);
             update_core_part(&request.options, &mut package, &request.determinism.now);
-            let bytes = rezip_package(&package, source)?;
-            return Ok((bytes, S13SaveReport::default(), BTreeMap::new()));
+            let mut context = SerializerContext::new(&request.determinism)?;
+            let bytes = finish_package(&mut package, source, mode, &mut context)?;
+            return Ok((bytes, context.take_report(), BTreeMap::new()));
         }
     }
     apply_paragraph_id_assignments(&mut request, &paragraph_ids, &relationships, &package)?;
@@ -1125,7 +1155,7 @@ fn write_package(
     number_copied_groups(&mut package);
     keep_marks_once(&mut package, &mut context);
     update_core_part(&request.options, &mut package, context.now());
-    let bytes = rezip_package(&package, source)?;
+    let bytes = finish_package(&mut package, source, mode, &mut context)?;
     Ok((bytes, context.take_report(), context.patched_paragraphs))
 }
 
@@ -1718,7 +1748,82 @@ fn update_core_part(options: &S13SaveOptions, package: &mut Package, now: &str) 
     }
 }
 
-fn rezip_package(package: &Package, source: Option<&[u8]>) -> Result<Vec<u8>, ParseError> {
+/// The parts a save wrote anew, each with what that left out.
+type JoinedParts = Vec<(String, Option<super::context::DroppedStructure>)>;
+
+/// The parts whose content controls that hold text alone are more than one paragraph, with each of
+/// those written as one, and what that left out.
+fn joined_text_controls(
+    document: &str,
+    parts: &[(String, &[u8])],
+) -> Vec<(String, String, Option<super::context::DroppedStructure>)> {
+    let part = |path: &str| {
+        let (path, bytes) = parts
+            .iter()
+            .find(|(part, _)| part.eq_ignore_ascii_case(path))?;
+        Some((path.clone(), std::str::from_utf8(bytes).ok()?))
+    };
+    let links = part(&crate::relationships::relationship_part_path(document));
+    let stories = part_links::story_parts(links.map_or("", |(_, links)| links), document);
+    stories
+        .iter()
+        .filter_map(|path| {
+            let (path, xml) = part(path)?;
+            let (xml, lost) = super::text_controls::with_text_controls_joined(xml)?;
+            let lost = lost.then(|| super::context::DroppedStructure {
+                part: path.clone(),
+                dropped: vec!["w:pPr".to_owned()],
+                paragraphs: Vec::new(),
+            });
+            Some((path, xml, lost))
+        })
+        .collect()
+}
+
+/// Internal to this workspace's crates, with no stability promise.
+/// A saved package with every content control that holds text alone written as one paragraph, the
+/// parts that changed for it and what it left out. `None` when none did.
+#[doc(hidden)]
+pub fn with_text_controls_joined(saved: &[u8]) -> Result<Option<(Vec<u8>, JoinedParts)>, String> {
+    let held = ooxml_opc::unzip_parts_where(saved, u64::MAX, |path| {
+        path.ends_with(".xml") || path.ends_with(".rels")
+    })?;
+    let limits = save_limits();
+    let mut budget = crate::xml::ParseBudget::new(&limits);
+    let document = crate::relationships::office_document_path(&held, &mut budget)
+        .map_err(|error| error.to_string())?;
+    let parts: Vec<_> = (held.iter().map(|(path, xml)| (path.clone(), &xml[..]))).collect();
+    let joined = joined_text_controls(&document, &parts);
+    if joined.is_empty() {
+        return Ok(None);
+    }
+    let mut parts = ooxml_opc::unzip_parts(saved)?;
+    let mut changed = Vec::new();
+    for (path, xml, lost) in joined {
+        for (_, bytes) in parts.iter_mut().filter(|(part, _)| *part == path) {
+            *bytes = xml.clone().into_bytes();
+        }
+        changed.push((path, lost));
+    }
+    Ok(Some((
+        ooxml_opc::rezip_parts_preserving(&parts, saved)?,
+        changed,
+    )))
+}
+
+fn finish_package(
+    package: &mut Package,
+    source: Option<&[u8]>,
+    mode: WriteMode,
+    context: &mut SerializerContext,
+) -> Result<Vec<u8>, ParseError> {
+    if mode.joins_text_controls {
+        for (path, xml, lost) in joined_text_controls(&package.document_path, &package.refs()) {
+            lost.into_iter()
+                .for_each(|lost| context.add_structure_dropped(lost));
+            package.set_text(path, xml);
+        }
+    }
     match source {
         Some(source) => ooxml_opc::rezip_parts_preserving(&package.refs(), source),
         None => ooxml_opc::rezip_parts_borrowed(&package.refs()),
@@ -3104,7 +3209,10 @@ impl StoryParts<'_> {
             source,
             &serialized,
         );
-        if formatting_alone && !dropped.is_empty() {
+        // A break that went is more than formatting.
+        let told = part.breaks.as_ref();
+        let told = told.is_some_and(|told| !told.lines.is_empty());
+        if formatting_alone && !told && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
                     context,
@@ -5343,8 +5451,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
             }
             InlineNode::Math(math) => {
                 if !math.omml_xml.is_empty() {
-                    validate_math_subtree(&math.omml_xml).ok()?;
-                    self.count += count_paragraph_elements(&math.omml_xml)?;
+                    self.count += count_paragraph_elements(&math_subtree(&math.omml_xml).ok()?)?;
                 }
                 Some(())
             }

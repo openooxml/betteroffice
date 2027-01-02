@@ -94,7 +94,11 @@ if (out) {
       } else if (typeof record.type === 'string' && ANNOTATIONS.has(record.type)) {
         note(record.id, !COMMENT_MARKERS.has(record.type), [...path, 'id']);
       }
-      for (const key of Object.keys(record)) child(record[key], key);
+      for (const key of Object.keys(record)) {
+        // The save takes no id from the parts it only looks something up in.
+        if (key === 'openedFields') skippedViews.push(pointer([...path, key]));
+        else child(record[key], key);
+      }
     }
 
     visit(tree);

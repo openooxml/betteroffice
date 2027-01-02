@@ -10,8 +10,9 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
-    Hyperlink, Sheet, SheetFormat, SheetId, Stylesheet, Table, Workbook,
+    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue,
+    FILTER_CRITERIA, FreezePane, Hyperlink, Sheet, SheetFormat, SheetId, Stylesheet, Table,
+    Workbook,
 };
 
 use crate::file_language::{PROPERTIES_PART, file_language, properties_part_name};
@@ -604,6 +605,7 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
     let mut style = None;
     let mut alternates: Vec<TableAlternate> = Vec::new();
     let mut columns = None;
+    let mut filter = None;
     loop {
         match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if depth == 1 && local_name(&e) == b"table" => {
@@ -628,6 +630,7 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
                     columns: Vec::new(),
                     style: Vec::new(),
                     created: None,
+                    filtered: false,
                 });
             }
             Event::Start(e) if local_name(&e) == b"tableStyleInfo" && table.is_some() => {
@@ -638,6 +641,12 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
                     continue;
                 };
                 let name = e.local_name();
+                // a value chosen in the table's own filter, wherever it stands there
+                if name.as_ref() == b"autoFilter" {
+                    filter.get_or_insert(depth);
+                }
+                table.filtered |= filter.is_some()
+                    && (FILTER_CRITERIA.iter()).any(|one| one.as_bytes() == name.as_ref());
                 if let Some(alternate) = alternates.last_mut() {
                     if depth == alternate.depth + 1 {
                         alternate.branch = table.columns.len() == alternate.column_count
@@ -673,6 +682,9 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
             Event::End(_) => {
                 if columns == Some(depth + 1) {
                     columns = None;
+                }
+                if filter == Some(depth + 1) {
+                    filter = None;
                 }
                 if alternates
                     .last()

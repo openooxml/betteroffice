@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::Faces;
 use crate::xml::Node;
-use crate::{FontPreflight, Parts, PreflightError, xml, zip::Zip};
+use crate::{
+    FontPreflight, Parts, PreflightError, Relationship, relationships_from, xml, zip::Zip,
+};
 
 pub const OPENING_VIEWPORT_ROWS: u32 = 50;
 pub const OPENING_VIEWPORT_COLUMNS: u32 = 20;
@@ -398,20 +400,37 @@ impl Styles {
     }
 }
 
+/// The workbook the package links, or else the one of the usual name.
+fn main_part(parts: &mut Parts<'_>, complete: &mut bool) -> Result<(String, Node), PreflightError> {
+    let package = parts.part("_rels/.rels", &mut true)?;
+    let links = relationships_from(package.as_ref(), "", &mut true);
+    let linked = links.into_iter().find(|link| link.kind == "officeDocument");
+    if let Some(Relationship { target, .. }) = linked
+        && let Some(workbook) = parts.part(&target, complete)?
+        && workbook.name == "s:workbook"
+    {
+        return Ok((target, workbook));
+    }
+    let usual = "xl/workbook.xml";
+    let workbook = parts.part(usual, complete)?;
+    Ok((
+        usual.to_owned(),
+        workbook.ok_or(PreflightError::MissingPart)?,
+    ))
+}
+
 pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError> {
     let mut parts = Parts {
         zip: Zip::new(bytes)?,
         nodes: xml::MAX_NODES,
     };
     let mut complete = true;
-    let mut workbook = parts
-        .part("xl/workbook.xml", &mut complete)?
-        .ok_or(PreflightError::MissingPart)?;
+    let (main, mut workbook) = main_part(&mut parts, &mut complete)?;
     resolve_alternate_content(&mut workbook, AlternateMode::Unsupported, &mut complete);
     if workbook.name != "s:workbook" {
         return Err(PreflightError::Xml);
     }
-    let rels = parts.rels("xl/workbook.xml", &mut complete)?;
+    let rels = parts.rels(&main, &mut complete)?;
     let sheets: Vec<_> = workbook
         .child("s:sheets")
         .into_iter()

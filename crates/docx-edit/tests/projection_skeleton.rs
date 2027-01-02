@@ -611,6 +611,23 @@ fn defers_boundary_only_breaks_and_note_number_marks() {
 }
 
 #[test]
+fn a_note_reference_keeps_the_formatting_of_its_run() {
+    let doc = seeded(concat!(
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
+        r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference w:id="1"/></w:r>"#,
+        r#"<w:r><w:footnoteReference w:id="2"/></w:r></w:p>"#,
+    ));
+    let output = doc.project_document(&ProjectionInput::default()).unwrap();
+    let projected = paragraph(&body(&output)[0]);
+    let formatting = |at: usize| run(&projected.content[at]).formatting.as_ref();
+    let style = formatting(0).and_then(|own| own.style_id.as_deref());
+    assert_eq!(style, Some("FootnoteReference"));
+    let raised = formatting(1).and_then(|own| own.vert_align.as_deref());
+    assert_eq!(raised, Some("superscript"));
+    assert!(formatting(2).is_none());
+}
+
+#[test]
 fn removes_cleared_source_paragraph_markers() {
     let doc = seeded(concat!(
         r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="Ada"/><w:del w:id="2" w:author="Ada"/></w:rPr>"#,

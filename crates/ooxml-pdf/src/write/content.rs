@@ -24,7 +24,10 @@ const IDENTITY_MATRIX: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// A numbered marked-content sequence: the mark of the page it is a part of and, for words in
 /// another language, which.
 pub(super) struct Numbered {
+    pub(super) number: i32,
     pub(super) mark: usize,
+    /// The operation it begins with, which says where its text is read.
+    pub(super) op: usize,
     pub(super) language: Option<usize>,
 }
 
@@ -338,10 +341,23 @@ struct Holder {
 
 /// A glyph run with its codes, cut where a reader needs to be told something.
 struct PreparedRun {
+    op: usize,
     codes: Vec<u16>,
     segments: Vec<Segment>,
-    /// Where each segment is a numbered sequence of its own.
+    /// The glyphs that name the text of a run that may hold right-to-left letters, if they do. The
+    /// dots around them are written behind the line.
+    letters: Option<Vec<usize>>,
+    /// The mark of the page that holds the run.
     holder: Option<Holder>,
+    /// Whether each segment is a numbered sequence of its own.
+    is_apart: bool,
+}
+
+impl PreparedRun {
+    fn has_dots(&self, run: &GlyphRun) -> bool {
+        let letters = self.letters.as_ref();
+        letters.is_some_and(|letters| letters.len() < run.glyphs.len())
+    }
 }
 
 /// A part of a run that is written in one go.
@@ -529,22 +545,49 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         // Marks stand side by side, never in one another: some readers leave a paragraph where a
         // mark inside it ends. A block with text that needs marks of its own stands apart.
         let mut holder: Option<Holder> = None;
-        let mut is_open = false;
+        let mut open = None;
         let mut is_apart = false;
         let mut is_single = false;
         let mut block_end = 0;
         let mut prepared = BTreeMap::new();
+        let mut line = Line::new();
         for (index, op) in ops.iter().map(Some).chain([None]).enumerate() {
             let mut out = Operators {
                 text: &mut stream.text,
                 budget,
             };
+            let begins_artifact = match ranges.peek().filter(|range| range.ops.start == index) {
+                Some(range) => matches!(range.begin, Begin::Artifact(_)),
+                None => marked.tagged && open_end.is_none_or(|end| end == index),
+            };
+            let edge = begins_artifact || (open_end == Some(index) && holder.is_none());
+            let waits = match op {
+                Some(Op::GlyphRun(run)) => {
+                    !edge
+                        && line
+                            .first()
+                            .is_none_or(|(_, first)| first.origin.y == run.origin.y)
+                }
+                _ => false,
+            };
+            if !waits {
+                let (resources, fonts) = (&mut stream.resources, &mut stream.fonts);
+                let text = (&mut line, &mut prepared);
+                self.line(&mut out, resources, fonts, text, space, marked, &mut open)?;
+                if open != holder.map(|holder| holder.mark) {
+                    close_mark(&mut out, &mut open)?;
+                }
+            }
             if std::mem::take(&mut is_single) {
                 out.emit(format_args!("EMC\n"))?;
             }
             if open_end == Some(index) {
-                if holder.take().is_none() || std::mem::take(&mut is_open) {
+                if holder.take().is_none() {
                     out.emit(format_args!("EMC\n"))?;
+                }
+                // a line that waits ends the marks of its runs itself
+                if !waits {
+                    close_mark(&mut out, &mut open)?;
                 }
                 open_end = None;
             }
@@ -572,13 +615,15 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                     block_end = end_of_block(ops, index);
                     is_apart =
                         self.prepare_block(ops, index..block_end, marked, holder, &mut prepared)?;
-                    if is_apart && std::mem::take(&mut is_open) {
-                        out.emit(format_args!("EMC\n"))?;
+                    if is_apart && !waits {
+                        close_mark(&mut out, &mut open)?;
                     }
                 }
-                is_single = is_apart && paints(op) && !matches!(op, Op::GlyphRun(_));
-                if is_single || (!is_apart && !is_open) {
-                    let number = self.number(holder, None, budget)?;
+                // the line opens the marks of its runs
+                let is_text = matches!(op, Op::GlyphRun(_));
+                is_single = is_apart && paints(op) && !is_text;
+                if is_single {
+                    let number = self.number(holder, index, None, budget)?;
                     let mut texts = Vec::new();
                     if let (Op::Group { ops, .. }, Some(local)) = (op, space.page_to_local) {
                         group_texts(ops, local, &mut texts);
@@ -592,7 +637,8 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         }
                         out.emit(format_args!("> >> BDC\n"))?;
                     }
-                    is_open = !is_single;
+                } else if !is_apart && !is_text {
+                    self.open_mark(&mut out, &mut open, holder, index)?;
                 }
             }
             if marked.tagged && open_end.is_none() && paints(op) {
@@ -698,20 +744,7 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         bbox,
                     };
                 }
-                Op::GlyphRun(run) => {
-                    let prepared = match prepared.remove(&index) {
-                        Some(prepared) => prepared,
-                        None => self.prepare(run, marked, 0..0)?,
-                    };
-                    self.text(
-                        &mut out,
-                        &mut stream.resources,
-                        &mut stream.fonts,
-                        run,
-                        prepared,
-                        space,
-                    )?;
-                }
+                Op::GlyphRun(run) => line.push((index, run)),
                 Op::Image {
                     image,
                     rect,
@@ -776,20 +809,41 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         Ok(())
     }
 
-    /// Takes the next number of the page for a part of a mark.
+    /// Takes the next number of the page for a part of a mark that begins with an operation.
     fn number(
         &mut self,
         holder: Holder,
+        op: usize,
         language: Option<usize>,
         budget: &MemoryBudget,
     ) -> Result<i32, PdfError> {
         let number = i32::try_from(self.numbers.len()).map_err(|_| too_many_objects())?;
         budget.charge(size_of::<Numbered>() as u64)?;
         self.numbers.push(Numbered {
+            number,
             mark: holder.mark,
+            op,
             language,
         });
         Ok(number)
+    }
+
+    /// Begins the sequence that `holder` goes on in, unless it is open.
+    fn open_mark(
+        &mut self,
+        out: &mut Operators<'_>,
+        open: &mut Option<usize>,
+        holder: Holder,
+        op: usize,
+    ) -> Result<(), PdfError> {
+        if *open == Some(holder.mark) {
+            return Ok(());
+        }
+        close_mark(out, open)?;
+        let number = self.number(holder, op, None, out.budget)?;
+        out.emit(format_args!("/{} <</MCID {number}>> BDC\n", holder.tag))?;
+        *open = Some(holder.mark);
+        Ok(())
     }
 
     /// Prepares the glyph runs of a block. Whether any of its text needs marks of its own.
@@ -805,26 +859,26 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         for index in block.clone() {
             match &ops[index] {
                 Op::GlyphRun(run) => {
-                    let run = self.prepare(run, marked, marked.languages_of(index))?;
+                    let text = self.prepare(index, run, marked, marked.languages_of(index))?;
                     let needs_marks =
                         |segment: &Segment| segment.is_replaced || segment.language.is_some();
-                    is_apart |= run.segments.iter().any(needs_marks);
-                    prepared.insert(index, run);
+                    is_apart |= text.has_dots(run) || text.segments.iter().any(needs_marks);
+                    prepared.insert(index, text);
                 }
                 Op::Group { .. } => is_apart = true,
                 _ => {}
             }
         }
-        if is_apart {
-            for (_, run) in prepared.range_mut(block) {
-                run.holder = Some(holder);
-            }
+        for (_, text) in prepared.range_mut(block) {
+            text.holder = Some(holder);
+            text.is_apart = is_apart;
         }
         Ok(is_apart)
     }
 
     fn prepare(
         &mut self,
+        op: usize,
         run: &GlyphRun,
         marked: MarkedRanges<'_>,
         languages: Range<usize>,
@@ -834,16 +888,28 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         } else {
             self.fonts.use_run(run)?
         };
-        let mut segments = segments(run, &codes, self.fonts, marked.languages, languages);
+        let falls = |pair: &[Cluster]| pair[1].text.start < pair[0].text.start;
+        let is_mixed = || run.level & 1 != 0 || run.clusters.windows(2).any(falls);
+        let letters = (!marked.in_mark && is_mixed())
+            .then(|| naming_glyphs(run, &codes, self.fonts))
+            .flatten();
+        let mut segments = match &letters {
+            Some(_) if run.level & 1 == 0 => by_language(run, marked.languages, languages),
+            Some(_) => vec![Segment::whole(run, false)],
+            None => segments(run, &codes, self.fonts, marked.languages, languages),
+        };
         if marked.in_mark {
             segments
                 .iter_mut()
                 .for_each(|segment| segment.is_replaced = false);
         }
         Ok(PreparedRun {
+            op,
             segments,
             codes,
+            letters,
             holder: None,
+            is_apart: false,
         })
     }
 
@@ -870,14 +936,76 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         Ok(())
     }
 
+    /// Writes and empties a line. Viewers put right-to-left text in reading order
+    /// from where it stands, so a line that holds some is written from left to right,
+    /// each run in the mark that holds it.
+    #[expect(clippy::too_many_arguments)]
+    fn line(
+        &mut self,
+        out: &mut Operators<'_>,
+        resources: &mut StreamResources,
+        fonts: &mut BTreeSet<u32>,
+        (line, prepared): (&mut Line<'_>, &mut BTreeMap<usize, PreparedRun>),
+        space: DrawSpace,
+        marked: MarkedRanges<'_>,
+        open: &mut Option<usize>,
+    ) -> Result<(), PdfError> {
+        let runs = std::mem::take(line);
+        let placed = runs
+            .iter()
+            .any(|(_, run)| run.level & 1 != 0 && !run.glyphs.is_empty())
+            .then(|| by_place(&runs))
+            .flatten();
+        let is_placed = placed.is_some();
+        // a mark holds its text in the order it is read
+        let moved = placed.filter(|runs| !runs.is_sorted_by_key(|(index, _)| *index));
+        let is_moved = moved.is_some();
+        let runs = moved.unwrap_or(runs);
+        let count = runs.len();
+        let mut dotted = Vec::new();
+        let mut next = None;
+        for (place, (index, run)) in runs.into_iter().enumerate() {
+            if is_moved && next != Some(index) {
+                close_mark(out, open)?;
+            }
+            next = Some(index + 1);
+            let text = match prepared.remove(&index) {
+                Some(text) => text,
+                None => self.prepare(index, run, marked, 0..0)?,
+            };
+            match text.holder {
+                Some(holder) if !text.is_apart => self.open_mark(out, open, holder, index)?,
+                _ => close_mark(out, open)?,
+            }
+            self.text(out, resources, fonts, run, &text, space, false)?;
+            if text.has_dots(run) {
+                dotted.push((run, text));
+            }
+            if !dotted.is_empty() && (!is_placed || place + 1 == count) {
+                close_mark(out, open)?;
+                for (run, text) in dotted.drain(..) {
+                    self.text(out, resources, fonts, run, &text, space, true)?;
+                }
+            }
+        }
+        if is_moved {
+            close_mark(out, open)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a run, or with `dots` what it has around its letters: a viewer starts a
+    /// new line where a dot stands between two letters or two runs of a line.
+    #[expect(clippy::too_many_arguments)]
     fn text(
         &mut self,
         out: &mut Operators<'_>,
         resources: &mut StreamResources,
         fonts: &mut BTreeSet<u32>,
         run: &GlyphRun,
-        prepared: PreparedRun,
+        prepared: &PreparedRun,
         space: DrawSpace,
+        dots: bool,
     ) -> Result<(), PdfError> {
         if run.glyphs.is_empty() {
             return Ok(());
@@ -912,6 +1040,14 @@ impl<'doc> Renderer<'_, '_, 'doc> {
             pen: None,
             array_elements: 0,
         };
+        if let (Some(letters), true) = (&prepared.letters, dots) {
+            let number = match prepared.holder {
+                Some(holder) => Some(self.number(holder, prepared.op, None, out.budget)?),
+                None => None,
+            };
+            rtl_dots(out, &mut text, letters, &prepared.codes, self.fonts, number)?;
+            return out.emit(format_args!("ET\nQ\n"));
+        }
         let is_replaced = |segment: &Segment| segment.is_replaced;
         let uncovered = prepared
             .segments
@@ -920,8 +1056,10 @@ impl<'doc> Renderer<'_, '_, 'doc> {
             .then(|| uncovered_text(run));
         for segment in &prepared.segments {
             let number = match prepared.holder {
-                Some(holder) => Some(self.number(holder, segment.language, out.budget)?),
-                None => None,
+                Some(holder) if prepared.is_apart => {
+                    Some(self.number(holder, prepared.op, segment.language, out.budget)?)
+                }
+                _ => None,
             };
             let is_marked = segment.is_replaced || number.is_some();
             if is_marked {
@@ -939,7 +1077,15 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                 }
                 out.emit(format_args!(" >> BDC\n"))?;
             }
-            text.glyphs(out, segment.glyphs.clone(), &prepared.codes, self.fonts)?;
+            if let Some(letters) = &prepared.letters {
+                let mut letters = letters[segment.clusters.clone()].to_vec();
+                letters.sort_by(|&a, &b| run.glyphs[a].x.total_cmp(&run.glyphs[b].x));
+                for letter in letters {
+                    text.glyphs(out, letter..letter + 1, &prepared.codes, self.fonts)?;
+                }
+            } else {
+                text.glyphs(out, segment.glyphs.clone(), &prepared.codes, self.fonts)?;
+            }
             if is_marked {
                 text.end_array(out)?;
                 out.emit(format_args!("EMC\n"))?;
@@ -1084,6 +1230,56 @@ fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), 
     out.emit(format_args!("{r} {g} {b} {operator}\n"))
 }
 
+impl Segment {
+    fn whole(run: &GlyphRun, is_replaced: bool) -> Self {
+        Self {
+            glyphs: 0..run.glyphs.len(),
+            clusters: 0..run.clusters.len(),
+            is_replaced,
+            language: None,
+        }
+    }
+}
+
+/// Ends the numbered sequence that is open, if one is.
+fn close_mark(out: &mut Operators<'_>, open: &mut Option<usize>) -> Result<(), PdfError> {
+    match open.take() {
+        Some(_) => out.emit(format_args!("EMC\n")),
+        None => Ok(()),
+    }
+}
+
+/// The language of a cluster, by its index, if it is not that of the text around it.
+fn language_of(cluster: &Cluster, languages: &[&Language], own: &Range<usize>) -> Option<usize> {
+    let parts = &languages[own.clone()];
+    let at = cluster.text.start;
+    let part = parts.partition_point(|part| part.text.end <= at);
+    let is_foreign = parts.get(part).is_some_and(|part| part.text.start <= at);
+    is_foreign.then(|| own.start + part)
+}
+
+/// The parts of a run that `naming_glyphs` has glyphs for: one for each change of the language.
+fn by_language(run: &GlyphRun, languages: &[&Language], own: Range<usize>) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::new();
+    for (index, cluster) in run.clusters.iter().enumerate() {
+        let language = language_of(cluster, languages, &own);
+        match segments.last_mut() {
+            Some(last) if last.language == language => {
+                last.glyphs.end = cluster.glyphs.end as usize;
+                last.clusters.end = index + 1;
+            }
+            _ => segments.push(Segment {
+                glyphs: cluster.glyphs.start as usize..cluster.glyphs.end as usize,
+                clusters: index..index + 1,
+                is_replaced: false,
+                language,
+            }),
+        }
+    }
+    segments
+}
+
+/// The parts of a run that `naming_glyphs` has no glyphs for.
 fn segments(
     run: &GlyphRun,
     codes: &[u16],
@@ -1095,12 +1291,7 @@ fn segments(
         return Vec::new();
     }
     if run.level & 1 != 0 {
-        return vec![Segment {
-            glyphs: 0..run.glyphs.len(),
-            clusters: 0..run.clusters.len(),
-            is_replaced: !glyphs_name_their_text(run, codes, fonts),
-            language: None,
-        }];
+        return vec![Segment::whole(run, true)];
     }
     let mut segments: Vec<Segment> = Vec::new();
     let (leading, gaps) = uncovered_text(run);
@@ -1110,13 +1301,7 @@ fn segments(
         .enumerate()
         .filter(|(_, cluster)| !cluster.glyphs.is_empty())
         .peekable();
-    let parts = &languages[own_languages.clone()];
-    let language_of = |cluster: &Cluster| {
-        let at = cluster.text.start;
-        let part = parts.partition_point(|part| part.text.end <= at);
-        let is_foreign = parts.get(part).is_some_and(|part| part.text.start <= at);
-        is_foreign.then(|| own_languages.start + part)
-    };
+    let language_of = |cluster: &Cluster| language_of(cluster, languages, &own_languages);
     let mut first = 0;
     while let Some((mut index, cluster)) = visible.next() {
         let start = cluster.glyphs.start as usize;
@@ -1216,21 +1401,110 @@ fn end_of_block(ops: &[Op], start: usize) -> usize {
     ops.len()
 }
 
-/// Whether the font's own table gives back all of the run's text, one glyph a
-/// cluster. Viewers put such right-to-left glyphs in reading order themselves,
-/// but copy replacement text letter by letter from the wrong end.
-fn glyphs_name_their_text(run: &GlyphRun, codes: &[u16], fonts: &FontSet<'_>) -> bool {
-    let (leading, gaps) = uncovered_text(run);
-    !run.clusters.is_empty()
-        && leading.is_empty()
-        && gaps.iter().all(|gap| gap.is_empty())
-        && run.clusters.iter().all(|cluster| {
-            let glyph = cluster.glyphs.start as usize;
-            let text = cluster_text(&run.text, cluster);
-            cluster.glyphs.len() == 1
-                && !text.is_empty()
-                && fonts.maps_to(run.font, run.glyphs[glyph].id, codes[glyph], text)
+/// The glyph runs of a line, each with its place among the operations.
+type Line<'a> = Vec<(usize, &'a GlyphRun)>;
+
+/// The runs of a line that paint something, from left to right, unless two of them
+/// overlap: then the order they came in says which one is on top.
+fn by_place<'a>(line: &[(usize, &'a GlyphRun)]) -> Option<Line<'a>> {
+    let mut placed: Vec<_> = line
+        .iter()
+        .filter(|(_, run)| !run.glyphs.is_empty())
+        .map(|&(index, run)| {
+            let (left, right) = run.glyphs.iter().fold(
+                (f32::INFINITY, f32::NEG_INFINITY),
+                |(left, right), glyph| (left.min(glyph.x), right.max(glyph.x + glyph.advance)),
+            );
+            (run.origin.x + left, run.origin.x + right, (index, run))
         })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let run = |(_, _, (_, run)): &(f32, f32, (usize, &'a GlyphRun))| *run;
+    let smallest = placed.iter().map(|placed| run(placed).size);
+    let rounding = smallest.fold(f32::INFINITY, f32::min) * 0.001;
+    // outlines of one colour may overlap
+    let one_paint = placed
+        .windows(2)
+        .all(|pair| run(&pair[0]).paint == run(&pair[1]).paint);
+    let over = |placed: &_| if one_paint { 0.0 } else { outline(run(placed)) };
+    let apart = placed
+        .iter()
+        .all(|(left, right, _)| right - left > rounding)
+        && placed
+            .windows(2)
+            .all(|pair| pair[0].1 + over(&pair[0]) <= pair[1].0 - over(&pair[1]) + rounding);
+    apart.then(|| placed.into_iter().map(|(_, _, run)| run).collect())
+}
+
+/// How far the outlines of a run reach over its glyphs.
+fn outline(run: &GlyphRun) -> f32 {
+    match &run.mode {
+        TextMode::Stroke(stroke) | TextMode::FillStroke(stroke) => {
+            let corner = match stroke.join {
+                LineJoin::Miter => stroke.miter_limit.max(1.0),
+                _ => 1.0,
+            };
+            stroke.width / 2.0 * corner
+        }
+        TextMode::Fill | TextMode::Invisible => 0.0,
+    }
+}
+
+/// Writes the dots and marks around the `letters` of a run as replaced by no text.
+fn rtl_dots(
+    out: &mut Operators<'_>,
+    text: &mut RunText<'_>,
+    letters: &[usize],
+    codes: &[u16],
+    fonts: &mut FontSet<'_>,
+    number: Option<i32>,
+) -> Result<(), PdfError> {
+    out.emit(format_args!("/Span <<"))?;
+    if let Some(number) = number {
+        out.emit(format_args!(" /MCID {number}"))?;
+    }
+    out.emit(format_args!(" /ActualText <FEFF> >> BDC\n"))?;
+    let mut next = 0;
+    for &letter in letters {
+        text.glyphs(out, next..letter, codes, fonts)?;
+        next = letter + 1;
+    }
+    text.glyphs(out, next..text.run.glyphs.len(), codes, fonts)?;
+    text.end_array(out)?;
+    out.emit(format_args!("EMC\n"))
+}
+
+/// The glyph of each cluster that the font's own table gives all of its text, if
+/// every cluster has one. Viewers put such right-to-left glyphs in reading order
+/// themselves, but copy replacement text letter by letter from the wrong end.
+/// A vowel mark drawn beside its letter is read after it only from such text.
+fn naming_glyphs(run: &GlyphRun, codes: &[u16], fonts: &FontSet<'_>) -> Option<Vec<usize>> {
+    let (leading, gaps) = uncovered_text(run);
+    if run.clusters.is_empty() || !leading.is_empty() || gaps.iter().any(|gap| !gap.is_empty()) {
+        return None;
+    }
+    let letters = run
+        .clusters
+        .iter()
+        .map(|cluster| {
+            let text = cluster_text(&run.text, cluster);
+            if text.is_empty() || cluster.glyphs.len() > 1 && text.contains(is_rtl_mark) {
+                return None;
+            }
+            (cluster.glyphs.start as usize..cluster.glyphs.end as usize)
+                .find(|&glyph| fonts.maps_to(run.font, run.glyphs[glyph].id, codes[glyph], text))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let spread = |right| unspaced_gap(run, &gaps, right - 1, right);
+    (run.level & 1 != 0 || !(1..run.clusters.len()).any(spread)).then_some(letters)
+}
+
+/// The points and vowel marks of Hebrew, Arabic, Syriac, Thaana, N'Ko and Samaritan.
+fn is_rtl_mark(ch: char) -> bool {
+    matches!(ch, '\u{591}'..='\u{5bd}' | '\u{5bf}'..='\u{5c7}' | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}' | '\u{670}' | '\u{6d6}'..='\u{6ed}' | '\u{711}'
+        | '\u{730}'..='\u{74a}' | '\u{7a6}'..='\u{7b0}' | '\u{7eb}'..='\u{7f3}'
+        | '\u{816}'..='\u{82d}' | '\u{898}'..='\u{89f}' | '\u{8ca}'..='\u{8ff}')
 }
 
 fn cluster_text<'a>(text: &'a str, cluster: &Cluster) -> &'a str {

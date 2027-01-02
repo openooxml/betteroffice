@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm } from '../wasm/opc';
+import { createYrsSession } from './index';
 import { projectDocxEditState } from './residentCommandEditState';
 import {
   closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT,
@@ -364,6 +365,50 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
     expect(cellTexts(arm, story)).toEqual(['C', 'DEF']);
     expect(backward.selection?.focus).toMatchObject({ story: caret, offset: 0 });
   }
+}, TIMEOUT);
+
+test('the edges of a header, a footer or a note that ends with a table, or holds only one, are in its cells', async () => {
+  const table = tableOf([[textCell('One'), textCell('Two')]], 2);
+  const marks = '<w:sdt><w:sdtPr><w:id w:val="10"/></w:sdtPr><w:sdtContent><w:bookmarkStart w:id="1" w:name="mark"/><w:bookmarkEnd w:id="1"/></w:sdtContent></w:sdt>';
+  for (const [content, first, last] of [[table, 'One', 'Two'], [table + marks, 'One', 'Two'], [marks + table, 'One', 'Two'], [paragraph('Top') + table, 'Top', 'Two'], [table + paragraph('Foot'), 'Foot', 'Foot']] as const) {
+    const arm = await openCommandEngine([], { bytes: await partTablesBytes(content) });
+    for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) for (const direction of ['backward', 'forward'] as const) {
+      caretStory(arm, 0, 1, story);
+      execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction, extend: false }));
+      const { anchor, focus } = arm.state.selection!;
+      const text = arm.engine.paragraphs(focus.story).find(({ paraId }) => paraId === focus.paraId)!.text;
+      expect([content, story, direction, text]).toEqual([content, story, direction, direction === 'backward' ? first : last]);
+      expect(anchor).toMatchObject({ story: focus.story, paraId: focus.paraId, offset: focus.offset });
+      expect(focus.offset === 0).toBe(direction === 'backward');
+    }
+    closeCommandEngines();
+  }
+}, TIMEOUT);
+
+test('the end of a header whose last cell has lost its text is in the cell in front of it', async () => {
+  const bytes = await partTablesBytes(tableOf([[textCell('One'), textCell('Two')]], 2)), story = 'hf:rIdHeader';
+  const a = await createYrsSession({ clientId: 9301 }), b = await createYrsSession({ clientId: 9302 });
+  const sync = () => { a.applyUpdate(b.encodeStateAsUpdate(a.encodeStateVector())); b.applyUpdate(a.encodeStateAsUpdate(b.encodeStateVector())); };
+  try {
+    a.openDocx(bytes, true);
+    a.beginUndoCapture();
+    b.openDocx(bytes, false);
+    b.loadState(a.encodeState());
+    b.beginUndoCapture();
+    a.splitCell({ story, tableIndex: 0, row: 0, column: 1 }, 1, 2);
+    sync();
+    b.insertRow({ story, tableIndex: 0, row: 0, column: 0 }, 'above');
+    sync();
+    expect(a.undo()).toBe(true);
+    sync();
+    const arm = await openCommandEngine([], { bytes, checkpoint: b.encodeState(), clientId: 9305 });
+    const { engine } = arm, cells = anchors(arm, story);
+    expect(engine.geometryReader.storyIds()).not.toContain(cells.at(-1)!.story);
+    caretStory(arm, cells.findIndex((cell) => engine.paragraphs(cell.story)[0]?.text === 'One'), 1, story);
+    execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction: 'forward', extend: false }));
+    expect(execute(arm, command(arm, 'insertText', { text: 'x' })).status).toBe('applied');
+    expect(engine.geometryReader.storyIds().flatMap((id) => engine.paragraphs(id)).map(({ text }) => text)).toContain('Twox');
+  } finally { a.destroy(); b.destroy(); }
 }, TIMEOUT);
 
 async function partTablesFrame(partTable?: string) {

@@ -204,6 +204,9 @@ fn render_section(
                 rotation_box: None,
                 rotation_valign: None,
                 stacked: false,
+                rtl: false,
+                reading_order: None,
+                explicit_align: false,
                 wrap: None,
                 runs: if rtl { Vec::new() } else { runs },
             });

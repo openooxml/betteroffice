@@ -1963,6 +1963,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "replace_places_json")]
+    pub fn replace_places_json(&self, env: Env, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .replace_places_json(&request)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_host_update")]
     pub fn apply_host_update(&self, env: Env, update: Uint8Array) -> Result<()> {
         let _call = EngineCall::new(env);
@@ -2709,6 +2717,22 @@ impl EditSession {
         Ok(self.document(env)?.content_locked(&story))
     }
 
+    #[napi(catch_unwind, js_name = "paragraph_parts")]
+    pub fn paragraph_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "open_parts")]
     pub fn open_parts(
         &self,
@@ -2771,6 +2795,35 @@ impl EditSession {
                 &para_id,
                 offset,
                 &payload_json,
+                author_name,
+                author_date,
+            )
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "insert_equation")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        omml: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_equation(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &omml,
                 author_name,
                 author_date,
             )

@@ -32,6 +32,7 @@ import type {
 import { requireUnreservedClientId } from '../collaboration/protocol';
 import type {
   DocxEditRefusal,
+  DocxTextRange,
   DocxEditResult,
   DocxFindTextResult,
   DocxReadParagraphsResult,
@@ -103,6 +104,7 @@ export type ResidentEngineSession = Pick<
   | 'storySegments'
   | 'contentLocked'
   | 'openParts'
+  | 'paragraphParts'
   | 'cellSelection'
   | 'setCellSelection'
   | 'insertRow'
@@ -133,6 +135,7 @@ export type ResidentEngineSession = Pick<
   | 'insertShape'
   | 'setShape'
   | 'shapeProperties'
+  | 'insertEquation'
   | 'replaceRange'
   | 'deleteRange'
   | 'splitParagraph'
@@ -312,7 +315,11 @@ export type ResidentEngineSession = Pick<
   refreshPageNumbers(): { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
   isInContents(story: string, paragraphId: string): boolean;
   /** @internal */
-  proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
+  proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'> & {
+    /** Replaces many places as one step, all or none; `kept` counts those that cannot be changed. */
+    replacePlaces(request: { expectVersion: string; targets: DocxTextRange[]; text: string; suggest?: { author: string; date: string } }):
+      | { ok: true; version: string; applied: boolean; replaced: number; kept: number; changedStories: string[] } | DocxEditRefusal;
+  };
   /** @internal */
   pageTextsJson(pages: Uint32Array): string;
   /** @internal */
@@ -829,6 +836,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }
   };
 
+  /** A place, unlike a range, holds no table and no control, so that only its own story changes. */
+  const applyToParagraphs = <T>({ story, start, end }: YrsStoryRange, apply: () => T): T =>
+    (start.paraId === end.paraId && start.offset === end.offset ? applyCommandMutation : applyFormatting)(story, apply);
+
   const proposalEngine: ResidentEngineSession['proposalEngine'] = {
     validateEdits: request => JSON.parse(session.validate_edits_json(JSON.stringify(request))),
     version: () => session.version(),
@@ -842,6 +853,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.read_paragraphs_json(JSON.stringify(request))) as DocxReadParagraphsResult,
     applyEdits: (request) => {
       const result = JSON.parse(session.apply_edits_json(JSON.stringify(request))) as DocxEditResult;
+      if (result.ok && result.applied) markProjectionStories(result.changedStories);
+      return result;
+    },
+    replacePlaces: (request) => {
+      const result = JSON.parse(session.replace_places_json(JSON.stringify(request))) as ReturnType<
+        ResidentEngineSession['proposalEngine']['replacePlaces']
+      >;
       if (result.ok && result.applied) markProjectionStories(result.changedStories);
       return result;
     },
@@ -1077,6 +1095,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     selectionContext: (range) => JSON.parse(session.selection_context(...rangeArgs(range))),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
     openParts: (range) => JSON.parse(session.open_parts(...rangeArgs(range))),
+    paragraphParts: (range) => JSON.parse(session.paragraph_parts(...rangeArgs(range))),
     cellSelection: () => {
       const version = session.version();
       if (cellSelectionCache?.version !== version) {
@@ -1260,6 +1279,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return applyCommandMutation(range.story, () =>
         JSON.parse(session.insert_shape(...rangeArgs(range), json, author?.name, author?.date)));
     },
+    insertEquation: (range, omml, author) => applyCommandMutation(range.story, () =>
+      JSON.parse(session.insert_equation(...rangeArgs(range), omml, author?.name, author?.date))),
     replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
       ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
       : session.edit_text_resident(...rangeArgs(range), text))),
@@ -1275,13 +1296,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.format_range(...rangeArgs(range), JSON.stringify(delta), suggesting?.name, suggesting?.date))),
     clearFormatting: (range, suggesting) => applyFormatting(range.story, () =>
       JSON.parse(session.clear_formatting(...rangeArgs(range), suggesting?.name, suggesting?.date))),
-    setParagraphAttrs: (range, attrs, author) => applyCommandMutation(range.story, () =>
+    setParagraphAttrs: (range, attrs, author) => applyToParagraphs(range, () =>
       session.set_paragraph_attrs(...rangeArgs(range), JSON.stringify(attrs), author?.name, author?.date)),
     ensureListDefinition: (story, paraId, kind, lead) => applyCommandMutation(story, () =>
       JSON.parse(lead === undefined ? session.ensure_list_definition(story, paraId, kind)
         : session.ensure_list_definition_after(story, paraId, kind, lead))),
     paragraphStyleNumbers: (story, paraId) => session.paragraph_style_numbers?.(story, paraId),
-    applyParagraphStyle: (range, styleId, author) => applyCommandMutation(range.story, () =>
+    applyParagraphStyle: (range, styleId, author) => applyToParagraphs(range, () =>
       session.apply_paragraph_style(...rangeArgs(range), styleId, author?.name, author?.date)),
     addComment: (ranges, author, date, body) => {
       ensureUndo();

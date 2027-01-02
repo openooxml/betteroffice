@@ -418,9 +418,7 @@ fn finish_paragraph(
         story.defer_here(ProjectionFamily::Fields, kind);
     }
     let formatting = properties
-        .map(|properties| {
-            paragraph::formatting(context, story.id, &story.state, properties, source)
-        })
+        .map(|properties| paragraph::formatting(context, &story.state, properties, source))
         .transpose()?
         .flatten();
     let mut paragraph = paragraph::new(source, saved_id, formatting, content);
@@ -663,6 +661,23 @@ fn lower_items(
                         Lowered::Inline(source.into_iter().map(|(source, _)| source).collect())
                     }
                     Lowered::Deferred
+                        if context.native_save && story.id == "body" && kind == "math" =>
+                    {
+                        let tracked = math(payload)
+                            .and_then(|math| Some((math, tracked_mark(context, story, item)?)));
+                        if let Some((math, (node_type, info))) = tracked {
+                            content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: vec![math],
+                            }));
+                            index += 1;
+                            continue;
+                        }
+                        let source = fallback.take(story, hook.family(), kind, payload);
+                        Lowered::Inline(source.into_iter().collect())
+                    }
+                    Lowered::Deferred
                         if context.native_save
                             && story.id == "body"
                             && kind == "shape"
@@ -695,7 +710,13 @@ fn lower_items(
                             && let Some(ParagraphContent::Inline(InlineNode::Run(run))) =
                                 &mut source
                         {
-                            run.formatting = None;
+                            // What its own run was opened with, and what it was given since.
+                            let marks = runs::attributes(&item.attributes)?;
+                            let kept = run.formatting.take().filter(|_| is_note_run(run, payload));
+                            let kept = kept.as_ref();
+                            let own =
+                                runs::make_run(context, &story.state, attrs, "", &marks, kept)?;
+                            run.formatting = own.formatting;
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
@@ -723,15 +744,22 @@ fn lower_items(
 fn equation(item: &StorySegment, payload: &Attrs) -> Option<ParagraphContent> {
     let marks = fields_dispatch::MARKS.iter().chain(&["ins", "del"]);
     let plain = !marks.into_iter().any(|kind| has_mark(item, kind));
-    let omml_xml = attr_string(payload, "ommlXml").filter(|_| plain)?;
-    Some(ParagraphContent::Inline(InlineNode::Math(MathEquation {
+    math(payload)
+        .filter(|_| plain)
+        .map(ParagraphContent::Inline)
+}
+
+/// The equation `payload` holds, whatever marks it.
+fn math(payload: &Attrs) -> Option<InlineNode> {
+    let omml_xml = attr_string(payload, "ommlXml")?;
+    Some(InlineNode::Math(MathEquation {
         node_type: MathType::MathEquation,
         display: attr_string(payload, "display")
             .unwrap_or("inline")
             .to_owned(),
         omml_xml: omml_xml.to_owned(),
         plain_text: attr_string(payload, "plainText").map(str::to_owned),
-    })))
+    }))
 }
 
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
@@ -898,6 +926,20 @@ fn can_replay_field_run(field: &ComplexField) -> bool {
         ended = field_char(child, "end");
     }
     ended
+}
+
+/// Whether `source` is the run of the note `payload` refers to.
+fn is_note(source: &ParagraphContent, payload: &Attrs) -> bool {
+    matches!(source, ParagraphContent::Inline(InlineNode::Run(run)) if is_note_run(run, payload))
+}
+
+fn is_note_run(run: &Run, payload: &Attrs) -> bool {
+    let (key, own) = match run.content.as_slice() {
+        [RunContent::FootnoteRef { id, .. }] => ("footnoteRefId", *id),
+        [RunContent::EndnoteRef { id, .. }] => ("endnoteRefId", *id),
+        _ => return false,
+    };
+    payload.get(key).and_then(crate::bridge::any_number) == Some(own)
 }
 
 fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
@@ -1115,6 +1157,13 @@ impl SourceInlines {
 
     fn find(&mut self, kind: &str, payload: &Attrs) -> Option<ParagraphContent> {
         let candidates = self.items.get_mut(kind)?;
+        if kind == "noteRef"
+            && let Some(own) = candidates
+                .iter_mut()
+                .find(|item| item.as_ref().is_some_and(|item| is_note(item, payload)))
+        {
+            return own.take();
+        }
         let raw_xml = attr_string(payload, "xml");
         let comment_id = match payload.get("commentId") {
             Some(Any::Number(id)) => Some(*id),
