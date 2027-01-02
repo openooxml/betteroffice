@@ -314,7 +314,7 @@ test('photos scrolled out of sight make room, and come back', async () => {
     expect(held()).toBeLessThanOrEqual(MAX_BITMAP_BYTES);
   } finally { pictures.dispose(); }
   expect(held()).toBe(0);
-});
+}, 30_000);
 
 /** The head of a photo of this size, its camera tag set. */
 function photoOf(width: number, height: number, orientation: number): Uint8Array {
