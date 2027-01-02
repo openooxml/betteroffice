@@ -1945,8 +1945,9 @@ impl EditingDoc {
     /// The key of the first part where `line`, which ends at `end`, is parted at `at`: that of the
     /// paragraph joined with it last, where some of its text is still there, or where it showed
     /// nothing and the part is as empty. `new` where all that `line` shows is such text and stays
-    /// behind. None where a paragraph has that key, or `line` shows nothing of its own and holds
-    /// what the document does not tell.
+    /// behind. None where the two met in another line by now, as after an undo, where a paragraph
+    /// has that key, or where `line` shows nothing of its own and holds what the document does not
+    /// tell.
     pub(crate) fn parted_front<T: ReadTxn>(
         &self,
         txn: &T,
@@ -1958,15 +1959,17 @@ impl EditingDoc {
             .joined
             .get(line)
             .cloned()?;
+        let met = sticky_offset(&joined.met, txn)?.index;
+        let here = crate::next_pilcrow(story, txn, met).is_some_and(|(mark, _)| mark == end);
         let shows = |at| crate::ops::paragraph_content_before(story, txn, at);
-        let (left, met) = if joined.empty {
+        let (left, own) = if joined.empty {
             (!shows(at), at)
         } else {
-            let met = sticky_offset(&joined.met, txn)?.index;
             (shows(met), met)
         };
-        let bare = met == end;
-        if !left
+        let bare = own == end;
+        if !here
+            || !left
             || bare && !self.source_index()?.holds_only_text(line)
             || crate::identity::paragraph_key_counts(txn).contains_key(&joined.key)
         {

@@ -969,6 +969,27 @@ for (const [name, [front, last, act, held, often]] of Object.entries(GONE_IN_FRO
     } finally { session.destroy(); }
   }, 30_000);
 
+for (const [name, before, held] of [
+  ['a smart tag', `<w:p w14:paraId="10000005">${TITLE}</w:p>`, TAGGED],
+  ['the end of a table of contents', `${ENTRY}<w:p w14:paraId="10000005">${text('Three')}${mark('end')}</w:p>`, 'fldChar'],
+] as const) for (const offset of [0, 3, 6]) for (const one of [true, false])
+  (one ? test : shared)(`no part of a section's last line takes ${name} of a line that was joined with it, parted by an undo and joined with the one before, with Enter ${offset ? offset === 3 ? 'in it' : 'behind it' : 'at its head'}, ${one ? 'alone' : 'with others'}`, async () => {
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await source(before), true);
+      session.addUndoBoundary();
+      joinFront(session);
+      expect(session.undo()).toBe(true);
+      const ahead = session.paragraphs('body').findIndex(({ paraId }) => paraId === '10000005') - 1;
+      session.mergeParagraphs('body', session.paragraphs('body')[ahead]!.paraId);
+      session.splitParagraph(placed(session, ahead + 1, offset));
+      const saved = (await bodyOf(session)).split('</w:p>');
+      const last = saved.findIndex(line => line.includes(offset === 3 ? '>Sec<' : '>Second<'));
+      expect(saved.slice(offset ? last : last - 1, last + 2).join('')).not.toContain(held);
+      expect(saved.join('').split('"begin"')).toHaveLength(saved.join('').split('"end"').length);
+    } finally { session.destroy(); }
+  }, 30_000);
+
 for (const one of [true, false])
   (one ? test : shared)(`three lines joined at a section's end and parted again stand in the file once each, ${one ? 'alone' : 'with others'}`, async () => {
     const session = one ? await alone() : await createYrsSession();
