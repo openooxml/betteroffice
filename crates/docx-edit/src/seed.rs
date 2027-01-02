@@ -481,6 +481,9 @@ pub(crate) struct SourceMetadata {
     patch_paragraph_styles: OnceLock<Option<PatchParagraphStyles>>,
     #[serde(skip)]
     pub(crate) preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
+    /// What an opening leaves for who joins; see [`SourceIndex::field_source`].
+    #[serde(skip)]
+    pub(crate) field_source: Option<(String, crate::identity::Fills)>,
 }
 
 struct PatchParagraphStyles {
@@ -9842,6 +9845,8 @@ fn seed_lowered(
         }
     }
     read.comment_writes = CommentWrites::watch(document);
+    let field_source = (index.as_ref())
+        .and_then(|index| index.field_source_of(document, &structure.seeded_content));
     if let Some(index) = index {
         document.retain_source(SourcePackage::Ready(Arc::new(index)));
     }
@@ -9853,6 +9858,7 @@ fn seed_lowered(
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
             preview_shape_sources,
+            field_source,
         },
         0,
     );
@@ -10054,6 +10060,7 @@ pub(crate) fn replica_source(
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
             preview_shape_sources: None,
+            field_source: None,
         },
         index,
         referenced_fonts.into_iter().collect(),
