@@ -21,8 +21,13 @@ fn control(lines: &str) -> String {
     format!("<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>{lines}</w:sdtContent></w:sdt>")
 }
 
-/// The control in the body and in the header, and a line behind it that reads `last`.
 fn package(last: &str) -> Vec<u8> {
+    package_of(last, true)
+}
+
+/// The control in the body and in the header, and a line behind it that reads `last`. The prefix of
+/// the paragraph IDs is declared by the root of a part or by each line.
+fn package_of(last: &str, by_the_root: bool) -> Vec<u8> {
     let namespaces = concat!(
         r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
         r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
@@ -73,7 +78,16 @@ fn package(last: &str) -> Vec<u8> {
             ),
         ),
     ];
-    let parts = parts.map(|(path, xml)| (path.to_owned(), xml.into_bytes()));
+    let parts = parts.map(|(path, mut xml)| {
+        if !by_the_root {
+            let declared = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+            let by_the_line = format!("<w:p {declared} w14:paraId");
+            xml = xml
+                .replace(declared, "")
+                .replace("<w:p w14:paraId", &by_the_line);
+        }
+        (path.to_owned(), xml.into_bytes())
+    });
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
@@ -153,25 +167,27 @@ fn a_comparison_keeps_the_lines_of_the_original() {
 
 #[test]
 fn every_save_of_an_edit_writes_one_paragraph() {
-    let source = package("last");
-    assert_eq!(lines(&source), [2, 2]);
-    let mut document = Document::open(&source).unwrap();
-    assert_eq!(document.save().unwrap(), source);
-    document.replace_paragraph_text(LAST, "next").unwrap();
-    assert_eq!(lines(&document.save().unwrap()), [1, 1]);
+    for by_the_root in [true, false] {
+        let source = package_of("last", by_the_root);
+        assert_eq!(lines(&source), [2, 2]);
+        let mut document = Document::open(&source).unwrap();
+        assert_eq!(document.save().unwrap(), source);
+        document.replace_paragraph_text(LAST, "next").unwrap();
+        assert_eq!(lines(&document.save().unwrap()), [1, 1]);
 
-    let session = EditingDoc::new(4242);
-    seed_from_docx(&session, &source).unwrap();
-    let options = SessionSaveOptions::default();
-    assert_eq!(session.save_docx().unwrap().bytes, source);
-    let end = session.story_len("body").unwrap() - 1;
-    let context = EditCtx::local("", "");
-    let at = Position::new("body", end);
-    session
-        .insert_text(&context, at, "!", FormatPolicy::Inherit)
-        .unwrap();
-    let saved = session.save_docx_with_options(&options).unwrap();
-    assert_eq!(lines(&saved.bytes), [1, 1]);
-    let changed = ["word/document.xml", "word/header1.xml"];
-    assert_eq!(saved.report.changed_parts, changed);
+        let session = EditingDoc::new(4242);
+        seed_from_docx(&session, &source).unwrap();
+        let options = SessionSaveOptions::default();
+        assert_eq!(session.save_docx().unwrap().bytes, source);
+        let end = session.story_len("body").unwrap() - 1;
+        let context = EditCtx::local("", "");
+        let at = Position::new("body", end);
+        session
+            .insert_text(&context, at, "!", FormatPolicy::Inherit)
+            .unwrap();
+        let saved = session.save_docx_with_options(&options).unwrap();
+        assert_eq!(lines(&saved.bytes), [1, 1]);
+        let changed = ["word/document.xml", "word/header1.xml"];
+        assert_eq!(saved.report.changed_parts, changed);
+    }
 }

@@ -253,7 +253,7 @@ export function createCommandHost<P, S, E, F>(
   }
 
   function settle(outcome: CommandOutcome): CommandOutcome {
-    if (outcome.status === 'refused' || outcome.status === 'cancelled') {
+    if ((outcome.status === 'refused' && !outcome.inert) || outcome.status === 'cancelled') {
       try { refused.add(outcome.seq); }
       catch (error) { throw poisonWith(terminalFailure(error)); }
     }
@@ -398,7 +398,7 @@ export function createCommandHost<P, S, E, F>(
     }
     if (result.status === 'refused') checkRefusal(result.reason, options.commands?.[command.kind]?.refusals);
     const outcome: CommandOutcome = result.status === 'refused'
-      ? { ...refusal(command.seq, result.reason), ...(result.affectedSeqs === undefined ? {} : { affectedSeqs: result.affectedSeqs }) }
+      ? { ...refusal(command.seq, result.reason), ...(result.inert ? { inert: true } : {}), ...(result.affectedSeqs === undefined ? {} : { affectedSeqs: result.affectedSeqs }) }
       : result.status === 'cancelled'
         ? { seq: command.seq, status: 'cancelled', committed: false, ...(result.reason === undefined ? {} : { reason: result.reason }) }
         : result.status === 'applied' && result.committed === false

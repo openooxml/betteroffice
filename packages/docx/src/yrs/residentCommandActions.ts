@@ -1380,6 +1380,9 @@ const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackw
 const STAYS_AT_THE_CARET = new Set([...INLINE_FORMATTING, ...PARAGRAPH_FORMATTING, ...CELL_RESET_KINDS, 'insertPageBreak', 'insertSectionBreak', 'insertTableRow',
   'insertTableColumn', 'autoFitTable', 'setTableCellShading', 'setTableBorders', 'setTableHeaderRows', 'setTableProperties']);
 
+/** Commands that change a picture, a shape or a control that they name: the caret has no part in them. */
+const CHANGES_A_THING = new Set(['moveEmbed', 'moveObject', 'resizeObject', 'setObjectProperties', 'setShape', 'setContentControlValue', 'addRepeatingItem', 'removeRepeatingItem']);
+
 /** Whether a command of this `kind` is given at the caret, and leaves it there or right behind what it puts in. */
 export function staysAtCaret(kind: string): boolean {
   return STAYS_AT_THE_CARET.has(kind);
@@ -2214,9 +2217,11 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
   /**
    * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
    * nothing, and what was typed or clicked behind it goes on. Control+Backspace selected a word for it: that goes back too.
-   * An equation that is not valid changes nothing either.
+   * An equation that is not valid changes nothing either. What a lock refuses to change of a thing stays a refusal, and when
+   * it was given for this very document, nothing hangs on it.
    */
-  const declined = <T extends DocxCommandApplyResult>(result: T, { kind, inputTime }: DocxCommandEnvelope, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) => {
+  const declined = <T extends DocxCommandApplyResult>(result: T, { kind, inputTime, basis }: DocxCommandEnvelope, { currentVersion }: DocxCommandApplyContext, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) => {
+    if (result.status === 'refused' && result.reason === 'locked-target' && CHANGES_A_THING.has(kind) && basis.version === currentVersion) return { ...result, inert: true as const };
     if (result.status !== 'refused' || !staysAtCaret(kind) || !at || !sameSelection(standing, at)) return result;
     if (result.reason !== 'locked-target' && equationRefusal(result.reason) === null) return result;
     const extension = extensions.get(state);
@@ -2273,7 +2278,7 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       if (result.status === 'refused' && command.kind === 'pasteFragment') state.lastPaste = null;
       if (result.status !== 'refused') return result;
       const at = staysAtCaret(command.kind) ? resolveCommandSelection(engine, state, atOwnVersion(engine, state, command, context), context) : null;
-      const answer = declined(result, command, projected().selection, at?.ok ? at.selection : null);
+      const answer = declined(result, command, context, projected().selection, at?.ok ? at.selection : null);
       remember(answer);
       return answer;
     },
@@ -2283,7 +2288,7 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       if (result.status === 'refused' && prepared.command.kind === 'pasteFragment') state.lastPaste = null;
       const landing = landed(prepared.command, context);
       return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment)
-        : declined(result, prepared.command, standing, prepared.selection));
+        : declined(result, prepared.command, context, standing, prepared.selection));
     },
     afterRemoteMerge: (context) => {
       state.proposals?.reconcile();
