@@ -11,7 +11,7 @@ import type { DisplayPrimitive } from '../layout/render/displayList';
 export interface ResidentControlPosition { story: string; index: number; encoded: number[] }
 export interface ResidentControlTarget { control: DocxContentControl; at: ResidentControlPosition }
 export interface ResidentControlWidget {
-  kind: 'checkbox' | 'dropdown' | 'date' | 'repeatingItem';
+  kind: 'checkbox' | 'dropdown' | 'date' | 'repeatingItem' | 'text';
   checked?: boolean;
   value?: string;
   items?: { displayText: string; value: string }[];
@@ -152,24 +152,53 @@ function controlGroupRects(engine: ResidentEngineSession, frame: RetainedFrame):
   return groups;
 }
 
-/** Page rects of the display range `from..to` of `root`, one per page. */
-function rangeRects(frame: RetainedFrame, queries: DisplayListQueries, root: string, from: number, to: number): ControlRect[] {
+/** The painted rects of the display range `from..to` of `root`. */
+function paintedRects(queries: DisplayListQueries, root: string, from: number, to: number) {
   const [kind, id] = root.split(':');
-  const raw = root === 'body' ? queries.rangeRects(from, to)
+  return root === 'body' ? queries.rangeRects(from, to)
     : kind === 'hf' ? [...queries.hfRangeRects('header', id!, from, to), ...queries.hfRangeRects('footer', id!, from, to)]
     : kind === 'fn' || kind === 'en' ? queries.noteRangeRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), from, to) : [];
-  const pages = new Map<number, ControlRect>();
+}
+
+/** Page rects of the display range `from..to` of `root`, one per page or, `byLine`, one per line: words may stand beside the first and the last. */
+function rangeRects(frame: RetainedFrame, queries: DisplayListQueries, root: string, from: number, to: number, byLine = false): ControlRect[] {
+  const raw = paintedRects(queries, root, from, to);
+  const merged = new Map<string, ControlRect>();
   for (const rect of raw) {
     const page = frame.pages.find(entry => entry.pageIndex === rect.pageIndex);
     if (!page || !(rect.width > 0 && rect.height > 0)) continue;
-    const current = pages.get(rect.pageIndex);
+    const key = byLine ? `${rect.pageIndex}:${Math.round(rect.y + rect.height / 2)}` : `${rect.pageIndex}`;
+    const current = merged.get(key);
     const left = Math.min(current?.x ?? rect.x, rect.x);
     const top = Math.min(current?.y ?? rect.y, rect.y);
     const right = Math.max(current ? current.x + current.width : rect.x + rect.width, rect.x + rect.width);
     const bottom = Math.max(current ? current.y + current.height : rect.y + rect.height, rect.y + rect.height);
-    pages.set(rect.pageIndex, { pageId: page.pageId.toString(), pageIndex: rect.pageIndex, x: left, y: top, width: right - left, height: bottom - top });
+    merged.set(key, { pageId: page.pageId.toString(), pageIndex: rect.pageIndex, x: left, y: top, width: right - left, height: bottom - top });
   }
-  return [...pages.values()];
+  return [...merged.values()];
+}
+
+/** The width of the place that an inline text control without a text has on the page. */
+const EMPTY_TEXT_WIDTH = 12;
+
+/** Page rects of an inline text control without a text, its content at `position` of `root`: where a caret in it, right behind it or right ahead of it stands. */
+function emptyTextRects(frame: RetainedFrame, queries: DisplayListQueries, root: string, position: number): ControlRect[] {
+  const [kind, id] = root.split(':');
+  const caretsAt = (at: number) => {
+    if (root === 'body') return [queries.caretRect(at)].filter(caret => caret !== null);
+    if (kind === 'hf') return [...queries.hfCaretRects('header', id!, at), ...queries.hfCaretRects('footer', id!, at)];
+    return kind === 'fn' || kind === 'en' ? queries.noteCaretRects(kind === 'fn' ? 'footnote' : 'endnote', Number(id), at) : [];
+  };
+  const carets = [position, position + 1, position - 1].map(caretsAt).find(carets => carets.length > 0) ?? [];
+  return carets.flatMap(({ pageIndex, x, y, height }) => {
+    const page = frame.pages.find(entry => entry.pageIndex === pageIndex);
+    if (!page || !(height > 0)) return [];
+    // It lies beside the words where a side is free, else, with no room for a click, between them.
+    const taken = (from: number) => paintedRects(queries, root, from, from + 1)
+      .some(rect => rect.pageIndex === pageIndex && rect.width > 0 && rect.y < y + height && rect.y + rect.height > y);
+    const [left, width] = !taken(position + 1) ? [x, EMPTY_TEXT_WIDTH] : !taken(position - 2) ? [x - EMPTY_TEXT_WIDTH, EMPTY_TEXT_WIDTH] : [x - 2, 4];
+    return [{ pageId: page.pageId.toString(), pageIndex, x: left, y, width, height }];
+  });
 }
 
 /**
@@ -204,8 +233,10 @@ export function readControlHandles(engine: ResidentEngineSession, frame?: Retain
     const widget = embed?.valid ? controlWidget(control, embed.payload) : null;
     const grouped = frame && display !== null && widget ? (rects ??= controlGroupRects(engine, frame)).get(rootStory)?.get(`sdt@${display}`) : undefined;
     const painted = grouped ?? (frame && queries && display !== null && widget && embed?.kind === 'sdt'
-      ? rangeRects(frame, queries(), rootStory, display + 1, display + inlineControlSize(embed.payload).size - 1) : undefined);
-    return { handle: controlHandle(at), control, location, widget, rects: painted ? [...painted] : [] };
+      ? rangeRects(frame, queries(), rootStory, display + 1, display + inlineControlSize(embed.payload).size - 1, widget.kind === 'text') : undefined);
+    const empty = widget?.kind === 'text' && !painted?.length && frame && queries && display !== null
+      ? emptyTextRects(frame, queries(), rootStory, display + 1) : undefined;
+    return { handle: controlHandle(at), control, location, widget, rects: [...painted ?? [], ...empty ?? []] };
   });
   return { version: engine.proposalEngine.version(), frameEpoch: frame?.frameEpoch ?? null, layoutRevision, controls };
 }
@@ -246,6 +277,9 @@ function controlWidget(control: DocxContentControl, payload: Record<string, unkn
   if (control.controlType === 'checkbox') return { kind: 'checkbox', checked: current.checked === undefined ? data.checked === true : current.checked === true };
   if (control.controlType === 'date') return { kind: 'date', value: String(current.date ?? date.fullDate ?? authored.value ?? text).slice(0, 10) };
   if (control.controlType === 'repeatingSectionItem') return { kind: 'repeatingItem' };
+  if (control.controlType === 'plainText' && control.placement === 'inline' && control.value.kind === 'text') {
+    return { kind: 'text', value: control.showingPlaceholder ? '' : text };
+  }
   if (control.controlType !== 'dropDownList' && control.controlType !== 'comboBox') return null;
   const listed = decoded(data.listItems);
   if (!listed) return null;
