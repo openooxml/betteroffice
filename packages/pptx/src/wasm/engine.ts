@@ -15,7 +15,7 @@ export {
 } from './generated/pptx_wasm.js';
 export type { InitInput } from './generated/pptx_wasm.js';
 export {
-  exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, previewShapeRect, requestedFontFaces,
+  exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, previewShapeRect, requestedFontFaces,
 } from './rendererMessages';
 export { runCommand, runProfiledCommand } from './editMessages';
 

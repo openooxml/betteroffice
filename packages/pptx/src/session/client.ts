@@ -9,6 +9,7 @@ import type { Promisified, SessionFailure } from '../../../../shared/office-sess
 import type { PptxFontFace } from '../types';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import type { OpenPresentationOptions } from '../wasm/loader';
+import { readSentSlide } from '../wasm/rendererMessages';
 import { frameAssetIds } from './frame';
 import { withCommandSvgDecoding } from './commandSvgDecoding';
 import { PptxWorkerEditorDisposedError } from './peerHydrationError';
@@ -73,8 +74,7 @@ function decodeFrame(
   frame: PresentationWireFrame, cache: Map<string, Uint8Array>
 ): PresentationFrame {
   for (const { assetId, bytes } of frame.media) cache.set(assetId, new Uint8Array(bytes));
-  const displayList = JSON.parse(new TextDecoder().decode(frame.displayList)) as
-    PresentationFrame['displayList'];
+  const displayList = readSentSlide(frame.displayList);
   const media = new Map<string, Uint8Array>();
   for (const assetId of frameAssetIds(displayList)) {
     const bytes = cache.get(assetId);

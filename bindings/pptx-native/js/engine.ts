@@ -57,7 +57,7 @@ export type PptxRenderer = Wasm.PptxRenderer;
 export const renderPptxMarkdownJson = binding.renderPptxMarkdownJson;
 export const rendererVersion = binding.rendererVersion;
 export {
-  exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, previewShapeRect, requestedFontFaces,
+  exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, previewShapeRect, requestedFontFaces,
 } from './renderer';
 export { runCommand, runProfiledCommand } from './edits';
 

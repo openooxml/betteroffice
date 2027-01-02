@@ -1,10 +1,14 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
+import { frameAssetIds } from '../session/frame';
 import { fontPreflightFixture } from './__fixtures__/fontPreflight';
 import initWasm, {
-  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces, runCommand,
+  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces, runCommand,
 } from './engine';
+import { readSentSlide } from './rendererMessages';
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
 interface Slide { id: string; shapes: { id: string; textStories: { id: string }[] }[] }
 
@@ -69,6 +73,26 @@ test('a slide has the digits and the order of its JSON text', () => withDeck((do
   const { layout, profile } = layoutSlideProfiled(renderer, doc, 0);
   expect(JSON.stringify(layout)).toBe(JSON.stringify(drawn));
   expect(Object.keys(profile)).toEqual(['layoutMs', 'scopeMs', 'serializeMs']);
+}));
+
+test('another thread reads a slide from its own bytes alone, of either engine', () => withDeck((doc, renderer) => {
+  const drawn = JSON.stringify(layoutSlide(renderer, doc, 0));
+  const { sent } = layoutSlideToSend(renderer, doc, 0);
+  expect(sent.byteLength).toBe(sent.buffer.byteLength);
+  const arrived = structuredClone(sent.buffer, { transfer: [sent.buffer] });
+  layoutSlideToSend(renderer, doc, 0);
+  expect(JSON.stringify(readSentSlide(arrived))).toBe(drawn);
+  expect(JSON.stringify(readSentSlide(new TextEncoder().encode(drawn).buffer))).toBe(drawn);
+  expect(() => readSentSlide(arrived.slice(0, -1))).toThrow();
+}));
+
+test('a slide that is sent names its pictures', () => withDeck((doc, renderer, slide) => {
+  expect(layoutSlideToSend(renderer, doc, 0).pictures).toEqual([]);
+  const picture = { mediaBase64: PNG, contentType: 'image/png', rect: { x: 0, y: 0, width: 914_400, height: 914_400 } };
+  for (const name of ['One', 'Two']) runCommand(doc, 'addPicture', { slideId: slide.id, name, ...picture });
+  const { sent, pictures } = layoutSlideToSend(renderer, doc, 0);
+  expect(pictures).toHaveLength(2);
+  expect(pictures).toEqual([...frameAssetIds(readSentSlide(sent.buffer))]);
 }));
 
 test('a drag shows the shape where it is dragged and leaves the slide as it was', () => withDeck((doc, renderer, slide) => {

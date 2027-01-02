@@ -27,7 +27,7 @@ import {
   type Row,
 } from './harness';
 import { runCommand } from './pptxEdits';
-import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, previewShapeRect, requestedFontFaces } from './pptxMessages';
+import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideToSend, previewShapeRect, requestedFontFaces } from './pptxMessages';
 
 type PptxEngine = typeof wasmPptx & { font_preflight: typeof wasmFontPreflight };
 type Doc = wasmPptx.PptxDocument;
@@ -553,6 +553,7 @@ const rows: Row<Pptx>[] = [
     },
   },
   { method: 'layoutSlide', call: ({ doc, renderer }) => [0, 1].map((index) => layoutSlide(renderer, doc, index)) },
+  { method: 'layoutSlideToSend', call: ({ doc, renderer }) => [0, 1].map((index) => layoutSlideToSend(renderer, doc, index)) },
   {
     method: 'previewShapeRect',
     call: ({ doc, renderer }) => {
@@ -710,7 +711,7 @@ function pptxSurfaces() {
 describe('pptx native and wasm parity table', () => {
   test('every method on both engines is a row, an exclusion or not yet covered', () => {
     const { surface: shared, oneEngine } = pptxSurfaces();
-    const surface = [...shared, 'runCommand', 'runProfiledCommand', 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'previewShapeRect', 'requestedFontFaces'];
+    const surface = [...shared, 'runCommand', 'runProfiledCommand', 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'layoutSlideToSend', 'previewShapeRect', 'requestedFontFaces'];
     const plan = { rows, exclusions, notYetCovered, knownDifferences, oneEngineOnly };
     printParityCounts('pptx', surface, plan);
     expect(coverageProblems(surface, plan)).toEqual([]);

@@ -91,6 +91,7 @@ export const pptxrenderer_requestedFontFacesMessage: (a: number, b: number, c: n
 export const pptxrenderer_saveBytes: (a: number, b: number) => [number, number, number, number];
 export const pptxrenderer_setActiveSlide: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const pptxrenderer_setBrowserCoverageFallback: (a: number, b: number) => void;
+export const pptxrenderer_shownPictures: (a: number) => [number, number];
 export const pptxrenderer_slideLayoutKey: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxrenderer_snapshotWithLayoutKeysJson: (a: number, b: number) => [number, number, number, number];
 export const renderPptxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
