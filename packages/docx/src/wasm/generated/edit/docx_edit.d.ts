@@ -472,6 +472,13 @@ export class EditSession {
      */
     encode_sticky_position(story: string, para_id: string, offset: number): Uint8Array;
     /**
+     * @internal
+     * The selection from anchor to head as [`EditSession::encoded_selection`]
+     * gives this peer's own, without selecting it, and for a range with two
+     * numbers `since` that tell what came later.
+     */
+    encode_sticky_selection(story: string, anchor_para: string, anchor_offset: number, head_para: string, head_offset: number): string;
+    /**
      * This peer's selection in transportable form:
      * `{"story","anchor":[byte, …],"head":[byte, …]}` with sticky-encoded
      * endpoints, or `"null"` before a selection is set. A peer resolves it
@@ -809,6 +816,12 @@ export class EditSession {
      * when the paragraph is not in `story`.
      */
     locate_paragraph(story: string, para_id: string): string;
+    /**
+     * @internal
+     * Marks the selected caret as all that is left of a range that other peers
+     * deleted, where the range was kept outside this session.
+     */
+    mark_selection_emptied(): void;
     /**
      * Re-parses the DOCX bytes retained by the last
      * [`EditSession::open_docx`] and returns the COMPLETE package envelope as
@@ -1160,6 +1173,15 @@ export class EditSession {
      * or the position no longer resolves in `story`.
      */
     resolve_sticky_position(story: string, position: Uint8Array): string;
+    /**
+     * @internal
+     * Where a range from [`EditSession::encode_sticky_selection`] stands now:
+     * `{"anchor":{"story","paraId","offset"},"head":{…},"emptied","cut"}`.
+     * What other peers put at its edges since then is not part of it. `emptied`:
+     * nothing of it is left, and both ends are the caret. `cut`: its two
+     * positions stand for more than is left.
+     */
+    resolve_sticky_selection(story: string, anchor: Uint8Array, head: Uint8Array, age: number, clock: number): string;
     /**
      * Measures up to `blocks` more body blocks of the begun pass; see
      * `EngineSession::resume_region_layout`.
@@ -2104,6 +2126,7 @@ export interface InitOutput {
     readonly editsession_encode_state: (a: number) => [number, number];
     readonly editsession_encode_state_vector: (a: number) => [number, number];
     readonly editsession_encode_sticky_position: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly editsession_encode_sticky_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_encoded_selection: (a: number) => [number, number, number, number];
     readonly editsession_end_shared_reads: (a: number) => void;
     readonly editsession_ensure_list_definition: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -2161,6 +2184,7 @@ export interface InitOutput {
     readonly editsession_load_media_sources: (a: number, b: number, c: number) => [number, number];
     readonly editsession_load_note_separators: (a: number, b: number, c: number) => [number, number];
     readonly editsession_locate_paragraph: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_mark_selection_emptied: (a: number) => void;
     readonly editsession_materialize_docx: (a: number) => [number, number, number, number];
     readonly editsession_measure_paragraph_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_media_bytes: (a: number, b: number, c: number) => [number, number];
@@ -2220,6 +2244,7 @@ export interface InitOutput {
     readonly editsession_resolve_paragraph_anchor: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_resolve_raw_marks: (a: number) => [number, number, number, number];
     readonly editsession_resolve_sticky_position: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_resolve_sticky_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_resume_region_layout: (a: number, b: number) => [number, number, number, number];
     readonly editsession_retained_headers_footers_json: (a: number) => [number, number, number, number];
     readonly editsession_retained_kernel_inputs_json: (a: number) => [number, number, number, number];

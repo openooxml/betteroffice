@@ -1,7 +1,7 @@
 import { commentLiveness } from '../../../../shared/office-session/docxReview';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import { PeerMetadataError } from './peerMetadata';
-import { decodeEncodedSelection } from './encodedSelection';
+import { decodeEncodedSelection, encodeStickySelection, resolveStickySelection } from './encodedSelection';
 import type {
   YrsEngineApplyProfile,
   YrsParagraph,
@@ -190,6 +190,8 @@ export type ResidentEngineSession = Pick<
   | 'resolveComment'
   | 'searchText'
   | 'encodeStickyPosition'
+  | 'encodeStickySelection'
+  | 'resolveStickySelection'
   | 'resolveStickyPosition'
   | 'setDisplayRetainBuiltPages'
   | 'setDisplayWindow'
@@ -1383,6 +1385,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       story: loc.story,
       encoded: session.encode_sticky_position(loc.story, loc.paraId, loc.offset),
     }),
+    encodeStickySelection: (anchor, head) => encodeStickySelection(session, anchor, head),
+    resolveStickySelection: (kept) => resolveStickySelection(session, kept),
     resolveStickyPosition: (position) => {
       try {
         return JSON.parse(

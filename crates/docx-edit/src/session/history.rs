@@ -57,12 +57,14 @@ impl EditSessionCore {
     /// reverted. Remote and system transactions are excluded by the manager's
     /// tracked-origin policy; `false` before tracking starts.
     pub fn undo(&self) -> bool {
+        self.forget_emptied();
         self.undo.undo()
     }
 
     /// Reapplies the latest locally undone transaction and reports whether
     /// anything was reapplied.
     pub fn redo(&self) -> bool {
+        self.forget_emptied();
         self.undo.redo()
     }
 

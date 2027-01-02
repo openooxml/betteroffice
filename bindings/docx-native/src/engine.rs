@@ -2492,6 +2492,23 @@ impl EditSession {
             .and_then(|bytes| byte_result(env, bytes))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "encode_sticky_selection")]
+    pub fn encode_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor_para: String,
+        anchor_offset: u32,
+        head_para: String,
+        head_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .encode_sticky_selection(&story, &anchor_para, anchor_offset, &head_para, head_offset)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "encoded_selection")]
     pub fn encoded_selection(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -3131,6 +3148,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "mark_selection_emptied")]
+    pub fn mark_selection_emptied(&self, env: Env) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?.mark_selection_emptied();
+        Ok(())
+    }
+
     #[napi(catch_unwind, js_name = "merge_paragraphs")]
     pub fn merge_paragraphs(
         &self,
@@ -3525,6 +3550,23 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document_unclocked(env)?
             .resolve_sticky_position(&story, &position)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "resolve_sticky_selection")]
+    pub fn resolve_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor: Uint8Array,
+        head: Uint8Array,
+        age: u32,
+        clock: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .resolve_sticky_selection(&story, &anchor, &head, age, clock)
             .map_err(|error| map_error(env, error))
     }
 

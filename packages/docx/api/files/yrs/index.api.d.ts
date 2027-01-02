@@ -53,6 +53,8 @@ export * from './readTypes';
 export * from './findParagraphs';
 export { findBodyMatches, type DocxFindDisplayMatch } from './findMatches';
 export { breakRefusedWhileSuggesting } from './sectionBreak';
+/** @internal */
+export { keepSelection, keptSelection } from './encodedSelection';
 export * from './structuredExport';
 export * from './pagedExport';
 export * from './inputPositionMap';
@@ -140,6 +142,16 @@ export interface YrsLoc {
 export interface YrsStickyPosition {
     story: string;
     encoded: Uint8Array;
+}
+/** @internal Both ends of a selection. `since`, of a range, tells its session what came after it was chosen, from others and from itself. */
+export interface YrsKeptSelection {
+    anchor: YrsStickyPosition;
+    head: YrsStickyPosition;
+    since?: readonly [number, number];
+}
+/** @internal Where a kept selection stands now. `cut`: its two positions stand for more than is left of it. */
+export interface YrsStandingSelection extends YrsSelection {
+    cut?: true;
 }
 /** A paragraph-addressed position without the story (used inside {@link YrsStoryRange}). */
 export interface YrsParaOffset {
@@ -599,6 +611,8 @@ export interface YrsResolveReceipt {
 export interface YrsSelection {
     anchor: YrsLoc;
     head: YrsLoc;
+    /** @internal It is a caret because another peer deleted all of the range that was chosen. */
+    emptied?: true;
 }
 export interface YrsResidentCaretRect {
     pageIndex: number;
@@ -1128,10 +1142,16 @@ export interface YrsSession extends CollaborationReplica {
     onUpdate(listener: (update: Uint8Array, origin: CollaborationUpdateOrigin) => void): () => void;
     /** Encode one location as a binary Yrs sticky position. */
     encodeStickyPosition(loc: YrsLoc): YrsStickyPosition;
+    /** @internal Encode both ends of a selection, without selecting it. */
+    encodeStickySelection?(anchor: YrsLoc, head: YrsLoc): YrsKeptSelection;
+    /** @internal Resolve a range from `encodeStickySelection` against this replica. */
+    resolveStickySelection?(kept: YrsKeptSelection): YrsStandingSelection | null;
     /** Resolve a binary Yrs sticky position against this replica. */
     resolveStickyPosition(position: YrsStickyPosition): YrsLoc | null;
     /** Store this peer's awareness selection as sticky positions. */
     setSelection(anchor: YrsLoc, head?: YrsLoc): void;
+    /** @internal The caret that is set is all that is left of a range other peers deleted: the next delete only ends that. */
+    markSelectionEmptied?(): void;
     /** Resolve this peer's current sticky selection, or null before initialization. */
     selection(): YrsSelection | null;
     /** Encode the current selection as binary Yrs sticky indices. */

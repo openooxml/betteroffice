@@ -21,6 +21,8 @@ import {
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
   isLockedContentRefusal,
+  keepSelection,
+  keptSelection,
   sameYrsSelection,
   storyEdge,
   tableBoundaryDeleteTarget,
@@ -1072,6 +1074,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const map = activeStory ? inputPositionMap(activeStory) : null;
         if (!current || !activeStory || !map) return;
         const caret = current.head;
+        if (current.emptied) {
+          // A colleague took out everything that was chosen: what stands next to it was not.
+          session.setSelection(caret);
+          remaining -= 1;
+          continue;
+        }
         const tableTarget = tableBoundaryDeleteTarget({
           paragraphSpans: story => session.paragraphSpans(story),
           paragraphSegments: (story, indices) => session.storySegmentUnits(story, indices),
@@ -2253,16 +2261,15 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           headLoc = { ...anchorLoc, offset: end };
           anchorLoc = { ...anchorLoc, offset: start };
         }
-        const stickyAnchor = session.encodeStickyPosition(anchorLoc);
-        const stickyHead = session.encodeStickyPosition(headLoc);
+        const kept = keepSelection(session, anchorLoc, headLoc);
         return () => {
           if (!isCurrentInput(session)) return;
-          const currentAnchor = session.resolveStickyPosition(stickyAnchor);
-          const currentHead = session.resolveStickyPosition(stickyHead);
-          if (!currentAnchor || !currentHead) return;
+          const now = keptSelection(session, kept);
+          if (!now) return;
           advanceInteractionEpoch();
           verticalCaretGoalRef.current.reset();
-          setSelection(currentAnchor, currentHead);
+          setSelection(now.anchor, now.head);
+          if (now.emptied) session.markSelectionEmptied?.();
         };
       },
       setSelectionFromDisplay(anchor, head = anchor, targetStory = story) {

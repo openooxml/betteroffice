@@ -3380,6 +3380,49 @@ const rows: Row<Docx>[] = [
     throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
     call: ({ session: s }) => s.encode_sticky_position('body', '7FFFFFFF', 0),
   },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    call: ({ session: s }) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return [[near, far], [far, near], [far, far]].map(([anchor, head]) => s.encode_sticky_selection(...anchor!, head![1], head![2]));
+    },
+  },
+  {
+    method: 'EditSession.mark_selection_emptied',
+    mutates: true,
+    call: ({ session: s }) => {
+      const [story, para, offset] = stickyAt(s, 'Second body', 6);
+      s.set_selection(story, para, offset, para, offset);
+      s.mark_selection_emptied();
+      return s.selection();
+    },
+  },
+  defineRow({
+    method: 'EditSession.resolve_sticky_selection',
+    mutates: true,
+    setup: ({ session: s }: Docx) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return JSON.parse(s.encode_sticky_selection(...near, far[1], far[2])) as { anchor: number[]; head: number[]; since: [number, number] };
+    },
+    call: ({ session: s }, { anchor, head, since }) => {
+      const now = () => s.resolve_sticky_selection('body', Uint8Array.from(anchor), Uint8Array.from(head), ...since);
+      const before = now();
+      peerEdit(s, 'Second body', 'Moved ');
+      return { before, after: now() };
+    },
+  }),
+  {
+    method: 'EditSession.resolve_sticky_selection',
+    name: 'EditSession.resolve_sticky_selection (malformed position)',
+    throws: { name: 'string', reason: 'a sticky position that does not decode is refused' },
+    call: ({ session: s }) => s.resolve_sticky_selection('body', MALFORMED_UPDATE, MALFORMED_UPDATE, 0, 0),
+  },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    name: 'EditSession.encode_sticky_selection (unknown paragraph)',
+    throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
+    call: ({ session: s }) => s.encode_sticky_selection('body', '7FFFFFFF', 0, '7FFFFFFF', 1),
+  },
   defineRow({
     method: 'EditSession.resolve_sticky_position',
     mutates: true,

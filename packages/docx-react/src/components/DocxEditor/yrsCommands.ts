@@ -103,6 +103,12 @@ export interface YrsHyperlinkHit {
   range: YrsStoryRange;
 }
 
+/** A format of one's own ends what holds back the next delete where a colleague took out the selected text. */
+export function endEmptiedSelection(session: Pick<YrsSession, 'selection' | 'setSelection'>): void {
+  const now = session.selection();
+  if (now?.emptied) session.setSelection(now.head);
+}
+
 export function yrsStoryOffsetForLoc(session: YrsSession, loc: YrsLoc): number {
   return storyOffsetForLoc(session, loc);
 }
