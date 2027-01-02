@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { engineKind } from './engine';
+import type { StorySnapshot } from '../types';
 import { initWasm, openPresentation, presentationStoryFormatting, type PresentationHandle } from './loader';
 
 let deck: Uint8Array;
@@ -471,6 +472,20 @@ test('a stroke width that is null, a number that is none and no width give the s
   const fromNull = receiptOf({ widthPt: null });
   expect(receiptOf({ widthPt: Number.NaN })).toEqual(fromNull);
   expect(receiptOf({})).toEqual(fromNull);
+});
+
+test('a story with its formatting has the paragraphs, the texts and the length of the story alone', () => {
+  const texts = ({ id, length, paragraphs }: StorySnapshot) => ({ id, length, paragraphs: paragraphs.map(({ id, runs }) => [id, runs.map(({ text }) => text).join('')]) });
+  withDeck((handle) => {
+    let compared = 0;
+    for (const slide of handle.snapshot().slides) for (const shape of slide.shapes) for (const { id } of shape.textStories) {
+      handle.insertText(id, 0, 'א 🙂');
+      handle.insertParagraphBreak(id, 2);
+      expect(texts(presentationStoryFormatting(handle, { slideId: slide.id, shapeId: shape.id, storyId: id }))).toEqual(texts(handle.story(id)));
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(10);
+  });
 });
 
 test('a story and the comments answer as the deck shows them', () => {

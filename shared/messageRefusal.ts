@@ -8,6 +8,7 @@ export type MessageNode =
   | { kind: 'struct'; fields: { name: string; type: MessageNode; optional?: boolean; nullable?: boolean }[] }
   | { kind: 'union'; tag: string; variants: NamedNode[] }
   | { kind: 'map'; value: MessageNode }
+  | { kind: 'oneOf'; variants: MessageNode[] }
   | { kind: 'defs'; defs: NamedNode[]; root: MessageNode }
   | { kind: 'ref'; name: string };
 

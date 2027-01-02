@@ -4,15 +4,14 @@ import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
 import type { DeckSnapshot, HitTestResult, LayoutProfile, ProfiledLayout, SlideDisplayList } from '../types';
 import { readDeck } from './deckMessages';
 import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from './generated/pptx_wasm.js';
-import { answerReader } from './messages';
-import schemas from './rendererMessages.json';
 import type { SentSlide } from './sentSlide';
+import { readFaces, readHit, readKeyed, readSlide, readTimed } from './messageCode.js';
 
-const faces = answerReader<RequestedFontFace[]>(schemas.faces);
-const hit = answerReader<HitTestResult | null>(schemas.hit);
-const slide = answerReader<SlideDisplayList>(schemas.slide);
-const keyed = answerReader<{ snapshot: Uint8Array; keys: Record<string, string> }>(schemas.keyed);
-const timed = answerReader<{ slide: Uint8Array; profile: LayoutProfile }>(schemas.timed);
+const faces = readFaces as (message: Uint8Array) => RequestedFontFace[];
+const hit = readHit as (message: Uint8Array) => HitTestResult | null;
+const slide = readSlide as (message: Uint8Array) => SlideDisplayList;
+const keyed = readKeyed as (message: Uint8Array) => { snapshot: Uint8Array; keys: Record<string, string> };
+const timed = readTimed as (message: Uint8Array) => { slide: Uint8Array; profile: LayoutProfile };
 
 export const requestedFontFaces = (renderer: PptxRenderer, doc: PptxDocument, slideId?: string): RequestedFontFace[] =>
   faces(renderer.requestedFontFacesMessage(doc, slideId));
