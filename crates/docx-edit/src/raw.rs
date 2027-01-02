@@ -15,12 +15,14 @@ use docx_parse::paragraph_identity::parse_paragraph_id;
 use crate::control_values::{guard_embed_insert, guard_embed_write};
 use crate::identity::{OOXML_PARA_ID, PARA_ORIGIN, SOURCE_PARA_ID, SYNTHETIC};
 use crate::op::{OpError, OpResult};
-use crate::ops::{SUGGESTIONS, SuggestionEnds, utf16_len};
+use crate::ops::{
+    SUGGESTIONS, SuggestionEnds, code_point_boundary, range_chunks, snapshot_range, utf16_len,
+};
 use crate::seed::SeedAttrs;
 use crate::sticky_positions::sticky_index;
 use crate::{
-    COMMENTS, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PILCROW_KIND, RAW_INLINES, anchor_value,
-    is_pilcrow, map_string, out_len, raw_mark_value, story_ref,
+    COMMENTS, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PILCROW_KIND, RAW_INLINES, StoryRange,
+    anchor_value, is_pilcrow, map_string, out_len, raw_mark_value, story_ref,
 };
 
 /// One low-level story mutation. Indices are UTF-16 story units (every embed = 1).
@@ -551,6 +553,7 @@ fn apply_raw_ops_to_story(
     let story = story_ref(txn, story_id).map_err(OpError::from)?;
     // A document that is being seeded has nobody else in it yet.
     let suggestions = !deterministic && holds_suggestion(&story, txn, &ops);
+    let pairs = !deterministic && holds_surrogate_pair(&story, txn, &ops);
     let mut run = InsertRun::new(deterministic, suggestions);
     for mut op in ops {
         ooxml_opc::progress::tick();
@@ -591,8 +594,11 @@ fn apply_raw_ops_to_story(
                 }
                 run.insert_embed(index, kind, payload, attrs);
             }
-            op => {
+            mut op => {
                 run.flush(&story, txn, shared)?;
+                if pairs {
+                    keep_pairs_whole(&story, txn, &mut op);
+                }
                 match &op {
                     RawOp::SetComment { .. }
                     | RawOp::RemoveComment { .. }
@@ -632,6 +638,50 @@ fn apply_raw_ops_to_story(
     }
     run.flush(&story, txn, shared)?;
     Ok(run.seed_range)
+}
+
+/// Moves the places of `op` off the middle of a surrogate pair: a position behind the pair, a range
+/// out to whole code points.
+fn keep_pairs_whole<T: ReadTxn>(story: &TextRef, txn: &T, op: &mut RawOp) {
+    let story_len = story.len(txn);
+    let position = |index: &mut u32| {
+        if *index <= story_len {
+            let chunks = snapshot_range(story, txn, index.saturating_sub(1), *index + 1);
+            *index = code_point_boundary(&chunks, *index, true).0;
+        }
+    };
+    let range = |start: u32, end: u32| {
+        let mut range = StoryRange::new("", start, end);
+        if start < end && end <= story_len {
+            range_chunks(story, txn, &mut range);
+        }
+        (range.start, range.end)
+    };
+    match op {
+        RawOp::Insert { index, .. } | RawOp::InsertEmbed { index, .. } => position(index),
+        RawOp::SetRawMark { at, .. } => position(at),
+        RawOp::Delete { index, len } | RawOp::Format { index, len, .. } => {
+            let (start, end) = range(*index, index.saturating_add(*len));
+            (*index, *len) = (start, end - start);
+        }
+        RawOp::SetComment { ranges, .. } => {
+            for (start, end) in ranges {
+                (*start, *end) = range(*start, *end);
+            }
+        }
+        RawOp::SetEmbedAttr { .. } | RawOp::RemoveComment { .. } => {}
+    }
+}
+
+/// Whether the story holds a code point of two UTF-16 units or gets one from the ops.
+fn holds_surrogate_pair<T: ReadTxn>(story: &TextRef, txn: &T, ops: &[RawOp]) -> bool {
+    let wide = |text: &str| text.bytes().any(|byte| byte >= 0xf0);
+    ops.iter()
+        .any(|op| matches!(op, RawOp::Insert { text, .. } if wide(text)))
+        || story
+            .diff(txn, YChange::identity)
+            .iter()
+            .any(|diff| matches!(&diff.insert, Out::Any(Any::String(text)) if wide(text)))
 }
 
 /// Whether the story holds a suggestion or gets one from the ops.
@@ -938,7 +988,8 @@ mod tests {
                 })
             }
         };
-        for op in ops {
+        for mut op in ops {
+            keep_pairs_whole(&story, txn, &mut op);
             match op {
                 RawOp::Insert { index, text, attrs } => {
                     guard_index(txn, index)?;
@@ -1605,6 +1656,104 @@ mod tests {
             ],
         );
         result.unwrap();
+    }
+
+    #[test]
+    fn an_edit_with_a_place_inside_an_emoji_leaves_it_whole() {
+        let bold = || attrs(&[("bold", Any::Bool(true))]);
+        let comment = |ranges| RawOp::SetComment {
+            id: "1".into(),
+            ranges,
+            author: "Ada".into(),
+            date: "2026-01-01T00:00:00Z".into(),
+            body: Any::from("Why?"),
+        };
+        // The emoji stands at 1..3 of "A😀B". Each edit lies inside it, its twin behind or around it.
+        let cases = [
+            (
+                RawOp::Insert {
+                    index: 2,
+                    text: "x".into(),
+                    attrs: Attrs::new(),
+                },
+                RawOp::Insert {
+                    index: 3,
+                    text: "x".into(),
+                    attrs: Attrs::new(),
+                },
+            ),
+            (
+                RawOp::InsertEmbed {
+                    index: 2,
+                    kind: "break".into(),
+                    payload: vec![],
+                    attrs: Attrs::new(),
+                },
+                RawOp::InsertEmbed {
+                    index: 3,
+                    kind: "break".into(),
+                    payload: vec![],
+                    attrs: Attrs::new(),
+                },
+            ),
+            (
+                RawOp::Delete { index: 1, len: 1 },
+                RawOp::Delete { index: 1, len: 2 },
+            ),
+            (
+                RawOp::Delete { index: 2, len: 1 },
+                RawOp::Delete { index: 1, len: 2 },
+            ),
+            (
+                RawOp::Delete { index: 0, len: 2 },
+                RawOp::Delete { index: 0, len: 3 },
+            ),
+            (
+                RawOp::Delete { index: 2, len: 2 },
+                RawOp::Delete { index: 1, len: 3 },
+            ),
+            (
+                RawOp::Format {
+                    index: 2,
+                    len: 1,
+                    attrs: bold(),
+                },
+                RawOp::Format {
+                    index: 1,
+                    len: 2,
+                    attrs: bold(),
+                },
+            ),
+            (comment(vec![(2, 3)]), comment(vec![(1, 3)])),
+            (comment(vec![(0, 2)]), comment(vec![(0, 3)])),
+            (
+                RawOp::SetRawMark {
+                    id: "m".into(),
+                    at: 2,
+                    assoc: Assoc::After,
+                    ordinal: 0,
+                    xml: "<w:x/>".into(),
+                },
+                RawOp::SetRawMark {
+                    id: "m".into(),
+                    at: 3,
+                    assoc: Assoc::After,
+                    ordinal: 0,
+                    xml: "<w:x/>".into(),
+                },
+            ),
+        ];
+        for (inside, around) in cases {
+            let [inside, around] = [inside, around].map(|op| {
+                let doc = EditingDoc::new(7);
+                doc.create_story("body", "A😀B", "Normal", "left").unwrap();
+                let ctx = EditCtx::local(String::new(), String::new());
+                let said = format!("{op:?}");
+                doc.apply_raw_ops("body", vec![op], &ctx).unwrap();
+                (said, doc.encode_state_as_update_v1())
+            });
+            assert_eq!(inside.1, around.1, "{} and {}", inside.0, around.0);
+        }
     }
 
     #[test]
