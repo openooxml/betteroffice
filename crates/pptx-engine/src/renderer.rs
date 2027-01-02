@@ -250,15 +250,11 @@ impl Renderer {
         session: &pptx_edit::DeckSession,
         slide_index: u32,
     ) -> Result<(&pptx_render::RenderedSlide, &pptx_render::SlideRenderer), EngineError> {
-        let last_slide = self.last_slide.clone();
-        let laid_out = slide_scope(session, slide_index).and_then(|scope| {
-            let version = Rc::new(session.version());
-            self.sync_package(session);
-            self.cache_slide(session, &scope, &version)?;
-            Ok(scope.slide.id)
-        });
-        self.last_slide = last_slide;
-        let id = laid_out?;
+        let id = self.keeping_last_slide(|renderer| {
+            let id = renderer.check_slide(session, slide_index)?;
+            renderer.cache_slide(session, &id)?;
+            Ok(id)
+        })?;
         Ok((&self.rendered[&id].rendered, &self.renderer))
     }
 
@@ -405,8 +401,8 @@ impl Renderer {
         &mut self,
         session: &pptx_edit::DeckSession,
     ) -> Result<(pptx_edit::DeckSnapshot, BTreeMap<String, String>), EngineError> {
-        let snapshot = session.snapshot().map_err(engine_error)?;
         let version = Rc::new(session.version());
+        let snapshot = session.snapshot().map_err(engine_error)?;
         self.sync_package(session);
         let mut keys = BTreeMap::new();
         let slide_part_paths = snapshot.link_part_paths(session.package());
@@ -450,20 +446,8 @@ impl Renderer {
         session: &pptx_edit::DeckSession,
         slide_index: u32,
     ) -> Result<String, EngineError> {
-        let scope = slide_scope(session, slide_index)?;
-        let version = Rc::new(session.version());
-        self.sync_package(session);
-        let key = self.slide_key(
-            &version,
-            &scope.slide,
-            scope.index,
-            scope.width_emu,
-            scope.height_emu,
-            &scope.slide_part_paths,
-            &session.slide_links(&scope.slide).map_err(engine_error)?,
-        );
-        self.prune_layout_keys(session)?;
-        Ok(key)
+        let id = self.check_slide(session, slide_index)?;
+        Ok(self.layout_keys[&id].token.to_string())
     }
 
     pub(crate) fn hit_test_slide(
@@ -473,10 +457,10 @@ impl Renderer {
         x: f32,
         y: f32,
     ) -> Result<Option<pptx_render::HitTestResult>, EngineError> {
-        let version = Rc::new(session.version());
+        let version = session.version();
         self.sync_package(session);
         let current = self.rendered.get(id).is_some_and(|cached| {
-            cached.validated_at.0 == version && cached.validated_at.1 == self.font_epoch
+            *cached.validated_at.0 == version && cached.validated_at.1 == self.font_epoch
         });
         if !current {
             let index = session
@@ -487,8 +471,10 @@ impl Renderer {
             let Some(index) = index else {
                 return Ok(None);
             };
-            let scope = slide_scope(session, index as u32)?;
-            self.cache_slide(session, &scope, &version)?;
+            if self.check_slide(session, index as u32)? != id {
+                return Ok(None);
+            }
+            self.cache_slide(session, id)?;
         }
         self.clock += 1;
         self.last_slide = Some(id.to_owned());
@@ -644,23 +630,35 @@ impl Renderer {
 }
 
 impl Renderer {
-    fn prune_layout_keys(&mut self, session: &pptx_edit::DeckSession) -> Result<(), EngineError> {
+    /// Forgets slides the deck no longer has, but never the slide `checked`.
+    fn prune_layout_keys(
+        &mut self,
+        session: &pptx_edit::DeckSession,
+        checked: &str,
+    ) -> Result<(), EngineError> {
         if self.layout_keys.len() > 256 {
             let ids = session.slide_ids().map_err(engine_error)?;
             if self.layout_keys.len() > 256.max(ids.len().saturating_mul(2)) {
                 let live: HashSet<_> = ids.into_iter().collect();
-                self.layout_keys.retain(|id, _| live.contains(id));
+                self.layout_keys
+                    .retain(|id, _| live.contains(id) || id == checked);
             }
         }
         Ok(())
     }
 
+    /// Whether what is cached belongs to this deck.
+    fn is_of(&self, session: &pptx_edit::DeckSession) -> bool {
+        self.package_identity
+            .as_ref()
+            .is_some_and(|(doc, package)| {
+                yrs::Doc::ptr_eq(doc, session.yrs_doc()) && *package == address(session)
+            })
+    }
+
     fn sync_package(&mut self, session: &pptx_edit::DeckSession) {
-        let package = session.package() as *const pptx_parse::PptxPackage as usize;
-        if self.package_identity.as_ref().is_none_or(|(doc, address)| {
-            !yrs::Doc::ptr_eq(doc, session.yrs_doc()) || *address != package
-        }) {
-            self.package_identity = Some((session.yrs_doc().clone(), package));
+        if !self.is_of(session) {
+            self.package_identity = Some((session.yrs_doc().clone(), address(session)));
             self.generation = self
                 .generation
                 .checked_add(1)
@@ -733,15 +731,32 @@ impl Renderer {
         self.next_token.to_string()
     }
 
-    fn cache_slide(
+    /// Brings the record of the slide at `slide_index` up to date and returns the slide's id.
+    ///
+    /// Every committed change makes a new version, so a slide checked at this one is not read
+    /// again.
+    fn check_slide(
         &mut self,
         session: &pptx_edit::DeckSession,
-        scope: &pptx_edit::SlideScope,
-        version: &Rc<pptx_edit::DocumentVersion>,
-    ) -> Result<(), EngineError> {
+        slide_index: u32,
+    ) -> Result<String, EngineError> {
+        let version = Rc::new(session.version());
+        let checked = self.layout_keys.iter().find(|(_, record)| {
+            record.scope.index == slide_index as usize
+                && record.font_epoch == self.font_epoch
+                && record.generation == self.generation
+                && record.validated_version == version
+        });
+        if let Some((id, _)) = checked
+            && self.is_of(session)
+        {
+            return Ok(id.clone());
+        }
+        let scope = slide_scope(session, slide_index)?;
         let marks = session.slide_links(&scope.slide).map_err(engine_error)?;
-        let key = self.slide_key(
-            version,
+        self.sync_package(session);
+        self.slide_key(
+            &version,
             &scope.slide,
             scope.index,
             scope.width_emu,
@@ -749,32 +764,43 @@ impl Renderer {
             &scope.slide_part_paths,
             &marks,
         );
-        self.prune_layout_keys(session)?;
-        let id = &scope.slide.id;
+        self.prune_layout_keys(session, &scope.slide.id)?;
+        Ok(scope.slide.id)
+    }
+
+    /// Lays out the slide that [`Renderer::check_slide`] returned, unless its layout is cached.
+    fn cache_slide(
+        &mut self,
+        session: &pptx_edit::DeckSession,
+        id: &str,
+    ) -> Result<(), EngineError> {
+        let record = &self.layout_keys[id];
+        let key = record.token.to_string();
+        let version = Rc::clone(&record.validated_version);
         self.clock += 1;
         if self.rendered.get(id).is_none_or(|cached| cached.key != key) {
             let rendered = self
                 .renderer
-                .layout_scoped_slide_with_links(session.package(), scope, &marks)
+                .layout_scoped_slide_with_links(session.package(), &record.scope, &record.marks)
                 .map_err(engine_error)?;
             #[cfg(test)]
             {
                 self.layout_count += 1;
             }
             self.rendered.insert(
-                id.clone(),
+                id.to_owned(),
                 CachedSlide {
                     key,
                     rendered,
                     used: self.clock,
-                    validated_at: (Rc::clone(version), self.font_epoch),
+                    validated_at: (Rc::clone(&version), self.font_epoch),
                 },
             );
         }
         let cached = self.rendered.get_mut(id).unwrap();
         cached.used = self.clock;
-        cached.validated_at = (Rc::clone(version), self.font_epoch);
-        let previous = self.last_slide.replace(id.clone());
+        cached.validated_at = (version, self.font_epoch);
+        let previous = self.last_slide.replace(id.to_owned());
         while self.rendered.len() > LAYOUT_CACHE_CAPACITY {
             let oldest = self
                 .rendered
@@ -782,7 +808,7 @@ impl Renderer {
                 .filter(|(candidate, _)| {
                     Some(*candidate) != self.active_slide.as_ref()
                         && Some(*candidate) != previous.as_ref()
-                        && *candidate != id
+                        && candidate.as_str() != id
                 })
                 .min_by_key(|(_, cached)| cached.used)
                 .map(|(id, _)| id.clone())
@@ -801,13 +827,11 @@ impl Renderer {
         write: impl FnOnce(&pptx_render::SurfaceDisplayList) -> Result<T, EngineError>,
     ) -> Result<(T, LayoutProfile), EngineError> {
         let started = now();
-        let scope = slide_scope(session, slide_index)?;
+        let id = self.check_slide(session, slide_index)?;
         let scoped = now();
-        let version = Rc::new(session.version());
-        self.sync_package(session);
-        self.cache_slide(session, &scope, &version)?;
+        self.cache_slide(session, &id)?;
         let laid_out = now();
-        let written = write(&self.rendered[&scope.slide.id].rendered.display_list)?;
+        let written = write(&self.rendered[&id].rendered.display_list)?;
         let serialized = now();
         Ok((
             written,
@@ -818,6 +842,10 @@ impl Renderer {
             },
         ))
     }
+}
+
+fn address(session: &pptx_edit::DeckSession) -> usize {
+    session.package() as *const pptx_parse::PptxPackage as usize
 }
 
 fn slide_json(slide: &pptx_render::SurfaceDisplayList) -> Result<String, EngineError> {
@@ -884,6 +912,7 @@ mod requested_fonts_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pptx_edit::test_counters::take_slides_read;
     use pptx_edit::{EditCtx, SlideScope, TextStyle};
     use yrs::{Map, ReadTxn, Transact};
 
@@ -2124,6 +2153,126 @@ mod tests {
         );
         assert_eq!(renderer.key_count, 4);
         assert_eq!(renderer.layout_count, 4);
+    }
+
+    #[test]
+    fn a_slide_that_is_not_there_leaves_the_last_one_clickable() {
+        let session = pptx_edit::DeckSession::open(DECK, 928).unwrap();
+        let other = pptx_edit::DeckSession::open(DECK, 929).unwrap();
+        let id = session.slide_ids().unwrap().remove(0);
+        let mut renderer = Renderer::new();
+        renderer.layout_slide_json(&session, 0).unwrap();
+        let key = renderer.slide_layout_key(&session, 0).unwrap();
+        assert!(renderer.set_active_slide(&session, &id, &key));
+        let points = || (0..960).step_by(16).map(|at| (at as f32, at as f32 / 2.0));
+        let hits = |renderer: &Renderer| points().map(|(x, y)| renderer.hit_test(x, y)).collect();
+        let before: Vec<_> = hits(&renderer);
+        assert!(before.iter().any(Option::is_some));
+        assert!(renderer.export_slide_json(&other, 99).is_err());
+        assert!(renderer.slide_layout_key(&other, 99).is_err());
+        assert!(renderer.layout_slide_json(&other, 99).is_err());
+        assert!(before == hits(&renderer));
+        assert!(renderer.set_active_slide(&session, &id, &key));
+        assert_eq!(renderer.slide_layout_key(&session, 0).unwrap(), key);
+    }
+
+    #[test]
+    fn a_slide_read_with_the_whole_deck_is_drawn_as_one_read_alone() {
+        let numbered = include_bytes!("../../pptx-parse/tests/fixtures/slide-number-fields.pptx");
+        let numbered = pptx_edit::DeckSession::open(numbered, 931).unwrap();
+        for session in [numbered, deck_with_internal_link()] {
+            let mut renderer = Renderer::new();
+            renderer.snapshot_with_layout_keys_json(&session).unwrap();
+            for index in 0..session.slide_ids().unwrap().len() as u32 {
+                take_slides_read();
+                let drawn = renderer.layout_slide_json(&session, index).unwrap();
+                assert_eq!(take_slides_read(), 0);
+                let alone = Renderer::new().layout_slide_json(&session, index);
+                assert_eq!(drawn, alone.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn pruning_keeps_the_slide_just_checked() {
+        let session = pptx_edit::DeckSession::open(DECK, 930).unwrap();
+        let context = EditCtx::local("test");
+        for index in session.slide_ids().unwrap().len()..257 {
+            session.insert_slide(&context, index as u32, None).unwrap();
+        }
+        let mut renderer = Renderer::new();
+        renderer.snapshot_with_layout_keys_json(&session).unwrap();
+        let ids = session.slide_ids().unwrap();
+        for id in &ids[100..] {
+            session.delete_slide(&context, id).unwrap();
+        }
+        renderer.prune_layout_keys(&session, &ids[256]).unwrap();
+        assert_eq!(renderer.layout_keys.len(), 101);
+        assert!(renderer.layout_keys.contains_key(&ids[256]));
+    }
+
+    #[test]
+    fn a_slide_is_read_once_after_every_change() {
+        let session = pptx_edit::DeckSession::open(DECK, 926).unwrap();
+        let colleague = pptx_edit::DeckSession::open(DECK, 927).unwrap();
+        let context = EditCtx::local("test");
+        let ids = session.slide_ids().unwrap();
+        let write = |session: &pptx_edit::DeckSession, index: usize, text: &str| {
+            let slide = session.slide_scope(index).unwrap().slide;
+            let mut stories = slide.shapes.iter().flat_map(|shape| &shape.text_stories);
+            let story = &stories.next().unwrap().id;
+            let style = TextStyle::default();
+            session
+                .insert_text(&context, story, 0, text, &style)
+                .unwrap();
+        };
+        let with_fonts = |weights: &[bool]| {
+            let mut renderer = Renderer::new();
+            for bold in weights {
+                renderer
+                    .register_font("Liberation Sans", *bold, false, FONT)
+                    .unwrap();
+            }
+            renderer
+        };
+        let look = |renderer: &mut Renderer, weights: &[bool]| {
+            [0, 1].map(|index| {
+                take_slides_read();
+                let key = renderer.slide_layout_key(&session, index).unwrap();
+                let frame = renderer.layout_slide_json(&session, index).unwrap();
+                assert_eq!(renderer.layout_slide_json(&session, index).unwrap(), frame);
+                assert_eq!(renderer.slide_layout_key(&session, index).unwrap(), key);
+                assert_eq!(take_slides_read(), 1);
+                let fresh = with_fonts(weights).layout_slide_json(&session, index);
+                assert_eq!(frame, fresh.unwrap());
+                frame
+            })
+        };
+        let mut renderer = with_fonts(&[false]);
+        let opened = look(&mut renderer, &[false]);
+
+        write(&session, 0, "Edited ");
+        let edited = look(&mut renderer, &[false]);
+        assert!(edited[0] != opened[0] && edited[1] == opened[1]);
+
+        assert!(session.undo());
+        assert_eq!(look(&mut renderer, &[false]), opened);
+
+        write(&colleague, 1, "From elsewhere ");
+        session
+            .apply_update_v1(&colleague.encode_state_as_update_v1())
+            .unwrap();
+        let shared = look(&mut renderer, &[false]);
+        assert!(shared[0] == opened[0] && shared[1] != opened[1]);
+
+        session.move_slide(&context, &ids[1], 0).unwrap();
+        let moved = look(&mut renderer, &[false]);
+        assert!(moved[0] != shared[0] && moved[1] != shared[1]);
+
+        renderer
+            .register_font("Liberation Sans", true, false, FONT)
+            .unwrap();
+        look(&mut renderer, &[false, true]);
     }
 
     #[test]
