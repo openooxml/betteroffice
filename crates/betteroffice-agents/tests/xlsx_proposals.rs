@@ -181,6 +181,7 @@ fn a_new_name_of_a_column_changes_the_sheets_whose_formulas_name_it() {
         totals_rows: 0,
         columns: vec!["Status".into()],
         style: Vec::new(),
+        filtered: false,
         created: Some(Default::default()),
     };
     let model = WorkbookModel {

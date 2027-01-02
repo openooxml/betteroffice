@@ -966,6 +966,7 @@ fn styled_table_prints_its_empty_body_through_the_last_visible_track() {
         totals_rows: 0,
         columns: ["A", "B", "C", "D", "E"].map(String::from).to_vec(),
         style,
+        filtered: false,
         created: None,
     });
     model.sheets.push(sheet);
