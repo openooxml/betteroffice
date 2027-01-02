@@ -101,11 +101,10 @@ pub(crate) const PPTX: &[(&str, Answer, &[&str])] = &[
 ];
 
 pub(crate) const XLSX: &[(&str, Answer, &[&str])] = &[
-    // The engine reads xl/workbook.xml by path, as preflight does.
     (
         "officeDocument",
         Modelled,
-        &["package_main_relationship_is_ignored"],
+        &["the_linked_workbook_is_read_whatever_its_name"],
     ),
     // By hand: the theme fallback path. The engine reads only its colours.
     (

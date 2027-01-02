@@ -8,6 +8,7 @@ import * as fontRequests from '../wasm/fontRequests';
 import * as wasm from '../wasm/loader';
 import * as recoveryUpdates from '../wasm/recoveryUpdates';
 import type { DeckSnapshot, ShapeRect } from '../types';
+import { decodeCommandDisplayList } from './commandGeometry';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { PRESENTATION_COMMAND_METHODS, type PresentationCommandAck, type PresentationCommandEnvelope,
   type PresentationCommandEvents, type PresentationCommandIntent, type PresentationCommandMethods } from './commandProtocol';
@@ -417,6 +418,240 @@ test('shape_identity_selection_checks_target_and_frame', async () => {
   } finally { await session.dispose(); }
 });
 
+/** A deck with a colleague: `change` is what happens between the picture the person sees and the act of the pointer on it. */
+async function beside(change: 'key' | 'undo' | 'colleague' | 'replaced') {
+  const bytes = await bounded(deck(['alpha']));
+  const session = await open(bytes), own = session.handle();
+  const peer = wasm.openPresentation(new Uint8Array(bytes), { clientId: 8150 });
+  const { slideId, shapeId, storyId } = session.story;
+  let ack: PresentationCommandAck = session.state, seq = 0;
+  const send = async (kind: string, payload: object, basis = ack, afterSeq?: number) => {
+    ack = await session.command(basis, ++seq, { kind, payload: { ...input, ...payload } }, afterSeq);
+    return ack;
+  };
+  const bold = () => send('formatText', { at: { source: 'confirmed', selection: { slideId, shapeId, storyId, anchor: 0, focus: 3, affinity: 'downstream' } },
+    patch: { bold: true } });
+  if (change === 'undo') await bold();
+  return { slide: () => own.snapshot().slides[0]!, slideId, shapeId, send, seq: () => seq, now: () => ack, frame: () => ack.frame ?? session.state.frame,
+    async change() {
+      if (change === 'key') return bold();
+      if (change === 'undo') return send('undo', {});
+      if (change === 'colleague') peer.insertText(storyId, 0, 'Z');
+      else {
+        const shape = peer.snapshot().slides[0]!.shapes[0]!;
+        peer.removeShape(slideId, shapeId);
+        peer.addShape(slideId, { name: 'Other', geometry: 'rect', fill: '#93C5FD', rect: { x: shape.x, y: shape.y, width: shape.width, height: shape.height } });
+      }
+      return send('applyRemoteUpdate', { bytes: peer.encodeStateAsUpdate().slice().buffer });
+    },
+    async dispose() { peer.dispose(); await session.dispose(); } };
+}
+
+test('a press into words behind a change by others or an undo lands between the letters the person saw', async () => {
+  for (const change of ['colleague', 'undo'] as const) {
+    const deck = await beside(change);
+    try {
+      const words = () => deck.slide().shapes[0]!.textStories[0]!.paragraphs[0]!.runs.map(({ text }) => text).join('');
+      if (change === 'undo') await deck.send('insertText', { at: { source: 'afterSeq', seq: deck.seq() }, text: 'QQQQQQ' }, deck.now(), deck.seq());
+      const frame = deck.frame();
+      expect(words()).toBe(change === 'undo' ? 'QQQQQQha' : 'alpha');
+      for (const [x, place] of change === 'colleague' ? [[400, 6], [400, 7]] : [[400, 5]]) {
+        await deck.change();
+        const pressed = await deck.send('selectAtPoint', { frame, x, y: 30, extend: false });
+        expect(pressed.outcomes.find(({ seq }) => seq === deck.seq())).toMatchObject({ status: 'applied' });
+        expect(pressed.selection).toMatchObject({ shapeId: deck.shapeId, anchor: place, focus: place });
+      }
+      expect(words()).toBe(change === 'undo' ? 'alpha' : 'ZZalpha');
+    } finally { await deck.dispose(); }
+  }
+});
+
+/** A slide with two text boxes and another slide, a colleague, and presses between the letters of a picture. */
+async function pictures(first = 'alpha', second = 'second') {
+  const source = await JSZip.loadAsync(await deck([first, 'other'])), part = 'ppt/slides/slide1.xml';
+  const slide = await source.file(part)!.async('string'), box = slide.match(/<p:sp>.*<\/p:sp>/s)![0];
+  source.file(part, slide.replace('</p:spTree>', `${box.replace('id="2"', 'id="3"').replace(/<a:off x="(\d+)" y="(\d+)"/,
+    (_, x, y) => `<a:off x="${x}" y="${Number(y) + 3600000}"`).replace(xml(first), xml(second))}</p:spTree>`));
+  const bytes = await source.generateAsync({ type: 'uint8array' });
+  const session = await open(bytes), own = session.handle(), peer = wasm.openPresentation(new Uint8Array(bytes), { clientId: 8150 });
+  const shapes = own.snapshot().slides[0]!.shapes, slideId = own.snapshot().slides[0]!.id, stories = shapes.map((shape) => shape.textStories[0]!.id);
+  let ack: PresentationCommandAck = session.state, seq = 0;
+  const on = async (basis: PresentationCommandAck, kind: string, payload: object, afterSeq?: number) => {
+    ack = await session.command(basis, ++seq, { kind, payload: { ...input, ...payload } }, afterSeq);
+    return ack.outcomes.find((outcome) => outcome.seq === seq)!;
+  };
+  const chosen = () => { const at = ack.selection; return at && at.kind === undefined ? [stories.indexOf(at.storyId), at.anchor, at.focus] : null; };
+  const other = own.snapshot().slides[1]!.id;
+  return { peer, slideId, other, shapes, stories, on, chosen, now: () => ack, seq: () => seq, text: (box: number) => own.story(stories[box]!).paragraphs[0]!.runs.map(({ text }) => text).join(''),
+    others: async (change: () => void) => { peer.applyUpdate(own.encodeStateAsUpdate()); change(); return on(ack, 'applyRemoteUpdate', { bytes: peer.encodeStateAsUpdate().slice().buffer }); },
+    /** Presses between two letters of the picture that came with `seen`. */
+    press(seen: PresentationCommandAck, box: number, place: number, more: object = {}, basis = ack, afterSeq?: number) {
+      const frame = seen.frame ?? session.state.frame!;
+      const line = decodeCommandDisplayList(frame).primitives.flatMap((one) => one.kind === 'textBox' && one.storyId === stories[box] ? one.lines : [])[0]!;
+      return on(basis, 'selectAtPoint', { frame, x: line.caretStops.find(({ position }) => position === place)!.x, y: line.y + line.height / 2, extend: false, ...more }, afterSeq);
+    },
+    async dispose() { peer.dispose(); await session.dispose(); } };
+}
+type Pictures = Awaited<ReturnType<typeof pictures>>;
+
+for (const [name, change, place, at] of [
+  ['both ends of the text', ({ peer, stories }) => { peer.insertText(stories[0]!, 5, 'Y'); peer.insertText(stories[0]!, 0, 'X'); }, 2, 3],
+  ['the letter behind the press', ({ peer, stories }) => { peer.deleteText(stories[0]!, 2, 3); peer.insertText(stories[0]!, 2, 'XY'); }, 2, 2],
+  ['the letter before the press', ({ peer, stories }) => { peer.deleteText(stories[0]!, 1, 2); peer.insertText(stories[0]!, 1, 'XY'); }, 2, 3],
+  ['the letters right at the press', ({ peer, stories }) => { peer.insertText(stories[0]!, 2, 'XY'); }, 2, 4],
+  ['the letters on both sides of the press', ({ peer, stories }) => { peer.deleteText(stories[0]!, 1, 3); }, 2, null],
+  ['the whole box', ({ peer, slideId, shapes }) => { peer.removeShape(slideId, shapes[0]!.id); }, 2, null],
+] as [string, (deck: Pictures) => void, number, number | null][]) test(`a press on an older picture goes by its letters when a colleague changes ${name}`, async () => {
+  const deck = await pictures();
+  try {
+    const seen = deck.now();
+    await deck.press(seen, 1, 3);
+    await deck.others(() => change(deck));
+    await deck.others(() => { deck.peer.insertText(deck.stories[1]!, 6, 'Z'); });
+    const before = deck.chosen(), outcome = await deck.press(seen, 0, place);
+    if (at === null) expect([outcome.status, outcome.reason, deck.chosen()]).toEqual(['refused', 'stale-basis', before]);
+    else expect([outcome.status, deck.chosen()]).toEqual(['applied', [0, at, at]]);
+  } finally { await deck.dispose(); }
+});
+
+test('a longer selection on an older picture starts where its other end stands now, or is refused', async () => {
+  for (const [name, from, change, more, want] of [
+    ['the same box', 0, ({ peer, stories }) => { peer.insertText(stories[0]!, 0, 'XY'); }, { extend: true }, [0, 6, 4]],
+    ['a drag', 0, ({ peer, stories }) => { peer.insertText(stories[0]!, 0, 'XY'); }, { extend: true, drag: true }, [0, 6, 4]],
+    ['a box that is gone', 1, ({ peer, slideId, shapes }) => { peer.removeShape(slideId, shapes[1]!.id); }, { extend: true, drag: true }, null],
+    ['a box that is gone, on the newest picture', 1, ({ peer, slideId, shapes }) => { peer.removeShape(slideId, shapes[1]!.id); }, { extend: true, drag: true, newest: true }, null],
+  ] as [string, number, (deck: Pictures) => void, object, number[] | null][]) {
+    const deck = await pictures();
+    try {
+      const seen = deck.now();
+      await deck.press(seen, from, 4);
+      await deck.others(() => change(deck));
+      const { newest, ...how } = more as { newest?: boolean }, picture = newest ? deck.now() : seen;
+      const seq = deck.seq(), outcome = await deck.press(picture, 0, 2, { ...how, at: { source: 'afterSeq', seq } }, deck.now(), seq);
+      expect([name, outcome.status, deck.chosen()]).toEqual([name, want ? 'applied' : 'refused', want]);
+    } finally { await deck.dispose(); }
+  }
+  const deck = await pictures();
+  try {
+    const seen = deck.now();
+    await deck.press(seen, 0, 4);
+    const chosen = deck.now();
+    await deck.others(() => { deck.peer.insertText(deck.stories[0]!, 0, 'XY'); });
+    const outcome = await deck.press(seen, 0, 2, { extend: true, at: { source: 'confirmed', selection: chosen.selection } }, chosen);
+    expect([outcome.status, outcome.reason, deck.chosen()]).toEqual(['refused', 'stale-basis', [0, 6, 6]]);
+  } finally { await deck.dispose(); }
+});
+
+test('Shift and a press into words beside a chosen shape places the caret, on an older picture as well', async () => {
+  for (const older of [false, true]) {
+    const deck = await pictures();
+    try {
+      await deck.on(deck.now(), 'insertShape', { slideId: deck.slideId, draft: { name: 'Plain', geometry: 'rect', fill: '#93C5FD',
+        rect: { x: 7000000, y: 3000000, width: 900000, height: 900000 } } });
+      expect(deck.now().selection?.kind).toBe('object');
+      const seen = deck.now();
+      const seq = deck.seq();
+      if (older) await deck.others(() => { deck.peer.insertText(deck.stories[0]!, 0, 'X'); });
+      const outcome = await deck.press(seen, 0, 2, { extend: true, at: { source: 'afterSeq', seq } }, deck.now(), seq);
+      expect([older, outcome.status, deck.chosen()]).toEqual([older, 'applied', older ? [0, 3, 3] : [0, 2, 2]]);
+    } finally { await deck.dispose(); }
+  }
+});
+
+test('a step that changes nothing leaves a press on the picture before it where it was', async () => {
+  for (const step of ['redo', 'applyRemoteUpdate']) {
+    const deck = await pictures();
+    try {
+      const seen = deck.now();
+      await deck.press(seen, 0, 0);
+      await deck.on(deck.now(), 'insertText', { text: 'X', at: { source: 'confirmed', selection: deck.now().selection } });
+      const known = deck.now(), outcome = step === 'redo' ? await deck.on(known, step, {}) : await deck.others(() => {});
+      expect([step, outcome.status, deck.text(0)]).toEqual([step, 'noop', 'Xalpha']);
+      for (const basis of [seen, deck.now()]) {
+        await deck.press(seen, 0, 2, {}, basis);
+        expect([step, deck.chosen()]).toEqual([step, [0, 3, 3]]);
+      }
+    } finally { await deck.dispose(); }
+  }
+});
+
+test('a press is refused on a picture whose letters were never read', async () => {
+  const inserted = await pictures();
+  try {
+    await inserted.on(inserted.now(), 'redo', {});
+    await inserted.press(inserted.now(), 0, 0);
+    await inserted.on(inserted.now(), 'insertText', { text: 'X', at: { source: 'confirmed', selection: inserted.now().selection } });
+    const seen = inserted.now();
+    await inserted.on(inserted.now(), 'insertSlide', { index: 1 });
+    await inserted.on(inserted.now(), 'activateSlide', { slideId: inserted.slideId });
+    expect([inserted.text(0), await inserted.press(seen, 0, 4)]).toMatchObject(['Xalpha', { status: 'refused', reason: 'stale-basis' }]);
+  } finally { await inserted.dispose(); }
+  for (const steps of [0, 17]) {
+    const away = await pictures();
+    try {
+      const seen = away.now();
+      await away.on(away.now(), 'activateSlide', { slideId: away.other });
+      await away.others(() => { away.peer.insertText(away.stories[0]!, 0, 'X'); });
+      await away.on(away.now(), 'activateSlide', { slideId: away.slideId });
+      for (let step = 0; step < steps; step += 1) await away.press(away.now(), 0, step % 5);
+      await away.on(away.now(), 'applyEdits', { request: { expectVersion: away.now().version,
+        steps: [{ op: 'setSlideHidden', target: { slideId: away.other }, hidden: true }] } });
+      expect([steps, away.text(0), await away.press(seen, 0, 2)]).toMatchObject([steps, 'Xalpha', { status: 'refused', reason: 'stale-basis' }]);
+    } finally { await away.dispose(); }
+  }
+});
+
+test('Shift and a press behind an undo place the caret, on the newest picture and on the one before', async () => {
+  for (const older of [false, true]) {
+    const deck = await pictures();
+    try {
+      await deck.press(deck.now(), 0, 0);
+      await deck.on(deck.now(), 'insertText', { text: 'X', at: { source: 'confirmed', selection: deck.now().selection } });
+      const seen = deck.now();
+      await deck.on(deck.now(), 'undo', {});
+      const seq = deck.seq(), outcome = await deck.press(older ? seen : deck.now(), 0, older ? 5 : 4, { extend: true, at: { source: 'afterSeq', seq } }, deck.now(), seq);
+      expect([older, deck.text(0), outcome.status, deck.chosen()]).toEqual([older, 'alpha', 'applied', [0, 4, 4]]);
+    } finally { await deck.dispose(); }
+  }
+});
+
+test('a press on a picture from before the person took a letter out and brought it back goes by the letter that stayed', async () => {
+  for (const [place, at] of [[2, 2], [3, 3]] as const) {
+    const deck = await pictures();
+    try {
+      const seen = deck.now();
+      await deck.press(seen, 0, 3);
+      await deck.on(deck.now(), 'deleteBackward', { unit: 'codePoint', at: { source: 'confirmed', selection: deck.now().selection } });
+      expect(deck.text(0)).toBe('alha');
+      await deck.on(deck.now(), 'undo', {});
+      expect(deck.text(0)).toBe('alpha');
+      expect([place, (await deck.press(seen, 0, place)).status, deck.chosen()]).toEqual([place, 'applied', [0, at, at]]);
+    } finally { await deck.dispose(); }
+  }
+});
+
+test('a press between two characters that a colleague joins is refused, and a double press takes the word that was pressed', async () => {
+  const joined = await pictures('\u{1F469}\u{1F469}');
+  try {
+    const seen = joined.now();
+    await joined.others(() => { joined.peer.insertText(joined.stories[0]!, 2, '\u200D'); });
+    expect(await joined.press(seen, 0, 2)).toMatchObject({ status: 'refused', reason: 'stale-basis' });
+  } finally { await joined.dispose(); }
+  const words = await pictures('one two');
+  try {
+    const seen = words.now();
+    await words.others(() => { words.peer.insertText(words.stories[0]!, 0, 'new '); });
+    await words.press(seen, 0, 5, { granularity: 'word' });
+    expect(words.chosen()).toEqual([0, 8, 11]);
+    await words.others(() => { words.peer.insertText(words.stories[0]!, 11, ' end'); });
+    for (const granularity of ['word', 'paragraph']) {
+      expect(await words.press(seen, 0, 7, { granularity })).toMatchObject({ status: 'refused', reason: 'stale-basis' });
+    }
+    expect((await words.press(seen, 0, 7)).status).toBe('applied');
+    expect(words.chosen()).toEqual([0, 15, 15]);
+  } finally { await words.dispose(); }
+});
+
 /** "Seed" with "ee" selected, and a colleague; `press` does a key of the person, `text` is what the person's document says. */
 async function seed(backward = false, [from, to] = [1, 3]) {
   const bytes = await bounded(deck(['Seed\nnext']));
@@ -645,6 +880,91 @@ test('a selection that a colleague has emptied is a caret like any other for all
       await one.others(() => { one.peer.insertText(one.storyId, one.peer.story(one.storyId).paragraphs[0]!.runs.map(({ text }) => text).join('').length + 1, 'Q'); });
       await one.press('insertText', { text: 'N' });
       expect([then, one.text()]).toEqual([then, `${line.replace('|', 'N')}\nQnext`]);
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a letter goes to the same place in a selection that a colleague has emptied, sent before or after the change', async () => {
+  for (const backward of [false, true]) for (const sentBefore of [false, true]) {
+    const one = await seed(backward);
+    try {
+      await one.others(() => { one.peer.insertText(one.storyId, 3, 'X'); });
+      await one.others(() => { one.peer.deleteText(one.storyId, 1, 3); });
+      const seq = sentBefore ? 1 : one.seq();
+      await one.send('insertText', { text: 'N', at: { source: 'afterSeq', seq } }, seq);
+      expect([backward, sentBefore, one.text()]).toEqual([backward, sentBefore, `${backward ? 'SNXd' : 'SXNd'}\nnext`]);
+    } finally { await one.dispose(); }
+  }
+});
+
+/** `P` is a colleague's letter and `p` a colleague's letter elsewhere; the rest is what a program of the person writes: what stands then, and what a Delete leaves. */
+const program = (start: number, end: number, text: string) => (one: Seed) => one.propose(start, end, text);
+const colleague = (at: number, text = 'P') => (one: Seed) => one.others(() => { one.peer.applyUpdate(one.state()); one.peer.insertText(one.storyId, at, text); });
+const BESIDE: [name: string, acts: ((one: Seed) => Promise<unknown>)[], between: string, left: string][] = [
+  ['between a choice and the text behind it', [program(3, 3, 'XY'), colleague(3)], 'SeePXYd', 'SPXYd'],
+  ['in the text behind a choice', [program(3, 3, 'XY'), colleague(4)], 'SeeXPYd', 'SPYd'],
+  ['behind the text behind a choice', [program(3, 3, 'XY'), colleague(5)], 'SeeXYPd', 'SPd'],
+  ['between a choice and the text in front of it', [program(1, 1, 'XY'), colleague(3)], 'SXYPeed', 'SXYPd'],
+  ['in the text in front of a choice', [program(1, 1, 'XY'), colleague(2)], 'SXPYeed', 'SXPYd'],
+  ['behind a choice before the program does', [colleague(3), program(3, 3, 'XY')], 'SeeXYPd', 'SPd'],
+  ['in the text that took the place of a choice', [program(1, 3, 'GOOD'), colleague(3)], 'SGOPODd', 'Sd'],
+  ['between the text that took the place of a choice and the one behind it', [program(1, 3, 'GOOD'), program(5, 5, 'XY'), colleague(5)], 'SGOODPXYd', 'SPXYd'],
+  ['between, and the program writes beside the choice again', [program(3, 3, 'XY'), colleague(3), program(3, 3, 'Z')], 'SeeZPXYd', 'SPXYd'],
+  ['between, and the program writes behind that', [program(3, 3, 'XY'), colleague(3), program(4, 4, 'Z')], 'SeePZXYd', 'SPZXYd'],
+  ['between, after a letter elsewhere', [program(3, 3, 'XY'), colleague(0, 'p'), colleague(4)], 'pSeePXYd', 'pSPXYd'],
+  ['elsewhere', [program(3, 3, 'XY'), colleague(0, 'p')], 'pSeeXYd', 'pSd'],
+];
+for (const [name, acts, between, left] of BESIDE) test(`a colleague writes ${name}: a key takes the choice, and a program's text only right beside it`, async () => {
+  for (const backward of [false, true]) for (const [key, payload, letter] of [['deleteForward', { unit: 'codePoint' }, ''], ['deleteBackward', { unit: 'codePoint' }, ''], ['insertText', { text: 'N' }, 'N']] as const) {
+    const one = await seed(backward);
+    try {
+      for (const act of acts) await act(one);
+      expect([backward, key, one.text()]).toEqual([backward, key, `${between}\nnext`]);
+      await one.press(key, payload);
+      const at = [...left].findIndex((_, index) => between[index] !== left[index] || between.length - index === left.length - index);
+      expect([backward, key, letter ? one.text().replace('N', '') : one.text(), at >= 0]).toEqual([backward, key, `${left}\nnext`, true]);
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a program\'s text beside a choice that a colleague takes out stays', async () => {
+  for (const backward of [false, true]) {
+    const one = await seed(backward);
+    try {
+      await one.propose(3, 3, 'XY');
+      await one.others(() => { one.peer.applyUpdate(one.state()); one.peer.deleteText(one.storyId, 1, 3); });
+      await one.press('deleteForward', { unit: 'codePoint' });
+      expect(one.text()).toBe('SXYd\nnext');
+      await one.press('deleteForward', { unit: 'codePoint' });
+      expect(one.text().length).toBe('SXYd\nnext'.length - 1);
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a key for a selection that a colleague emptied finds nothing, whatever the person deletes elsewhere', async () => {
+  for (const elsewhere of [true, false]) {
+    const one = await seed();
+    try {
+      const shown = one.ack();
+      await one.place(9);
+      const caret = one.seq();
+      await one.others(() => { one.peer.insertText(one.storyId, 3, 'X'); one.peer.deleteText(one.storyId, 1, 3); });
+      if (elsewhere) await one.on(shown, 'deleteBackward', { unit: 'codePoint', at: { source: 'afterSeq', seq: caret } }, caret);
+      await one.on(shown, 'deleteForward', { unit: 'codePoint', at: { source: 'afterSeq', seq: 1 } }, 1);
+      expect(one.text()).toBe(elsewhere ? 'SXd\nnex' : 'SXd\nnext');
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a selection that the person has emptied themselves is no longer there for a key that names it again', async () => {
+  for (const between of [false, true]) {
+    const one = await seed();
+    try {
+      await one.press('deleteForward', { unit: 'codePoint' });
+      if (between) await one.send('formatText', { patch: { bold: true }, at: { source: 'afterSeq', seq: 1 } }, 1);
+      const seq = between ? one.seq() : 1;
+      await one.send('deleteForward', { unit: 'codePoint', at: { source: 'afterSeq', seq } }, seq);
+      expect(one.text()).toBe('S\nnext');
     } finally { await one.dispose(); }
   }
 });

@@ -1136,9 +1136,7 @@ fn walk_story_chunks<T: ReadTxn>(
             .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
             .and_then(|cell| {
                 cell_paragraph
-                    .get_or_insert_with(|| {
-                        next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
-                    })
+                    .get_or_insert_with(|| next_cell_paragraph(cell, &chunks[chunk_index..], txn))
                     .as_ref()?
                     .run_attrs(cell, attributes)
             });
@@ -1165,11 +1163,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     .filter(|cell| cell.story == story_id)
                     .and_then(|cell| {
                         cell_paragraph.take().unwrap_or_else(|| {
-                            cell_text::CellParagraph::new(
-                                cell,
-                                story_id,
-                                pilcrow_values(pilcrow, txn),
-                            )
+                            cell_text::CellParagraph::new(cell, pilcrow_values(pilcrow, txn))
                         })
                     })
                     .map_or_else(
@@ -5706,7 +5700,6 @@ fn flush_paragraph(
 /// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
-    story_id: &str,
     chunks: &[yrs::types::text::Diff<YChange>],
     txn: &T,
 ) -> Option<cell_text::CellParagraph> {
@@ -5714,7 +5707,7 @@ fn next_cell_paragraph<T: ReadTxn>(
         Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => Some(pilcrow_values(pilcrow, txn)),
         _ => None,
     })?;
-    cell_text::CellParagraph::new(cell, story_id, values)
+    cell_text::CellParagraph::new(cell, values)
 }
 
 pub(crate) fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {

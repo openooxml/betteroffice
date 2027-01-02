@@ -1473,8 +1473,9 @@ const rows: Row<Docx>[] = [
       return f;
     },
     call: (_, f) => {
-      const body = JSON.parse(f.paragraphs('body')) as { paraId: string }[];
-      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, body.at(-1)!.paraId, 0)) as { parts: { story: string }[]; locked: boolean };
+      const body = JSON.parse(f.paragraphs('body')) as { paraId: string; text: string }[];
+      const last = body.at(-1)!;
+      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, last.paraId, last.text.length)) as { parts: { story: string }[]; locked: boolean };
       const texts = found.parts.map(({ story }) => (JSON.parse(f.paragraphs(story)) as { text: string }[])[0]!.text);
       if (!found.locked || !texts.includes('Open field') || texts.includes('Locked words')) throw new Error(`paragraph parts were ${JSON.stringify(texts)}`);
       return found;

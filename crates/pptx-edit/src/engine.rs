@@ -196,6 +196,9 @@ struct AnchorCaretArgs {
     to: Option<u32>,
     /// For a range that is anchored anew: the state it was first made in.
     seen: Option<String>,
+    /// With this, every unit from `index` on is anchored.
+    #[serde(default)]
+    units: bool,
 }
 
 /// A caret anchor across the JSON boundary: the story and its base64 v1-encoded sticky index.
@@ -219,10 +222,22 @@ struct RangeAnchorJson {
     within: Option<(u32, u32)>,
 }
 
+/// The units of a story by their ids, in runs of client, clock and length.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnitAnchorsJson {
+    story_id: String,
+    units: Vec<(u64, u32, u32)>,
+    /// To resolve them: which ones.
+    #[serde(default, skip_serializing)]
+    places: Vec<Option<u32>>,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AnchorJson {
     Range(RangeAnchorJson),
+    Units(UnitAnchorsJson),
     Caret(CaretAnchorJson),
 }
 
@@ -874,6 +889,17 @@ impl Document {
     pub fn anchor_caret_json(&self, args: &str) -> Result<String, EngineError> {
         let args: AnchorCaretArgs = parse_args(args)?;
         let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        if args.units {
+            let runs = self
+                .session
+                .unit_runs(&args.story_id, args.index)
+                .map_err(message_error)?;
+            return json(runs.map(|units| UnitAnchorsJson {
+                story_id: args.story_id,
+                units,
+                places: Vec::new(),
+            }));
+        }
         if let Some(to) = args.to {
             let [first, last] = self
                 .session
@@ -901,7 +927,8 @@ impl Document {
     }
 
     /// The current offset of an anchor from `anchorCaretJson`, or `null` once its story is gone.
-    /// For a range `[from, to]`, which meet where nothing of it is left.
+    /// For a range `[from, to]`, which meet where nothing of it is left, and for units the offset of
+    /// each, or `null` once it is gone.
     pub fn resolve_caret_anchor_json(&self, args: &str) -> Result<String, EngineError> {
         let decode = |text: &str| {
             base64::engine::general_purpose::STANDARD
@@ -916,6 +943,14 @@ impl Document {
                     story_id: caret.story_id,
                     position,
                 }))
+            }
+            AnchorJson::Units(UnitAnchorsJson {
+                story_id,
+                units,
+                places,
+            }) => {
+                let place = |index: Option<u32>| self.session.unit_place(&story_id, &units, index?);
+                json(places.into_iter().map(place).collect::<Vec<_>>())
             }
             AnchorJson::Range(range) => {
                 let ends = [position(&range.first)?, position(&range.last)?];

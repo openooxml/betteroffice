@@ -3156,7 +3156,10 @@ impl StoryParts<'_> {
             source,
             &serialized,
         );
-        if formatting_alone && !dropped.is_empty() {
+        // A break that went is more than formatting.
+        let told = part.breaks.as_ref();
+        let told = told.is_some_and(|told| !told.lines.is_empty());
+        if formatting_alone && !told && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
                     context,

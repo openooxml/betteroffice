@@ -1401,6 +1401,21 @@ impl EditingDoc {
         self.metadata.lock().unwrap().clone()
     }
 
+    /// The styles of `source` in `story`, with what the style of the table gives where it is a cell:
+    /// also in a session that joined another.
+    pub(crate) fn styles_in<'a>(
+        &self,
+        source: &'a seed::SourceMetadata,
+        story: &str,
+    ) -> std::borrow::Cow<'a, seed::StyleResolver> {
+        if source.lacks_table_styles(story)
+            && let Some(index) = self.source_index()
+        {
+            source.prepare_patch_table_styles(story, &index);
+        }
+        source.story_styles(story)
+    }
+
     /// [`Self::rebase_comment_writes`] after loading the state of another session.
     pub(crate) fn rebase_loaded_comment_writes(&self, written: HashSet<(String, Option<String>)>) {
         self.rebase_comment_writes(written);
@@ -2243,6 +2258,13 @@ impl EditingDoc {
         self.refuse_locked(&txn, &story_id)
             .map_err(|_| EditError::LockedSdt)?;
         identity::promote(self, &mut txn, &pilcrow);
+        if key == "pStyle"
+            && let Some(source) = self.source_metadata()
+        {
+            let previous = ops::paragraph::paragraph_formatting(&pilcrow, &txn);
+            let styles = self.styles_in(&source, &story_id);
+            ops::paragraph::follow_style(&mut txn, &pilcrow, &previous, Some(&value), &styles);
+        }
         pilcrow.insert(&mut txn, key, value);
         Ok(())
     }

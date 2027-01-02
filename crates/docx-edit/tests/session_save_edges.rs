@@ -134,6 +134,19 @@ fn remove_first_body_paragraph(doc: &EditingDoc) {
     body.remove_range(&mut txn, 0, end);
 }
 
+/// Takes the last unit out of `story`, as an app that edits the shared document can.
+fn remove_last_unit(doc: &EditingDoc, story: &str) {
+    let mut txn = doc.yrs_doc().transact_mut();
+    let text: TextRef = txn
+        .get_map("stories")
+        .and_then(|stories| stories.get(&txn, story))
+        .unwrap()
+        .cast()
+        .unwrap();
+    let last = text.len(&txn) - 1;
+    text.remove_range(&mut txn, last, 1);
+}
+
 fn notes_package(references: &str) -> Vec<u8> {
     let notes = format!(
         r#"<w:footnotes {NS}><w:footnote w:id="1">{}</w:footnote><w:footnote w:id="2">{}</w:footnote></w:footnotes>"#,
@@ -151,6 +164,59 @@ fn stamp_options() -> SessionSaveOptions {
     SessionSaveOptions {
         modified_by: Some("Ada".to_owned()),
         ..SessionSaveOptions::default()
+    }
+}
+
+#[test]
+fn a_page_break_that_ends_a_cover_page_is_all_that_its_save_takes_out() {
+    const BREAK: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    for before in [String::new(), run("Date")] {
+        for first in ["", BREAK] {
+            let lines = [
+                paragraph("10000001", &format!("{}{first}", run("Title"))),
+                paragraph("10000002", &run("Author")),
+                paragraph("10000003", &format!("{before}{BREAK}")),
+            ];
+            let control = format!(
+                r#"<w:sdt><w:sdtPr><w:id w:val="5"/><w:docPartObj><w:docPartGallery w:val="Cover Pages"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#,
+                lines.concat()
+            );
+            let body = format!("{control}{}", paragraph("10000004", &run("Next")));
+            let doc = open(&package(&body, true, &[]));
+            remove_last_unit(&doc, "body:sdt0");
+
+            let plan = doc.paragraph_save_plan();
+            let [part] = plan.spliced_parts.as_slice() else {
+                panic!("the document is written whole");
+            };
+            let told = part.breaks.as_ref().map(|told| told.lines.as_slice());
+            assert_eq!(told, Some([(2, vec![0], Vec::new())].as_slice()));
+            assert!(part.changed.is_empty() && part.removed.is_empty() && part.inserted.is_empty());
+        }
+    }
+}
+
+/// It is the only edit, and no line is written anew for it.
+#[test]
+fn a_page_break_deleted_from_a_control_is_never_left_in_the_file() {
+    const BREAK: &str = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let lines = [
+        paragraph("10000002", &format!("{}{BREAK}", run("abc"))),
+        paragraph("10000003", &run("def")),
+    ];
+    let control = format!(
+        "<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>",
+        lines.concat()
+    );
+    let first = paragraph("10000001", &run("a"));
+    let doc = open(&package(&format!("{first}{control}"), true, &[]));
+    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body:sdt0", 4, 5))
+        .unwrap();
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(plan.touched_parts.len(), 1);
+    match doc.save_docx() {
+        Ok(saved) => assert!(!document_xml(&saved.bytes).contains("<w:br")),
+        Err(error) => assert!(matches!(error, SessionSaveError::Unsupported(_))),
     }
 }
 
@@ -661,7 +727,7 @@ fn refuses_shading_edit_to_existing_paragraph_properties() {
     let mut delta = ParaAttrDelta::default();
     delta.other.insert(
         "shading".to_owned(),
-        Some(Any::from_json(r#"{"fill":"FFFF00"}"#).unwrap()),
+        Some(Any::from_json(r#"{"fill":{"rgb":"FFFF00"}}"#).unwrap()),
     );
     doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
         .unwrap();
@@ -672,6 +738,53 @@ fn refuses_shading_edit_to_existing_paragraph_properties() {
             family: ProjectionFamily::Fields, kind, paragraph: 0,
         })) if kind == "shading"
     ));
+}
+
+#[test]
+fn a_restyled_paragraph_saves_without_what_its_styles_give() {
+    let looks = [
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="EEEEEE"/>"#,
+        r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#,
+        r#"<w:tabs><w:tab w:val="left" w:pos="2000"/></w:tabs>"#,
+    ];
+    for look in looks {
+        let styles = format!(
+            r#"<w:styles {NS}><w:style w:type="paragraph" w:default="1" w:styleId="Body"><w:name w:val="Body"/></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:pPr>{look}</w:pPr></w:style></w:styles>"#
+        );
+        for (from, to, by_name) in [
+            ("Body", "Code", true),
+            ("Body", "Code", false),
+            ("Code", "Body", true),
+            ("Code", "Body", false),
+        ] {
+            let content = format!(
+                r#"<w:pPr><w:pStyle w:val="{from}"/></w:pPr>{}"#,
+                run("Text")
+            );
+            let body = paragraph("10000001", &content);
+            let doc = open(&package(&body, false, &[("styles.xml", "styles", &styles)]));
+            let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            if by_name {
+                doc.set_paragraph_attr(&key, "pStyle", Any::from(to))
+                    .unwrap();
+            } else {
+                let mut delta = ParaAttrDelta::default();
+                delta.other.insert("pStyle".to_owned(), Some(Any::from(to)));
+                doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
+                    .unwrap();
+            }
+            let saved = doc.save_docx();
+            let saved = saved.unwrap_or_else(|error| panic!("{from} to {to}, {look}: {error:?}"));
+            let xml = document_xml(&saved.bytes);
+            assert!(
+                xml.contains(&format!(r#"<w:pStyle w:val="{to}"/>"#)),
+                "{xml}"
+            );
+            for tag in ["<w:shd", "<w:pBdr", "<w:tabs"] {
+                assert!(!xml.contains(tag), "{xml}");
+            }
+        }
+    }
 }
 
 #[test]
