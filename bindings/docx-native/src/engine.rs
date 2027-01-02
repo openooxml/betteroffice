@@ -11,6 +11,7 @@ use std::thread::{self, ThreadId};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use docx_engine::{Document, EngineError, EngineErrorKind, Host};
+use docx_layout::display_list::Primitive;
 use docx_layout::skipped_effects::{self, PrimitiveAt, SkippedEffect};
 use napi::bindgen_prelude::{
     Array, ArrayBuffer, Buffer, Either, Float64Array, FnArgs, Function, FunctionRef, JsObjectValue,
@@ -435,39 +436,32 @@ fn byte_result(env: Env, bytes: Vec<u8>) -> Result<Uint8Array> {
     Uint8ArraySlice::from_arraybuffer(&buffer, 0, bytes.len())?.into_typed_array(&env)
 }
 
+fn image_references(primitives: &[Primitive]) -> impl Iterator<Item = &str> {
+    primitives.iter().filter_map(|primitive| match primitive {
+        Primitive::Image(image) => Some(image.rel_id.as_str()),
+        Primitive::Shape(shape) => {
+            let paint = shape.attrs.fill_paint.as_deref()?;
+            paint
+                .picture_src
+                .as_deref()
+                .or(paint.picture_rel_id.as_deref())
+        }
+        _ => None,
+    })
+}
+
 fn collect_png_images(
     document: &Document,
-    primitives: &[docx_layout::display_list::Primitive],
+    primitives: &[Primitive],
     scope: docx_raster::ImageScope<'_>,
     images: &mut docx_raster::ImageMap,
 ) {
-    let mut collect = |reference: &str| {
+    for reference in image_references(primitives) {
         let key = docx_raster::scoped_image_key(scope, reference);
         if let std::collections::hash_map::Entry::Vacant(entry) = images.entry(key)
             && let Some(bytes) = document.media_raster_bytes(reference)
         {
             entry.insert(bytes);
-        }
-    };
-    for primitive in primitives {
-        match primitive {
-            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id),
-            docx_layout::display_list::Primitive::Shape(shape) => {
-                if let Some(reference) = shape
-                    .attrs
-                    .fill_paint
-                    .as_ref()
-                    .and_then(|paint| {
-                        paint
-                            .get("pictureSrc")
-                            .or_else(|| paint.get("pictureRelId"))
-                    })
-                    .and_then(serde_json::Value::as_str)
-                {
-                    collect(reference);
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -493,43 +487,22 @@ fn insert_pdf_picture(
 
 fn collect_pdf_images(
     document: &Document,
-    primitives: &[docx_layout::display_list::Primitive],
+    primitives: &[Primitive],
     scope: docx_raster::ImageScope<'_>,
     images: &mut docx_raster::ImageMap,
     skipped: &mut std::collections::HashSet<String>,
     collected: &mut u64,
     cap: u64,
 ) {
-    let mut collect = |reference: &str| {
+    for reference in image_references(primitives) {
         let key = docx_raster::scoped_image_key(scope, reference);
         if images.contains_key(&key) || skipped.contains(reference) {
-            return;
+            continue;
         }
         if let Some(bytes) = document.media_raster_bytes(reference)
             && !insert_pdf_picture(images, collected, cap, key, bytes)
         {
             skipped.insert(reference.to_owned());
-        }
-    };
-    for primitive in primitives {
-        match primitive {
-            docx_layout::display_list::Primitive::Image(image) => collect(&image.rel_id),
-            docx_layout::display_list::Primitive::Shape(shape) => {
-                if let Some(reference) = shape
-                    .attrs
-                    .fill_paint
-                    .as_ref()
-                    .and_then(|paint| {
-                        paint
-                            .get("pictureSrc")
-                            .or_else(|| paint.get("pictureRelId"))
-                    })
-                    .and_then(serde_json::Value::as_str)
-                {
-                    collect(reference);
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -540,6 +513,27 @@ mod pdf_picture_tests {
 
     fn header_key(part: &str) -> String {
         docx_raster::scoped_image_key(docx_raster::ImageScope::HeaderFooter(part), "media:0")
+    }
+
+    #[test]
+    fn picture_fills_prefer_the_source_then_the_relationship() {
+        use serde_json::json;
+
+        let shape = |paint| {
+            json!({
+                "kind": "shape", "x": 0, "y": 0, "w": 1, "h": 1,
+                "geometryPath": [], "fillPaint": paint
+            })
+        };
+        let primitives = serde_json::from_value::<Vec<_>>(json!([
+            shape(json!({"kind": "picture", "pictureSrc": "media:2", "pictureRelId": "rId1"})),
+            shape(json!({"kind": "picture", "pictureRelId": "rId3"})),
+            shape(json!({"kind": "picture"})),
+            {"kind": "image", "x": 0, "y": 0, "w": 1, "h": 1, "relId": "rId4"}
+        ]))
+        .unwrap();
+        let references = image_references(&primitives).collect::<Vec<_>>();
+        assert_eq!(references, ["media:2", "rId3", "rId4"]);
     }
 
     #[test]

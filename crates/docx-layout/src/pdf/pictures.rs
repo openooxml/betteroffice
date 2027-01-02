@@ -15,8 +15,8 @@ use super::budget::{
     MAX_PAGE_SVG_WORK,
 };
 use super::geometry::{
-    BoxPx, PT, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
-    stroke, transform, transformed_bounds, visual,
+    BoxPx, PT, clip, ellipse, fill, finite, line, number, optional, paint, shape_dash, stroke,
+    transform, transformed_bounds, visual,
 };
 use super::{PdfAdapterError as Error, Result};
 use crate::display_list::{ImagePrimitive, RevisionKind};
@@ -235,19 +235,17 @@ impl Painter<'_, '_> {
         opacity: f32,
     ) -> Result<()> {
         if let Some(border) = image.attrs.border.as_deref() {
-            let width = property(border, "width", 0.0)?;
+            let width = optional(border.width.as_ref().and_then(Option::as_ref), 0.0)?;
             if width > 0.0 {
                 let color = border
-                    .get("color")
-                    .and_then(serde_json::Value::as_str)
+                    .color
+                    .as_ref()
+                    .and_then(Option::as_deref)
                     .unwrap_or("#000000");
-                let dash = if let Some(value) = border.get("dash") {
-                    Some(dash_array(value)?)
+                let dash = if let Some(Some(values)) = &border.dash {
+                    Some(values.iter().map(number).collect::<Result<Vec<_>>>()?)
                 } else {
-                    shape_dash(
-                        border.get("style").and_then(serde_json::Value::as_str),
-                        width,
-                    )?
+                    shape_dash(border.style.as_ref().and_then(Option::as_deref), width)?
                 };
                 self.ops.push(Op::StrokePath {
                     path: outline,

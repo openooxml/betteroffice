@@ -1,4 +1,5 @@
-use serde_json::{Number, Value};
+use crate::drawing::LineEnd;
+use serde_json::Number;
 
 use crate::display_list::{ShapePathCommand, ShapePrimitive};
 
@@ -34,17 +35,17 @@ pub(super) fn contains(shape: &ShapePrimitive, x: f64, y: f64, min_radius: f64) 
         }
     }
     let stroke = shape.stroke.as_ref();
-    let paint = |key: &str| attrs.stroke_paint.as_ref().and_then(|paint| paint.get(key));
-    let width = paint("width")
-        .and_then(Value::as_f64)
+    let paint = attrs.stroke_paint.as_deref();
+    let width = paint
+        .and_then(|p| p.width)
         .or_else(|| stroke.map(|stroke| num(&stroke.width)))
         .unwrap_or(if attrs.stroke_paint.is_some() {
             1.0
         } else {
             0.0
         });
-    let color = paint("color")
-        .and_then(Value::as_str)
+    let color = paint
+        .and_then(|p| p.color.as_deref())
         .or_else(|| stroke.map(|stroke| stroke.color.as_str()));
     if width <= 0.0
         || color.is_some_and(|color| {
@@ -71,14 +72,11 @@ pub(super) fn contains(shape: &ShapePrimitive, x: f64, y: f64, min_radius: f64) 
     } else {
         (x, y)
     };
-    let cap = paint("cap").and_then(Value::as_str).unwrap_or("flat");
-    let join = paint("join").and_then(Value::as_str).unwrap_or("miter");
-    let miter = paint("miterLimit")
-        .and_then(Value::as_f64)
-        .unwrap_or(4.0)
-        .max(1.0);
-    let dash = paint("dash")
-        .and_then(Value::as_str)
+    let cap = paint.and_then(|p| p.cap.as_deref()).unwrap_or("flat");
+    let join = paint.and_then(|p| p.join.as_deref()).unwrap_or("miter");
+    let miter = paint.and_then(|p| p.miter_limit).unwrap_or(4.0).max(1.0);
+    let dash = paint
+        .and_then(|p| p.dash.as_deref())
         .or_else(|| stroke.and_then(|stroke| stroke.dash.as_deref()));
     let stroke = Stroke {
         point,
@@ -86,7 +84,7 @@ pub(super) fn contains(shape: &ShapePrimitive, x: f64, y: f64, min_radius: f64) 
         cap,
         join,
         miter,
-        dash: dash_pattern(paint("customDash"), dash, width),
+        dash: dash_pattern(paint.and_then(|p| p.custom_dash.as_deref()), dash, width),
     };
     let mut paths: Vec<Vec<Point>> = Vec::new();
     let mut tangents = Vec::new();
@@ -155,24 +153,27 @@ pub(super) fn contains(shape: &ShapePrimitive, x: f64, y: f64, min_radius: f64) 
     let len = tangents.len();
     len >= 2
         && [
-            (paint("headEnd"), tangents[0], tangents[1]),
-            (paint("tailEnd"), tangents[len - 1], tangents[len - 2]),
+            (
+                paint.and_then(|p| p.head_end.as_ref()),
+                tangents[0],
+                tangents[1],
+            ),
+            (
+                paint.and_then(|p| p.tail_end.as_ref()),
+                tangents[len - 1],
+                tangents[len - 2],
+            ),
         ]
         .into_iter()
         .any(|(end, tip, toward)| end.is_some_and(|end| line_end(end, tip, toward, width, &stroke)))
 }
 
-fn dash_pattern(custom: Option<&Value>, name: Option<&str>, width: f64) -> Vec<f64> {
+fn dash_pattern(custom: Option<&[f64]>, name: Option<&str>, width: f64) -> Vec<f64> {
     let gap = (width * 2.0).max(2.0);
     let dash = (width * 3.0).max(2.0);
-    let custom = custom
-        .and_then(Value::as_array)
-        .filter(|values| !values.is_empty());
+    let custom = custom.filter(|values| !values.is_empty());
     let mut pattern = if let Some(values) = custom {
-        values
-            .iter()
-            .map(|value| value.as_f64().unwrap_or(0.0).max(0.0) * width)
-            .collect()
+        values.iter().map(|value| value.max(0.0) * width).collect()
     } else {
         match name.unwrap_or_default() {
             "dot" | "dotted" | "sysDot" => vec![width.max(1.0), gap],
@@ -345,25 +346,26 @@ impl Stroke<'_> {
     }
 }
 
-fn line_end(end: &Value, tip: Point, toward: Point, width: f64, stroke: &Stroke<'_>) -> bool {
+fn line_end(end: &LineEnd, tip: Point, toward: Point, width: f64, stroke: &Stroke<'_>) -> bool {
     let Some(kind) = end
-        .get("type")
-        .and_then(Value::as_str)
+        .end_type
+        .as_ref()
+        .and_then(Option::as_deref)
         .filter(|kind| *kind != "none")
     else {
         return false;
     };
-    let scale = |key| match end.get(key).and_then(Value::as_str) {
+    let scale = |v: &Option<Option<String>>| match v.as_ref().and_then(Option::as_deref) {
         Some("sm") => 0.75,
         Some("lg") => 1.5,
         _ => 1.0,
     };
     let (u, v) = unit(tip, toward);
-    let half_width = 2.0 * width * scale("width");
+    let half_width = 2.0 * width * scale(&end.width);
     if kind == "oval" {
         return (tip.0 - stroke.point.0).hypot(tip.1 - stroke.point.1) <= half_width;
     }
-    let length = 4.0 * width * scale("length");
+    let length = 4.0 * width * scale(&end.length);
     let base = (tip.0 + u * length, tip.1 + v * length);
     let normal = (-v * half_width, u * half_width);
     let mut points = vec![tip, (base.0 + normal.0, base.1 + normal.1)];

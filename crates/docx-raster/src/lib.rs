@@ -26,6 +26,9 @@ use docx_layout::display_list::{
     LinePrimitive, PageBorderPrimitive, PageBorderSide, PageBorderZOrder, Primitive, RectPrimitive,
     RevisionKind, ShapePathCommand, ShapePrimitive,
 };
+use docx_layout::drawing::{
+    DrawingEffect, FillPaint, LineEnd as StrokeEnd, PaintStop, PictureRect,
+};
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
 use docx_layout::text_placement::FontSpecCache;
 use ooxml_drawingml::camera::QuarterTurn;
@@ -35,7 +38,7 @@ use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
 };
 use ooxml_text::FontStore;
-use serde_json::{Number, Value};
+use serde_json::Number;
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LineCap, LineJoin,
     LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient,
@@ -1095,8 +1098,7 @@ fn has_picture_fill(shape: &ShapePrimitive) -> bool {
         .attrs
         .fill_paint
         .as_ref()
-        .and_then(|paint| paint.get("kind"))
-        .and_then(Value::as_str)
+        .and_then(|paint| paint.kind.as_deref())
         == Some("picture")
 }
 
@@ -1114,9 +1116,9 @@ fn picture_fill_source<'k>(
     }
     let paint = shape.attrs.fill_paint.as_ref()?;
     let reference = paint
-        .get("pictureSrc")
-        .or_else(|| paint.get("pictureRelId"))
-        .and_then(Value::as_str);
+        .picture_src
+        .as_deref()
+        .or(paint.picture_rel_id.as_deref());
     let Some(source) = reference.and_then(|rel_id| image_source(rel_id, scope, resources)) else {
         scratch.images.skip(
             reference.unwrap_or_default(),
@@ -1139,13 +1141,10 @@ struct PictureFillDraws {
     opacity: f32,
 }
 
-fn fill_number(paint: &Value, object: &str, key: &str) -> f32 {
-    paint
-        .get(object)
-        .and_then(|value| value.get(key))
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0) as f32
+fn picture_sides(rect: Option<&PictureRect>) -> [f32; 4] {
+    rect.map(PictureRect::sides)
+        .unwrap_or_default()
+        .map(|n| n.and_then(Number::as_f64).unwrap_or_default() as f32)
 }
 
 fn picture_fill_draws(
@@ -1163,11 +1162,10 @@ fn picture_fill_draws(
     let box_w = number_f32(&shape.w)?;
     let box_h = number_f32(&shape.h)?;
     let picture_opacity = paint
-        .get("pictureOpacity")
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
+        .picture_opacity
+        .filter(|v| v.is_finite())
         .map_or(1.0, |value| value.clamp(0.0, 1.0) as f32);
-    let tiled = paint.get("pictureFillMode").and_then(Value::as_str) == Some("tile");
+    let tiled = paint.picture_fill_mode.as_deref() == Some("tile");
     if tiled
         && let Some(draws) = picture_tiles(paint, source, intrinsic, box_x, box_y, box_w, box_h)
     {
@@ -1177,19 +1175,19 @@ fn picture_fill_draws(
             opacity: picture_opacity,
         });
     }
-    let stretch = |key: &str| fill_number(paint, "pictureStretchRect", key).clamp(-10.0, 10.0);
-    let (left, top) = (stretch("left"), stretch("top"));
-    let (right, bottom) = (stretch("right"), stretch("bottom"));
+    let [left, top, right, bottom] =
+        picture_sides(paint.picture_stretch_rect.as_ref()).map(|v| v.clamp(-10.0, 10.0));
     let frame = FRect {
         x: box_x + left * box_w,
         y: box_y + top * box_h,
         w: box_w * (1.0 - left - right),
         h: box_h * (1.0 - top - bottom),
     };
-    let crop = |key: &str| fill_number(paint, "pictureSrcRect", key);
+    let [crop_left, crop_top, crop_right, crop_bottom] =
+        picture_sides(paint.picture_src_rect.as_ref());
     let (source_width, source_height) = (source.width() as f32, source.height() as f32);
-    let requested_w = source_width * (1.0 - crop("left") - crop("right"));
-    let requested_h = source_height * (1.0 - crop("top") - crop("bottom"));
+    let requested_w = source_width * (1.0 - crop_left - crop_right);
+    let requested_h = source_height * (1.0 - crop_top - crop_bottom);
     if frame.w <= 0.0 || frame.h <= 0.0 || requested_w <= 0.0 || requested_h <= 0.0 {
         return Ok(PictureFillDraws {
             draws: Vec::new(),
@@ -1204,8 +1202,8 @@ fn picture_fill_draws(
             0.0,
             0.0,
             scale_y,
-            frame.x - crop("left") * source_width * scale_x,
-            frame.y - crop("top") * source_height * scale_y,
+            frame.x - crop_left * source_width * scale_x,
+            frame.y - crop_top * source_height * scale_y,
         )],
         frame: Some(frame),
         opacity: picture_opacity,
@@ -1215,7 +1213,7 @@ fn picture_fill_draws(
 /// The tile grid `a:tile` lays over a shape box, or `None` when it is empty or
 /// past the cap, which stretches instead.
 fn picture_tiles(
-    paint: &Value,
+    paint: &FillPaint,
     source: &Pixmap,
     intrinsic: Option<(f32, f32)>,
     box_x: f32,
@@ -1228,26 +1226,21 @@ fn picture_tiles(
     if box_w <= 0.0 || box_h <= 0.0 {
         return None;
     }
-    let tile = |key: &str, default: f32| {
-        paint
-            .get("pictureTile")
-            .and_then(|value| value.get(key))
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite())
+    let tile = paint.picture_tile.as_ref();
+    let value = |n: Option<&Option<Option<Number>>>, default: f32| {
+        n.and_then(Option::as_ref)
+            .and_then(Option::as_ref)
+            .and_then(Number::as_f64)
             .map_or(default, |value| value as f32)
     };
-    let tile_w = (source_width * tile("scaleX", 1.0).clamp(0.01, 100.0)).max(1.0);
-    let tile_h = (source_height * tile("scaleY", 1.0).clamp(0.01, 100.0)).max(1.0);
+    let tile_w = (source_width * value(tile.map(|t| &t.scale_x), 1.0).clamp(0.01, 100.0)).max(1.0);
+    let tile_h = (source_height * value(tile.map(|t| &t.scale_y), 1.0).clamp(0.01, 100.0)).max(1.0);
     if ((box_w / tile_w).ceil() + 1.0) * ((box_h / tile_h).ceil() + 1.0) > MAX_PICTURE_FILL_TILES {
         return None;
     }
-    let text = |key: &str| {
-        paint
-            .get("pictureTile")
-            .and_then(|value| value.get(key))
-            .and_then(Value::as_str)
-    };
-    let alignment = text("alignment").unwrap_or("tl");
+    let alignment = tile
+        .and_then(|tile| tile.alignment.as_ref()?.as_deref())
+        .unwrap_or("tl");
     let mut anchor_x = match alignment {
         "t" | "ctr" | "b" => box_x + (box_w - tile_w) / 2.0,
         "tr" | "r" | "br" => box_x + box_w - tile_w,
@@ -1258,11 +1251,13 @@ fn picture_tiles(
         "bl" | "b" | "br" => box_y + box_h - tile_h,
         _ => box_y,
     };
-    anchor_x += tile("offsetX", 0.0).clamp(-100_000.0, 100_000.0);
-    anchor_y += tile("offsetY", 0.0).clamp(-100_000.0, 100_000.0);
+    anchor_x += value(tile.map(|t| &t.offset_x), 0.0).clamp(-100_000.0, 100_000.0);
+    anchor_y += value(tile.map(|t| &t.offset_y), 0.0).clamp(-100_000.0, 100_000.0);
     let start_col = -((anchor_x - box_x) / tile_w).ceil() as i64;
     let start_row = -((anchor_y - box_y) / tile_h).ceil() as i64;
-    let flip = text("flip").unwrap_or("none");
+    let flip = tile
+        .and_then(|tile| tile.flip.as_ref()?.as_deref())
+        .unwrap_or("none");
     let flip_x = matches!(flip, "x" | "xy");
     let flip_y = matches!(flip, "y" | "xy");
     let (scale_x, scale_y) = (
@@ -1354,39 +1349,32 @@ fn max_axis_scale(transform: Transform) -> f32 {
 
 /// The shadow the web backend draws for a shape, the first shadow, outer shadow
 /// or glow, and how many of the shape's effects it leaves undrawn.
-fn shape_shadow(effects: &[Value]) -> Result<(Option<shadow::Shadow>, usize), String> {
-    let drawn = effects.iter().position(|effect| {
-        matches!(
-            effect.get("kind").and_then(Value::as_str),
-            Some("shadow" | "outerShadow" | "glow")
-        )
-    });
+fn shape_shadow(effects: &[DrawingEffect]) -> Result<(Option<shadow::Shadow>, usize), String> {
+    let drawn = effects
+        .iter()
+        .position(|effect| matches!(effect.kind(), Some("shadow" | "outerShadow" | "glow")));
     let Some(index) = drawn else {
         return Ok((None, effects.len()));
     };
     let effect = &effects[index];
-    let number = |key: &str| {
-        effect
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite())
-    };
+    let number = |field: &Option<Option<Number>>| field.as_ref()?.as_ref()?.as_f64();
     let color = color_with_opacity(
         effect
-            .get("color")
-            .and_then(Value::as_str)
+            .color
+            .as_ref()
+            .and_then(Option::as_deref)
             .unwrap_or("#000000"),
         1.0,
     )?;
-    let blur = number("blurRadius")
-        .or_else(|| number("size"))
+    let blur = number(&effect.blur_radius)
+        .or_else(|| number(&effect.size))
         .unwrap_or(0.0)
         .max(0.0) as f32;
-    let (dx, dy) = if effect.get("kind").and_then(Value::as_str) == Some("glow") {
+    let (dx, dy) = if effect.kind() == Some("glow") {
         (0.0, 0.0)
     } else {
-        let radians = number("direction").unwrap_or(0.0).to_radians();
-        let distance = number("distance").unwrap_or(0.0);
+        let radians = number(&effect.direction).unwrap_or(0.0).to_radians();
+        let distance = number(&effect.distance).unwrap_or(0.0);
         (
             (radians.cos() * distance) as f32,
             (radians.sin() * distance) as f32,
@@ -1406,87 +1394,51 @@ fn shape_fill(shape: &ShapePrimitive, opacity: f32) -> Result<Option<Paint<'stat
             .map(|color| solid_paint(color, opacity))
             .transpose();
     };
-    let object = value
-        .as_object()
-        .ok_or_else(|| "shape fillPaint must be an object".to_string())?;
-    ensure_keys(
-        object,
-        &[
-            "kind",
-            "color",
-            "angle",
-            "stops",
-            "gradientType",
-            "patternPreset",
-            "foregroundColor",
-            "backgroundColor",
-            "pictureRelId",
-            "pictureFillMode",
-            "pictureSrc",
-            "pictureSrcRect",
-            "pictureTile",
-            "pictureStretchRect",
-            "pictureOpacity",
-            "themeRefIndex",
-        ],
-        "shape fillPaint",
-    )?;
-    let kind = object
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("solid");
+    let kind = value.kind.as_deref().unwrap_or("solid");
+    let other_fields = [
+        ("patternPreset", value.pattern_preset.is_some()),
+        ("foregroundColor", value.foreground_color.is_some()),
+        ("backgroundColor", value.background_color.is_some()),
+        ("pictureRelId", value.picture_rel_id.is_some()),
+        ("pictureFillMode", value.picture_fill_mode.is_some()),
+        ("pictureSrc", value.picture_src.is_some()),
+        ("pictureSrcRect", value.picture_src_rect.is_some()),
+        ("pictureTile", value.picture_tile.is_some()),
+        ("pictureStretchRect", value.picture_stretch_rect.is_some()),
+        ("pictureOpacity", value.picture_opacity.is_some()),
+    ];
     match kind {
-        "none" => {
-            reject_shape_fill_fields(
-                object,
-                &[
-                    "color",
-                    "angle",
-                    "stops",
-                    "gradientType",
-                    "patternPreset",
-                    "foregroundColor",
-                    "backgroundColor",
-                    "pictureRelId",
-                    "pictureFillMode",
-                    "pictureSrc",
-                    "pictureSrcRect",
-                    "pictureTile",
-                    "pictureStretchRect",
-                    "pictureOpacity",
-                ],
-            )?;
-            Ok(None)
-        }
-        "solid" | "theme" => {
-            reject_shape_fill_fields(
-                object,
-                &[
-                    "angle",
-                    "stops",
-                    "gradientType",
-                    "patternPreset",
-                    "foregroundColor",
-                    "backgroundColor",
-                    "pictureRelId",
-                    "pictureFillMode",
-                    "pictureSrc",
-                    "pictureSrcRect",
-                    "pictureTile",
-                    "pictureStretchRect",
-                    "pictureOpacity",
-                ],
-            )?;
-            let Some(color) = object
-                .get("color")
-                .and_then(Value::as_str)
-                .or(shape.fill.as_deref())
-            else {
+        "none" | "solid" | "theme" => {
+            if let Some((field, _)) = [
+                ("color", kind == "none" && value.color.is_some()),
+                ("angle", value.angle.is_some()),
+                ("stops", value.stops.is_some()),
+                ("gradientType", value.gradient_type.is_some()),
+            ]
+            .into_iter()
+            .chain(other_fields)
+            .find(|(_, set)| *set)
+            {
+                return Err(format!(
+                    "unsupported shape {field} field for this fill kind"
+                ));
+            }
+            if kind == "none" {
                 return Ok(None);
-            };
-            Ok(Some(solid_paint(color, opacity)?))
+            }
+            value
+                .color
+                .as_deref()
+                .or(shape.fill.as_deref())
+                .map(|color| solid_paint(color, opacity))
+                .transpose()
         }
-        "gradient" => gradient_paint(shape, object, opacity).map(Some),
+        "gradient" => {
+            if let Some((field, _)) = other_fields.into_iter().find(|(_, set)| *set) {
+                return Err(format!("unsupported gradient fill field: {field}"));
+            }
+            gradient_paint(shape, value, opacity).map(Some)
+        }
         "pattern" => Err("unsupported shape fillPaint kind: pattern".to_string()),
         "picture" => shape
             .fill
@@ -1497,60 +1449,29 @@ fn shape_fill(shape: &ShapePrimitive, opacity: f32) -> Result<Option<Paint<'stat
     }
 }
 
-fn reject_shape_fill_fields(
-    object: &serde_json::Map<String, Value>,
-    fields: &[&str],
-) -> Result<(), String> {
-    if let Some(field) = fields.iter().find(|field| object.contains_key(**field)) {
-        return Err(format!(
-            "unsupported shape {field} field for this fill kind"
-        ));
-    }
-    Ok(())
-}
-
 fn gradient_paint(
     shape: &ShapePrimitive,
-    object: &serde_json::Map<String, Value>,
+    object: &FillPaint,
     opacity: f32,
 ) -> Result<Paint<'static>, String> {
-    for field in [
-        "patternPreset",
-        "foregroundColor",
-        "backgroundColor",
-        "pictureRelId",
-        "pictureFillMode",
-        "pictureSrc",
-        "pictureSrcRect",
-        "pictureTile",
-        "pictureStretchRect",
-        "pictureOpacity",
-    ] {
-        if object.contains_key(field) {
-            return Err(format!("unsupported gradient fill field: {field}"));
-        }
-    }
     let fallback = object
-        .get("color")
-        .and_then(Value::as_str)
+        .color
+        .as_deref()
         .or(shape.fill.as_deref())
         .unwrap_or("#000000");
-    let stops = gradient_stops(object.get("stops"), fallback, opacity)?;
+    let stops = gradient_stops(
+        object.stops.as_deref().unwrap_or_default(),
+        fallback,
+        opacity,
+    )?;
     let x = number_f32(&shape.x)?;
     let y = number_f32(&shape.y)?;
     let w = number_f32(&shape.w)?;
     let h = number_f32(&shape.h)?;
-    let gradient_type = object
-        .get("gradientType")
-        .and_then(Value::as_str)
-        .unwrap_or("linear");
+    let gradient_type = object.gradient_type.as_deref().unwrap_or("linear");
     let shader = match gradient_type {
         "linear" => {
-            let angle = object
-                .get("angle")
-                .map(value_f32)
-                .transpose()?
-                .unwrap_or(0.0);
+            let angle = visual_f32(object.angle.unwrap_or_default())?;
             let radians = angle.to_radians();
             let dx = radians.cos();
             let dy = radians.sin();
@@ -1588,37 +1509,31 @@ fn gradient_paint(
 }
 
 fn gradient_stops(
-    value: Option<&Value>,
+    values: &[PaintStop],
     fallback: &str,
     opacity: f32,
 ) -> Result<Vec<GradientStop>, String> {
     let mut stops = Vec::new();
-    if let Some(value) = value {
-        let values = value
-            .as_array()
-            .ok_or_else(|| "gradient stops must be an array".to_string())?;
-        for value in values {
-            let object = value
-                .as_object()
-                .ok_or_else(|| "gradient stop must be an object".to_string())?;
-            ensure_keys(object, &["position", "color"], "gradient stop")?;
-            let mut position = object
-                .get("position")
-                .map(value_f32)
-                .transpose()?
-                .unwrap_or(0.0);
-            if position > 1.0 {
-                position /= 100_000.0;
-            }
-            let color = object
-                .get("color")
-                .and_then(Value::as_str)
-                .unwrap_or(fallback);
-            stops.push((
-                position.clamp(0.0, 1.0),
-                color_with_opacity(color, opacity)?,
-            ));
+    for stop in values {
+        let mut position = stop
+            .position
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(number_f32)
+            .transpose()?
+            .unwrap_or(0.0);
+        if position > 1.0 {
+            position /= 100_000.0;
         }
+        let color = stop
+            .color
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or(fallback);
+        stops.push((
+            position.clamp(0.0, 1.0),
+            color_with_opacity(color, opacity)?,
+        ));
     }
     if stops.is_empty() {
         let color = color_with_opacity(fallback, opacity)?;
@@ -1655,32 +1570,22 @@ struct LineEnd {
     length: f32,
 }
 
-fn line_end(value: Option<&Value>) -> Result<Option<LineEnd>, String> {
-    let Some(object) = value.filter(|value| !value.is_null()) else {
-        return Ok(None);
-    };
-    let object = object
-        .as_object()
-        .ok_or_else(|| "shape stroke line end must be an object".to_string())?;
-    ensure_keys(
-        object,
-        &["type", "width", "length"],
-        "shape stroke line end",
-    )?;
-    let kind = object.get("type").and_then(Value::as_str).unwrap_or("none");
+fn line_end(end: &StrokeEnd) -> Option<LineEnd> {
+    let kind = end.end_type.as_ref()?.as_deref()?;
     if kind == "none" {
-        return Ok(None);
+        return None;
     }
-    let scale = |key: &str, base: f32| match object.get(key).and_then(Value::as_str) {
+    let scale = |v: &Option<Option<String>>, base: f32| match v.as_ref().and_then(Option::as_deref)
+    {
         Some("sm") => base * 0.75,
         Some("lg") => base * 1.5,
         _ => base,
     };
-    Ok(Some(LineEnd {
+    Some(LineEnd {
         kind: kind.to_owned(),
-        width: scale("width", 2.0),
-        length: scale("length", 4.0),
-    }))
+        width: scale(&end.width, 2.0),
+        length: scale(&end.length, 4.0),
+    })
 }
 
 fn path_endpoints(commands: &[ShapePathCommand]) -> Result<Option<[(f32, f32); 4]>, String> {
@@ -1763,49 +1668,36 @@ fn shape_stroke(shape: &ShapePrimitive, opacity: f32) -> Result<Option<ShapeStro
     let mut custom_dash = None;
     let mut style = StrokeStyle::default();
     let (mut head, mut tail) = (None, None);
-    if let Some(value) = &shape.attrs.stroke_paint {
-        let object = value
-            .as_object()
-            .ok_or_else(|| "shape strokePaint must be an object".to_string())?;
-        ensure_keys(
-            object,
-            &[
-                "color",
-                "width",
-                "dash",
-                "customDash",
-                "compound",
-                "alignment",
-                "cap",
-                "join",
-                "miterLimit",
-                "headEnd",
-                "tailEnd",
-            ],
-            "shape strokePaint",
-        )?;
-        color = object.get("color").and_then(Value::as_str).or(color);
-        if let Some(value) = object.get("width") {
-            width = value_f32(value)?;
+    if let Some(object) = &shape.attrs.stroke_paint {
+        color = object.color.as_deref().or(color);
+        if let Some(value) = object.width {
+            width = visual_f32(value)?;
         }
-        dash_name = object.get("dash").and_then(Value::as_str).or(dash_name);
+        dash_name = object.dash.as_deref().or(dash_name);
         custom_dash = object
-            .get("customDash")
-            .map(value_number_array)
+            .custom_dash
+            .as_ref()
+            .map(|values| {
+                values
+                    .iter()
+                    .copied()
+                    .map(visual_f32)
+                    .collect::<Result<Vec<_>, _>>()
+            })
             .transpose()?;
-        if let Some(compound) = object.get("compound").and_then(Value::as_str)
+        if let Some(compound) = object.compound.as_deref()
             && compound != "single"
         {
             return Err(format!("unsupported shape stroke compound: {compound}"));
         }
-        if let Some(alignment) = object.get("alignment").and_then(Value::as_str)
+        if let Some(alignment) = object.alignment.as_deref()
             && alignment != "center"
         {
             return Err(format!("unsupported shape stroke alignment: {alignment}"));
         }
-        head = line_end(object.get("headEnd"))?;
-        tail = line_end(object.get("tailEnd"))?;
-        if let Some(cap) = object.get("cap").and_then(Value::as_str) {
+        head = object.head_end.as_ref().and_then(line_end);
+        tail = object.tail_end.as_ref().and_then(line_end);
+        if let Some(cap) = object.cap.as_deref() {
             style.cap = match cap {
                 "flat" => LineCap::Butt,
                 "round" => LineCap::Round,
@@ -1813,7 +1705,7 @@ fn shape_stroke(shape: &ShapePrimitive, opacity: f32) -> Result<Option<ShapeStro
                 other => return Err(format!("unsupported shape stroke cap: {other}")),
             };
         }
-        if let Some(join) = object.get("join").and_then(Value::as_str) {
+        if let Some(join) = object.join.as_deref() {
             style.join = match join {
                 "miter" => LineJoin::Miter,
                 "round" => LineJoin::Round,
@@ -1821,8 +1713,8 @@ fn shape_stroke(shape: &ShapePrimitive, opacity: f32) -> Result<Option<ShapeStro
                 other => return Err(format!("unsupported shape stroke join: {other}")),
             };
         }
-        if let Some(limit) = object.get("miterLimit") {
-            style.miter_limit = value_f32(limit)?.max(1.0);
+        if let Some(limit) = object.miter_limit {
+            style.miter_limit = visual_f32(limit)?.max(1.0);
         }
     }
     if shape.stroke.is_none() && shape.attrs.stroke_paint.is_none() {
@@ -3120,26 +3012,25 @@ fn paint_image_border(
     let Some(value) = &image.attrs.border else {
         return Ok(());
     };
-    let object = value
-        .as_object()
-        .ok_or_else(|| "image border must be an object".to_string())?;
-    ensure_keys(object, &["width", "color", "style", "dash"], "image border")?;
-    let width = object
-        .get("width")
-        .map(value_f32)
+    let width = value
+        .width
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(number_f32)
         .transpose()?
         .unwrap_or(0.0);
     if width <= 0.0 {
         return Ok(());
     }
-    let color = object
-        .get("color")
-        .and_then(Value::as_str)
+    let color = value
+        .color
+        .as_ref()
+        .and_then(Option::as_deref)
         .unwrap_or("#000000");
-    let dash = if let Some(value) = object.get("dash") {
-        Some(value_number_array(value)?)
+    let dash = if let Some(Some(values)) = &value.dash {
+        Some(number_slice(values)?)
     } else {
-        shape_dash_pattern(object.get("style").and_then(Value::as_str), width)?
+        shape_dash_pattern(value.style.as_ref().and_then(Option::as_deref), width)?
     };
     let rect = Rect::from_xywh(frame.x, frame.y, frame.w, frame.h)
         .ok_or_else(|| "invalid image border rectangle".to_string())?;
@@ -4123,10 +4014,8 @@ pub(crate) fn number_f32(number: &Number) -> Result<f32, String> {
         .ok_or_else(|| "display-list number is outside the raster coordinate range".to_string())
 }
 
-fn value_f32(value: &Value) -> Result<f32, String> {
-    let value = value
-        .as_f64()
-        .ok_or_else(|| "visual field must be a number".to_string())? as f32;
+fn visual_f32(value: f64) -> Result<f32, String> {
+    let value = value as f32;
     value
         .is_finite()
         .then_some(value)
@@ -4135,15 +4024,6 @@ fn value_f32(value: &Value) -> Result<f32, String> {
 
 fn number_slice(values: &[Number]) -> Result<Vec<f32>, String> {
     values.iter().map(number_f32).collect()
-}
-
-fn value_number_array(value: &Value) -> Result<Vec<f32>, String> {
-    value
-        .as_array()
-        .ok_or_else(|| "visual field must be a number array".to_string())?
-        .iter()
-        .map(value_f32)
-        .collect()
 }
 
 /// The surface cap the published entry points enforce for themselves, so a
@@ -4234,21 +4114,10 @@ fn mix_color(left: Color, right: Color, amount: f32) -> Color {
     .unwrap_or(left)
 }
 
-fn ensure_keys(
-    object: &serde_json::Map<String, Value>,
-    allowed: &[&str],
-    context: &str,
-) -> Result<(), String> {
-    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(format!("unsupported {context} field: {key}"));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn overlapping_clipped_dashes_preserve_stroke_opacity() {
@@ -4309,11 +4178,11 @@ mod tests {
 
     #[test]
     fn shape_line_ends_point_back_along_the_outline() {
-        assert!(line_end(Some(&json!({"type": "none"}))).unwrap().is_none());
-        let end = line_end(Some(
-            &json!({"type": "triangle", "width": null, "length": "lg"}),
+        let read = |value| serde_json::from_value::<StrokeEnd>(value).unwrap();
+        assert!(line_end(&read(json!({"type": "none"}))).is_none());
+        let end = line_end(&read(
+            json!({"type": "triangle", "width": null, "length": "lg"}),
         ))
-        .unwrap()
         .unwrap();
         assert_eq!((end.width, end.length), (2.0, 6.0));
         let commands = [
@@ -4339,7 +4208,7 @@ mod tests {
         ] {
             assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
         }
-        let arrow = line_end(Some(&json!({"type": "arrow"}))).unwrap().unwrap();
+        let arrow = line_end(&read(json!({"type": "arrow"}))).unwrap();
         assert!(line_end_path(&arrow, tip, previous, 2.0).unwrap().1);
     }
 
@@ -4937,7 +4806,10 @@ mod tests {
                 page.pixels = pixels;
                 let photo = page.resolve("rIdPhoto", source()).expect("photo");
                 assert_eq!((photo.width(), photo.height()), size);
-                let paint = json!({ "pictureTile": { "scaleX": 0.1, "scaleY": 0.1 } });
+                let paint = serde_json::from_value(
+                    json!({ "pictureTile": { "scaleX": 0.1, "scaleY": 0.1 } }),
+                )
+                .unwrap();
                 let tiles =
                     picture_tiles(&paint, &photo, photo.intrinsic, 0.0, 0.0, 900.0, 600.0).unwrap();
                 let places: Vec<_> = tiles.iter().map(|tile| (tile.tx, tile.ty)).collect();

@@ -38,6 +38,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use docx_layout::display_list::{InlineSdtWidgetAttrs, StructuralRevisionKind};
+use docx_layout::drawing::{ShapeFill, ShapeStroke, ShapeTransform};
 use docx_layout::label_mark::mark_label;
 use docx_layout::types::{
     BlockId, BorderStyle, BoxEdges, CellBorderSpec, CellBorders, CellMarker, ChartBlock,
@@ -49,7 +50,7 @@ use docx_layout::types::{
     TableBlock, TableCell, TableRow, TextRun, UnderlineSpec,
 };
 use docx_parse::{drawingml::resolve_color_value_to_hex, scalars::ColorValue};
-use serde_json::{Map as JsonMap, Value};
+use serde_json::Value;
 use yrs::types::Attrs;
 use yrs::types::text::YChange;
 use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
@@ -3399,7 +3400,12 @@ fn image_transform_metrics(
     width: f64,
     height: f64,
     transform: Option<&str>,
-) -> (Option<f64>, Option<bool>, Option<bool>, Option<Value>) {
+) -> (
+    Option<f64>,
+    Option<bool>,
+    Option<bool>,
+    Option<ooxml_drawingml::ImageRotationBounds>,
+) {
     let rotation = transform
         .and_then(|value| value.split_once("rotate("))
         .and_then(|(_, tail)| tail.split_once("deg)"))
@@ -3412,13 +3418,11 @@ fn image_transform_metrics(
         width * crate::fmath::cos(radians).abs() + height * crate::fmath::sin(radians).abs();
     let bounds_height =
         width * crate::fmath::sin(radians).abs() + height * crate::fmath::cos(radians).abs();
-    let bounds = (rotation != 0.0).then(|| {
-        serde_json::json!({
-            "width": bounds_width,
-            "height": bounds_height,
-            "offsetX": (bounds_width - width) / 2.0,
-            "offsetY": (bounds_height - height) / 2.0,
-        })
+    let bounds = (rotation != 0.0).then_some(ooxml_drawingml::ImageRotationBounds {
+        width: Some(bounds_width),
+        height: Some(bounds_height),
+        offset_x: Some((bounds_width - width) / 2.0),
+        offset_y: Some((bounds_height - height) / 2.0),
     });
     (
         (rotation != 0.0).then_some(rotation),
@@ -3574,128 +3578,62 @@ fn lower_image_run<T: ReadTxn>(
     lower_image_values(&shared_values(image, txn), formatting, env)
 }
 
-fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
-    let command = |value: Value| value;
-    let close = || serde_json::json!({ "type": "close" });
-    Some(match shape_type {
-        "rect" | "textBox" => vec![
-            command(serde_json::json!({"type":"move","x":0,"y":0})),
-            command(serde_json::json!({"type":"line","x":1,"y":0})),
-            command(serde_json::json!({"type":"line","x":1,"y":1})),
-            command(serde_json::json!({"type":"line","x":0,"y":1})),
-            close(),
-        ],
-        "roundRect" => {
-            let r = 1.0 / 6.0;
-            vec![
-                serde_json::json!({"type":"move","x":r,"y":0}),
-                serde_json::json!({"type":"line","x":1.0-r,"y":0}),
-                serde_json::json!({"type":"quad","cpx":1,"cpy":0,"x":1,"y":r}),
-                serde_json::json!({"type":"line","x":1,"y":1.0-r}),
-                serde_json::json!({"type":"quad","cpx":1,"cpy":1,"x":1.0-r,"y":1}),
-                serde_json::json!({"type":"line","x":r,"y":1}),
-                serde_json::json!({"type":"quad","cpx":0,"cpy":1,"x":0,"y":1.0-r}),
-                serde_json::json!({"type":"line","x":0,"y":r}),
-                serde_json::json!({"type":"quad","cpx":0,"cpy":0,"x":r,"y":0}),
-                close(),
-            ]
-        }
-        "ellipse" => {
-            let k = 0.552_284_749_830_793_6 / 2.0;
-            vec![
-                serde_json::json!({"type":"move","x":1,"y":0.5}),
-                serde_json::json!({"type":"cubic","cp1x":1,"cp1y":0.5+k,"cp2x":0.5+k,"cp2y":1,"x":0.5,"y":1}),
-                serde_json::json!({"type":"cubic","cp1x":0.5-k,"cp1y":1,"cp2x":0,"cp2y":0.5+k,"x":0,"y":0.5}),
-                serde_json::json!({"type":"cubic","cp1x":0,"cp1y":0.5-k,"cp2x":0.5-k,"cp2y":0,"x":0.5,"y":0}),
-                serde_json::json!({"type":"cubic","cp1x":0.5+k,"cp1y":0,"cp2x":1,"cp2y":0.5-k,"x":1,"y":0.5}),
-                close(),
-            ]
-        }
-        "line" | "straightConnector1" => vec![
-            serde_json::json!({"type":"move","x":0,"y":0}),
-            serde_json::json!({"type":"line","x":1,"y":1}),
-        ],
-        "triangle" | "isosTriangle" => vec![
-            serde_json::json!({"type":"move","x":0.5,"y":0}),
-            serde_json::json!({"type":"line","x":1,"y":1}),
-            serde_json::json!({"type":"line","x":0,"y":1}),
-            close(),
-        ],
-        _ => return None,
-    })
-}
-
 fn shape_fill(
     values: &std::collections::HashMap<String, Any>,
     depth: usize,
-) -> Result<Value, BridgeError> {
-    let fill_type = map_string(values, "fillType").unwrap_or_else(|| "solid".to_owned());
-    let color = map_string(values, "fillColor");
-    let mut fill = JsonMap::new();
-    fill.insert("type".to_owned(), Value::String(fill_type.clone()));
-    if let Some(color) = color {
-        fill.insert("color".to_owned(), Value::String(color));
-    }
-    if fill_type == "gradient" {
-        if let Some(value) = map_string(values, "gradientType") {
-            fill.insert("gradientType".to_owned(), Value::String(value));
-        }
-        if let Some(value) = map_number(values, "gradientAngle") {
-            fill.insert("gradientAngle".to_owned(), Value::from(value));
-        }
+) -> Result<ShapeFill, BridgeError> {
+    let mut fill = ShapeFill {
+        kind: Some(map_string(values, "fillType").unwrap_or_else(|| "solid".to_owned())),
+        color: map_string(values, "fillColor"),
+        ..ShapeFill::default()
+    };
+    if fill.kind.as_deref() == Some("gradient") {
+        fill.gradient_type = map_string(values, "gradientType");
+        fill.gradient_angle = map_number(values, "gradientAngle").map(LayoutNumber::Float);
         if let Some(stops) = map_string(values, "gradientStops")
-            && let Some(stops) = drawing_payload(&stops, depth)?.filter(Value::is_array)
+            && let Some(Value::Array(stops)) = drawing_payload(&stops, depth)?
         {
-            fill.insert("gradientStops".to_owned(), stops);
+            fill.gradient_stops = Some(
+                stops
+                    .into_iter()
+                    .filter(Value::is_object)
+                    .filter_map(|v| serde_json::from_value(v).ok())
+                    .collect(),
+            );
         }
     }
-    Ok(Value::Object(fill))
+    Ok(fill)
 }
 
-fn shape_stroke(values: &std::collections::HashMap<String, Any>) -> Option<Value> {
-    let width = map_number(values, "outlineWidth");
-    let color = map_string(values, "outlineColor");
-    let dash = map_string(values, "outlineStyle");
-    if width.is_none() && color.is_none() && dash.is_none() {
-        return None;
-    }
-    let mut stroke = JsonMap::new();
-    if let Some(value) = color {
-        stroke.insert("color".to_owned(), Value::String(value));
-    }
-    if let Some(value) = width {
-        stroke.insert("width".to_owned(), Value::from(value));
-    }
-    if let Some(value) = dash {
-        stroke.insert("dash".to_owned(), Value::String(value));
-    }
-    Some(Value::Object(stroke))
+fn shape_stroke(values: &std::collections::HashMap<String, Any>) -> Option<ShapeStroke> {
+    let stroke = ShapeStroke {
+        width: map_number(values, "outlineWidth"),
+        color: map_string(values, "outlineColor"),
+        dash: map_string(values, "outlineStyle"),
+        ..ShapeStroke::default()
+    };
+    (stroke != ShapeStroke::default()).then_some(stroke)
 }
 
-fn shape_transform(values: &std::collections::HashMap<String, Any>) -> Option<Value> {
+fn shape_transform(values: &std::collections::HashMap<String, Any>) -> Option<ShapeTransform> {
+    let transform = map_string(values, "transform");
     let rotation = map_number(values, "rotation").or_else(|| {
-        map_string(values, "transform")
+        transform
             .as_deref()
             .and_then(|value| image_transform_metrics(1.0, 1.0, Some(value)).0)
     });
-    let flip_h = map_bool(values, "flipH") == Some(true)
-        || map_string(values, "transform").is_some_and(|value| value.contains("scaleX(-1)"));
-    let flip_v = map_bool(values, "flipV") == Some(true)
-        || map_string(values, "transform").is_some_and(|value| value.contains("scaleY(-1)"));
-    if rotation.is_none() && !flip_h && !flip_v {
-        return None;
-    }
-    let mut transform = JsonMap::new();
-    if let Some(value) = rotation {
-        transform.insert("rotation".to_owned(), Value::from(value));
-    }
-    if flip_h {
-        transform.insert("flipH".to_owned(), Value::Bool(true));
-    }
-    if flip_v {
-        transform.insert("flipV".to_owned(), Value::Bool(true));
-    }
-    Some(Value::Object(transform))
+    let flipped = |key, scale: &str| {
+        (map_bool(values, key) == Some(true)
+            || transform.as_ref().is_some_and(|v| v.contains(scale)))
+        .then_some(true)
+    };
+    let transform = ShapeTransform {
+        rotation: rotation.map(LayoutNumber::Float),
+        flip_h: flipped("flipH", "scaleX(-1)"),
+        flip_v: flipped("flipV", "scaleY(-1)"),
+        rotation_bounds: None,
+    };
+    (transform != ShapeTransform::default()).then_some(transform)
 }
 
 fn lower_shape_block<T: ReadTxn>(
@@ -3731,9 +3669,20 @@ fn lower_shape_block<T: ReadTxn>(
     let Some(geometry_path) = values
         .get("geometryPath")
         .and_then(any_json)
-        .and_then(|value| value.as_array().cloned())
-        .filter(|value| !value.is_empty())
-        .or_else(|| preset_geometry(&shape_type))
+        .and_then(|value| match value {
+            Value::Array(path) => Some(
+                path.into_iter()
+                    .filter_map(|v| serde_json::from_value(v).ok())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .filter(|path| !path.is_empty())
+        .or_else(|| match shape_type.as_str() {
+            "rect" | "textBox" | "roundRect" | "ellipse" | "line" | "straightConnector1"
+            | "triangle" | "isosTriangle" => shapes::legacy_preset(&shape_type),
+            _ => None,
+        })
     else {
         return Ok(None);
     };
@@ -3754,8 +3703,11 @@ fn lower_shape_block<T: ReadTxn>(
             id: BlockId::Str(format!("shape:{pm_start}")),
             shape_type,
             geometry_path,
-            fill: Some(shape_fill(&values, env.shape_styles.package_depth)?),
-            stroke: shape_stroke(&values),
+            fill: Some(Box::new(shape_fill(
+                &values,
+                env.shape_styles.package_depth,
+            )?)),
+            stroke: shape_stroke(&values).map(Box::new),
             transform: shape_transform(&values),
             width,
             height,
@@ -9281,6 +9233,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_shape_embed_keeps_integer_corners() {
+        let doc = EditingDoc::new(60);
+        doc.create_story("body", "AB", "Normal", "left").unwrap();
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::InsertEmbed {
+                index: 1,
+                kind: "shape".to_owned(),
+                payload: vec![("shapeType".to_owned(), Any::from("rect"))],
+                attrs: Attrs::new(),
+            }],
+            &EditCtx::local("", DATE),
+        )
+        .unwrap();
+        let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+        let text = serde_json::to_string(&blocks).unwrap();
+        assert!(text.contains(
+            r#""geometryPath":[{"type":"move","x":0,"y":0},{"type":"line","x":1,"y":0}"#
+        ));
+    }
+
+    #[test]
     fn inline_textless_shape_stays_one_paragraph_with_native_payload() {
         let doc = EditingDoc::new(60);
         doc.create_story("body", "AB", "Normal", "left").unwrap();
@@ -9327,10 +9301,16 @@ mod tests {
         assert_eq!(image.display_mode.as_deref(), Some("inline"));
         let inline = image.inline_shape.as_ref().expect("native payload");
         assert_eq!(inline.geometry_path.len(), 3);
-        assert_eq!(inline.geometry_path[0]["x"], 0.1);
-        assert_eq!(inline.fill.as_ref().unwrap()["color"], "#112233");
-        assert_eq!(inline.stroke.as_ref().unwrap()["color"], "#445566");
-        assert_eq!(inline.transform.as_ref().unwrap()["flipH"], true);
+        assert_eq!(json!(inline.geometry_path[0])["x"], 0.1);
+        assert_eq!(
+            inline.fill.as_ref().unwrap().color.as_deref(),
+            Some("#112233")
+        );
+        assert_eq!(
+            inline.stroke.as_ref().unwrap().color.as_deref(),
+            Some("#445566")
+        );
+        assert_eq!(inline.transform.as_ref().unwrap().flip_h, Some(true));
         assert_eq!(inline.children.len(), 1);
         assert_eq!((image.width, image.height), (96.0, 48.0));
         assert_eq!((image.pm_start, image.pm_end), (Some(2.0), Some(3.0)));

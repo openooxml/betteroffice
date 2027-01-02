@@ -1271,23 +1271,304 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
 }
 
 #[test]
-fn table_negative_zero_check_visits_nested_free_values() {
-    let table = |width: f64| {
+fn table_negative_zero_check_visits_nested_drawings() {
+    use docx_layout::display_list::ShapePathCommand;
+    use docx_layout::drawing::{
+        DrawingEffect, LineEnd, PaintStop, PictureRect, PictureTile, ShapeFill, ShapeStroke,
+        ShapeTransform, SimplePosition,
+    };
+    use docx_layout::types::{AxisPosition, CellBorderSpec, ImageRunPosition};
+    use ooxml_drawingml::scene::{
+        Axis, DrawingScene, Margins, Position, SceneColor, SceneColorTransform, SceneCommand,
+        SceneEffect, SceneFill, SceneGradient, SceneImageEffect, SceneImageEffects, SceneLineEnd,
+        SceneNode, SceneOutline, ScenePaint, ScenePattern, ScenePicture, ScenePoint, SceneShape,
+        SceneSize, SceneStop, SceneStroke, SceneTile, SceneTransform, TextBodyProperties, Wrap,
+    };
+    use ooxml_drawingml::{ImageCrop, ImagePadding, ImageRotationBounds};
+    use serde_json::{Number, Value};
+
+    macro_rules! record {
+        ($name:ident { $($field:ident: $value:expr),* $(,)? } omit { $($empty:ident),* $(,)? }) => {
+            $name { $($field: $value,)* $($empty: None,)* }
+        }
+    }
+
+    fn table(block: Value) -> LayoutBlock {
         serde_json::from_value(json!({
             "kind": "table", "id": "table",
-            "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [{
-                "kind": "image", "id": "picture", "src": "", "width": 1, "height": 1,
-                "effects": [{"styles": [{"width": width}]}]
-            }]}]}]
+            "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [block]}]}]
         }))
         .unwrap()
-    };
-    let negative = table(-0.0);
-    let positive = table(0.0);
+    }
 
-    assert!(!blocks_have_no_negative_zero(&negative, &positive));
-    assert!(!blocks_have_no_negative_zero(&positive, &negative));
-    assert!(blocks_have_no_negative_zero(&positive, &positive));
+    fn check(block: &Value, value: &Value, path: &str, positive: &LayoutBlock) {
+        match value {
+            Value::Object(map) => {
+                for (key, field) in map {
+                    check(block, field, &format!("{path}/{key}"), positive);
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    check(block, item, &format!("{path}/{index}"), positive);
+                }
+            }
+            Value::Number(number) if number.is_f64() => {
+                let mut changed = block.clone();
+                *changed.pointer_mut(path).unwrap() = json!(-0.0);
+                let negative = table(changed);
+                assert!(!blocks_have_no_negative_zero(&negative, positive), "{path}");
+                assert!(!blocks_have_no_negative_zero(positive, &negative), "{path}");
+            }
+            _ => {}
+        }
+    }
+
+    let number = || Some(Some(Number::from_f64(0.0).unwrap()));
+    let zero = Some(0.0);
+    let bounds = ImageRotationBounds {
+        width: zero,
+        height: zero,
+        offset_x: zero,
+        offset_y: zero,
+    };
+    let axis = AxisPosition {
+        align: None,
+        pos_offset: zero,
+        relative_to: None,
+    };
+    let position = record!(ImageRunPosition {
+        horizontal: Some(axis.clone()), vertical: Some(axis),
+        simple_pos: Some(SimplePosition { x: zero, y: zero })
+    } omit { use_simple_pos, relative_height, behind_doc });
+    let effect = record!(DrawingEffect {
+        amount: number(), blur_radius: number(), direction: number(), distance: number(),
+        opacity: number(), size: number(), threshold: number()
+    } omit { color, colors, kind, raw_name });
+    let outline = record!(CellBorderSpec { width: zero } omit { color, style, ooxml_style });
+    let crop = ImageCrop {
+        left: zero,
+        top: zero,
+        right: zero,
+        bottom: zero,
+    };
+    let extent = ImagePadding {
+        left: zero,
+        top: zero,
+        right: zero,
+        bottom: zero,
+    };
+    let picture = json!({
+        "kind": "image", "id": "picture", "src": "", "width": 1, "height": 1,
+        "anchor": {"position": position}, "rotationBounds": bounds, "crop": crop,
+        "effects": [effect], "outline": outline
+    });
+    let paragraph = json!({
+        "kind": "paragraph", "id": "inline", "runs": [{
+            "kind": "image", "src": "", "width": 1, "height": 1, "position": position,
+            "effectExtent": extent, "rotationBounds": bounds, "effects": [effect], "outline": outline,
+            "cropLeft": zero, "cropRight": zero, "cropTop": zero, "cropBottom": zero
+        }]
+    });
+
+    let rect = PictureRect {
+        left: number(),
+        top: number(),
+        right: number(),
+        bottom: number(),
+    };
+    let tile = record!(PictureTile {
+        offset_x: number(), offset_y: number(), scale_x: number(), scale_y: number()
+    } omit { alignment, flip });
+    let scalar = Some(docx_layout::types::LayoutNumber::Float(0.0));
+    let fill = record!(ShapeFill {
+        gradient_angle: scalar, gradient_stops: Some(vec![PaintStop { color: None, position: number() }]),
+        picture_opacity: scalar, picture_src_rect: Some(rect.clone()), picture_stretch_rect: Some(rect),
+        picture_tile: Some(tile), theme_ref_index: scalar
+    } omit { background_color, color, foreground_color, gradient_type, pattern_preset,
+        picture_fill_mode, picture_rel_id, picture_src, kind });
+    let end = LineEnd {
+        length: None,
+        end_type: None,
+        width: None,
+    };
+    let stroke = record!(ShapeStroke {
+        width: zero, miter_limit: zero, custom_dash: Some(vec![0.0, 0.0]),
+        head_end: Some(end.clone()), tail_end: Some(end)
+    } omit { alignment, cap, color, compound, dash, join });
+    let transform = record!(ShapeTransform {
+        rotation: scalar, rotation_bounds: Some(bounds)
+    } omit { flip_h, flip_v });
+    let coordinate = || Number::from_f64(0.0).unwrap();
+    let path = [
+        ShapePathCommand::Move {
+            x: coordinate(),
+            y: coordinate(),
+        },
+        ShapePathCommand::Line {
+            x: coordinate(),
+            y: coordinate(),
+        },
+        ShapePathCommand::Quad {
+            cpx: coordinate(),
+            cpy: coordinate(),
+            x: coordinate(),
+            y: coordinate(),
+        },
+        ShapePathCommand::Cubic {
+            cp1x: coordinate(),
+            cp1y: coordinate(),
+            cp2x: coordinate(),
+            cp2y: coordinate(),
+            x: coordinate(),
+            y: coordinate(),
+        },
+        ShapePathCommand::Close,
+    ];
+    let margins = || {
+        Some(Some(Margins {
+            left: number(),
+            right: number(),
+            top: number(),
+            bottom: number(),
+        }))
+    };
+    let body = record!(TextBodyProperties {
+        column_spacing: number(), columns: number(), font_scale: number(), line_spacing_reduction: number(),
+        margins: margins(), rotation: number(),
+        content: Some(Some(serde_json::from_value(json!([{"runs":[{"width": 0.0}]}])).unwrap()))
+    } omit { anchor, anchor_center, auto_fit, from_word_art, horizontal_overflow, preset_text_warp,
+        upright, vertical, vertical_overflow, wrap });
+    let shape = json!({
+        "kind": "shape", "id": "shape", "shapeType": "rect", "width": 1, "height": 1, "children": [],
+        "geometryPath": path, "fill": fill, "stroke": stroke, "transform": transform,
+        "position": position, "effects": [effect], "textBodyProperties": body
+    });
+
+    let point = || ScenePoint {
+        x: number(),
+        y: number(),
+    };
+    let size = || {
+        Some(Some(SceneSize {
+            width: number(),
+            height: number(),
+        }))
+    };
+    let axis = || {
+        Some(Some(Box::new(record!(Axis {
+        offset: number(), pos_offset: number()
+    } omit { alignment, relative_to }))))
+    };
+    let position = record!(Position {
+        horizontal: axis(), vertical: axis(), relative_height: number(), simple_pos: Some(Some(point()))
+    } omit { behind_doc, hidden, locked, use_simple_pos });
+    let wrap = record!(Wrap {
+        dist_b: number(), dist_l: number(), dist_r: number(), dist_t: number(), polygon: Some(vec![point()])
+    } omit { shape_kind, wrap_text });
+    let transform = record!(SceneTransform {
+        child_height: number(), child_offset_x: number(), child_offset_y: number(), child_width: number(),
+        height: number(), offset_x: number(), offset_y: number(), rotation: number(), width: number()
+    } omit { flip_h, flip_v });
+    let color = record!(SceneColor {
+        transforms: Some(Some(vec![record!(SceneColorTransform { value: number() } omit { kind })])),
+        luminance_modulation: number(), luminance_offset: number(), saturation_modulation: number(),
+        alpha: number()
+    } omit { rgb, theme_color, theme_tint, theme_shade, auto });
+    let color = || Some(Some(Box::new(color.clone())));
+    let gradient = record!(SceneGradient {
+        angle: number(),
+        stops: Some(Some(vec![SceneStop { position: number(), color: color() }]))
+    } omit { gradient_type });
+    let outline = record!(SceneOutline {
+        width: number(), color: color(), gradient: Some(Some(Box::new(gradient.clone())))
+    } omit { style, cap, join, head_end, tail_end });
+    let fill = record!(SceneFill {
+        color: color(), gradient: Some(Some(Box::new(gradient))),
+        pattern: Some(Some(Box::new(record!(ScenePattern {
+            fg: color(), bg: color()
+        } omit { preset }))))
+    } omit { fill_type });
+    let effects = SceneImageEffects {
+        brightness: number(),
+        contrast: number(),
+        saturation: number(),
+        ordered: Some(Some(vec![
+            record!(SceneImageEffect { amount: number(), threshold: number() } omit { kind, colors, raw_name }),
+        ])),
+    };
+    let image = record!(ScenePicture {
+        crop: margins(), effect_extent: margins(), effects: Some(Some(effects)), opacity: number(),
+        original_size: size(), outline: Some(Some(Box::new(outline.clone()))), padding: margins(),
+        position: Some(Some(Box::new(position.clone()))), rotation_bounds: Some(Some(Box::new(transform.clone()))),
+        size: size(), transform: Some(Some(Box::new(transform.clone()))), wrap: Some(Some(Box::new(wrap.clone())))
+    } omit { allow_overlap, alt, decorative, filename, hlink_href, horizontal_rule, hyperlink,
+        id, layout_in_cell, mime_type, name, no_change_aspect, relationship_id, shape_type, src, title, shape_kind });
+    let tile = record!(SceneTile {
+        offset_x: number(), offset_y: number(), scale_x: number(), scale_y: number()
+    } omit { alignment, flip });
+    let effect = record!(SceneEffect {
+        color: color(), blur_radius: number(), direction: number(),
+        distance: number(), opacity: number(), size: number()
+    } omit { kind, raw_name });
+    let mut paint = record!(ScenePaint {
+        angle: number(), background_color: color(), color: color(), foreground_color: color(),
+        focus_rect: margins(), picture_opacity: number(), src_rect: margins(), stretch_rect: margins(),
+        stops: Some(vec![SceneStop { color: color(), position: number() }]),
+        theme_ref_index: number(), tile: Some(Some(Box::new(tile)))
+    } omit { fill_mode, gradient_type, kind, path_shape, pattern_preset, picture,
+        rotate_with_shape, theme_color });
+    let end = SceneLineEnd {
+        length: None,
+        end_type: None,
+        width: None,
+    };
+    let stroke = record!(SceneStroke {
+        custom_dash: Some(Some(vec![Number::from_f64(0.0).unwrap()])),
+        fill: Some(Some(Box::new(paint.clone()))), head_end: Some(Some(end.clone())),
+        tail_end: Some(Some(end)), miter_limit: number(), theme_ref_index: number(), width: number()
+    } omit { alignment, cap, compound, dash, join });
+    let command = SceneCommand {
+        cp1x: number(),
+        cp1y: number(),
+        cp2x: number(),
+        cp2y: number(),
+        cpx: number(),
+        cpy: number(),
+        kind: None,
+        x: number(),
+        y: number(),
+    };
+    let child = record!(SceneShape {
+        effect_extent: margins(), effects: Some(vec![effect.clone()]), fill: Some(Some(Box::new(fill))),
+        fill_paint: Some(Some(Box::new(paint.clone()))), geometry_path: Some(vec![command]),
+        offset: Some(Some(point())), outline: Some(Some(Box::new(outline))),
+        position: Some(Some(Box::new(position))), relative_height: number(), size: size(),
+        stroke_paint: Some(Some(Box::new(stroke))), text_body: Some(Some(Box::new(body.clone()))),
+        text_body_properties: Some(Some(Box::new(body))), transform: Some(Some(Box::new(transform.clone()))),
+        wrap: Some(Some(Box::new(wrap)))
+    } omit { children, custom_geometry, decorative, description, drawing_run_xml, drawing_xml,
+        hidden, id, name, scene, shape_type, text_box, title, shape_kind });
+    paint.picture = Some(Some(Box::new(image)));
+    let node = record!(SceneNode {
+        effects: Some(vec![effect]), fill: Some(Box::new(paint)), shape: Some(Box::new(child)),
+        transform: Some(Box::new(transform))
+    } omit { children, id, kind, name, relationship_id });
+    let root = record!(SceneNode { children: Some(vec![node]) }
+        omit { effects, fill, id, kind, name, relationship_id, shape, transform });
+    let scene = record!(DrawingScene {
+        root: Some(root), version: number()
+    } omit { decorative, description, hidden, title });
+    let group = json!({
+        "kind": "shape", "id": "group", "shapeType": "group", "width": 1, "height": 1,
+        "geometryPath": [], "children": [shape], "scene": scene
+    });
+
+    for block in [picture, paragraph, group] {
+        let positive = table(block.clone());
+        assert!(blocks_have_no_negative_zero(&positive, &positive));
+        check(&block, &block, "", &positive);
+    }
 }
 
 fn table_reuse_package(first_cell: &str) -> Vec<u8> {

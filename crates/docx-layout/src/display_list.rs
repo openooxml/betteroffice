@@ -78,6 +78,9 @@
 //! to integers so the fields typed as integers survive a round trip through a
 //! host with a single number type.
 
+use crate::drawing::{
+    DrawingEffect, FillPaint, PictureBorder, PictureRect, ShapeFill, ShapeStroke, ShapeTransform,
+};
 use crate::fmath;
 use crate::label_mark::{MARK_LEN, marks, plain_label_runs};
 use crate::mark_style::{
@@ -87,7 +90,6 @@ use crate::table_grid::MergedColumns;
 use crate::transcode::{Both, Transcoder, read_by_kind};
 use crate::types::{BlockId, BlockKey, LayoutNumber, RevisionPaint, UnderlineSpec};
 use crate::utf16_index::RunTexts;
-use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
     PlotAxis, PlotAxisKind, PlotAxisRange, PlotAxisTitles, PlotChart, PlotChartText,
     PlotDataLabels, PlotGroup, PlotLegend, PlotLine, PlotMarker, PlotMarkerSymbol, PlotOp,
@@ -95,6 +97,8 @@ use ooxml_drawingml::chart::{
     chart_aria_label, chart_data, chart_plots_no_points, fallback_label_width, label_number_format,
     plot_chart_into,
 };
+use ooxml_drawingml::scene::{DrawingScene, TextBodyProperties};
+use ooxml_drawingml::{GeometryPathCommand, ImageCrop, ImageRotationBounds};
 #[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -545,22 +549,53 @@ pub struct DocAttrs {
     pub image_shape_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_frame: Option<Box<ContentFrame>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<Box<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill_paint: Option<Box<Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::drawing::items"
+    )]
+    pub effects: Vec<DrawingEffect>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub border: Option<Box<PictureBorder>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(ignore_serde))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub fill_paint: Option<Box<FillPaint>>,
     /// Lossless DrawingML stroke details beyond the plain colour/width/dash
     /// triple: compound, alignment, caps, joins, arrows and custom dashes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stroke_paint: Option<Box<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_extent: Option<Box<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drawing_scene: Option<Box<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text_body_properties: Option<Box<Value>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(ignore_serde))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub stroke_paint: Option<Box<ShapeStroke>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub effect_extent: Option<Box<PictureRect>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(ignore_serde))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub drawing_scene: Option<Box<DrawingScene>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub text_body_properties: Option<Box<TextBodyProperties>>,
     /// GlyphRun-only member flattened through the shared attrs (same pattern
     /// as the image/shape members above): the resolved CSS font shorthand the
     /// canvas fillText safety net uses when glyph outlines are unavailable,
@@ -2983,12 +3018,12 @@ struct ImageRunIn {
     flip_h: Option<bool>,
     #[serde(default)]
     flip_v: Option<bool>,
-    #[serde(default)]
-    rotation_bounds: Option<RotationBoundsIn>,
-    #[serde(default)]
-    effects: Vec<Value>,
-    #[serde(default)]
-    outline: Option<Value>,
+    #[serde(default, deserialize_with = "crate::drawing::bounds")]
+    rotation_bounds: Option<ImageRotationBounds>,
+    #[serde(default, deserialize_with = "crate::drawing::items")]
+    effects: Vec<DrawingEffect>,
+    #[serde(default, deserialize_with = "optional_object")]
+    outline: Option<PictureBorder>,
     #[serde(default)]
     decorative: Option<bool>,
     #[serde(default)]
@@ -3019,19 +3054,6 @@ struct ImageRunIn {
     pm_start: Option<i64>,
     #[serde(default)]
     pm_end: Option<i64>,
-}
-
-#[derive(Deserialize, Clone, Default)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RotationBoundsIn {
-    #[serde(default)]
-    width: Option<f64>,
-    #[serde(default)]
-    height: Option<f64>,
-    #[serde(default)]
-    offset_x: Option<f64>,
-    #[serde(default)]
-    offset_y: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -3435,36 +3457,24 @@ pub(crate) struct ImageBlockIn {
     pub(crate) flip_h: Option<bool>,
     #[serde(default)]
     pub(crate) flip_v: Option<bool>,
-    #[serde(default)]
-    pub(crate) rotation_bounds: Option<RotationBoundsIn>,
+    #[serde(default, deserialize_with = "crate::drawing::bounds")]
+    pub(crate) rotation_bounds: Option<ImageRotationBounds>,
     #[serde(default)]
     pub(crate) hlink_href: Option<String>,
     #[serde(default)]
     pub(crate) hlink_title: Option<String>,
     #[serde(default)]
     pub(crate) decorative: Option<bool>,
-    #[serde(default)]
-    pub(crate) crop: Option<CropIn>,
-    #[serde(default)]
-    pub(crate) effects: Vec<Value>,
-    #[serde(default)]
-    pub(crate) outline: Option<Value>,
+    #[serde(default, deserialize_with = "crate::drawing::crop")]
+    pub(crate) crop: Option<ImageCrop>,
+    #[serde(default, deserialize_with = "crate::drawing::items")]
+    pub(crate) effects: Vec<DrawingEffect>,
+    #[serde(default, deserialize_with = "optional_object")]
+    pub(crate) outline: Option<PictureBorder>,
     #[serde(default)]
     pub(crate) pm_start: Option<i64>,
     #[serde(default)]
     pub(crate) pm_end: Option<i64>,
-}
-
-#[derive(Deserialize, Clone, Default)]
-pub(crate) struct CropIn {
-    #[serde(default)]
-    top: Option<f64>,
-    #[serde(default)]
-    right: Option<f64>,
-    #[serde(default)]
-    bottom: Option<f64>,
-    #[serde(default)]
-    left: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -3476,14 +3486,14 @@ pub(crate) struct ShapeBlockIn {
     pub(crate) id: BlockId,
     #[serde(default)]
     shape_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::drawing::items")]
     geometry_path: Vec<ShapePathCommand>,
-    #[serde(default)]
-    fill: Option<ShapeFillIn>,
-    #[serde(default)]
-    stroke: Option<ShapeStrokeIn>,
-    #[serde(default)]
-    transform: Option<ShapeTransformIn>,
+    #[serde(default, deserialize_with = "optional_object")]
+    fill: Option<Box<ShapeFill>>,
+    #[serde(default, deserialize_with = "optional_object")]
+    stroke: Option<Box<ShapeStroke>>,
+    #[serde(default, deserialize_with = "optional_object")]
+    transform: Option<ShapeTransform>,
     #[serde(default)]
     #[allow(dead_code)]
     width: f64,
@@ -3502,14 +3512,14 @@ pub(crate) struct ShapeBlockIn {
     inner_measures: Vec<ParagraphExtentIn>,
     #[serde(default)]
     children: Vec<ShapeBlockIn>,
-    #[serde(default)]
-    scene: Option<Value>,
-    #[serde(default)]
-    effects: Vec<Value>,
-    #[serde(default)]
-    effect_extent: Option<Value>,
-    #[serde(default)]
-    text_body_properties: Option<Value>,
+    #[serde(default, deserialize_with = "optional_object")]
+    scene: Option<Box<DrawingScene>>,
+    #[serde(default, deserialize_with = "crate::drawing::items")]
+    effects: Vec<DrawingEffect>,
+    #[serde(default, deserialize_with = "optional_object")]
+    effect_extent: Option<PictureRect>,
+    #[serde(default, deserialize_with = "optional_object")]
+    text_body_properties: Option<Box<TextBodyProperties>>,
     #[serde(default)]
     relative_height: Option<u64>,
     #[serde(default)]
@@ -3801,94 +3811,6 @@ struct ChartLineIn {
     color: Option<String>,
     #[serde(default)]
     width_emu: Option<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShapeFillIn {
-    #[serde(rename = "type", default)]
-    kind: Option<String>,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default)]
-    gradient_type: Option<String>,
-    #[serde(default)]
-    gradient_angle: Option<f64>,
-    #[serde(default)]
-    gradient_stops: Vec<Value>,
-    #[serde(default)]
-    pattern_preset: Option<String>,
-    #[serde(default)]
-    foreground_color: Option<String>,
-    #[serde(default)]
-    background_color: Option<String>,
-    #[serde(default)]
-    picture_rel_id: Option<String>,
-    /// resolved SAFE embedded picture source (`data:`/`blob:` or a `media:{n}`
-    /// part token, minted by the parser from embedded parts; never an external
-    /// target)
-    #[serde(default)]
-    picture_src: Option<String>,
-    #[serde(default)]
-    picture_src_rect: Option<Value>,
-    #[serde(default)]
-    picture_fill_mode: Option<String>,
-    #[serde(default)]
-    picture_tile: Option<Value>,
-    #[serde(default)]
-    picture_stretch_rect: Option<Value>,
-    #[serde(default)]
-    picture_opacity: Option<f64>,
-    #[serde(default)]
-    theme_ref_index: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ShapeStrokeIn {
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default)]
-    width: Option<f64>,
-    #[serde(default)]
-    dash: Option<String>,
-    #[serde(default)]
-    compound: Option<String>,
-    #[serde(default)]
-    alignment: Option<String>,
-    #[serde(default)]
-    cap: Option<String>,
-    #[serde(default)]
-    join: Option<String>,
-    #[serde(default)]
-    miter_limit: Option<f64>,
-    #[serde(default)]
-    custom_dash: Vec<f64>,
-    #[serde(default)]
-    head_end: Option<Value>,
-    #[serde(default)]
-    tail_end: Option<Value>,
-}
-
-impl ShapeStrokeIn {
-    fn painted(&self) -> Option<(&str, f64)> {
-        let width = self.width.unwrap_or(1.0);
-        if width <= 0.0 {
-            return None;
-        }
-        Some((self.color.as_deref().unwrap_or("#000000"), width))
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShapeTransformIn {
-    #[serde(default)]
-    rotation: Option<f64>,
-    #[serde(default)]
-    flip_h: Option<bool>,
-    #[serde(default)]
-    flip_v: Option<bool>,
 }
 
 /// Positioned text-box input.
@@ -5687,7 +5609,7 @@ fn content_frame(
     y: f64,
     width: f64,
     height: f64,
-    bounds: Option<&RotationBoundsIn>,
+    bounds: Option<&ImageRotationBounds>,
 ) -> Option<ContentFrame> {
     let bounds = bounds?;
     Some(ContentFrame {
@@ -12606,7 +12528,7 @@ fn emit_shape_fragment(
 ) {
     let clip = block.scene.as_ref().and_then(|scene| {
         matches!(
-            scene.pointer("/root/kind").and_then(Value::as_str),
+            scene.root.as_ref()?.kind.as_deref(),
             Some("group" | "canvas")
         )
         .then(|| shape_text_bounds(frag, block))
@@ -12618,7 +12540,7 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
     let rotation = block
         .transform
         .as_ref()
-        .and_then(|transform| transform.rotation)
+        .and_then(|transform| transform.rotation.map(LayoutNumber::as_f64))
         .unwrap_or(0.0);
     let (sin, cos) = fmath::sin_cos(rotation.to_radians());
     let width = frag.width * cos.abs() + frag.height * sin.abs();
@@ -12632,18 +12554,20 @@ fn shape_text_bounds(frag: &ShapeFragmentIn, block: &ShapeBlockIn) -> ClipRect {
 }
 
 pub(super) fn shape_text_insets(
-    properties: Option<&Value>,
-    stroke: Option<&ShapeStrokeIn>,
+    properties: Option<&TextBodyProperties>,
+    stroke: Option<&ShapeStroke>,
 ) -> [f64; 4] {
-    let margins = properties.and_then(|properties| properties.get("margins"));
     let half_line = stroke
-        .and_then(ShapeStrokeIn::painted)
+        .and_then(ShapeStroke::painted)
         .map_or(0.0, |(_, width)| width / 2.0);
-    ["left", "right", "top", "bottom"].map(|side| {
-        margins
-            .and_then(|margins| margins.get(side))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
+    let Some(margins) = properties.and_then(|p| p.margins.as_ref()?.as_ref()) else {
+        return [half_line; 4];
+    };
+    [&margins.left, &margins.right, &margins.top, &margins.bottom].map(|side| {
+        side.as_ref()
+            .and_then(Option::as_ref)
+            .and_then(Number::as_f64)
+            .unwrap_or_default()
             + half_line
     })
 }
@@ -12691,24 +12615,22 @@ fn emit_shape_fragment_with_clip(
     attrs.group_id = block
         .scene
         .as_ref()
-        .and_then(|scene| scene.pointer("/root/id"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    attrs.fill_paint = shape_fill_paint(block.fill.as_ref()).map(Box::new);
-    let stroke = shape_stroke(block.stroke.as_ref());
+        .and_then(|scene| scene.root.as_ref()?.id.clone());
+    attrs.fill_paint = shape_fill_paint(block.fill.as_deref()).map(Box::new);
+    let stroke = shape_stroke(block.stroke.as_deref());
     attrs.stroke_paint = stroke
         .as_ref()
-        .and_then(|_| shape_stroke_paint(block.stroke.as_ref()))
+        .and_then(|_| shape_stroke_paint(block.stroke.as_deref()))
         .map(Box::new);
     attrs.effects = block.effects.clone();
     attrs.effect_extent = block.effect_extent.clone().map(Box::new);
-    attrs.drawing_scene = block.scene.clone().map(Box::new);
+    attrs.drawing_scene = block.scene.clone();
     attrs.image_shape_type = block
         .shape_type
         .as_deref()
         .filter(|name| ooxml_drawingml::is_corrected_connector_preset(name))
         .map(str::to_owned);
-    attrs.text_body_properties = block.text_body_properties.clone().map(Box::new);
+    attrs.text_body_properties = block.text_body_properties.clone();
 
     let decorative = block.decorative.unwrap_or_else(|| {
         block.inner_text.is_empty() && block.title.is_none() && block.description.is_none()
@@ -12720,7 +12642,7 @@ fn emit_shape_fragment_with_clip(
         w: px(frag.width),
         h: px(frag.height),
         geometry_path: scale_shape_path(&block.geometry_path, frag),
-        fill: shape_fill_color(block.fill.as_ref()),
+        fill: shape_fill_color(block.fill.as_deref()),
         stroke,
         transform: shape_transform(block.transform.as_ref()),
         decorative,
@@ -12728,8 +12650,10 @@ fn emit_shape_fragment_with_clip(
     }));
 
     if !block.inner_text.is_empty() {
-        let [margin_left, margin_right, margin_top, margin_bottom] =
-            shape_text_insets(block.text_body_properties.as_ref(), block.stroke.as_ref());
+        let [margin_left, margin_right, margin_top, margin_bottom] = shape_text_insets(
+            block.text_body_properties.as_deref(),
+            block.stroke.as_deref(),
+        );
         let mut flow = crate::header_footer::HeaderFooterFlow::default();
         let tops: Vec<f64> = block
             .inner_text
@@ -12744,10 +12668,8 @@ fn emit_shape_fragment_with_clip(
             })
             .collect();
         let content_height = flow.height();
-        let properties = block.text_body_properties.as_ref();
-        let vertical = properties
-            .and_then(|properties| properties.get("vertical"))
-            .and_then(Value::as_str);
+        let properties = block.text_body_properties.as_deref();
+        let vertical = properties.and_then(|p| p.direction());
         let vertical_rotation = match vertical {
             Some("vertical") => 90.0,
             Some("vertical270") => -90.0,
@@ -12763,8 +12685,7 @@ fn emit_shape_fragment_with_clip(
         let anchor = block
             .text_body_properties
             .as_ref()
-            .and_then(|properties| properties.get("anchor"))
-            .and_then(Value::as_str);
+            .and_then(|p| p.anchor.as_ref()?.as_deref());
         let anchor_offset = match anchor {
             Some("middle") => ((available_height - content_height) / 2.0).max(0.0),
             Some("bottom") => (available_height - content_height).max(0.0),
@@ -12774,13 +12695,8 @@ fn emit_shape_fragment_with_clip(
         let content_y = frag.y + margin_top + (body_height - available_height) / 2.0;
         let text_start = prims.len();
         let bounded = group_clip.is_some()
-            && properties
-                .and_then(|properties| properties.get("autoFit"))
-                .and_then(Value::as_str)
-                != Some("shape")
-            && properties
-                .and_then(|properties| properties.get("verticalOverflow"))
-                .and_then(Value::as_str)
+            && properties.and_then(|p| p.auto_fit.as_ref()?.as_deref()) != Some("shape")
+            && properties.and_then(|p| p.vertical_overflow.as_ref()?.as_deref())
                 != Some("overflow");
         for (i, para) in block.inner_text.iter().enumerate() {
             let (Some(pm), Some(&top)) = (block.inner_measures.get(i), tops.get(i)) else {
@@ -12833,24 +12749,19 @@ fn emit_shape_fragment_with_clip(
                 &[],
             );
         }
-        let shape_rotation = if properties
-            .and_then(|properties| properties.get("upright"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
+        let shape_rotation = if properties.and_then(|p| p.upright.flatten()) == Some(true) {
             0.0
         } else {
             block
                 .transform
                 .as_ref()
-                .and_then(|transform| transform.rotation)
+                .and_then(|transform| transform.rotation.map(LayoutNumber::as_f64))
                 .unwrap_or(0.0)
         };
         let rotation = shape_rotation
             + vertical_rotation
             + properties
-                .and_then(|properties| properties.get("rotation"))
-                .and_then(Value::as_f64)
+                .and_then(|p| p.rotation.as_ref()?.as_ref()?.as_f64())
                 .unwrap_or(0.0);
         rotate_shape_text(
             &mut prims[text_start..],
@@ -12960,67 +12871,54 @@ fn rotate_shape_text(primitives: &mut [Primitive], center: (f64, f64), rotation:
     }
 }
 
-fn shape_fill_color(fill: Option<&ShapeFillIn>) -> Option<String> {
+fn shape_fill_color(fill: Option<&ShapeFill>) -> Option<String> {
     let fill = fill?;
     ooxml_drawingml::resolve_shape_fill_color(fill.kind.as_deref(), fill.color.as_deref())
 }
 
-fn shape_fill_paint(fill: Option<&ShapeFillIn>) -> Option<Value> {
+fn shape_fill_paint(fill: Option<&ShapeFill>) -> Option<FillPaint> {
     let fill = fill?;
-    let mut paint = serde_json::Map::new();
-    if let Some(kind) = &fill.kind {
-        paint.insert("kind".to_string(), Value::String(kind.clone()));
-    }
-    if let Some(color) = &fill.color {
-        paint.insert("color".to_string(), Value::String(color.clone()));
-    }
-    if let Some(angle) = fill.gradient_angle.and_then(Number::from_f64) {
-        paint.insert("angle".to_string(), Value::Number(angle));
-    }
-    if !fill.gradient_stops.is_empty() {
-        paint.insert(
-            "stops".to_string(),
-            Value::Array(fill.gradient_stops.clone()),
-        );
-    }
-    for (key, value) in [
-        ("gradientType", fill.gradient_type.as_ref()),
-        ("patternPreset", fill.pattern_preset.as_ref()),
-        ("foregroundColor", fill.foreground_color.as_ref()),
-        ("backgroundColor", fill.background_color.as_ref()),
-        ("pictureRelId", fill.picture_rel_id.as_ref()),
-        ("pictureFillMode", fill.picture_fill_mode.as_ref()),
-    ] {
-        if let Some(value) = value {
-            paint.insert(key.to_string(), Value::String(value.clone()));
-        }
-    }
-    // resolved picture-fill source: pass through only parser-minted embedded
-    // schemes (data:/blob:, or a media:{n} part token) so a hand-crafted input
-    // cannot smuggle an external URL to the canvas image resolver
-    if let Some(src) = fill
-        .picture_src
-        .as_ref()
-        .filter(|src| src.starts_with("data:") || src.starts_with("blob:") || is_media_token(src))
-    {
-        paint.insert("pictureSrc".to_string(), Value::String(src.clone()));
-    }
-    for (key, value) in [
-        ("pictureSrcRect", fill.picture_src_rect.as_ref()),
-        ("pictureTile", fill.picture_tile.as_ref()),
-        ("pictureStretchRect", fill.picture_stretch_rect.as_ref()),
-    ] {
-        if let Some(value) = value {
-            paint.insert(key.to_string(), value.clone());
-        }
-    }
-    if let Some(opacity) = fill.picture_opacity.and_then(Number::from_f64) {
-        paint.insert("pictureOpacity".to_string(), Value::Number(opacity));
-    }
-    if let Some(index) = fill.theme_ref_index {
-        paint.insert("themeRefIndex".to_string(), Value::Number(index.into()));
-    }
-    (!paint.is_empty()).then_some(Value::Object(paint))
+    let paint = FillPaint {
+        kind: fill.kind.clone(),
+        color: fill.color.clone(),
+        angle: fill
+            .gradient_angle
+            .map(LayoutNumber::as_f64)
+            .filter(|n| n.is_finite()),
+        stops: fill
+            .gradient_stops
+            .clone()
+            .filter(|stops| !stops.is_empty()),
+        gradient_type: fill.gradient_type.clone(),
+        pattern_preset: fill.pattern_preset.clone(),
+        foreground_color: fill.foreground_color.clone(),
+        background_color: fill.background_color.clone(),
+        picture_rel_id: fill.picture_rel_id.clone(),
+        picture_fill_mode: fill.picture_fill_mode.clone(),
+        // Only embedded sources, so no address reaches the picture loader.
+        picture_src: fill
+            .picture_src
+            .as_ref()
+            .filter(|src| {
+                src.starts_with("data:") || src.starts_with("blob:") || is_media_token(src)
+            })
+            .cloned(),
+        picture_src_rect: fill.picture_src_rect.clone(),
+        picture_tile: fill.picture_tile.clone(),
+        picture_stretch_rect: fill.picture_stretch_rect.clone(),
+        picture_opacity: fill
+            .picture_opacity
+            .map(LayoutNumber::as_f64)
+            .filter(|n| n.is_finite()),
+        theme_ref_index: fill.theme_ref_index.and_then(|index| match index {
+            LayoutNumber::Signed(n) => u64::try_from(n).ok(),
+            LayoutNumber::Unsigned(n) => Some(n),
+            LayoutNumber::Float(n) => {
+                (n.fract() == 0.0 && (0.0..u64::MAX as f64).contains(&n)).then_some(n as u64)
+            }
+        }),
+    };
+    (paint != FillPaint::default()).then_some(paint)
 }
 
 /// A `media:{n}` token naming a package part the host resolves.
@@ -13030,48 +12928,13 @@ fn is_media_token(src: &str) -> bool {
     })
 }
 
-fn shape_stroke_paint(stroke: Option<&ShapeStrokeIn>) -> Option<Value> {
-    let stroke = stroke?;
-    let mut paint = serde_json::Map::new();
-    for (key, value) in [
-        ("color", stroke.color.as_ref()),
-        ("dash", stroke.dash.as_ref()),
-        ("compound", stroke.compound.as_ref()),
-        ("alignment", stroke.alignment.as_ref()),
-        ("cap", stroke.cap.as_ref()),
-        ("join", stroke.join.as_ref()),
-    ] {
-        if let Some(value) = value {
-            paint.insert(key.to_string(), Value::String(value.clone()));
-        }
-    }
-    for (key, value) in [("width", stroke.width), ("miterLimit", stroke.miter_limit)] {
-        if let Some(value) = value.and_then(Number::from_f64) {
-            paint.insert(key.to_string(), Value::Number(value));
-        }
-    }
-    if !stroke.custom_dash.is_empty() {
-        paint.insert(
-            "customDash".to_string(),
-            Value::Array(
-                stroke
-                    .custom_dash
-                    .iter()
-                    .filter_map(|value| Number::from_f64(*value).map(Value::Number))
-                    .collect(),
-            ),
-        );
-    }
-    if let Some(value) = &stroke.head_end {
-        paint.insert("headEnd".to_string(), value.clone());
-    }
-    if let Some(value) = &stroke.tail_end {
-        paint.insert("tailEnd".to_string(), value.clone());
-    }
-    (!paint.is_empty()).then_some(Value::Object(paint))
+fn shape_stroke_paint(stroke: Option<&ShapeStroke>) -> Option<ShapeStroke> {
+    let mut paint = stroke?.clone();
+    paint.custom_dash = paint.custom_dash.filter(|dash| !dash.is_empty());
+    (paint != ShapeStroke::default()).then_some(paint)
 }
 
-fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> {
+fn shape_stroke(stroke: Option<&ShapeStroke>) -> Option<ShapeStrokePrimitive> {
     let stroke = stroke?;
     let (color, width) = stroke.painted()?;
     Some(ShapeStrokePrimitive {
@@ -13084,9 +12947,13 @@ fn shape_stroke(stroke: Option<&ShapeStrokeIn>) -> Option<ShapeStrokePrimitive> 
     })
 }
 
-fn shape_transform(transform: Option<&ShapeTransformIn>) -> Option<ShapeTransformPrimitive> {
+fn shape_transform(transform: Option<&ShapeTransform>) -> Option<ShapeTransformPrimitive> {
     let transform = transform?;
-    let rotation = transform.rotation.filter(|r| *r != 0.0).map(px);
+    let rotation = transform
+        .rotation
+        .map(LayoutNumber::as_f64)
+        .filter(|r| *r != 0.0)
+        .map(px);
     let flip_h = transform.flip_h == Some(true);
     let flip_v = transform.flip_v == Some(true);
     if rotation.is_none() && !flip_h && !flip_v {

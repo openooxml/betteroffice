@@ -477,12 +477,12 @@ impl Reader<'_> {
     ) -> Result<(), String> {
         if !shape.is_deletion {
             if let Some(fill) = &shape.fill
-                && fill.get("type").and_then(|v| v.as_str()) == Some("picture")
+                && fill.kind.as_deref() == Some("picture")
                 && self.body
                 && !context.repeated
             {
                 self.picture(
-                    fill.get("pictureRelId").and_then(|v| v.as_str()),
+                    fill.picture_rel_id.as_deref(),
                     shape.description.as_deref(),
                     shape.width,
                     shape.height,

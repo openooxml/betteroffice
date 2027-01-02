@@ -351,7 +351,7 @@ impl Content {
 /// Whether a shape is filled with a picture, as those of a group are.
 fn is_picture(attrs: &DocAttrs) -> bool {
     let fill = attrs.fill_paint.as_ref();
-    fill.is_some_and(|fill| fill.get("kind").and_then(|kind| kind.as_str()) == Some("picture"))
+    fill.is_some_and(|fill| fill.kind.as_deref() == Some("picture"))
 }
 
 /// Whether a primitive belongs to a header row that is painted again on a later page.

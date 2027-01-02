@@ -53,7 +53,9 @@ use crate::display_list::{
     note_group_id,
 };
 use serde::Serialize;
-use serde_json::{Number, Value};
+use serde_json::Number;
+#[cfg(test)]
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1379,23 +1381,22 @@ fn shape_can_hit(shape: &ShapePrimitive) -> bool {
                 .attrs
                 .drawing_scene
                 .as_ref()
-                .is_some_and(|scene| scene.get("root").is_some_and(connector_group))
+                .is_some_and(|scene| scene.root.as_ref().is_some_and(connector_group))
                 || shape_fill_paints(shape)))
 }
 
-fn connector_group(node: &Value) -> bool {
-    node.get("children")
-        .and_then(Value::as_array)
-        .is_some_and(|children| {
-            !children.is_empty()
-                && children.iter().all(|child| {
-                    child
-                        .pointer("/shape/shapeType")
-                        .and_then(Value::as_str)
-                        .is_some_and(ooxml_drawingml::is_corrected_connector_preset)
-                        || connector_group(child)
-                })
-        })
+fn connector_group(node: &ooxml_drawingml::scene::SceneNode) -> bool {
+    node.children.as_ref().is_some_and(|children| {
+        !children.is_empty()
+            && children.iter().all(|child| {
+                child
+                    .shape
+                    .as_ref()
+                    .and_then(|shape| shape.shape_type.as_deref())
+                    .is_some_and(ooxml_drawingml::is_corrected_connector_preset)
+                    || connector_group(child)
+            })
+    })
 }
 
 fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
@@ -2102,40 +2103,35 @@ fn crop_fills_frame(
 /// Whether a shape's fill paints its interior, as the overlay's occlusion check decides it.
 fn shape_fill_paints(shape: &ShapePrimitive) -> bool {
     let paint = shape.attrs.fill_paint.as_deref();
-    let field = |key: &str| {
-        paint
-            .and_then(|paint| paint.get(key))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-    };
-    match field("kind") {
+    match paint.and_then(|paint| paint.kind.as_deref()) {
         Some("none") => false,
         Some("gradient" | "pattern") => true,
-        Some("picture") if field("pictureSrc").is_some() || field("pictureRelId").is_some() => {
+        Some("picture")
+            if paint.is_some_and(|p| {
+                p.picture_src.as_ref().is_some_and(|s| !s.is_empty())
+                    || p.picture_rel_id.as_ref().is_some_and(|s| !s.is_empty())
+            }) =>
+        {
             let opaque = paint
-                .and_then(|paint| paint.get("pictureOpacity"))
-                .and_then(Value::as_f64)
+                .and_then(|p| p.picture_opacity)
                 .is_none_or(|opacity| opacity > 0.0);
-            // An inset or a crop past the source paints only part of the shape, tiled fills
-            // included: past the tile cap the canvas stretches them.
             let inset = paint
-                .and_then(|paint| paint.get("pictureStretchRect"))
+                .and_then(|p| p.picture_stretch_rect.as_ref())
                 .is_some_and(|rect| {
-                    ["left", "top", "right", "bottom"].iter().any(|side| {
-                        rect.get(side)
-                            .and_then(Value::as_f64)
-                            .is_some_and(|v| v > 0.0)
-                    })
+                    rect.sides()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Number::as_f64)
+                        .any(|v| v > 0.0)
                 });
-            let crop = paint.and_then(|paint| paint.get("pictureSrcRect"));
-            let side = |key: &str| crop.and_then(|rect| rect.get(key)).and_then(Value::as_f64);
-            opaque
-                && !inset
-                && crop_fills_frame(side("left"), side("top"), side("right"), side("bottom"))
+            let [left, top, right, bottom] = paint
+                .and_then(|p| p.picture_src_rect.as_ref())
+                .map(|rect| rect.sides().map(|n| n.and_then(Number::as_f64)))
+                .unwrap_or_default();
+            opaque && !inset && crop_fills_frame(left, top, right, bottom)
         }
         _ => paint
-            .and_then(|paint| paint.get("color"))
-            .and_then(Value::as_str)
+            .and_then(|p| p.color.as_deref())
             .or(shape.fill.as_deref())
             .is_some_and(|fill| !matches!(fill, "" | "transparent" | "none")),
     }

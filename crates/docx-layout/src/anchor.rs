@@ -22,21 +22,10 @@ pub(crate) fn resolve_position(
 ) -> (f64, f64) {
     if let Some(position) = position
         && position.use_simple_pos.unwrap_or(false)
-        && let Some(simple) = position
-            .simple_pos
-            .as_ref()
-            .and_then(|value| value.as_object())
+        && let Some(simple) = &position.simple_pos
     {
-        let x = simple
-            .get("x")
-            .and_then(|value| value.as_f64())
-            .filter(|value| value.is_finite())
-            .unwrap_or(frame.flow_x);
-        let y = simple
-            .get("y")
-            .and_then(|value| value.as_f64())
-            .filter(|value| value.is_finite())
-            .unwrap_or(frame.flow_y);
+        let x = simple.x.filter(|x| x.is_finite()).unwrap_or(frame.flow_x);
+        let y = simple.y.filter(|y| y.is_finite()).unwrap_or(frame.flow_y);
         return (x, y);
     }
 

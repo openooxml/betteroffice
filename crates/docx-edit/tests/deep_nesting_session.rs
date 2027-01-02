@@ -13,6 +13,12 @@ mod source {
     ));
 }
 
+const REQUEST: &str = concat!(
+    r#"{"bodyStory":"body","renderEnv":{},"measured":[],"#,
+    r#""options":{"pageSize":{"w":816,"h":1056},"#,
+    r#""margins":{"top":96,"bottom":96,"left":96,"right":96}}}"#,
+);
+
 fn session() -> EditSessionCore {
     EditSessionCore::new(
         1,
@@ -88,13 +94,7 @@ fn open_edit_save(shape: &str, depth: usize) {
     let bytes = source::package(shape, depth);
     let session = session();
     session.open_docx(&bytes, true, None, None).unwrap();
-    let layout = session
-        .layout_document_with_regions_json(concat!(
-            r#"{"bodyStory":"body","renderEnv":{},"measured":[],"#,
-            r#""options":{"pageSize":{"w":816,"h":1056},"#,
-            r#""margins":{"top":96,"bottom":96,"left":96,"right":96}}}"#,
-        ))
-        .unwrap();
+    let layout = session.layout_document_with_regions_json(REQUEST).unwrap();
     docx_parse::nesting::with_nesting_stack(depth, || {
         let layout = reparse_output(&layout);
         assert!(!layout["layout"]["pages"].as_array().unwrap().is_empty());
@@ -177,6 +177,17 @@ fn fixed_depth_open_layout_edit_save_and_reopen() {
         for depth in source::depths() {
             open_edit_save(shape, depth);
         }
+    }
+}
+
+#[test]
+fn a_drawing_group_around_nested_tables_is_laid_out() {
+    for depth in [1, 22, 31] {
+        let session = session();
+        let bytes = source::package("group", depth);
+        session.open_docx(&bytes, true, None, None).unwrap();
+        let layout = session.layout_document_with_regions_json(REQUEST).unwrap();
+        assert!(layout.contains("Hello"), "{depth}");
     }
 }
 
