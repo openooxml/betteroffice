@@ -225,7 +225,9 @@ pub(super) fn measure(
                         if inner.depth > MAX_SVG_LAYER_DEPTH {
                             return Err(SvgRefusal::TooManyLayers);
                         }
-                        let bounds = Area::of(group.abs_layer_bounding_box().to_rect(), scale);
+                        let bounds = group
+                            .abs_layer_bounding_box()
+                            .and_then(|rect| Area::of(rect.to_rect(), scale));
                         let Some(layer) = layer(bounds, frame.surface, width, height) else {
                             continue;
                         };
@@ -256,7 +258,9 @@ pub(super) fn measure(
                     let place = scale.pre_concat(path.abs_transform());
                     tally.work += PATH_WORK as f64;
                     if let Some(fill) = path.fill() {
-                        let area = Area::of(path.abs_bounding_box(), scale)
+                        let area = path
+                            .abs_bounding_box()
+                            .and_then(|rect| Area::of(rect, scale))
                             .map_or(frame.surface, |area| area.meet(frame.surface));
                         match fill.paint() {
                             Paint::Pattern(pattern) if metafile => measure_pattern(
@@ -269,7 +273,9 @@ pub(super) fn measure(
                         }
                     }
                     if let Some(stroke) = path.stroke() {
-                        let area = Area::of(path.abs_stroke_bounding_box(), scale)
+                        let area = path
+                            .abs_stroke_bounding_box()
+                            .and_then(|rect| Area::of(rect, scale))
                             .map_or(frame.surface, |area| area.meet(frame.surface));
                         match stroke.paint() {
                             Paint::Pattern(pattern) if metafile => measure_pattern(
@@ -542,7 +548,9 @@ fn measure_clip(
                     stack.push(group);
                 }
                 Node::Path(path) => {
-                    let area = Area::of(path.abs_bounding_box(), place)
+                    let area = path
+                        .abs_bounding_box()
+                        .and_then(|rect| Area::of(rect, place))
                         .map_or(layer, |area| area.meet(layer));
                     let drawn = place.pre_concat(path.abs_transform());
                     tally.painted += area.pixels();
