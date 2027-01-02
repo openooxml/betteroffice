@@ -425,7 +425,7 @@ fn together(left_out: &[Gone], parted: bool, alone: bool) -> Vec<&[Gone]> {
                 found.extend(together(&parts[1..], false, true));
             }
             let last = parts.last().filter(|gone| gone.opens > 0);
-            shown &= parts[0].shows || last.is_some_and(|gone| gone.shows);
+            shown &= last.map_or(parts[0].shows, |gone| gone.shows);
         }
         if shown {
             found.extend(together(&rest[next..], false, true));
@@ -668,21 +668,31 @@ impl<'a> Lines<'_, '_, 'a> {
         runs.any(|run| (run.at..run.at + run.to - run.from).contains(&unit))
     }
 
-    /// Whether something is left of the characters `shown`, and no change one of them stood in was
-    /// decided. Where some stood in a change and others in none, the former say it.
-    fn pending(&self, shown: Vec<usize>) -> bool {
+    /// Whether something is left of the characters `shown`, and none that is left tells that one of
+    /// the `changes` was decided, or any other one where theirs all went. Where some stood in a
+    /// change and others in none, the former say it.
+    fn pending(&self, shown: Vec<usize>, changes: &[usize]) -> bool {
         let source = &self.source.paragraph;
-        let changes = |at: usize| {
+        let around = |at: usize| {
             let around = source.around(self.source.pieces[at].anchor()).into_iter();
             around.filter(|&host| CHANGES.contains(&source.name(host)))
         };
         let (changed, plain): (Vec<usize>, Vec<usize>) =
-            shown.iter().partition(|&&at| changes(at).next().is_some());
+            shown.iter().partition(|&&at| around(at).next().is_some());
         let asked = if changed.is_empty() { plain } else { changed };
         let left = asked.iter().filter_map(|&at| Some((at, self.live(at)?)));
         let left: Vec<(usize, Live)> = left.collect();
-        let stands =
-            |&(at, live): &(usize, Live)| changes(at).all(|host| self.stands(host, live).is_some());
+        let own = |host: &usize| {
+            changes
+                .iter()
+                .any(|&at| source.same_host(at, source, *host))
+        };
+        let holds = |at: usize| around(at).any(|host| own(&host));
+        let went = asked.iter().any(|&at| holds(at)) && !left.iter().any(|&(at, _)| holds(at));
+        let stands = |&(at, live): &(usize, Live)| {
+            let mut told = around(at).filter(|host| went || own(host));
+            told.all(|host| self.stands(host, live).is_some())
+        };
         asked.is_empty() || !left.is_empty() && left.iter().all(stands)
     }
 
@@ -745,7 +755,16 @@ impl<'a> Lines<'_, '_, 'a> {
         let inside = |at: &usize| inner.contains(&source.pieces[*at].span.start);
         let whole = (shown.iter().copied().filter(inside)).all(|at| self.live(at).is_some());
         (begins || whole).then_some(())?;
-        (!empty && self.pending(shown)).then_some(())?;
+        // The changes that put it in: what somebody changed in it later says nothing of it.
+        let text = &source.paragraph;
+        let marks = parts.iter().flat_map(|gone| {
+            let within = text.within(&gone.span);
+            text.around(within.start).into_iter().chain(within)
+        });
+        let changes: Vec<usize> = marks
+            .filter(|&at| CHANGES.contains(&text.name(at)))
+            .collect();
+        (!empty && self.pending(shown, &changes)).then_some(())?;
         let last = parts.len() - 1;
         let placed = |(at, gone): (usize, &Gone)| {
             if begins || bare || at == last {
@@ -2229,6 +2248,7 @@ mod tests {
             ("({}=x", vec![(0, 4)], vec![]),
             ("(|x", vec![(0, 2), (2, 3)], vec![(2, 3)]),
             ("(=x", vec![(0, 2)], vec![]),
+            ("{=x", vec![(0, 2)], vec![]),
             ("{{", vec![(0, 1), (1, 2)], vec![]),
             ("}{x", vec![(0, 1), (1, 2), (2, 3)], vec![(2, 3)]),
             (
