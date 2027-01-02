@@ -4878,15 +4878,15 @@ fn stale(version: DocumentVersion) -> EditRefusal {
     )
 }
 
-/// The tables and controls that stand behind the last paragraph mark of `story_id`, where nothing
-/// else does.
+/// The tables, controls and page or column breaks that stand behind the last paragraph mark of
+/// `story_id`, where nothing else does.
 fn block_end<T: ReadTxn>(doc: &EditingDoc, txn: &T, story_id: &str) -> Option<Vec<StorySegment>> {
     let mut segments = doc.story_segments_in(txn, story_id).ok()?;
     let is_mark = |segment: &StorySegment| matches!(segment.content, SegmentContent::Pilcrow(_));
     let end = segments.split_off(segments.iter().rposition(is_mark)? + 1);
     let is_block = |segment: &StorySegment| {
         matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. }
-            if matches!(kind.as_str(), "table" | "blockSdt"))
+            if crate::segments::is_block_embed(kind))
     };
     (!end.is_empty() && end.iter().all(is_block)).then_some(end)
 }
