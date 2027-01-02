@@ -51,6 +51,7 @@ import type {
   ParagraphContent,
   ParagraphFormatting,
   Run,
+  NoteReferenceContent,
   RunContent,
   HorizontalRuleContent,
   TextFormatting,
@@ -1465,7 +1466,7 @@ function inlineContentForItem(
       const type = footnote !== undefined ? 'footnoteRef' : 'endnoteRef';
       const id = revisionId(footnote ?? item.payload.endnoteRefId);
       // All numbers read alike: which run of the file is its own only the note can tell.
-      const _sourceRunFormatting = recovery.noteRuns.get(`${type}:${id}`)?.formatting;
+      const _sourceRunFormatting = recovery.notes().get(`${type}:${id}`)?.run.formatting;
       return atomRun({ type, id }, { ...item.attributes, _sourceRunFormatting }, format);
     }
     default:
@@ -3240,6 +3241,14 @@ function restoreLineBreaks(content: ParagraphContent[], base: Paragraph | undefi
   }
 }
 
+/** A note whose mark of its own still stands behind it, as in the file, has no number there. */
+function keepOwnMarks(content: readonly ParagraphContent[], recovery: ChartRecovery): void {
+  for (const { note, behind } of noteReferences(content)) {
+    const mark = recovery.notes().get(`${note.type}:${note.id}`)?.mark;
+    if (mark && behind.startsWith(mark)) note.customMarkFollows = true;
+  }
+}
+
 function paragraphFromStory(
   paraId: string,
   properties: Attrs,
@@ -3303,6 +3312,7 @@ function paragraphFromStory(
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
   if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
+  if (items.some((item) => item.kind === 'embed' && item.embedKind === 'noteRef')) keepOwnMarks(content, recovery);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
     type: 'rawXml',
@@ -4181,9 +4191,41 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story, and the runs of its note numbers. */
+/** The run a note is referred to in, and the character that stands behind it in place of a number. */
+interface OpenedNote { run: Run; mark?: string }
+
+/** The note references of `content`, each with its run and the text right behind it. */
+function noteReferences(content: readonly ParagraphContent[]): { note: NoteReferenceContent; run: Run; behind: string }[] {
+  const entries = paragraphChartRuns(content).flatMap((run) => run.content.map((entry) => ({ run, entry })));
+  return entries.flatMap(({ run, entry }, at) => {
+    if (entry.type !== 'footnoteRef' && entry.type !== 'endnoteRef') return [];
+    const next = entries[at + 1]?.entry;
+    const behind = next?.type === 'symbol' ? String.fromCodePoint(Number.parseInt(next.char, 16) || 0) : next?.type === 'text' ? next.text : '';
+    return [{ note: entry, run, behind }];
+  });
+}
+
+const openedNotes = new WeakMap<object, ReadonlyMap<string, OpenedNote>>();
+
+/** The notes of the document `session` was opened from by type and ID, read once; of `base` where it has none. */
+function notesAsOpened(session: YrsSession, base: Document): ReadonlyMap<string, OpenedNote> {
+  const opened = sessionMaterializedSource(session) ?? base;
+  const known = openedNotes.get(opened);
+  if (known) return known;
+  const notes = new Map<string, OpenedNote>();
+  for (const blocks of collectBaseStories(session, opened).values()) for (const block of blocks) {
+    if (block.type !== 'paragraph') continue;
+    for (const { note, run, behind } of noteReferences(block.content)) {
+      notes.set(`${note.type}:${note.id}`, { run, ...(note.customMarkFollows ? { mark: [...behind][0] } : {}) });
+    }
+  }
+  openedNotes.set(opened, notes);
+  return notes;
+}
+
+/** Chart placements recoverable from the base document, keyed per story, and the notes of the opened one. */
 interface ChartRecovery {
-  noteRuns: ReadonlyMap<string, Run>;
+  notes(): ReadonlyMap<string, OpenedNote>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -5236,8 +5278,7 @@ class SaveContext {
   private readonly hasCommentReferenceStyle: boolean;
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
-  /** By type and ID. Word opens no file with two numbers of one note. */
-  private readonly noteRuns = new Map<string, Run>();
+  private notes: ReadonlyMap<string, OpenedNote> | undefined;
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
@@ -5307,7 +5348,6 @@ class SaveContext {
           if (entry.type === 'commentReference' && entry.id !== undefined) {
             this.referenceRuns.set(entry.id, run);
           }
-          if (entry.type === 'footnoteRef' || entry.type === 'endnoteRef') this.noteRuns.set(`${entry.type}:${entry.id}`, run);
         }
       }
     }
@@ -6008,7 +6048,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
-      noteRuns: this.noteRuns,
+      notes: () => (this.notes ??= notesAsOpened(this.session, this.base)),
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),
