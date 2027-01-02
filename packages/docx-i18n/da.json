@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Indrykning fra venstre",
       "indentRange": "Angiv en indrykning fra {min} til {max} twips.",
+      "wrapping": {
+        "none": "Ingen",
+        "around": "Omkring"
+      },
+      "positioning": {
+        "inside": "Inderside",
+        "outside": "Yderside",
+        "range": "Angiv en forskydning fra {min} til {max} twips og en afstand fra 0 til {max} twips."
+      },
       "altText": {
         "title": "Titel",
         "description": "Beskrivelse"

@@ -5,6 +5,7 @@
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
  * - Indent from the left margin (twips)
+ * - Text wrapping and the position of the table (twips)
  * - Height and page splitting of the selected rows, width of the selected columns
  * - Margins of the selected cells
  * - Title and description for screen readers
@@ -12,7 +13,8 @@
 
 import React, { useState, useEffect, useId } from 'react';
 import type { CSSProperties } from 'react';
-import type { DocxTableValue } from '../../commands/types';
+import type { TranslationKey } from '@betteroffice/docx-i18n';
+import type { DocxTableFloating, DocxTableValue } from '../../commands/types';
 import { useTranslation } from '../../i18n';
 
 // ============================================================================
@@ -25,6 +27,8 @@ export interface TableProperties {
   justification?: 'left' | 'center' | 'right' | null;
   /** Twips from the left margin. */
   indent?: number | null;
+  /** Position of a table that text wraps around; `null` for a table in line. */
+  floating?: DocxTableFloating | null;
   /** Title and description for screen readers. */
   caption?: string | null;
   description?: string | null;
@@ -192,6 +196,55 @@ const ALT_TEXT_FIELDS = [
   ['description', 'dialogs.tableProperties.altText.description', 'textarea'],
 ] as const;
 
+type PositionLength =
+  | 'tblpX'
+  | 'tblpY'
+  | 'topFromText'
+  | 'bottomFromText'
+  | 'leftFromText'
+  | 'rightFromText';
+
+const AXES = [
+  {
+    axis: 'horizontal', offset: 'tblpX', place: 'tblpXSpec', anchor: 'horzAnchor', leftOut: 'text',
+    places: ['left', 'center', 'right', 'inside', 'outside'], text: 'column',
+  },
+  {
+    axis: 'vertical', offset: 'tblpY', place: 'tblpYSpec', anchor: 'vertAnchor', leftOut: 'margin',
+    places: ['top', 'center', 'bottom', 'inside', 'outside'], text: 'paragraph',
+  },
+] as const;
+
+const DISTANCES = [
+  ['topFromText', 'top'],
+  ['bottomFromText', 'bottom'],
+  ['leftFromText', 'left'],
+  ['rightFromText', 'right'],
+] as const;
+
+/** An eighth of an inch beside a table that text starts to wrap around. */
+const NEW_DISTANCE = 180;
+
+const placeLabel = (place: (typeof AXES)[number]['places'][number]): TranslationKey =>
+  place === 'inside' || place === 'outside'
+    ? `dialogs.tableProperties.positioning.${place}`
+    : `dialogs.imagePosition.alignOptions.${place}`;
+
+/** Word measures only an offset from a paragraph. */
+const fromParagraph = (axis: string, anchor: string | undefined): boolean =>
+  axis === 'vertical' && anchor === 'text';
+
+/** The named place of a table on an axis; none when its offset counts. */
+function namedPlace(floating: DocxTableFloating, axis: (typeof AXES)[number]): string {
+  const place = fromParagraph(axis.axis, floating[axis.anchor]) ? undefined : floating[axis.place];
+  return place && place !== 'inline' ? place : '';
+}
+
+const validLength = (length: PositionLength, text: string): boolean =>
+  text.trim() !== '' &&
+  Number(text) >= (length === 'tblpX' || length === 'tblpY' ? -MAX_TWIPS : 0) &&
+  Number(text) <= MAX_TWIPS;
+
 /** The text as its field shows it: one line in an input, plain line feeds in a textarea. */
 const fieldText = (field: 'input' | 'textarea', text: string | null | undefined): string =>
   (text ?? '').replace(/\r\n?|\n/g, field === 'input' ? '' : '\n');
@@ -217,7 +270,20 @@ export function TablePropertiesDialog({
   const shown = typeof currentProps?.indent === 'number' ? (currentProps as TableProperties) : null;
   const [edits, setEdits] = useState<{ indent?: string; caption?: string; description?: string }>({});
 
-  const indentText = justification === 'left' ? edits.indent?.trim() : undefined;
+  const reportsPosition = shown?.floating !== undefined;
+  const [position, setPosition] = useState<DocxTableFloating | null>();
+  const [lengths, setLengths] = useState<Partial<Record<PositionLength, string>>>({});
+  const floating = position === undefined ? (shown?.floating ?? null) : position;
+  const typedLengths = !floating
+    ? []
+    : (Object.entries(lengths) as [PositionLength, string][]).filter(
+        ([length, text]) =>
+          !AXES.some((axis) => axis.offset === length && namedPlace(floating, axis)) &&
+          (text.trim() === '' || Number(text) !== (floating[length] ?? 0))
+      );
+  const invalidLengths = typedLengths.flatMap(([length, text]) => (validLength(length, text) ? [] : [length]));
+
+  const indentText = justification === 'left' && !floating ? edits.indent?.trim() : undefined;
   const indentChanged = !!indentText && Number(indentText) !== shown?.indent;
   const indentError = indentChanged && !(Math.abs(Number(indentText)) <= MAX_TWIPS);
   const [chosen, setChosen] = useState({ width: false, justification: false });
@@ -242,7 +308,7 @@ export function TablePropertiesDialog({
     return !(Number(text) >= 0 && Number(text) <= MAX_TWIPS);
   };
   const marginError = MARGIN_SIDES.some(invalidMargin);
-  const invalid = indentError || invalidHeight || invalidColumn || marginError;
+  const invalid = indentError || invalidLengths.length > 0 || invalidHeight || invalidColumn || marginError;
 
   useEffect(() => {
     if (isOpen) {
@@ -250,6 +316,8 @@ export function TablePropertiesDialog({
       setWidthType(String(currentProps?.widthType || 'auto'));
       setJustification(String(currentProps?.justification || 'left'));
       setEdits({});
+      setPosition(undefined);
+      setLengths({});
       setChosen({ width: false, justification: false });
       setSizes(sizeFields(currentSizes));
       setMargins({});
@@ -273,6 +341,14 @@ export function TablePropertiesDialog({
     };
     const indent = Math.round(Number(indentText));
     if (indentChanged && indent !== shown?.indent) props.indent = indent;
+    if (floating && typedLengths.length > 0) {
+      const { tblpYSpec, ...rest } = floating;
+      props.floating = {
+        ...rest,
+        ...(tblpYSpec && !typedLengths.some(([length]) => length === 'tblpY') ? { tblpYSpec } : {}),
+        ...Object.fromEntries(typedLengths.map(([length, text]) => [length, Math.round(Number(text))])),
+      };
+    } else if (reportsPosition && floating !== shown?.floating) props.floating = floating;
     for (const [key, , field] of ALT_TEXT_FIELDS) {
       const text = edits[key];
       if (text !== undefined && text !== fieldText(field, shown?.[key])) props[key] = text || null;
@@ -314,6 +390,23 @@ export function TablePropertiesDialog({
       e.preventDefault();
       handleApply();
     }
+  };
+
+  const wrap = (around: boolean) => {
+    if (!around) return setPosition(shown?.floating ? null : undefined);
+    if (shown?.floating) return setPosition(undefined);
+    const indent = Number(indentText || shown?.indent);
+    setPosition({
+      horzAnchor: 'text',
+      vertAnchor: 'text',
+      // The table stays where it stands.
+      ...(justification === 'center' || justification === 'right'
+        ? { tblpXSpec: justification }
+        : { tblpX: Math.abs(indent) <= MAX_TWIPS ? Math.round(indent) : 0 }),
+      tblpY: 0,
+      leftFromText: NEW_DISTANCE,
+      rightFromText: NEW_DISTANCE,
+    });
   };
 
   if (!isOpen) return null;
@@ -399,6 +492,7 @@ export function TablePropertiesDialog({
             <select
               style={selectStyle}
               value={justification}
+              disabled={!!floating}
               onChange={(e) => {
                 setJustification(e.target.value);
                 setChosen({ ...chosen, justification: true });
@@ -422,7 +516,7 @@ export function TablePropertiesDialog({
                   max={MAX_TWIPS}
                   aria-invalid={indentError}
                   aria-describedby={indentError ? `${id}-indent-error` : undefined}
-                  disabled={justification !== 'left'}
+                  disabled={justification !== 'left' || !!floating}
                   value={edits.indent ?? shown.indent ?? ''}
                   onChange={(e) => {
                     const { value } = e.target;
@@ -439,6 +533,31 @@ export function TablePropertiesDialog({
                 </div>
               )}
             </>
+          )}
+
+          {reportsPosition && (
+            <div style={rowStyle}>
+              <label htmlFor={`${id}-wrapping`} style={labelStyle}>{t('commands.imageWrap')}</label>
+              <select
+                id={`${id}-wrapping`}
+                style={selectStyle}
+                value={floating ? 'around' : 'none'}
+                onChange={(e) => wrap(e.target.value === 'around')}
+              >
+                <option value="none">{t('dialogs.tableProperties.wrapping.none')}</option>
+                <option value="around">{t('dialogs.tableProperties.wrapping.around')}</option>
+              </select>
+            </div>
+          )}
+          {reportsPosition && floating && (
+            <PositionFields
+              id={id}
+              floating={floating}
+              lengths={lengths}
+              invalid={invalidLengths}
+              onMove={setPosition}
+              onType={(length, text) => setLengths((current) => ({ ...current, [length]: text }))}
+            />
           )}
 
           {currentSizes && (
@@ -569,5 +688,102 @@ export function TablePropertiesDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Where a table that text wraps around stands, and its distance from that text. */
+function PositionFields({
+  id,
+  floating,
+  lengths,
+  invalid,
+  onMove,
+  onType,
+}: {
+  id: string;
+  floating: DocxTableFloating;
+  /** Lengths as typed. */
+  lengths: Partial<Record<PositionLength, string>>;
+  invalid: readonly PositionLength[];
+  onMove: (floating: DocxTableFloating) => void;
+  onType: (length: PositionLength, text: string) => void;
+}) {
+  const { t } = useTranslation();
+  const twips = t('dialogs.tableProperties.units.twips');
+  const lengthRow = (length: PositionLength, label: string) => (
+    <div key={length} style={rowStyle}>
+      <label htmlFor={`${id}-${length}`} style={labelStyle}>{label}</label>
+      <input
+        id={`${id}-${length}`}
+        type="number"
+        style={inputStyle}
+        min={length === 'tblpX' || length === 'tblpY' ? -MAX_TWIPS : 0}
+        max={MAX_TWIPS}
+        aria-invalid={invalid.includes(length)}
+        aria-describedby={invalid.includes(length) ? `${id}-position-error` : undefined}
+        value={lengths[length] ?? floating[length] ?? 0}
+        onChange={(e) => onType(length, e.target.value)}
+      />
+      <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>{twips}</span>
+    </div>
+  );
+  return (
+    <>
+      {AXES.map((entry) => {
+        const { axis, offset, place, anchor, leftOut, places, text } = entry;
+        const from = floating[anchor] ?? leftOut;
+        const at = namedPlace(floating, entry);
+        const move = (to: string, relativeTo: string) => {
+          const { [place]: _place, [offset]: twips, ...rest } = floating;
+          onMove({ ...rest, [anchor]: relativeTo, ...(to ? { [place]: to } : { [offset]: twips ?? 0 }) });
+        };
+        return (
+          <fieldset key={axis} style={{ ...fieldsStyle, border: 0, margin: 0, padding: 0 }}>
+            <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
+              {t(`dialogs.imagePosition.${axis}`)}
+            </legend>
+            <div style={rowStyle}>
+              <label htmlFor={`${id}-${place}`} style={labelStyle}>{t('dialogs.imagePosition.position')}</label>
+              <select
+                id={`${id}-${place}`}
+                style={selectStyle}
+                value={at}
+                onChange={(e) => move(e.target.value, e.target.value && fromParagraph(axis, from) ? 'margin' : from)}
+              >
+                <option value="">{t('dialogs.imagePosition.offset')}</option>
+                {places.map((name) => (
+                  <option key={name} value={name}>{t(placeLabel(name))}</option>
+                ))}
+              </select>
+            </div>
+            {!at && lengthRow(offset, t('dialogs.imagePosition.offset'))}
+            <div style={rowStyle}>
+              <label htmlFor={`${id}-${anchor}`} style={labelStyle}>{t('dialogs.imagePosition.relativeTo')}</label>
+              <select
+                id={`${id}-${anchor}`}
+                style={selectStyle}
+                value={from}
+                onChange={(e) => move(fromParagraph(axis, e.target.value) ? '' : at, e.target.value)}
+              >
+                <option value="text">{t(`dialogs.imagePosition.relativeOptions.${text}`)}</option>
+                <option value="margin">{t('dialogs.imagePosition.relativeOptions.margin')}</option>
+                <option value="page">{t('dialogs.imagePosition.relativeOptions.page')}</option>
+              </select>
+            </div>
+          </fieldset>
+        );
+      })}
+      <fieldset style={{ ...fieldsStyle, border: 0, margin: 0, padding: 0 }}>
+        <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
+          {t('dialogs.imagePosition.distanceFromText', { unit: twips })}
+        </legend>
+        {DISTANCES.map(([length, side]) => lengthRow(length, t(`dialogs.pageSetup.${side}`)))}
+      </fieldset>
+      {invalid.length > 0 && (
+        <div id={`${id}-position-error`} role="alert" style={errorStyle}>
+          {t('dialogs.tableProperties.positioning.range', { min: -MAX_TWIPS, max: MAX_TWIPS })}
+        </div>
+      )}
+    </>
   );
 }

@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Einzug von links",
       "indentRange": "Geben Sie einen Einzug von {min} bis {max} Twips ein.",
+      "wrapping": {
+        "none": "Ohne",
+        "around": "Umgebend"
+      },
+      "positioning": {
+        "inside": "Innen",
+        "outside": "Außen",
+        "range": "Geben Sie einen Versatz von {min} bis {max} Twips und einen Abstand von 0 bis {max} Twips ein."
+      },
       "altText": {
         "title": "Titel",
         "description": "Beschreibung"

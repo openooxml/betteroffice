@@ -1416,11 +1416,11 @@ test('table properties open waits for admitted input', async () => {
   binding.admission.dispose();
 });
 
-test('table properties show the cell margins, and show and change the indent, title and description', async () => {
+test('table properties show the cell margins, and show and change the indent, position, title and description', async () => {
   const { controller, submit, read, viewStore } = tableFixture();
   const at = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
   const current = viewStore.getSnapshot();
-  const table = { tableIndent: -200, tableCaption: 'Orders', tableDescription: '', cellMargins: { top: 0, left: 108 } };
+  const table = { tableIndent: -200, tableFloating: null, tableCaption: 'Orders', tableDescription: '', cellMargins: { top: 0, left: 108 } };
   viewStore.acceptWorkerState(current.identity, { ...current, epoch: 1, selection: at,
     editState: { ...current.editState!, tableContext: { ...current.editState!.tableContext!, ...table } } });
   expect(controller.commands.store.getState('tableAction').value).toMatchObject(table);
@@ -1431,9 +1431,9 @@ test('table properties show the cell margins, and show and change the indent, ti
   controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1,
     openTableProperties: (initial: unknown, apply: (props: unknown) => Promise<unknown>, sizes: unknown) => { captured = { initial, apply, sizes }; } } as never);
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
-  expect(captured!.initial).toEqual({ width: null, widthType: 'auto', justification: 'left', indent: -200, caption: 'Orders', description: '' });
+  expect(captured!.initial).toEqual({ width: null, widthType: 'auto', justification: 'left', indent: -200, floating: null, caption: 'Orders', description: '' });
   expect(captured!.sizes).toMatchObject({ cellMargins: { top: 0, left: 108 } });
-  const props = { indent: 300, caption: null, description: 'By month' };
+  const props = { indent: 300, floating: { horzAnchor: 'page' as const, tblpX: 100 }, caption: null, description: 'By month' };
   expect(await captured!.apply(props)).toMatchObject({ ok: true });
   expect((submit.mock.calls.at(-1) as unknown[])[0])
     .toEqual({ kind: 'setTableProperties', payload: { op: 'patch', patch: props, expectVersion: 'native', selection: at } });

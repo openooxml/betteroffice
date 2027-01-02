@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "左缩进",
       "indentRange": "请输入 {min} 到 {max} twips 之间的缩进。",
+      "wrapping": {
+        "none": "无",
+        "around": "环绕"
+      },
+      "positioning": {
+        "inside": "内侧",
+        "outside": "外侧",
+        "range": "请输入 {min} 到 {max} twips 之间的偏移量，以及 0 到 {max} twips 之间的距离。"
+      },
       "altText": {
         "title": "标题",
         "description": "说明"

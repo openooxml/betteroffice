@@ -136,6 +136,7 @@ async function savedTable(page: Page, info: TestInfo, step: string) {
     const tblW = table.getElementsByTagNameNS('*', 'tblW')[0];
     const jc = table.getElementsByTagNameNS('*', 'jc')[0];
     const tblInd = table.getElementsByTagNameNS('*', 'tblInd')[0];
+    const tblpPr = table.getElementsByTagNameNS('*', 'tblpPr')[0];
     const text = (name: string) => table.getElementsByTagNameNS('*', name)[0]?.getAttributeNS(w, 'val') ?? null;
     return {
       cells,
@@ -144,6 +145,7 @@ async function savedTable(page: Page, info: TestInfo, step: string) {
       tblW: tblW ? `${tblW.getAttributeNS(w, 'w')}/${tblW.getAttributeNS(w, 'type')}` : null,
       jc: jc?.getAttributeNS(w, 'val') ?? null,
       tblInd: tblInd ? `${tblInd.getAttributeNS(w, 'w')}/${tblInd.getAttributeNS(w, 'type')}` : null,
+      position: tblpPr ? Object.fromEntries(Array.from(tblpPr.attributes).filter((entry) => entry.namespaceURI === w).map((entry) => [entry.localName, entry.value])) : null,
       title: text('tblCaption'),
       description: text('tblDescription'),
       rows: Array.from(table.getElementsByTagNameNS('*', 'tr')).map((row) => row.textContent),
@@ -256,6 +258,25 @@ test('worker table properties dialog moves and names the table, and saves decima
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(async () => (await savedTable(page, info, 'decimal')).tblW).toBe('5000/dxa');
+});
+
+test('worker table properties dialog wraps text around the table and moves it', async ({ page }, info) => {
+  const input = await open(page);
+  const border = page.locator('.layout-table-resize-handle').first();
+  const left = async () => Math.round((await border.boundingBox())!.x);
+  await expect(border).toBeAttached();
+  const start = await left();
+  await openTableProperties(page);
+  const dialog = page.getByRole('dialog', { name: 'Table Properties', exact: true });
+  await dialog.getByLabel('Text wrapping', { exact: true }).selectOption('around');
+  await dialog.getByLabel('Offset', { exact: true }).first().fill('1440');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(left).toBe(start + 96);
+  expect((await savedTable(page, info, 'wrapped')).position).toEqual({ horzAnchor: 'text', vertAnchor: 'text', tblpX: '1440', tblpY: '1', leftFromText: '180', rightFromText: '180' });
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await expect.poll(left).toBe(start);
+  expect((await savedTable(page, info, 'wrapped-undone')).position).toBeNull();
 });
 
 test('worker rows sorted through the dialog are saved and undone in one step', async ({ page }, info) => {

@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Inspringing van links",
       "indentRange": "Voer een inspringing in van {min} tot en met {max} twips.",
+      "wrapping": {
+        "none": "Geen",
+        "around": "Rondom"
+      },
+      "positioning": {
+        "inside": "Binnen",
+        "outside": "Buiten",
+        "range": "Voer een verschuiving in van {min} tot en met {max} twips en een afstand van 0 tot en met {max} twips."
+      },
       "altText": {
         "title": "Titel",
         "description": "Beschrijving"

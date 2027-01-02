@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Soldan girinti",
       "indentRange": "Girintiyi {min} ile {max} twip arasında girin.",
+      "wrapping": {
+        "none": "Yok",
+        "around": "Çevresinde"
+      },
+      "positioning": {
+        "inside": "İç",
+        "outside": "Dış",
+        "range": "{min} ile {max} twip arasında bir kaydırma ve 0 ile {max} twip arasında bir mesafe girin."
+      },
       "altText": {
         "title": "Başlık",
         "description": "Açıklama"

@@ -78,6 +78,8 @@ export type DocxTableAction =
         justification?: 'left' | 'center' | 'right' | null;
         /** Whole twips from the left margin; negative to the left of it. */
         indent?: number | null;
+        /** The whole position of a table that text wraps around; `null` puts the table back in line. */
+        floating?: DocxTableFloating | null;
         /** Title and description for screen readers. */
         caption?: string | null;
         description?: string | null;
@@ -112,6 +114,26 @@ export type DocxTextColor =
 export type DocxImageTransform = 'rotateCW' | 'rotateCCW' | 'flipH' | 'flipV';
 
 /**
+ * Position of a table that text wraps around, in whole twips, as `w:tblpPr` names it. Each axis
+ * has an offset from its anchor or a named place (`tblpXSpec`, `tblpYSpec`).
+ * @experimental
+ */
+export type DocxTableFloating = {
+  /** `text` when left out. */
+  horzAnchor?: 'text' | 'margin' | 'page';
+  /** `margin` when left out. */
+  vertAnchor?: 'text' | 'margin' | 'page';
+  tblpX?: number;
+  tblpXSpec?: 'left' | 'center' | 'right' | 'inside' | 'outside';
+  tblpY?: number;
+  tblpYSpec?: 'inline' | 'top' | 'center' | 'bottom' | 'inside' | 'outside';
+  topFromText?: number;
+  rightFromText?: number;
+  bottomFromText?: number;
+  leftFromText?: number;
+};
+
+/**
  * Formatting of the table cell at the selection.
  * @experimental
  */
@@ -123,6 +145,8 @@ export type DocxTableValue = {
   justification: string | null;
   /** Distance in twips of the table from the left margin; negative to the left of it. */
   tableIndent?: number;
+  /** Position of the table when text wraps around it; `null` when it does not. */
+  tableFloating?: DocxTableFloating | null;
   /** Title and description of the table for screen readers. */
   tableCaption?: string;
   tableDescription?: string;

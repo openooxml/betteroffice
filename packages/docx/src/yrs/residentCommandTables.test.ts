@@ -567,6 +567,38 @@ test('table_indent_title_and_description_change_undo_and_survive_a_save', async 
   }
 }, TIMEOUT);
 
+test('text_wrapping_changes_undoes_and_survives_a_save', async () => {
+  const own = '<w:tblpPr w:leftFromText="141" w:rightFromText="141" w:vertAnchor="page" w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="2000"/>';
+  for (const properties of ['', own]) {
+    const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr>${properties}</w:tblPr><w:tblGrid>`));
+    const before = JSON.stringify(payload(arm));
+    const shown = () => projectDocxEditState(arm.engine, arm.state).tableContext!.tableFloating;
+    const set = (floating: unknown) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { floating } }));
+    const saved = async () => {
+      const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+      return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<w:tblpPr [^>]*>/)?.[0];
+    };
+    expect(shown()).toEqual(properties
+      ? { horzAnchor: 'margin', vertAnchor: 'page', tblpXSpec: 'center', tblpY: 2000, leftFromText: 141, rightFromText: 141 } : null);
+    const floating = { horzAnchor: 'page', vertAnchor: 'margin', tblpX: -300, tblpYSpec: 'top', topFromText: 57, bottomFromText: 0 } as const;
+    expect(set(floating).status).toBe('applied');
+    expect(shown()).toEqual(floating);
+    const written = await saved();
+    for (const attribute of ['horzAnchor="page"', 'vertAnchor="margin"', 'tblpX="-300"', 'tblpYSpec="top"', 'topFromText="57"', 'bottomFromText="0"']) {
+      expect(written).toContain(`w:${attribute}`);
+    }
+    expect(written).not.toMatch(/tblpXSpec|tblpY=|leftFromText/);
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    expect(set(null).status).toBe(properties ? 'applied' : 'noop');
+    expect(shown()).toBeNull();
+    expect(await saved()).toBeUndefined();
+    for (const wrong of [{}, { tblpX: 0.5 }, { tblpY: 31681 }, { leftFromText: -1 }, { horzAnchor: 'column' }, { other: 1 }]) {
+      expect(set(wrong)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+  }
+}, TIMEOUT);
+
 test('borders_named_start_and_end_stay_beside_a_new_indent_and_title', async () => {
   const line = (side: string, color: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="${color}"/>`;
   const bodyXml = paragraph('Before') + table([cell('A', `<w:tcBorders>${line('start', 'E00000')}${line('end', '0040E0')}</w:tcBorders>`) + cell('B'), cell('C') + cell('D')])

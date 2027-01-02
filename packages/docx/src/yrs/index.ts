@@ -23,7 +23,7 @@ import type { RetainedLayoutMeta } from './layoutMeta';
 import type { ResidentEngineWorkerFontSync } from './residentEngineWorkerProtocol';
 import type { Document, ParagraphFormatting, Table, TextFormatting } from '../types/document';
 import type { CompatibilityFlags } from '../docx/settingsParser';
-import type { CellMargins } from '../types/formatting';
+import type { CellMargins, FloatingTableProperties } from '../types/formatting';
 import type { Theme } from '../types/drawingml';
 import type {
   DocxParagraphAnchor,
@@ -1091,6 +1091,8 @@ export interface YrsTablePropertiesPatch {
   tableLayout?: 'fixed' | 'autofit' | null;
   /** Whole twips from the left margin; negative to the left of it. */
   indent?: number | null;
+  /** The whole position of a table that text wraps around; `null` puts the table back in line. */
+  floating?: FloatingTableProperties | null;
   /** Title and description for screen readers. */
   caption?: string | null;
   description?: string | null;

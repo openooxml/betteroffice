@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Retrait à gauche",
       "indentRange": "Saisissez un retrait compris entre {min} et {max} twips.",
+      "wrapping": {
+        "none": "Aucun",
+        "around": "Autour"
+      },
+      "positioning": {
+        "inside": "Intérieur",
+        "outside": "Extérieur",
+        "range": "Saisissez un décalage compris entre {min} et {max} twips et une distance comprise entre 0 et {max} twips."
+      },
       "altText": {
         "title": "Titre",
         "description": "Description"

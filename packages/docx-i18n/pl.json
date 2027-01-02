@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Wcięcie z lewej",
       "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "wrapping": {
+        "none": "Brak",
+        "around": "Otaczanie"
+      },
+      "positioning": {
+        "inside": "Wewnątrz",
+        "outside": "Na zewnątrz",
+        "range": "Podaj przesunięcie od {min} do {max} twips i odległość od 0 do {max} twips."
+      },
       "altText": {
         "title": "Tytuł",
         "description": "Opis"

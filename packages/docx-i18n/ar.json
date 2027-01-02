@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "مسافة بادئة من اليسار",
       "indentRange": "أدخل مسافة بادئة من {min} إلى {max} twips.",
+      "wrapping": {
+        "none": "بدون",
+        "around": "حول الجدول"
+      },
+      "positioning": {
+        "inside": "الداخل",
+        "outside": "الخارج",
+        "range": "أدخل إزاحة من {min} إلى {max} twips ومسافة من 0 إلى {max} twips."
+      },
       "altText": {
         "title": "عنوان",
         "description": "الوصف"

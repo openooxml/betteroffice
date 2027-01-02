@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Отступ слева",
       "indentRange": "Введите отступ от {min} до {max} твипов.",
+      "wrapping": {
+        "none": "Нет",
+        "around": "Вокруг"
+      },
+      "positioning": {
+        "inside": "Внутри",
+        "outside": "Снаружи",
+        "range": "Введите смещение от {min} до {max} твипов и расстояние от 0 до {max} твипов."
+      },
       "altText": {
         "title": "Название",
         "description": "Описание"

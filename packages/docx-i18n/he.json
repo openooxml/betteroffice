@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "כניסה משמאל",
       "indentRange": "יש להזין כניסה בין {min} ל־{max} twips.",
+      "wrapping": {
+        "none": "ללא",
+        "around": "מסביב"
+      },
+      "positioning": {
+        "inside": "פנים",
+        "outside": "חוץ",
+        "range": "יש להזין היסט בין {min} ל־{max} twips ומרחק בין 0 ל־{max} twips."
+      },
       "altText": {
         "title": "כותרת",
         "description": "תיאור"

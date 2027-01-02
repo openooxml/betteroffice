@@ -18,6 +18,7 @@ import type {
 import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
+import type { DocxTableFloating } from '../../commands/types';
 import type { TableContextInfo } from './types';
 
 /** Non-toolbar writes that become yrs-authoritative with `?yrsInput=1`. */
@@ -77,6 +78,7 @@ export type YrsEditorCommand =
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
         indent?: number | null;
+        floating?: DocxTableFloating | null;
         caption?: string | null;
         description?: string | null;
       };

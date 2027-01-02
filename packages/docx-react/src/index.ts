@@ -89,6 +89,7 @@ export type {
   DocxImageTransform,
   DocxSelectCommandId,
   DocxTableAction,
+  DocxTableFloating,
   DocxTableValue,
   DocxTextColor,
 } from './commands/types';

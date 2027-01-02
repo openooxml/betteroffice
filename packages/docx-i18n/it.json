@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Rientro da sinistra",
       "indentRange": "Inserisci un rientro da {min} a {max} twips.",
+      "wrapping": {
+        "none": "Nessuna",
+        "around": "Intorno"
+      },
+      "positioning": {
+        "inside": "Interno",
+        "outside": "Esterno",
+        "range": "Inserisci uno spostamento da {min} a {max} twips e una distanza da 0 a {max} twips."
+      },
       "altText": {
         "title": "Titolo",
         "description": "Descrizione"

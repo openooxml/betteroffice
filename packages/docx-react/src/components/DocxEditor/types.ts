@@ -61,6 +61,7 @@ export interface TableContextInfo {
   rowSpan?: number;
   columnSpan?: number;
   tableIndent?: number;
+  tableFloating?: DocxTableValue['tableFloating'];
   tableCaption?: string;
   tableDescription?: string;
   headerRow?: boolean;
