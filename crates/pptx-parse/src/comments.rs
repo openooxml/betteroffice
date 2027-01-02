@@ -31,7 +31,9 @@ pub(crate) fn master_to_emu(master: i64) -> i64 {
     (master as f64 * EMU_PER_MASTER_UNIT).round() as i64
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum CommentFlavor {
     #[default]
@@ -39,7 +41,7 @@ pub enum CommentFlavor {
     Modern,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentAuthor {
     pub id: String,
@@ -56,7 +58,27 @@ pub struct CommentAuthor {
     pub provider_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A whole number that nothing bounds, as a page reads it from JSON: rounded beyond 2^53.
+#[doc(hidden)]
+#[derive(Clone, Copy, hyperfly_core::typed::Typed)]
+pub struct PageNumber(f64);
+
+impl From<i64> for PageNumber {
+    fn from(value: i64) -> Self {
+        Self(value as f64)
+    }
+}
+
+impl TryFrom<PageNumber> for i64 {
+    type Error = ();
+
+    fn try_from(PageNumber(value): PageNumber) -> Result<Self, ()> {
+        let whole = value as i64;
+        (whole as f64 == value).then_some(whole).ok_or(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub id: String,
@@ -65,7 +87,9 @@ pub struct Comment {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    #[hyperfly(via = "PageNumber")]
     pub x_emu: i64,
+    #[hyperfly(via = "PageNumber")]
     pub y_emu: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
