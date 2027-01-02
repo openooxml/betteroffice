@@ -3089,6 +3089,8 @@ export type CommandOutcome = {
     reason?: string;
     /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
     declined?: true;
+    /** With `refused`: nothing hangs on it, so what was sent behind it goes on. Only the queue reads this; no ticket tells it. */
+    inert?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -3129,7 +3131,7 @@ export type CommandMethods<P, S, E, F> = {
     checkpoint(): Checkpoint;
 };
 /** @internal Local outcome; unsent cancellations have no sequence. */
-export type TicketOutcome = Omit<CommandOutcome, 'seq'> & {
+export type TicketOutcome = Omit<CommandOutcome, 'seq' | 'inert'> & {
     seq?: number;
 };
 /** @internal Non-rejecting presentation settlement for tickets and coverage waiters. */
@@ -3247,6 +3249,7 @@ export type ApplyResult<S, E> = {
 } | {
     status: 'refused';
     reason: string;
+    inert?: true;
     selection?: S;
     editState?: E;
     affectedSeqs?: number[];
