@@ -7,7 +7,7 @@ import { loadedRustDisplayListQueryEngine } from '../layout/render/rustDisplayLi
 import { findWordBoundaries } from '../utils/textSelection';
 import { DisplayPositionIndex } from './displayPositionIndex';
 import { residentCaretQueries, residentDisplayListQueries } from './residentDisplayListQueries';
-import { displayPositionToYrsLoc } from './inputPositionMap';
+import { displayPositionToYrsLoc, storyEdge } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
 import { cellSelectionHeadPosition, multiCellRange, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
 import { leadingBlockCount } from './sectionBreak';
@@ -397,7 +397,7 @@ export function resolveDocxSelectionIntent(
   };
   // A caret in front of a paragraph's tables is drawn at its first letter, so a selection from there would hold them
   // unseen. Only going to the start of the document means what stands in front.
-  const whole = command.kind === 'navigate' && command.payload.unit === 'document-boundary';
+  const whole = command.kind === 'navigate' && (command.payload.unit === 'document-boundary' || command.payload.unit === 'story-boundary');
   const inText = (at: YrsLoc): YrsLoc => {
     const first = reads.starts.get(`${at.story}\0${at.paraId}`) ?? textAt(at).first;
     return at.offset < first ? { story: at.story, paraId: at.paraId, offset: first } : at;
@@ -423,7 +423,11 @@ export function resolveDocxSelectionIntent(
     const collapsed = range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
     if (!navigation.extend && !collapsed && (navigation.unit === 'character' || navigation.unit === 'word')) {
       focus = { story: range.story, ...(backward ? range.start : range.end) };
-    } else if (navigation.unit === 'document-boundary') {
+    } else if (navigation.unit === 'document-boundary' && !navigation.extend) {
+      focus = storyEdge({ storyIds: () => engine.geometryReader.storyIds(), storySegments: (story) => engine.storySegments(story),
+        spans: (story) => paragraphsFor(reads, engine, story).spans }, rootFor(reads, engine, focus), backward) ?? focus;
+    } else if (navigation.unit === 'document-boundary' || navigation.unit === 'story-boundary') {
+      // A selection keeps both of its ends in one cell or control.
       const edge = backward ? spans[0]! : spans.at(-1)!;
       focus = { story: focus.story, paraId: edge.paraId, offset: backward ? 0 : edge.length };
     } else if ((navigation.unit === 'line' || navigation.unit === 'page') && input.readLayout) {
