@@ -538,6 +538,14 @@
       "before": "段前间距",
       "after": "段后间距",
       "multiple": "多倍行距"
+    },
+    "tableFormula": {
+      "insert": "插入公式",
+      "change": "更改公式",
+      "formula": "公式",
+      "function": "函数",
+      "numberFormat": "数字格式",
+      "hint": "A1 是第一个单元格，A1:B3 是一个区域。ABOVE、BELOW、LEFT 和 RIGHT 分别表示上方、下方、左侧和右侧的单元格。示例：{examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "列表表格 4 强调色 3",
       "gridTable4Accent5": "网格表 4 强调色 5",
       "gridTable4Accent6": "网格表 4 强调色 6"
+    },
+    "formula": {
+      "more": "公式...",
+      "update": "更新公式",
+      "errors": {
+        "missingCell": "不在表格中",
+        "noCells": "没有单元格",
+        "cycle": "循环引用",
+        "divideByZero": "除以零",
+        "notANumber": "不是数字",
+        "tooLarge": "数字过大"
+      },
+      "reasons": {
+        "noFormulas": "表格中没有公式。",
+        "singleCell": "请将光标置于一个单元格中。",
+        "chooseFormula": "此单元格包含多个公式。请将光标置于要更改的公式处。",
+        "locked": "此单元格中的公式已锁定。",
+        "ambiguousNumber": "某些数字（例如 1,250）可能表示千位分隔，也可能是小数。请不使用分隔符书写千位数。",
+        "syntax": "无法读取公式。请检查括号和分隔符。",
+        "unknownFunction": "公式使用了未知的函数。",
+        "argumentCount": "公式中某个函数的参数个数不正确。",
+        "picture": "无法读取数字格式。",
+        "unsupported": "公式包含无法在此计算的内容，例如书签。",
+        "missingCell": "公式引用了表格中不存在的单元格。",
+        "noCells": "公式找不到其他可计算的单元格。",
+        "cycle": "公式直接或通过其他公式引用了自身所在的单元格。",
+        "tooComplex": "公式过长，或相互依赖的公式过多。",
+        "inexact": "无法足够精确地计算该公式以得到确定的结果。请用 ROUND 对根或幂进行舍入。"
+      }
     }
   },
   "tableAdvanced": {

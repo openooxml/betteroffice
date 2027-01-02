@@ -5,6 +5,7 @@ import type { LocaleStrings } from '@betteroffice/docx-i18n';
 import { equationRefusal, shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
+import { formulaErrors } from '../../../commands/tableFormula';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
 import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
@@ -127,6 +128,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   /** The worker refused a break that would move the end of a section. */
   onSectionEndRefused?(): void;
   openTableSort?(): void;
+  openTableFormula?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -271,7 +273,8 @@ export function createPeerlessShellController(initial: Options) {
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
         'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection',
-        'sortTable', 'openTableSort']),
+        'sortTable', 'openTableSort',
+        'tableFormula', 'openTableFormula', 'updateTableFormulas']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? (caret ? view?.editState?.effectiveFormatting?.fontFamily
           ?? (paragraphText?.fontFamily ? null : defaultText?.fontFamily) : null) ?? null,
@@ -786,6 +789,17 @@ export function createPeerlessShellController(initial: Options) {
           case 'openTableSort':
             if (!options.openTableSort) break;
             options.openTableSort();
+            return { ok: true, status: 'opened' };
+          case 'tableFormula':
+          case 'updateTableFormulas': {
+            const patch = { language: resolvedLocale(options.i18n?._lang), errors: formulaErrors(translate) };
+            const { formula, format } = args as Extract<DocxCommandArgs['tableAction'], { type: 'tableFormula' }>;
+            return submit({ kind: 'setTableProperties', payload: key === 'updateTableFormulas' ? { op: 'updateFormulas', patch }
+              : { op: 'formula', patch: { ...patch, formula, ...(format ? { format } : {}) } } });
+          }
+          case 'openTableFormula':
+            if (!options.openTableFormula) break;
+            options.openTableFormula();
             return { ok: true, status: 'opened' };
           default: break;
         }

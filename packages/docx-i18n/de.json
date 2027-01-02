@@ -538,6 +538,14 @@
       "before": "Abstand vor",
       "after": "Abstand nach",
       "multiple": "Mehrfach"
+    },
+    "tableFormula": {
+      "insert": "Formel einfügen",
+      "change": "Formel ändern",
+      "formula": "Formel",
+      "function": "Funktion",
+      "numberFormat": "Zahlenformat",
+      "hint": "A1 ist die erste Zelle und A1:B3 ein Bereich. ABOVE, BELOW, LEFT und RIGHT sind die Zellen darüber, darunter, links und rechts. Beispiele: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Listentabelle 4 Akzent 3",
       "gridTable4Accent5": "Rastertabelle 4 Akzent 5",
       "gridTable4Accent6": "Rastertabelle 4 Akzent 6"
+    },
+    "formula": {
+      "more": "Formel...",
+      "update": "Formeln aktualisieren",
+      "errors": {
+        "missingCell": "Nicht in der Tabelle",
+        "noCells": "Keine Zellen",
+        "cycle": "Zirkelbezug",
+        "divideByZero": "Division durch null",
+        "notANumber": "Keine Zahl",
+        "tooLarge": "Zahl zu groß"
+      },
+      "reasons": {
+        "noFormulas": "Die Tabelle enthält keine Formeln.",
+        "singleCell": "Platzieren Sie den Cursor in einer einzelnen Zelle.",
+        "chooseFormula": "Diese Zelle enthält mehrere Formeln. Setzen Sie den Cursor an die Formel, die Sie ändern möchten.",
+        "locked": "Die Formel in dieser Zelle ist gesperrt.",
+        "ambiguousNumber": "Einige Zahlen, z. B. 1,250, können Tausender oder Dezimalzahlen sein. Schreiben Sie Tausender ohne Trennzeichen.",
+        "syntax": "Die Formel kann nicht gelesen werden. Prüfen Sie Klammern und Trennzeichen.",
+        "unknownFunction": "Die Formel verwendet eine unbekannte Funktion.",
+        "argumentCount": "Eine Funktion in der Formel hat die falsche Anzahl von Argumenten.",
+        "picture": "Das Zahlenformat kann nicht gelesen werden.",
+        "unsupported": "Die Formel enthält etwas, das hier nicht berechnet werden kann, zum Beispiel eine Textmarke.",
+        "missingCell": "Die Formel verweist auf eine Zelle, die nicht in der Tabelle ist.",
+        "noCells": "Die Formel findet keine anderen Zellen zum Berechnen.",
+        "cycle": "Die Formel verweist auf ihre eigene Zelle, direkt oder über eine andere Formel.",
+        "tooComplex": "Die Formeln sind zu lang, oder zu viele hängen voneinander ab.",
+        "inexact": "Die Formel lässt sich nicht genau genug für ein sicheres Ergebnis berechnen. Runden Sie die Wurzel oder Potenz mit ROUND."
+      }
     }
   },
   "tableAdvanced": {

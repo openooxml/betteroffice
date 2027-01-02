@@ -908,7 +908,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection', 'sortTable', 'openTableSort']));
+    'cellTextDirection', 'sortTable', 'openTableSort', 'tableFormula', 'openTableFormula', 'updateTableFormulas']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -951,7 +951,7 @@ test('table structure actions submit the worker table commands without a selecti
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection', 'sortTable', 'openTableSort']));
+    'cellTextDirection', 'sortTable', 'openTableSort', 'tableFormula', 'openTableFormula', 'updateTableFormulas']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -1080,6 +1080,38 @@ test('table border actions submit hybrid presets and pen state', async () => {
   expect(await controller.commands.store.execute('tableAction', 'borderTop')).toMatchObject({ ok: true });
   expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableBorders',
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
+});
+
+test('formulas are submitted with the language and the errors of the editor', async () => {
+  const cellFormula = { formula: '=SUM(LEFT)', format: '0.00' };
+  const { controller, submit, read } = tableFixture({ cellFormula });
+  expect(controller.commands.store.getState('tableAction').value).toMatchObject({ cellFormula });
+  const formula: DocxTableAction = { type: 'tableFormula', formula: '=SUM(ABOVE)', format: '0,00' };
+  for (const [i18n, language, zero] of [
+    [undefined, 'en', 'Zero Divide'], [{ _lang: 'pl', table: { formula: { errors: { divideByZero: 'Dzielenie przez zero' } } } }, 'pl', 'Dzielenie przez zero'],
+  ] as const) {
+    controller.update({ read: read as never, focus() {}, zoom: 1, i18n } as never);
+    const shared = { language, errors: expect.objectContaining({ 'divide-by-zero': zero, cycle: 'Circular Reference' }) };
+    for (const [action, payload] of [
+      [formula, { op: 'formula', patch: { ...shared, formula: '=SUM(ABOVE)', format: '0,00' } }], [{ type: 'updateTableFormulas' }, { op: 'updateFormulas', patch: shared }],
+    ] as const) {
+      expect(await controller.commands.store.execute('tableAction', action)).toMatchObject({ ok: true });
+      expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload });
+    }
+  }
+  submit.mockClear();
+  for (const wrong of [{ formula: '' }, { formula: 5 }, { format: 5 }]) {
+    expect(await controller.commands.store.execute('tableAction', { ...formula, ...wrong } as never)).toMatchObject({ ok: false, failure: { code: 'invalid-arguments' } });
+  }
+  const openTableFormula = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, openTableFormula } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableFormula' })).toMatchObject({ ok: true, status: 'opened' });
+  expect(openTableFormula).toHaveBeenCalledTimes(1);
+  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' } as never);
+  for (const action of [formula, { type: 'openTableFormula' }, { type: 'updateTableFormulas' }] as DocxTableAction[]) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
+  }
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('sorting submits the rows and columns with the language of the editor', async () => {

@@ -335,6 +335,11 @@ export function TableMoreDropdown({
 
           <div style={separatorStyles} role="separator" />
 
+          {menuItem('formula', 'edit_note', t('table.formula.more'), { type: 'openTableFormula' })}
+          {menuItem('updateFormulas', 'rotate_right', t('table.formula.update'), { type: 'updateTableFormulas' })}
+
+          <div style={separatorStyles} role="separator" />
+
           {/* Other options */}
           {menuItem('headerRow', 'table_rows', t('tableAdvanced.toggleHeaderRow'), {
             type: 'toggleHeaderRow',

@@ -12,6 +12,8 @@
 export { TWIPS_PER_INCH, PIXELS_PER_INCH, twipsToPixels, pixelsToTwips, emuToPixels, pixelsToEmu, emuToTwips, twipsToEmu, pointsToPixels, halfPointsToPixels, halfPointsToPoints, pointsToHalfPoints, eighthsToPixels, roundPixels, clamp, formatPx, } from './units';
 export { resolveColor, resolveColorToHex, resolveHighlightColor, resolveShadingColor, isBlack, isWhite, getContrastingColor, parseColorString, createThemeColor, createRgbColor, darkenColor, lightenColor, blendColors, ensureHexPrefix, resolveHighlightToCss, getThemeTintShadeHex, generateThemeTintShadeMatrix, colorsEqual, } from './colorResolver';
 export type { ThemeMatrixCell } from './colorResolver';
+export { numberMarks } from './numberMarks';
+export type { NumberMarks } from './numberMarks';
 export { toArrayBuffer } from './docxInput';
 export type { DocxInput } from './docxInput';
 export { loadFont, loadFonts, loadFontFromBuffer, loadFontFromUrl, loadFontDefinitions, loadFontWithMapping, loadFontsWithMapping, preloadCommonFonts, loadDocumentFonts, isFontLoaded, setGoogleFontsEnabled, isGoogleFontsEnabled, setRemoteFontProvider, getRemoteFontProvider, isLoading, getLoadedFonts, onFontsLoaded, onFontError, canRenderFont, FONT_MAPPING, getGoogleFontEquivalent, extractFontsFromDocument, createFontLoadScope, registerDocumentFaces, } from './fontLoader';

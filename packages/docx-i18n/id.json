@@ -538,6 +538,14 @@
       "before": "Spasi Sebelum",
       "after": "Spasi Setelah",
       "multiple": "Kelipatan"
+    },
+    "tableFormula": {
+      "insert": "Sisipkan Rumus",
+      "change": "Ubah Rumus",
+      "formula": "Rumus",
+      "function": "Fungsi",
+      "numberFormat": "Format angka",
+      "hint": "A1 adalah sel pertama dan A1:B3 adalah rentang. ABOVE, BELOW, LEFT, dan RIGHT adalah sel di atas, di bawah, di kiri, dan di kanan. Contoh: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tabel Daftar 4 Aksen 3",
       "gridTable4Accent5": "Tabel Kisi 4 Aksen 5",
       "gridTable4Accent6": "Tabel Kisi 4 Aksen 6"
+    },
+    "formula": {
+      "more": "Rumus...",
+      "update": "Perbarui Rumus",
+      "errors": {
+        "missingCell": "Tidak ada dalam tabel",
+        "noCells": "Tidak ada sel",
+        "cycle": "Referensi melingkar",
+        "divideByZero": "Pembagian dengan nol",
+        "notANumber": "Bukan angka",
+        "tooLarge": "Angka terlalu besar"
+      },
+      "reasons": {
+        "noFormulas": "Tabel tidak memiliki rumus.",
+        "singleCell": "Letakkan kursor di satu sel.",
+        "chooseFormula": "Sel ini berisi beberapa rumus. Letakkan kursor pada rumus yang ingin diubah.",
+        "locked": "Rumus di sel ini terkunci.",
+        "ambiguousNumber": "Beberapa angka, seperti 1,250, bisa berarti ribuan atau desimal. Tulis ribuan tanpa pemisah.",
+        "syntax": "Rumus tidak dapat dibaca. Periksa tanda kurung dan pemisahnya.",
+        "unknownFunction": "Rumus menggunakan fungsi yang tidak dikenal.",
+        "argumentCount": "Sebuah fungsi dalam rumus memiliki jumlah argumen yang salah.",
+        "picture": "Format angka tidak dapat dibaca.",
+        "unsupported": "Rumus berisi sesuatu yang tidak dapat dihitung di sini, misalnya bookmark.",
+        "missingCell": "Rumus merujuk ke sel yang tidak ada dalam tabel.",
+        "noCells": "Rumus tidak menemukan sel lain untuk dihitung.",
+        "cycle": "Rumus merujuk ke selnya sendiri, secara langsung atau melalui rumus lain.",
+        "tooComplex": "Rumus terlalu panjang, atau terlalu banyak yang saling bergantung.",
+        "inexact": "Rumus tidak dapat dihitung cukup tepat untuk hasil yang pasti. Bulatkan akar atau pangkat dengan ROUND."
+      }
     }
   },
   "tableAdvanced": {

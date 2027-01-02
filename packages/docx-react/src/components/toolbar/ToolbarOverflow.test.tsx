@@ -768,6 +768,8 @@ describe('overflow coverage', () => {
       'Sort ascending',
       'Sort descending',
       'Sort...',
+      'Formula...',
+      'Update formulas',
       'Toggle header row',
       'Distribute rows evenly',
       'Distribute columns evenly',

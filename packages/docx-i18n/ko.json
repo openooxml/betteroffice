@@ -538,6 +538,14 @@
       "before": "단락 앞 간격",
       "after": "단락 뒤 간격",
       "multiple": "배수"
+    },
+    "tableFormula": {
+      "insert": "수식 삽입",
+      "change": "수식 변경",
+      "formula": "수식",
+      "function": "함수",
+      "numberFormat": "표시 형식",
+      "hint": "A1은 첫 번째 셀이고 A1:B3은 범위입니다. ABOVE, BELOW, LEFT, RIGHT는 위쪽, 아래쪽, 왼쪽, 오른쪽 셀입니다. 예: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "목록 표 4 강조 3",
       "gridTable4Accent5": "눈금 표 4 강조 5",
       "gridTable4Accent6": "눈금 표 4 강조 6"
+    },
+    "formula": {
+      "more": "수식...",
+      "update": "수식 업데이트",
+      "errors": {
+        "missingCell": "표에 없음",
+        "noCells": "셀 없음",
+        "cycle": "순환 참조",
+        "divideByZero": "0으로 나누기",
+        "notANumber": "숫자가 아님",
+        "tooLarge": "숫자가 너무 큼"
+      },
+      "reasons": {
+        "noFormulas": "표에 수식이 없습니다.",
+        "singleCell": "커서를 한 셀에 두세요.",
+        "chooseFormula": "이 셀에는 수식이 여러 개 있습니다. 변경할 수식에 커서를 놓으세요.",
+        "locked": "이 셀의 수식은 잠겨 있습니다.",
+        "ambiguousNumber": "1,250처럼 천 단위인지 소수인지 알 수 없는 숫자가 있습니다. 천 단위는 구분 기호 없이 입력하세요.",
+        "syntax": "수식을 읽을 수 없습니다. 괄호와 구분 기호를 확인하세요.",
+        "unknownFunction": "수식에 알 수 없는 함수가 있습니다.",
+        "argumentCount": "수식에 있는 함수의 인수 개수가 잘못되었습니다.",
+        "picture": "표시 형식을 읽을 수 없습니다.",
+        "unsupported": "수식에 책갈피처럼 여기서 계산할 수 없는 내용이 있습니다.",
+        "missingCell": "수식이 표에 없는 셀을 참조합니다.",
+        "noCells": "수식으로 계산할 다른 셀이 없습니다.",
+        "cycle": "수식이 직접 또는 다른 수식을 통해 자신의 셀을 참조합니다.",
+        "tooComplex": "수식이 너무 길거나 서로 의존하는 수식이 너무 많습니다.",
+        "inexact": "확실한 결과를 얻을 만큼 정확하게 수식을 계산할 수 없습니다. ROUND로 제곱근이나 거듭제곱을 반올림하세요."
+      }
     }
   },
   "tableAdvanced": {

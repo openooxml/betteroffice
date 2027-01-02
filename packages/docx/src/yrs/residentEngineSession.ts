@@ -80,6 +80,7 @@ import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '..
 import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, withSectionMarks, withTextSections, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot, type SectionMark } from './residentSections';
 import { pageBreakTarget, splitSection } from './sectionBreak';
 import { shapeJson } from './shapeDraft';
+import type { FormulaWrite } from './tableFormulaCommand';
 
 /** @internal */
 export interface ResidentExactPrefixLayout {
@@ -225,6 +226,10 @@ export type ResidentEngineSession = Pick<
   setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
   /** Internal: the pages the engine drew last, which the worker's queries read. */
   drawnPages?: DrawnPages;
+  /** Inserts a formula field that shows `result`, formatted as text typed there. */
+  insertFormula(formula: FormulaWrite): YrsReplaceReceipt;
+  /** Changes the instructions and results of formula fields as an undo step of its own. */
+  updateFormulas(formulas: readonly FormulaWrite[]): void;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -1213,6 +1218,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const receipt = JSON.parse(session.set_table_header_rows(JSON.stringify(table), count));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
+    }),
+    insertFormula: ({ at, instruction, result }) => applyCommandMutation(at.story, () =>
+      JSON.parse(session.insert_formula(at.story, at.paraId, at.offset, instruction, result))),
+    updateFormulas: (formulas) => applyFormatting(formulas[0]!.at.story, () => {
+      session.update_formulas(JSON.stringify(formulas.map(({ at, ...formula }) => ({ ...at, ...formula }))));
     }),
     insertTableFragment: (at, table, author) => applyCommandMutation(at.story, () => {
       const receipt = JSON.parse(session.insert_table_fragment(at.story, at.paraId, at.offset, JSON.stringify(table), author?.name, author?.date));

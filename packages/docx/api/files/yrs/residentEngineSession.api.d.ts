@@ -19,6 +19,7 @@ import type { DrawnPages } from './residentDisplayListQueries';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
 import { type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
+import type { FormulaWrite } from './tableFormulaCommand';
 /** @internal */
 export interface ResidentExactPrefixLayout {
     provisional: boolean;
@@ -51,6 +52,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
     /** Internal: the pages the engine drew last, which the worker's queries read. */
     drawnPages?: DrawnPages;
+    /** Inserts a formula field that shows `result`, formatted as text typed there. */
+    insertFormula(formula: FormulaWrite): YrsReplaceReceipt;
+    /** Changes the instructions and results of formula fields as an undo step of its own. */
+    updateFormulas(formulas: readonly FormulaWrite[]): void;
     /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
     moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
     /**

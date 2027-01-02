@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use yrs::types::text::{Diff, YChange};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Text, Transact};
 
@@ -365,6 +365,40 @@ fn set_result(field: &mut Value, value: &str) {
     }
 }
 
+/// The data of a field with another `instruction` and `value` as its only result, formatted as
+/// before.
+pub(crate) fn rewritten(original: &str, instruction: &str, value: &str) -> Option<String> {
+    let mut data: Value = serde_json::from_str(original).ok()?;
+    let simple = data["type"] == "simpleField";
+    let results = RESULTS.iter();
+    let mut runs = results.filter_map(|path| data.pointer(&format!("/{path}"))?.as_array());
+    let run = runs.find_map(|runs| runs.iter().find(|run| run["type"] == "run"));
+    let mut run = match run {
+        Some(run) => run.clone(),
+        None => json!({ "type": "run", "formatting": data["formatting"] }),
+    };
+    run["content"] = json!([{ "type": "text", "text": value }]);
+    let object = data.as_object_mut()?;
+    for key in [
+        "dirty",
+        "sourceRunXml",
+        "sourceRunDigest",
+        "structuredCode",
+        "structuredResult",
+        "fieldTree",
+    ] {
+        object.remove(key);
+    }
+    object.insert("instruction".to_owned(), json!(instruction));
+    if simple {
+        object.insert("content".to_owned(), json!([run]));
+    } else {
+        object.insert("fieldCode".to_owned(), json!([]));
+        object.insert("fieldResult".to_owned(), json!([run]));
+    }
+    serde_json::to_string(&data).ok()
+}
+
 pub(crate) fn field_update(
     map: &MapRef,
     txn: &impl ReadTxn,
@@ -396,6 +430,13 @@ pub(super) fn updated(original: &str, display: &str, value: &str) -> Option<Valu
                 .strip_prefix(&display[..span.start])?
                 .strip_suffix(&display[span.end..])?;
             set_result(field, label);
+        }
+        _ if data["instruction"]
+            .as_str()
+            .is_some_and(docx_parse::is_formula)
+            && shows(&data, display) =>
+        {
+            set_result(&mut data, value);
         }
         _ => return None,
     }

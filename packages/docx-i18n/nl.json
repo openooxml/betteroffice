@@ -538,6 +538,14 @@
       "before": "Afstand vóór",
       "after": "Afstand na",
       "multiple": "Meerdere"
+    },
+    "tableFormula": {
+      "insert": "Formule invoegen",
+      "change": "Formule wijzigen",
+      "formula": "Formule",
+      "function": "Functie",
+      "numberFormat": "Getalnotatie",
+      "hint": "A1 is de eerste cel en A1:B3 een bereik. ABOVE, BELOW, LEFT en RIGHT zijn de cellen erboven, eronder, links en rechts. Voorbeelden: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Lijsttabel 4 accent 3",
       "gridTable4Accent5": "Rastertabel 4 accent 5",
       "gridTable4Accent6": "Rastertabel 4 accent 6"
+    },
+    "formula": {
+      "more": "Formule…",
+      "update": "Formules bijwerken",
+      "errors": {
+        "missingCell": "Niet in de tabel",
+        "noCells": "Geen cellen",
+        "cycle": "Kringverwijzing",
+        "divideByZero": "Deling door nul",
+        "notANumber": "Geen getal",
+        "tooLarge": "Getal te groot"
+      },
+      "reasons": {
+        "noFormulas": "De tabel bevat geen formules.",
+        "singleCell": "Plaats de cursor in één cel.",
+        "chooseFormula": "Deze cel bevat meerdere formules. Plaats de cursor bij de formule die u wilt wijzigen.",
+        "locked": "De formule in deze cel is vergrendeld.",
+        "ambiguousNumber": "Sommige getallen, zoals 1,250, kunnen duizendtallen of decimalen zijn. Schrijf duizendtallen zonder scheidingsteken.",
+        "syntax": "De formule kan niet worden gelezen. Controleer de haakjes en scheidingstekens.",
+        "unknownFunction": "De formule gebruikt een onbekende functie.",
+        "argumentCount": "Een functie in de formule heeft een onjuist aantal argumenten.",
+        "picture": "De getalnotatie kan niet worden gelezen.",
+        "unsupported": "De formule bevat iets dat hier niet kan worden berekend, zoals een bladwijzer.",
+        "missingCell": "De formule verwijst naar een cel die niet in de tabel staat.",
+        "noCells": "De formule vindt geen andere cellen om mee te rekenen.",
+        "cycle": "De formule verwijst naar de eigen cel, rechtstreeks of via een andere formule.",
+        "tooComplex": "De formules zijn te lang of te veel ervan zijn van elkaar afhankelijk.",
+        "inexact": "De formule kan niet nauwkeurig genoeg worden berekend voor een zeker resultaat. Rond de wortel of macht af met ROUND."
+      }
     }
   },
   "tableAdvanced": {

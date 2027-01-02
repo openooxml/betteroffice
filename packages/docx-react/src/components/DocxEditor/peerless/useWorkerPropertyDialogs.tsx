@@ -15,6 +15,7 @@ import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
 import { TableSortDialog } from '../../dialogs/TableSortDialog';
 import type { TableSort } from '../../../commands/tableSort';
+import { TableFormulaDialog } from '../../dialogs/TableFormulaDialog';
 import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
 import type { DocxCommandResult, DocxImageTransform, DocxTableValue } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
@@ -98,8 +99,14 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const refused = refuse();
     return refused ? Promise.resolve(refused) : command.execute({ type: 'sortTable', ...sort }, refuse);
   };
+  const [tableFormula, setTableFormula] = useState<{ cellFormula: DocxTableValue['cellFormula']; command: DocxPendingCommand<'tableAction'> } | null>(null);
+  const openTableFormula = useCallback(() => {
+    const table = controller.commands.store.getState('tableAction').value;
+    if (table) setTableFormula({ cellFormula: table.cellFormula, command: controller.commands.prepare('tableAction', 'selection') });
+  }, [controller]);
+  const closeTableFormula = () => { setTableFormula(null); controller.ref.focus(); };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
-  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setParagraphSpacing(null);
+  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setTableFormula(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
     [closeLink, state.view?.identity.session, state.view?.identity.incarnation, state.view?.identity.epoch]);
   const openParagraphSpacing = () => {
@@ -247,7 +254,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     removeLinkAtCaret: () => changeLinkAtCaret(null), openNotes, openImage, openImagePosition: () => openImage(true), imagePropertiesAvailable: object?.value?.kind === 'object',
     imageState, applyImageWrap, applyImageTransform,
     pageLayout: { currentProps: page.currentProps, readCurrent: page.readCurrent, onApply: page.handlePageSetupApply },
-    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort,
+    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort, openTableFormula,
     element: <>
       {page.showPageSetup && <PageSetupDialog isOpen onClose={page.close} currentProps={page.currentProps}
         unit={props.rulerUnit} onApply={page.handlePageSetupApply} />}
@@ -262,6 +269,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
         currentProps={tableProps.initial as Record<string, unknown>} currentSizes={tableProps.sizes}
         onApply={(props, change) => { void tableProps.apply(props, change); setTableProps(null); }} />}
       {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort} onApply={applyTableSort} />}
+      {tableFormula && <TableFormulaDialog cellFormula={tableFormula.cellFormula} onClose={closeTableFormula}
+        onApply={(formula) => tableFormula.command.execute({ type: 'tableFormula', ...formula })} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

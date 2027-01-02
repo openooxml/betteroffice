@@ -538,6 +538,14 @@
       "before": "Khoảng cách trước",
       "after": "Khoảng cách sau",
       "multiple": "Bội số"
+    },
+    "tableFormula": {
+      "insert": "Chèn công thức",
+      "change": "Thay đổi công thức",
+      "formula": "Công thức",
+      "function": "Hàm",
+      "numberFormat": "Định dạng số",
+      "hint": "A1 là ô đầu tiên và A1:B3 là một vùng. ABOVE, BELOW, LEFT và RIGHT là các ô ở trên, ở dưới, bên trái và bên phải. Ví dụ: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Bảng danh sách 4 điểm nhấn 3",
       "gridTable4Accent5": "Bảng lưới 4 điểm nhấn 5",
       "gridTable4Accent6": "Bảng lưới 4 điểm nhấn 6"
+    },
+    "formula": {
+      "more": "Công thức...",
+      "update": "Cập nhật công thức",
+      "errors": {
+        "missingCell": "Không có trong bảng",
+        "noCells": "Không có ô",
+        "cycle": "Tham chiếu vòng",
+        "divideByZero": "Chia cho không",
+        "notANumber": "Không phải số",
+        "tooLarge": "Số quá lớn"
+      },
+      "reasons": {
+        "noFormulas": "Bảng không có công thức nào.",
+        "singleCell": "Hãy đặt con trỏ trong một ô duy nhất.",
+        "chooseFormula": "Ô này có nhiều công thức. Hãy đặt con trỏ tại công thức cần thay đổi.",
+        "locked": "Công thức trong ô này bị khóa.",
+        "ambiguousNumber": "Một số số, chẳng hạn như 1,250, có thể là hàng nghìn hoặc số thập phân. Hãy viết hàng nghìn không có dấu phân cách.",
+        "syntax": "Không thể đọc công thức. Hãy kiểm tra dấu ngoặc và dấu phân cách.",
+        "unknownFunction": "Công thức dùng một hàm không xác định.",
+        "argumentCount": "Một hàm trong công thức có số lượng đối số không đúng.",
+        "picture": "Không thể đọc định dạng số.",
+        "unsupported": "Công thức có nội dung không thể tính ở đây, chẳng hạn như dấu trang.",
+        "missingCell": "Công thức tham chiếu đến một ô không có trong bảng.",
+        "noCells": "Công thức không tìm thấy ô nào khác để tính.",
+        "cycle": "Công thức tham chiếu đến chính ô của nó, trực tiếp hoặc qua công thức khác.",
+        "tooComplex": "Các công thức quá dài hoặc quá nhiều công thức phụ thuộc lẫn nhau.",
+        "inexact": "Không thể tính công thức đủ chính xác để có kết quả chắc chắn. Hãy làm tròn căn hoặc lũy thừa bằng ROUND."
+      }
     }
   },
   "tableAdvanced": {

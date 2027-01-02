@@ -209,6 +209,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 const NAMED_TABLE_ACTIONS: readonly string[] = [
   'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
   'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'sortTable', 'openTableSort',
+  'tableFormula', 'openTableFormula', 'updateTableFormulas',
 ];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
@@ -462,6 +463,8 @@ function validTableAction(value: unknown): boolean {
       return typeof value.cantSplit === 'boolean';
     case 'columnWidth':
       return finite(value.width) && value.width > 0;
+    case 'tableFormula':
+      return nonEmpty(value.formula) && (value.format === undefined || typeof value.format === 'string');
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -740,6 +743,7 @@ function evaluate<K extends DocxCommandId>(
                   ...(table.cellVerticalAlign ? { cellVerticalAlign: table.cellVerticalAlign } : {}),
                   ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                   ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
+                  cellFormula: table.cellFormula,
                 }
               : null
             : undefined,

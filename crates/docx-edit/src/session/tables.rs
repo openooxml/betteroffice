@@ -1,7 +1,8 @@
 use serde_json::Value;
 
-use super::args::{edit_ctx, loc_index, parse_any_object, writable_story};
+use super::args::{edit_ctx, loc_index, parse_any_object, text_receipt_json, writable_story};
 use super::{EditSessionCore, EngineError, EngineResult};
+use crate::page_numbers::FormulaUpdate;
 use crate::{
     CellLoc, EditCtx, EditingDoc, LaidOutTable, Position, RowFormat, TableLocator, TableRange,
 };
@@ -328,6 +329,60 @@ impl EditSessionCore {
             .set_table_header_rows(&EditCtx::local("", ""), &table, count as u32)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn insert_formula(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+        instruction: &str,
+        result: &str,
+    ) -> EngineResult<String> {
+        writable_story(self.engine.doc(), story)?;
+        let index = loc_index(self.engine.doc(), story, para_id, offset)?;
+        let receipt = self
+            .engine
+            .doc()
+            .insert_formula(
+                &EditCtx::local("", ""),
+                Position::new(story, index),
+                instruction,
+                result,
+            )
+            .map_err(EngineError::message)?;
+        Ok(text_receipt_json(receipt))
+    }
+
+    pub fn update_formulas(&self, updates_json: &str) -> EngineResult<u32> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Update {
+            story: String,
+            para_id: String,
+            offset: u32,
+            instruction: String,
+            result: String,
+        }
+        let doc = self.engine.doc();
+        let updates: Vec<Update> =
+            serde_json::from_str(updates_json).map_err(EngineError::message)?;
+        let updates = updates
+            .into_iter()
+            .map(|update| {
+                writable_story(doc, &update.story)?;
+                let index = loc_index(doc, &update.story, &update.para_id, update.offset)?;
+                Ok(FormulaUpdate {
+                    at: Position::new(update.story, index),
+                    instruction: update.instruction,
+                    result: update.result,
+                })
+            })
+            .collect::<EngineResult<Vec<_>>>()?;
+        let count = doc
+            .update_formulas(&updates)
+            .map_err(EngineError::message)?;
+        Ok(count as u32)
     }
 
     pub fn set_table_width(&self, table_json: &str, width_twips: f64) -> EngineResult<String> {

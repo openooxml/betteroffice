@@ -1,4 +1,5 @@
-//! Page numbers written into the paragraphs of a source part where every other byte stays.
+//! Page numbers and formula results written into the paragraphs of a source part where every other
+//! byte stays.
 
 use std::ops::Range;
 
@@ -10,7 +11,8 @@ use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescape
 
 crate::json::pairs! { NumbersList of NumbersPair (u32, Vec<S13PageNumber>) }
 
-/// The paragraphs of a source part in which an update of page numbers is all that changed.
+/// The paragraphs of a source part in which an update of page numbers or formulas is all that
+/// changed.
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
 )]
@@ -19,13 +21,13 @@ pub struct S13PageNumbers {
     pub part: String,
     /// Lowercase hex SHA-256 of the source part the ordinals address.
     pub sha256: String,
-    /// The page references of each paragraph by its ordinal, in ascending order.
+    /// The page references and formulas of each paragraph by its ordinal, in ascending order.
     #[hyperfly(via = "NumbersList")]
     pub paragraphs: Vec<(u32, Vec<S13PageNumber>)>,
 }
 
-/// A page reference: its field code, whether it is locked, the text it shows in the source and the
-/// text it is to show.
+/// A page reference or formula: its field code, whether it is locked, the text it shows in the
+/// source and the text it is to show.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13PageNumber {
@@ -53,9 +55,9 @@ impl S13PageNumbers {
     }
 }
 
-/// The XML of one paragraph with the new `numbers` in place, which name every page reference it
-/// holds, in their order. `None` unless they do, each one that changes shows plain text and those
-/// that nothing tells apart change together.
+/// The XML of one paragraph with the new `numbers` in place, which name every page reference and
+/// every formula that is in no other field, in their order. `None` unless they do, each one that
+/// changes shows plain text and those that nothing tells apart change together.
 pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<String> {
     let references = references(paragraph)?;
     if references.len() != numbers.len() {
@@ -109,9 +111,12 @@ struct Reference {
     plain: bool,
 }
 
-/// The page references that begin and end in this paragraph.
+/// The page references, and the formulas in no other field, that begin and end in this paragraph.
 fn references(xml: &str) -> Option<Vec<Reference>> {
-    let is_reference = |field: &Reference| crate::parse_field_type(&field.code) == "PAGEREF";
+    let is_reference = |field: &Reference, depth: usize| {
+        crate::parse_field_type(&field.code) == "PAGEREF"
+            || depth == 0 && crate::is_formula(&field.code)
+    };
     let mut open: Vec<Reference> = Vec::new();
     let mut found = Vec::new();
     let mut skipped: Option<(&str, usize)> = None;
@@ -135,12 +140,14 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
                 if kind == "separate" {
                     open.last_mut()?.result = true;
                 } else if kind == "end" {
-                    found.extend(open.pop().filter(is_reference));
+                    let field = open.pop();
+                    found.extend(field.filter(|field| is_reference(field, open.len())));
                 }
                 kind == "begin"
             }
             ("w:fldSimple", true) => {
-                found.extend(open.pop().filter(is_reference));
+                let field = open.pop();
+                found.extend(field.filter(|field| is_reference(field, open.len())));
                 false
             }
             ("w:instrText" | "w:t", false) => {
@@ -167,6 +174,7 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
                 | "w:rPr"
                 | "w:hyperlink"
                 | "w:ins"
+                | "w:fldData"
                 | "w:proofErr"
                 | "w:bookmarkStart"
                 | "w:bookmarkEnd"
@@ -207,7 +215,8 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
             });
         }
     }
-    (!open.iter().any(is_reference)).then_some(found)
+    let mut open = open.iter().enumerate();
+    (!open.any(|(depth, field)| is_reference(field, depth))).then_some(found)
 }
 
 #[cfg(test)]
@@ -383,6 +392,36 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn a_formula_changes_unless_another_field_holds_it() {
+        let sum = |shown: &str| complex(r#"=SUM(ABOVE) \# "0.0""#, &text(shown));
+        let line = |shown: &str, page: &str| {
+            let data =
+                r#"<w:fldChar w:fldCharType="begin"><w:fldData>AA==</w:fldData></w:fldChar>"#;
+            let sum = sum(shown).replace(r#"<w:fldChar w:fldCharType="begin"/>"#, data);
+            assert!(sum.contains(data));
+            let page = complex("PAGEREF A", &text(page));
+            format!("<w:p>{sum}{page}</w:p>")
+        };
+        let numbers = [
+            number(r#"=SUM(ABOVE) \# "0.0""#, "1.0", "2.5"),
+            number("PAGEREF A", "3", "4"),
+        ];
+        assert_eq!(
+            numbers_in_place(&line("1.0", "3"), &numbers).unwrap(),
+            line("2.5", "4")
+        );
+        assert!(numbers_in_place(&line("1.0", "3"), &numbers[1..]).is_none());
+        let nested = |page: &str| {
+            let page = complex("PAGEREF A", &text(page));
+            format!("<w:p>{}{page}</w:p>", complex("TOC", &sum("1.0")))
+        };
+        assert_eq!(
+            numbers_in_place(&nested("3"), &numbers[1..]).unwrap(),
+            nested("4")
+        );
     }
 
     #[test]

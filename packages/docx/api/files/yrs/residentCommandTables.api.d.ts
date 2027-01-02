@@ -1,8 +1,9 @@
 // @betteroffice/docx declaration yrs/residentCommandTables.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
+import type { YrsCellLoc, YrsLoc, YrsStoryRange, YrsTableLoc, YrsTableRange } from './index';
 import { type TableCellAnchor } from './storyPlainText';
 import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
+import { type FormulaEdit } from './tableFormulaCommand';
 export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
@@ -27,6 +28,7 @@ export interface DocxTableCommandTarget {
     order?: number[];
     /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
     fittedColumns?: number[] | null;
+    formulas?: FormulaEdit;
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
 /** @internal The table the selection is in, and the cells selected there. */
@@ -38,7 +40,7 @@ export declare function resolveTableTarget(engine: DocxWorkerCommandEngine, sele
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;
 /** Live tables holding a story, innermost first; empty outside tables. */
 export declare function liveTableAncestors(engine: DocxWorkerCommandEngine, story: string): YrsTableLoc[];
-export declare function preflightTableCommand(engine: DocxWorkerCommandEngine, command: TableCommandIntent, selection: DocxCommandSelection): {
+export declare function preflightTableCommand(engine: DocxWorkerCommandEngine, command: TableCommandIntent, selection: DocxCommandSelection, range: YrsStoryRange): {
     target: DocxTableCommandTarget;
 } | {
     reason: string;

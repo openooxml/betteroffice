@@ -538,6 +538,14 @@
       "before": "Spacing Before",
       "after": "Spacing After",
       "multiple": "Multiple"
+    },
+    "tableFormula": {
+      "insert": "Insert Formula",
+      "change": "Change Formula",
+      "formula": "Formula",
+      "function": "Function",
+      "numberFormat": "Number format",
+      "hint": "A1 is the first cell and A1:B3 a range. ABOVE, BELOW, LEFT and RIGHT are the cells on that side. Examples: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "List Table 4 Accent 3",
       "gridTable4Accent5": "Grid Table 4 Accent 5",
       "gridTable4Accent6": "Grid Table 4 Accent 6"
+    },
+    "formula": {
+      "more": "Formula...",
+      "update": "Update formulas",
+      "errors": {
+        "missingCell": "Not In Table",
+        "noCells": "No Cells",
+        "cycle": "Circular Reference",
+        "divideByZero": "Zero Divide",
+        "notANumber": "Not a Number",
+        "tooLarge": "Number Too Large"
+      },
+      "reasons": {
+        "noFormulas": "The table has no formulas.",
+        "singleCell": "Place the cursor in a single cell.",
+        "chooseFormula": "This cell has several formulas. Place the cursor at the one to change.",
+        "locked": "The formula in this cell is locked.",
+        "ambiguousNumber": "Some numbers, such as 1,250, could be thousands or fractions. Write thousands without a separator.",
+        "syntax": "The formula can't be read. Check its brackets and separators.",
+        "unknownFunction": "The formula uses an unknown function.",
+        "argumentCount": "A function in the formula has the wrong number of arguments.",
+        "picture": "The number format can't be read.",
+        "unsupported": "The formula contains something that can't be calculated here, such as a bookmark.",
+        "missingCell": "The formula refers to a cell that is not in the table.",
+        "noCells": "The formula finds no other cells to calculate with.",
+        "cycle": "The formula refers to its own cell, directly or through another formula.",
+        "tooComplex": "The formulas are too long, or too many of them depend on one another.",
+        "inexact": "The formula can't be calculated exactly enough for a certain result. Round the root or power with ROUND."
+      }
     }
   },
   "tableAdvanced": {

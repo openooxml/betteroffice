@@ -23,6 +23,7 @@ import { applyCellNavigation, resolveCellNavigation } from './residentCommandCel
 import { cellsForCaret, readCellSelection, resolveLiveCell, rootOf, selectedCellRanges, tableRangeFor } from './residentCommandTableSelection';
 import { toggleAcross } from './cellSelectionFormatting';
 import { tableAnchors, tableRowGrid } from './storyPlainText';
+import { FORMULA_ERRORS } from './tableFormula';
 import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
@@ -40,6 +41,7 @@ import { validFontEnvironment } from './residentFontEnvironment';
 import { resolveReservations, retainReservationOwners, validReservationsPayload } from './reservations';
 import { isAnchoredImagePayload, resolveResidentObject } from './residentObjectGeometry';
 import { createYrsPositionProjection, type YrsPositionProjection } from './yrsPositionProjection';
+import { xmlText } from '../utils/xmlText';
 import { applyClipboardFragment, clipboardFragmentHasPictures, validClipboardFragment } from './clipboardFragment';
 import { MAX_BUFFERED_BYTES, MAX_FRAME_BYTES } from '../collaboration/protocol';
 import { PIPE_OPTION_KEYS, validPipeCursor, validPipePayload } from '../../../../shared/collaboration-pipe/protocol';
@@ -293,12 +295,21 @@ function validCellPatch(value: unknown): boolean {
   });
 }
 
+const FORMULA_OPTIONS = {
+  language: languageTag,
+  errors: (value: unknown) => object(value) && Object.entries(value).every(([code, text]) => Object.hasOwn(FORMULA_ERRORS, code) && string(text)),
+};
+
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
   patch: validTablePatch,
   equalRows: (value) => value === undefined,
   sort: validTableSort,
   format: (value) => object(value) && Object.keys(value).length > 0 &&
     fields(value, { table: validTablePatch, rows: validRowPatch, columns: validColumnPatch, cells: validCellPatch }),
+  updateFormulas: (value) => fields(value, FORMULA_OPTIONS),
+  formula: (value) => object(value) && value.formula !== undefined && fields(value, { ...FORMULA_OPTIONS,
+    formula: (entry) => typeof entry === 'string' && /^\s*=[^\\\p{Cc}]+$/u.test(entry) && xmlText(entry) === entry,
+    format: (entry) => typeof entry === 'string' && /^[^"\\\p{Cc}]*$/u.test(entry) && xmlText(entry) === entry }),
 };
 
 function validTablePatch(value: unknown): boolean {
@@ -1173,7 +1184,7 @@ export function preflightDocxCommand(
       command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
     const tableResolved = resolveCommandSelection(engine, state, command, context);
     if (!tableResolved.ok) return refuse(tableResolved.reason);
-    const tabled = preflightTableCommand(engine, command as TableCommandIntent, tableResolved.selection);
+    const tabled = preflightTableCommand(engine, command as TableCommandIntent, tableResolved.selection, tableResolved.range);
     if ('reason' in tabled) return refuse(tabled.reason);
     if (engine.contentLocked(tabled.target.table.story)) return refuse('locked-target');
     if (tabled.target.fittedColumns === null) return refuse('layout-pending');

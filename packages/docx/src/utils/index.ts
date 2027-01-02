@@ -51,6 +51,10 @@ export {
 } from './colorResolver';
 export type { ThemeMatrixCell } from './colorResolver';
 
+// Number separators
+export { numberMarks } from './numberMarks';
+export type { NumberMarks } from './numberMarks';
+
 // DOCX input handling
 export { toArrayBuffer } from './docxInput';
 export type { DocxInput } from './docxInput';

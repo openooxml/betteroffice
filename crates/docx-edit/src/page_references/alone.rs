@@ -7,8 +7,8 @@ use yrs::Any;
 use super::fields::{pageref, updated};
 use crate::{SegmentContent, StorySegment};
 
-/// The page references of a paragraph and the paragraph as it was seeded but with the numbers
-/// that they show in `live`. `None` without a new number, or where a reference came, went or
+/// The page references and formulas of a paragraph and the paragraph as it was seeded but with the
+/// numbers that they show in `live`. `None` without a new number, or where a reference came, went or
 /// changed in anything else.
 pub(crate) fn renumbered(
     seeded: &[StorySegment],
@@ -57,7 +57,7 @@ pub(crate) fn renumbered(
     shown.next().is_none().then_some((numbers, segments))
 }
 
-/// A page reference, or a contents field that shows one.
+/// A page reference, a contents field that shows one, or a formula.
 struct Field<'a> {
     payload: &'a BTreeMap<String, Any>,
     display: &'a str,
@@ -72,7 +72,9 @@ fn field(segment: &StorySegment) -> Option<Field<'_>> {
         Some(Any::String(text)) => Some(text.as_ref()),
         _ => None,
     };
-    if !matches!(text("fieldType"), Some("PAGEREF" | "TOC")) {
+    if !matches!(text("fieldType"), Some("PAGEREF" | "TOC"))
+        && !text("instruction").is_some_and(docx_parse::is_formula)
+    {
         return None;
     }
     Some(Field {
@@ -101,10 +103,10 @@ impl Field<'_> {
         Some(data == after)
     }
 
-    /// The code of the page reference, whether it is locked and the number it shows.
+    /// The code of the page reference or formula, whether it is locked and the number it shows.
     fn number(&self) -> Option<(String, bool, String)> {
         let mut data: Value = serde_json::from_str(self.data).ok()?;
-        if data["fieldType"] == "PAGEREF" {
+        if data["fieldType"] != "TOC" {
             let code = data["instruction"].as_str()?.to_owned();
             return Some((code, data["fldLock"] == true, self.display.to_owned()));
         }

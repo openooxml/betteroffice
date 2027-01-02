@@ -538,6 +538,14 @@
       "before": "Spaziatura prima",
       "after": "Spaziatura dopo",
       "multiple": "Multipla"
+    },
+    "tableFormula": {
+      "insert": "Inserisci formula",
+      "change": "Modifica formula",
+      "formula": "Formula",
+      "function": "Funzione",
+      "numberFormat": "Formato numero",
+      "hint": "A1 è la prima cella e A1:B3 un intervallo. ABOVE, BELOW, LEFT e RIGHT sono le celle sopra, sotto, a sinistra e a destra. Esempi: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tabella elenco 4 accento 3",
       "gridTable4Accent5": "Tabella griglia 4 accento 5",
       "gridTable4Accent6": "Tabella griglia 4 accento 6"
+    },
+    "formula": {
+      "more": "Formula...",
+      "update": "Aggiorna formule",
+      "errors": {
+        "missingCell": "Non nella tabella",
+        "noCells": "Nessuna cella",
+        "cycle": "Riferimento circolare",
+        "divideByZero": "Divisione per zero",
+        "notANumber": "Non è un numero",
+        "tooLarge": "Numero troppo grande"
+      },
+      "reasons": {
+        "noFormulas": "La tabella non contiene formule.",
+        "singleCell": "Posiziona il cursore in una sola cella.",
+        "chooseFormula": "Questa cella contiene più formule. Posiziona il cursore su quella da modificare.",
+        "locked": "La formula in questa cella è bloccata.",
+        "ambiguousNumber": "Alcuni numeri, come 1,250, potrebbero essere migliaia o decimali. Scrivi le migliaia senza separatore.",
+        "syntax": "La formula non può essere letta. Controlla le parentesi e i separatori.",
+        "unknownFunction": "La formula usa una funzione sconosciuta.",
+        "argumentCount": "Una funzione della formula ha un numero errato di argomenti.",
+        "picture": "Il formato numero non può essere letto.",
+        "unsupported": "La formula contiene un elemento che non può essere calcolato qui, ad esempio un segnalibro.",
+        "missingCell": "La formula fa riferimento a una cella che non è nella tabella.",
+        "noCells": "La formula non trova altre celle da calcolare.",
+        "cycle": "La formula fa riferimento alla propria cella, direttamente o tramite un’altra formula.",
+        "tooComplex": "Le formule sono troppo lunghe o troppe dipendono l'una dall'altra.",
+        "inexact": "La formula non può essere calcolata con la precisione necessaria per un risultato certo. Arrotonda la radice o la potenza con ROUND."
+      }
     }
   },
   "tableAdvanced": {
