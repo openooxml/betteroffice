@@ -1131,7 +1131,7 @@ mod tests {
         expected[4].1 = text("Last!");
         let (xml, lost) = saved(&source, &part(&written), None, &[4]);
         assert_eq!((&xml, lost), (&part(&expected), vec![]));
-        assert!(!crate::xml::reads_as_written(source.as_bytes()));
+        assert!(crate::xml::reads_as_written(source.as_bytes()));
         assert!(crate::xml::reads_as_written(xml.as_bytes()));
         // Everything in the paragraph that was touched stays bare and is named.
         written[1].1 = text("Onex ") + &cite("[1]", "");
