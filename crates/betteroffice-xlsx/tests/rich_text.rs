@@ -811,7 +811,14 @@ fn a_cell_with_right_to_left_letters_carries_its_runs_with_their_direction() {
         .iter()
         .map(|run| (run.start, run.end, run.bold, run.bidi_level))
         .collect();
-    assert_eq!(spans, [(0, 4, Some(true), Some(1)), (4, 8, None, Some(0))]);
+    assert_eq!(
+        spans,
+        [
+            (0, 4, Some(true), Some(1)),
+            (4, 5, None, Some(1)),
+            (5, 8, None, Some(2))
+        ]
+    );
 }
 
 #[test]

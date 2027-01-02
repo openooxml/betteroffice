@@ -974,3 +974,22 @@ fn a_wrapped_command_measures_each_piece_once() {
     );
     assert_eq!(run_work(&fonts, vec![painted]), (1, 1, 4));
 }
+
+#[test]
+fn a_wrapped_line_from_right_to_left_breaks_where_it_is_painted_too_wide() {
+    let fonts = fonts();
+    let wide = |text: &str| measure(&fonts, "Body", false, text);
+    // From left to right the stop moves under the T; in the other order the two do not meet.
+    let (together, apart) = (wide("אT."), wide("א") + wide("T") + wide("."));
+    assert!(apart > together + 0.5, "{together} {apart}");
+    let wrapped = |width: f32| {
+        let wrap = json!({ "width": width, "lineHeight": 18.0, "valign": "top" });
+        let cell = json!({
+            "x": 150.0, "align": "right", "text": "אT.", "fontFamily": "Body", "rtl": true, "wrap": wrap,
+        });
+        png(&fonts, vec![text(cell)])
+    };
+    let between = wrapped((together + apart) / 2.0);
+    assert!(between == wrapped(together - 0.5));
+    assert!(between != wrapped(apart + 0.5));
+}

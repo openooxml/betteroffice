@@ -41,6 +41,9 @@ fn text(x: f32, y: f32, s: &str, align: Align, clip: Rect) -> DrawCmd {
         rotation_box: None,
         rotation_valign: None,
         stacked: false,
+        rtl: false,
+        reading_order: None,
+        explicit_align: false,
         wrap: None,
         runs: Vec::new(),
     }
@@ -82,6 +85,9 @@ fn styled_text(
         rotation_box: None,
         rotation_valign: None,
         stacked: false,
+        rtl: false,
+        reading_order: None,
+        explicit_align: false,
         wrap: None,
         runs: Vec::new(),
     }

@@ -8,6 +8,7 @@ import { coversWholeTrack, deriveLimits, expandRangeToMergedCells, scaledRect } 
 import { FillHandle, fillHandleAnchor } from '../components/FillHandle';
 import { PeerlessWorkerCellInput, usePeerlessReadOnly, type KeyboardFieldOptions } from './PeerlessWorkerInputs';
 import { cellEditorColors } from '../viewer/cellEditorColors';
+import { paintedText } from '../viewer/cellReadingOrder';
 import { chartResizeRect, type ChartDragPreview, type ChartResizeHandle,
   type SelectedChart } from './chartResize';
 import { ChartResizeHandles } from './ChartResizeHandles';
@@ -117,6 +118,8 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
     painted?.geometry && painted.request.sheet === sheet ? cellRect(painted.geometry, row, col) : null, [painted]);
   const colors = useCallback((sheet: number, bounds: { x: number; y: number; w: number; h: number }) =>
     cellEditorColors(painted?.request.sheet === sheet ? painted.displayList : null, bounds), [painted]);
+  const text = useCallback((sheet: number, bounds: { x: number; y: number; w: number; h: number }) =>
+    paintedText(painted?.request.sheet === sheet ? painted.displayList : null, bounds), [painted]);
   const outline = (bounds: NonNullable<typeof selectionRect>, border: string, background?: string): CSSProperties => {
     const scaled = scaledRect(bounds, scale);
     return { position: 'absolute', left: scaled.x, top: scaled.y, width: scaled.w, height: scaled.h,
@@ -160,7 +163,7 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
         ...(chartPreview?.kind === 'move' ? { transform: `translate(${chartPreview.x}px, ${chartPreview.y}px)` } : {}) }} />}
     {showHandles && scaledChart && <ChartResizeHandles rect={scaledChart} picture={selectedChart?.picture}
       onStart={onResizeStart} onNudge={onResizeNudge} />}
-    <PeerlessWorkerCellInput controller={controller} zoom={scale} disabled={unavailable} rect={rect} colors={colors}
+    <PeerlessWorkerCellInput controller={controller} zoom={scale} disabled={unavailable} rect={rect} colors={colors} text={text}
       keyboard={keyboard} selected={visible && !selectedChart ? { ...visible.anchor, sheet: active } : null} />
   </div>;
 });
