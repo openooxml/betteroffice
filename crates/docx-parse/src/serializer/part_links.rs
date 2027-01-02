@@ -67,6 +67,31 @@ pub(super) fn related_part<'a>(
     Some(spelled(&path, parts))
 }
 
+/// The parts that hold text, as `xml`, the relationships of `document`, name them, `document`
+/// first. The comments are left out: other parts name the last paragraph of each.
+pub(super) fn story_parts(xml: &str, document: &str) -> Vec<String> {
+    const KINDS: [&str; 5] = [
+        "/header",
+        "/footer",
+        "/footnotes",
+        "/endnotes",
+        "/glossaryDocument",
+    ];
+    let mut stories = vec![document.to_owned()];
+    for node in nodes(xml, &BTreeMap::new()).iter().flatten() {
+        let value = |name| unescaped(xml, attribute(&node.tag, name)?);
+        let kind = value("Type").unwrap_or_default();
+        let external = value("TargetMode").is_some_and(|mode| mode == "External");
+        if external || !KINDS.iter().any(|name| kind.ends_with(name)) {
+            continue;
+        }
+        let target = value("Target").filter(|target| !target.is_empty());
+        let path = target.and_then(|target| resolve_relative_path(document, &target).ok());
+        stories.extend(path.filter(|path| !stories.contains(path)));
+    }
+    stories
+}
+
 /// `path` as spelled in `parts` when it is there.
 pub(super) fn spelled<'a>(path: &str, mut parts: impl Iterator<Item = &'a str>) -> String {
     parts

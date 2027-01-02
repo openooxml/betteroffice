@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use docx_parse::serializer::{S13SaveRequest, SerializerDeterminism};
-use docx_parse::{
-    S9ParseOptions, parse_docx_s9_wire_with_limits, write_docx_s13_parts_with_report,
+use docx_parse::serializer::{
+    S13SaveRequest, SerializerDeterminism, write_docx_s13_parts_to_hand_out,
 };
+use docx_parse::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 
 use super::{DocumentBody, body_from_wire, save_report};
@@ -36,8 +36,8 @@ impl Document {
         let matches = self.model_matches_source(&request);
         #[cfg(test)]
         super::session_save_tests::count_package_write();
-        let (bytes, report) =
-            write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
+        let (bytes, report, _) =
+            write_docx_s13_parts_to_hand_out(request, &self.original_parts, None, false)?;
         if matches && self.package_metadata_matches(&bytes) {
             return Ok(SaveReport {
                 bytes: self.source.to_vec(),
