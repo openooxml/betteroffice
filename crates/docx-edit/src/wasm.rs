@@ -3069,6 +3069,20 @@ impl EditSession {
         self.core.content_locked(story)
     }
 
+    /// `{"parts","locked"}`: the open text that a range covers, cells and controls too. @internal
+    pub fn paragraph_parts(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .paragraph_parts_json(story, (start_para, start_offset), (end_para, end_offset))
+            .map_err(JsValue::from)
+    }
+
     /// `[{"story","start","end"}]`: the parts of a range that no content control locks. @internal
     pub fn open_parts(
         &self,

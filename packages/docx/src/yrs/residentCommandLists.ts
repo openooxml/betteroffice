@@ -1,9 +1,9 @@
-import type { YrsParagraphAttrs, YrsStoryRange } from './index';
+import type { YrsParagraphAttrs, YrsSession, YrsStoryRange } from './index';
 import { listOffAttrs } from './listCommands';
-import type { DocxWorkerCommandEngine } from './residentCommandProtocol';
 
+/** What one step of indent changes in each paragraph of `range`. @internal */
 export function planResidentListChanges(
-  engine: DocxWorkerCommandEngine, range: YrsStoryRange,
+  engine: Pick<YrsSession, 'paragraphs'> & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>, range: YrsStoryRange,
   action: { direction: 'increase' | 'decrease'; preserveNumbering?: boolean }
 ): Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }> {
   const paragraphs = engine.paragraphs(range.story);

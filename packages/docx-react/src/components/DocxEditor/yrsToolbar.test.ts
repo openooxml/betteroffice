@@ -15,6 +15,7 @@ import { yrsCellStory } from './yrsCommands';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  removeYrsTabStop,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
   type FormattingAction,
@@ -56,6 +57,27 @@ async function selected(text: string, start: number, end: number) {
 }
 
 describe('toolbar formatting adapter', () => {
+  test('taking a tab stop out leaves each paragraph and each cell its others, as one undo step', async () => {
+    const session = await createYrsSession();
+    sessions.push(session);
+    const { paraId } = session.createStory('body', 'First');
+    const cell = insertTextCell(session, { story: 'body', paraId, offset: 5 }, 'Cell');
+    const read = () => ['body', cell].flatMap((story) => session.paragraphs(story)).map(({ text, properties }) =>
+      [text, ((properties.tabs ?? []) as { position: number }[]).map(({ position }) => position)]);
+    const [first, ...others] = [...session.paragraphs('body').map(({ paraId }) => ['body', paraId]), [cell, session.paragraphs(cell)[0]!.paraId]] as [string, string][];
+    const own = (at: [string, string], ...positions: number[]) => session.setParagraphAttrs(
+      { story: at[0], start: { paraId: at[1], offset: 0 }, end: { paraId: at[1], offset: 0 } }, { tabs: positions.map((position) => ({ position, alignment: 'left' as const })) });
+    own(first!, 720, 2160);
+    for (const other of others) own(other, 720, 1440);
+    const before = read();
+    session.beginUndoCapture();
+    session.addUndoBoundary();
+    removeYrsTabStop(session, wholeStory(session, 'body'), 720);
+    expect(read()).toEqual(before.map(([text, positions]) => [text, (positions as number[]).filter((position) => position !== 720)]));
+    session.undo();
+    expect(read()).toEqual(before);
+  });
+
   test('sets paragraph spacing and clears competing spacing on only the supplied side', async () => {
     const { session, map, selection } = await selected('hello world', 0, 0);
     session.setParagraphAttrs(selection().range, { spaceAfter: 160, other: {

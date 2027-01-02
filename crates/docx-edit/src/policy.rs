@@ -338,6 +338,11 @@ impl EditingDoc {
     /// [`content_locked_around`] in the committed document. Typing asks for every letter, so the
     /// answer is kept until a table, a control or a lock changes.
     pub(crate) fn contents_locked(&self, story: &str) -> bool {
+        !is_root(story) && self.contents_locked_in(&self.yrs_doc().transact(), story)
+    }
+
+    /// [`Self::contents_locked`] at the start of a change, whose transaction has written nothing.
+    pub(crate) fn contents_locked_in<T: ReadTxn>(&self, txn: &T, story: &str) -> bool {
         if is_root(story) {
             return false;
         }
@@ -352,10 +357,9 @@ impl EditingDoc {
         if let Some(locked) = locks.answers.get(story) {
             return *locked;
         }
-        let txn = self.yrs_doc().transact();
-        let locked = content_locked_around(self, &txn, story);
+        let locked = content_locked_around(self, txn, story);
         // The cells of a table share the answer, and a selection of them asks for each.
-        for cell in cells_beside(&txn, story) {
+        for cell in cells_beside(txn, story) {
             locks.answers.insert(cell, locked);
         }
         locks.answers.insert(story.to_owned(), locked);

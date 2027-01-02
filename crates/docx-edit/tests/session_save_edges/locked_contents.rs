@@ -500,3 +500,66 @@ fn a_range_of_open_text_is_never_refused_and_counts_only_what_would_change() {
         assert_eq!(kept.get(&KeptReason::Locked), counted, "{lang}");
     }
 }
+
+#[test]
+fn a_paragraph_format_over_a_selection_reaches_its_open_cells_and_controls() {
+    type Format = fn(&EditingDoc, &EditCtx, &ParaSelector) -> OpResult<Receipt>;
+    let formats: [(&str, &str, Format); 2] = [
+        ("alignment", "alignment", |doc, ctx, paragraphs| {
+            let delta = ParaAttrDelta {
+                alignment: Patch::Set("center".to_owned()),
+                ..ParaAttrDelta::default()
+            };
+            doc.set_paragraph_attrs(ctx, paragraphs, &delta)
+        }),
+        ("indent", "indentLeft", |doc, ctx, paragraphs| {
+            doc.increase_indent(ctx, paragraphs, None)
+        }),
+    ];
+    let direct = EditCtx::local("Ada", "2026-01-01T00:00:00Z");
+    for lock in ["", "sdtLocked", "contentLocked", "sdtContentLocked"] {
+        let locks = lock.ends_with("ontentLocked");
+        let properties = match lock {
+            "" => String::new(),
+            _ => format!(r#"<w:lock w:val="{lock}"/>"#),
+        };
+        for (place, source, ..) in places(&properties) {
+            for (name, key, format) in &formats {
+                for ctx in [direct.clone(), direct.clone().suggesting()] {
+                    let case = format!("{lock:?} {place} {name} {:?}", ctx.suggesting);
+                    let doc = open(&source);
+                    let mut undo = doc.undo_manager();
+                    let changed = |story: &str| -> Vec<bool> {
+                        let segments = doc.story_segments(story).unwrap();
+                        let marks = segments.into_iter().filter_map(|segment| {
+                            let SegmentContent::Pilcrow(mark) = segment.content else {
+                                return None;
+                            };
+                            Some(
+                                mark.values
+                                    .get(*key)
+                                    .is_some_and(|value| *value != Any::Null),
+                            )
+                        });
+                        marks.collect()
+                    };
+                    let whole = StoryRange::new("body", 0, doc.story_len("body").unwrap());
+                    format(&doc, &ctx, &ParaSelector::Range(whole)).unwrap();
+                    for (_, story, in_lock) in STORIES.iter().filter(|(at, ..)| *at == place) {
+                        let marks = changed(story);
+                        assert!(!marks.is_empty(), "{case} {story}");
+                        let wanted = !(locks && *in_lock);
+                        assert_eq!(marks, vec![wanted; marks.len()], "{case} {story}");
+                    }
+                    if ctx.suggesting.is_none() {
+                        assert!(undo.undo(), "{case}");
+                        for (_, story, _) in STORIES.iter().filter(|(at, ..)| *at == place) {
+                            assert!(!changed(story).contains(&true), "{case} {story}, undone");
+                        }
+                        assert!(!undo.undo(), "{case}: one step");
+                    }
+                }
+            }
+        }
+    }
+}
