@@ -336,9 +336,9 @@ impl RegionSection {
         let gutter = properties.gutter.map_or(0.0, twips_to_pixels);
         self.margins = Some(PageMargins {
             top: properties.margin_top.map_or(96.0, twips_to_pixels),
-            right: properties.margin_right.map_or(96.0, twips_to_pixels),
+            right: properties.margin_right.map_or(120.0, twips_to_pixels),
             bottom: properties.margin_bottom.map_or(96.0, twips_to_pixels),
-            left: properties.margin_left.map_or(96.0, twips_to_pixels) + gutter,
+            left: properties.margin_left.map_or(120.0, twips_to_pixels) + gutter,
             header: Some(properties.header_distance.map_or(48.0, twips_to_pixels)),
             footer: Some(properties.footer_distance.map_or(48.0, twips_to_pixels)),
         });
