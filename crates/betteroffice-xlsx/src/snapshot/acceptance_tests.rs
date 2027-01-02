@@ -2404,7 +2404,13 @@ fn snapshot_rejects_noninitial_or_incomplete_state() {
     drop(subscription);
     assert!(WorkbookSnapshotEncoder::new(&observed, None, budget).is_err());
     let mut pending = worker(&bytes);
-    pending.pending_remote_updates.push(vec![0]);
+    pending
+        .pending_remote_updates
+        .push(crate::authority::WaitingUpdate {
+            bytes: vec![0],
+            awaited: Default::default(),
+            tried_at: 0,
+        });
     assert!(WorkbookSnapshotEncoder::new(&pending, None, budget).is_err());
     let in_flight = worker(&bytes);
     let transaction = in_flight

@@ -6,8 +6,7 @@ use ooxml_text::ShapedGlyph;
 use xlsx_render::{DrawCmd, Rect as DlRect};
 
 use crate::font::{
-    BOLD_OFFSET_PX, ITALIC_SHEAR, PX_PER_PT, PdfFonts, Rotation, RunFace, TextRun, TextTarget,
-    glyph_path,
+    ITALIC_SHEAR, PX_PER_PT, PdfFonts, Rotation, RunFace, TextRun, TextTarget, glyph_path,
 };
 use crate::geom::{Color, Paint, Path, Rect, Transform};
 use crate::native;
@@ -48,7 +47,7 @@ pub struct PlacedGlyphs {
     pub glyphs: Vec<PlacedGlyph>,
     pub transform: Transform,
     pub shear: f32,
-    pub bold_offset: f32,
+    pub made_bold: bool,
 }
 
 #[derive(Debug)]
@@ -174,8 +173,7 @@ impl TextTarget for PlacedText {
             return;
         }
         let count = positions.size_hint().1.unwrap_or(usize::MAX);
-        let cost = |count: usize| count.saturating_mul(if run.bold { 2 } else { 1 });
-        if self.cost.saturating_add(cost(count)) > self.limit {
+        if self.cost.saturating_add(count) > self.limit {
             self.cost = usize::MAX;
             return;
         }
@@ -204,7 +202,7 @@ impl TextTarget for PlacedText {
             Some(edges) => text_between(edges, face, run, scale, &mut glyphs),
             None => (run.text.to_owned(), Vec::new()),
         };
-        let shown = cost(glyphs.len()).saturating_add(halves.len());
+        let shown = glyphs.len().saturating_add(halves.len());
         self.cost = self.cost.saturating_add(shown);
         let color = run.color;
         self.parts.extend(
@@ -227,7 +225,7 @@ impl TextTarget for PlacedText {
             glyphs,
             transform,
             shear: if run.italic { ITALIC_SHEAR } else { 0.0 },
-            bold_offset: if run.bold { BOLD_OFFSET_PX } else { 0.0 },
+            made_bold: run.bold,
         }));
     }
 }
@@ -249,7 +247,6 @@ fn text_between(
         return (run.text.to_owned(), Vec::new());
     }
     let shear = if run.italic { ITALIC_SHEAR } else { 0.0 };
-    let bold = if run.bold { BOLD_OFFSET_PX } else { 0.0 };
     let mut ranges = BTreeMap::new();
     let mut halves = Vec::new();
     for cluster in glyphs.chunk_by(|a, b| a.source == b.source) {
@@ -259,17 +256,15 @@ fn text_between(
             continue;
         }
         for g in cluster {
-            let Some(path) = glyph_path(face, g.id) else {
+            let Some(path) = glyph_path(face, g.id, run.bold) else {
                 continue;
             };
-            for x in [Some(g.x), (bold != 0.0).then_some(g.x + bold)] {
-                let place = |x| Transform::from_row(scale, 0.0, shear * scale, -scale, x, g.y);
-                let half = x.and_then(|x| path.clone().transform(place(x)));
-                halves.extend(half.filter(|half| {
-                    let bounds = half.bounds();
-                    bounds.left() < right && bounds.right() > left
-                }));
-            }
+            let place = Transform::from_row(scale, 0.0, shear * scale, -scale, g.x, g.y);
+            let half = path.clone().transform(place);
+            halves.extend(half.filter(|half| {
+                let bounds = half.bounds();
+                bounds.left() < right && bounds.right() > left
+            }));
         }
     }
     let mut text = String::new();

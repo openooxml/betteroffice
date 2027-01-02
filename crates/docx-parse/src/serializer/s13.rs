@@ -51,7 +51,7 @@ use super::parts::{
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_over,
 };
-use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::raw::{math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
 use super::splice::{
@@ -3104,7 +3104,10 @@ impl StoryParts<'_> {
             source,
             &serialized,
         );
-        if formatting_alone && !dropped.is_empty() {
+        // A break that went is more than formatting.
+        let told = part.breaks.as_ref();
+        let told = told.is_some_and(|told| !told.lines.is_empty());
+        if formatting_alone && !told && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
                     context,
@@ -5343,8 +5346,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
             }
             InlineNode::Math(math) => {
                 if !math.omml_xml.is_empty() {
-                    validate_math_subtree(&math.omml_xml).ok()?;
-                    self.count += count_paragraph_elements(&math.omml_xml)?;
+                    self.count += count_paragraph_elements(&math_subtree(&math.omml_xml).ok()?)?;
                 }
                 Some(())
             }

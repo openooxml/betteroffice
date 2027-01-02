@@ -167,7 +167,6 @@ impl EmbeddedFont {
     }
 }
 
-pub(crate) const BOLD_OFFSET_PX: f32 = 0.35;
 pub(crate) const ITALIC_SHEAR: f32 = 0.21;
 pub(crate) const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
 pub(crate) const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -353,10 +352,15 @@ pub(crate) fn total_advance(glyphs: &[ShapedGlyph]) -> i32 {
     })
 }
 
-/// The glyph outline in font design units, in our own path type.
-pub(crate) fn glyph_path(face: RunFace<'_>, glyph_id: u32) -> Option<Path> {
+/// The glyph outline in font design units, in our own path type. A letter made
+/// bold without a bold face is widened the way the screen widens it; a glyph
+/// that cannot be widened falls back to its crisp outline.
+pub(crate) fn glyph_path(face: RunFace<'_>, glyph_id: u32, made_bold: bool) -> Option<Path> {
     let glyph_id = u16::try_from(glyph_id).ok()?;
     let outline = face.store.outline_glyph(face.id, glyph_id).ok()?;
+    if made_bold && let Some(widened) = ooxml_text::embolden::embolden_glyph_outline(&outline) {
+        return Some(path_from_cmds(&widened));
+    }
     Some(path_from_cmds(&outline.cmds))
 }
 
@@ -563,13 +567,18 @@ struct Piece {
 }
 
 /// The parts of a line from left to right, for a line that starts at the left as on the screen.
-fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Segment<'a>> {
+fn segments<'a>(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &'a str,
+    rtl: bool,
+) -> Vec<Segment<'a>> {
     let shaped = |face, text: &str, direction| {
         with_face(faces, stack, face, |face| {
             shape_towards(face, text, direction)
         })
     };
-    if !has_right_to_left(text) {
+    if !rtl && !has_right_to_left(text) {
         let mut start = 0;
         let parts = by_face(faces, stack, text).into_iter();
         return parts
@@ -585,7 +594,7 @@ fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Seg
             })
             .collect();
     }
-    let pieces = visual_pieces(faces, stack, text);
+    let pieces = visual_pieces(faces, stack, text, rtl);
     let mut segments = Vec::new();
     for neighbours in pieces.chunk_by(|a, b| a.face == b.face) {
         for part in text_parts(neighbours) {
@@ -631,9 +640,14 @@ fn text_parts(pieces: &[Piece]) -> Vec<&[Piece]> {
     parts
 }
 
-fn visual_pieces(faces: &[FontFace], stack: &FontStack, text: &str) -> Vec<Piece> {
+fn visual_pieces(faces: &[FontFace], stack: &FontStack, text: &str, rtl: bool) -> Vec<Piece> {
     let mut pieces = Vec::new();
-    for paragraph in bidi_paragraphs(text, BaseDirection::Ltr) {
+    let base = if rtl {
+        BaseDirection::Rtl
+    } else {
+        BaseDirection::Ltr
+    };
+    for paragraph in bidi_paragraphs(text, base) {
         let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
         for index in visual_order_for_levels(&levels) {
             let run = paragraph.runs[index];
@@ -717,10 +731,14 @@ pub(crate) fn measure_text_with_fonts(
     text: &str,
     size: f32,
 ) -> f32 {
+    measure_line(faces, stack, text, size, false)
+}
+
+fn measure_line(faces: &[FontFace], stack: &FontStack, text: &str, size: f32, rtl: bool) -> f32 {
     if faces.is_empty() {
         return measure_text(text, size);
     }
-    segments(faces, stack, text)
+    segments(faces, stack, text, rtl)
         .into_iter()
         .map(|segment| {
             with_face(faces, stack, segment.face, |face| {
@@ -750,6 +768,15 @@ pub struct TextRun<'a> {
     pub strike: bool,
     pub highlight: Option<Color>,
     pub dashed_underline: bool,
+    /// The line runs from right to left.
+    pub rtl: bool,
+}
+
+impl TextRun<'_> {
+    /// What `text` measures as a line of this one's fonts and direction, as it is painted.
+    pub(crate) fn measure(&self, text: &str) -> f32 {
+        measure_line(self.faces, self.stack, text, self.font_size_pt, self.rtl)
+    }
 }
 
 /// paint one shaped, single-line run, clipped strictly to the run's clip rect.
@@ -759,7 +786,7 @@ pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
         with_embedded(|face| paint_text_face(pixmap, run, &shape(face, run.text), face));
         return;
     }
-    let segments = segments(run.faces, run.stack, run.text);
+    let segments = segments(run.faces, run.stack, run.text, run.rtl);
     let advances: Vec<f32> = segments
         .iter()
         .map(|segment| {
@@ -877,7 +904,7 @@ fn paint_rotated_text_with_face(
                 run.align,
                 None,
                 pixmap.fill_limit(),
-                |literal| measure_text_with_fonts(run.faces, run.stack, literal, run.font_size_pt),
+                |literal| run.measure(literal),
                 |literal, x| raw.push((literal.to_owned(), x)),
             );
             if !fits {
@@ -885,17 +912,12 @@ fn paint_rotated_text_with_face(
                 return;
             }
             if raw.is_empty() {
-                (
-                    vec![(run.text.to_owned(), 0.0)],
-                    measure_text_with_fonts(run.faces, run.stack, run.text, run.font_size_pt),
-                )
+                (vec![(run.text.to_owned(), 0.0)], run.measure(run.text))
             } else {
                 let min_x = raw.iter().map(|(_, x)| *x).fold(f32::INFINITY, f32::min);
                 let max_x = raw
                     .iter()
-                    .map(|(text, x)| {
-                        x + measure_text_with_fonts(run.faces, run.stack, text, run.font_size_pt)
-                    })
+                    .map(|(text, x)| x + run.measure(text))
                     .fold(f32::NEG_INFINITY, f32::max);
                 let segments = raw
                     .into_iter()
@@ -904,10 +926,7 @@ fn paint_rotated_text_with_face(
                 (segments, (max_x - min_x).max(0.0))
             }
         }
-        None => (
-            vec![(run.text.to_owned(), 0.0)],
-            measure_text_with_fonts(run.faces, run.stack, run.text, run.font_size_pt),
-        ),
+        None => (vec![(run.text.to_owned(), 0.0)], run.measure(run.text)),
     };
     let ascent = face.ascender() as f32 * scale;
     let descent = -face.descender() as f32 * scale;
@@ -957,7 +976,7 @@ fn paint_rotated_text_with_face(
         for (segment, segment_offset) in &segments {
             let mut span_offset = *segment_offset;
             scratch.line_begins();
-            for segment in self::segments(run.faces, run.stack, segment) {
+            for segment in self::segments(run.faces, run.stack, segment, run.rtl) {
                 scratch.text_starts_at(segment.start);
                 let selected = run.faces.get(segment.face);
                 let advance = with_face(run.faces, run.stack, segment.face, |face| {
@@ -1064,6 +1083,7 @@ pub fn paint_stacked_text(
             strike: run.strike,
             highlight: run.highlight,
             dashed_underline: run.dashed_underline,
+            rtl: false,
         };
         paint_text(pixmap, &sub);
     }

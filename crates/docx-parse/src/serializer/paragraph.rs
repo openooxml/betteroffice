@@ -23,8 +23,7 @@ use super::context::{DeferredFormData, SerializerContext, shared_direction_prefi
 use super::field_spans::{paragraph_key, spans_paragraphs};
 use super::foundation::{BorderSide, write_border};
 use super::raw::{
-    validate_form_field_data, validate_math_subtree, validate_raw_subtree,
-    validate_replayed_fragment,
+    math_subtree, validate_form_field_data, validate_raw_subtree, validate_replayed_fragment,
 };
 use super::run::{
     append_generated, nonempty, nonempty_trimmed, normalized_tracked_id, serialize_deleted_run,
@@ -1698,8 +1697,7 @@ fn serialize_math(math: &MathEquation) -> Result<String, ParseError> {
     if math.omml_xml.is_empty() {
         return Ok(String::new());
     }
-    validate_math_subtree(&math.omml_xml)?;
-    Ok(math.omml_xml.clone())
+    Ok(math_subtree(&math.omml_xml)?.into_owned())
 }
 
 fn write_paragraph_mark_properties(

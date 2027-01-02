@@ -23,6 +23,41 @@ pub const REDUCED_MAX_SIDE: u32 = 4096;
 /// reducing reads the whole source.
 pub const MAX_SOURCE_FACTOR: u64 = 8;
 
+/// What a page keeps of a picture it has no room left for as it is.
+pub const FULL_PAGE_PIXELS: u64 = 4_000_000;
+
+/// How far a picture is reduced: the pixels kept of it, the most a JPEG is
+/// decoded at before it is filtered down to them, and the most its source may
+/// declare.
+#[derive(Clone, Copy)]
+struct Fit {
+    kept: u64,
+    decoded: u64,
+    source: u64,
+}
+
+impl Fit {
+    fn within(max_pixels: u64) -> Self {
+        Self {
+            kept: max_pixels,
+            decoded: max_pixels,
+            source: max_pixels.saturating_mul(MAX_SOURCE_FACTOR),
+        }
+    }
+}
+
+/// A picture on a page with no room left for it: any source the page may still
+/// read, decoded with room for the IDCT scale just above any target.
+const FULL_PAGE: Fit = Fit {
+    kept: FULL_PAGE_PIXELS,
+    decoded: 4 * FULL_PAGE_PIXELS,
+    source: MAX_PAGE_REDUCED_PIXELS,
+};
+
+/// The source pixels one page reads of the pictures it reduces, beside those
+/// of the pictures it decodes whole.
+pub const MAX_PAGE_REDUCED_PIXELS: u64 = 268_435_456;
+
 /// The quality a reduced JPEG is encoded with.
 const REDUCED_JPEG_QUALITY: u8 = 90;
 
@@ -41,19 +76,54 @@ const JPEG_DECODER_COLUMN_BYTES: u64 = 112;
 /// still would not fit. `None` when no reduction fits, or the picture is not
 /// a kind this can reduce while decoding.
 pub fn decode_reduced(bytes: &[u8], max_pixels: u64) -> Option<(Vec<u8>, u32, u32)> {
+    reduced(bytes, Fit::within(max_pixels))
+}
+
+fn reduced(bytes: &[u8], fit: Fit) -> Option<(Vec<u8>, u32, u32)> {
     REDUCED_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
     let image = if bytes.starts_with(&[0xFF, 0xD8]) {
-        jpeg(bytes, max_pixels)?
+        jpeg(bytes, fit)?
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png(bytes, max_pixels)?
+        png(bytes, fit)?
     } else {
         return None;
     };
     let (width, height) = (image.width(), image.height());
-    if u64::from(width) * u64::from(height) > max_pixels {
+    if u64::from(width) * u64::from(height) > fit.kept {
         return None;
     }
     Some((image.into_raw(), width, height))
+}
+
+/// Straight RGBA of a JPEG or PNG at no more than [`FULL_PAGE_PIXELS`], for a
+/// page with no room left for it as it is. The page is charged the pixels it
+/// reads and the bytes it keeps before it decodes; `None` when either is past
+/// its limit, or the decode would hold more than `max_bytes` at a time.
+pub fn decode_for_full_page(
+    bytes: &[u8],
+    max_bytes: u64,
+    read: &mut u64,
+    kept: &mut u64,
+    max_kept: u64,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let (width, height) = declared_size(bytes)?;
+    // Neither a JPEG in four colors nor an interlaced PNG is reduced.
+    let reduces = match jpeg_frame(bytes) {
+        Some(frame) => matches!(frame.sampling.len(), 1 | 3),
+        None => bytes.get(28) == Some(&0),
+    };
+    if !reduces {
+        return None;
+    }
+    let (target_width, target_height) = target_size(width, height, FULL_PAGE)?;
+    let (pixels, held) = cost(bytes, width, height, FULL_PAGE)?;
+    let raster = u64::from(target_width) * u64::from(target_height) * 4;
+    if held > max_bytes || *read + pixels > MAX_PAGE_REDUCED_PIXELS || *kept + raster > max_kept {
+        return None;
+    }
+    *read += pixels;
+    *kept += raster;
+    reduced(bytes, FULL_PAGE)
 }
 
 /// A JPEG or PNG past `max_pixels` as a smaller one of its kind, a JPEG with
@@ -103,7 +173,7 @@ fn reduced_picture(bytes: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Vec<
 }
 
 /// The size a JPEG or PNG declares, read from its header.
-fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
+pub fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         return jpeg_frame(bytes).map(|frame| (frame.width, frame.height));
     }
@@ -122,12 +192,16 @@ fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
 /// shrunk further only where that would not fit `max_pixels`. `None` for a
 /// source past [`MAX_SOURCE_FACTOR`] times `max_pixels`.
 pub fn reduced_size(width: u32, height: u32, max_pixels: u64) -> Option<(u32, u32)> {
+    target_size(width, height, Fit::within(max_pixels))
+}
+
+fn target_size(width: u32, height: u32, fit: Fit) -> Option<(u32, u32)> {
     let longer = width.max(height);
     if width == 0
         || height == 0
         || longer > MAX_SOURCE_SIDE
-        || max_pixels == 0
-        || u64::from(width) * u64::from(height) > max_pixels.saturating_mul(MAX_SOURCE_FACTOR)
+        || fit.kept == 0
+        || u64::from(width) * u64::from(height) > fit.source
     {
         return None;
     }
@@ -143,7 +217,7 @@ pub fn reduced_size(width: u32, height: u32, max_pixels: u64) -> Option<(u32, u3
         1.0
     };
     let (mut target_width, mut target_height) = size(factor);
-    while u64::from(target_width) * u64::from(target_height) > max_pixels {
+    while u64::from(target_width) * u64::from(target_height) > fit.kept {
         factor *= 0.95;
         (target_width, target_height) = size(factor);
     }
@@ -158,14 +232,18 @@ pub fn reduced_size(width: u32, height: u32, max_pixels: u64) -> Option<(u32, u3
 /// MCUs of a baseline one, and its pixels at the IDCT scale twice, as planes
 /// and as one picture; then that picture beside the raster.
 pub fn reduced_cost(bytes: &[u8], width: u32, height: u32, max_pixels: u64) -> Option<(u64, u64)> {
-    let (target_width, target_height) = reduced_size(width, height, max_pixels)?;
+    cost(bytes, width, height, Fit::within(max_pixels))
+}
+
+fn cost(bytes: &[u8], width: u32, height: u32, fit: Fit) -> Option<(u64, u64)> {
+    let (target_width, target_height) = target_size(width, height, fit)?;
     let raster =
         (u64::from(target_width) * u64::from(target_height) + u64::from(target_width) * 9) * 4;
     let held = if bytes.starts_with(&[0xFF, 0xD8]) {
         let frame = jpeg_frame(bytes)?;
         let mut decoder = jpeg_decoder::Decoder::new(bytes);
         decoder.read_info().ok()?;
-        let (width, height) = idct_size(&mut decoder, target_width, target_height, max_pixels)?;
+        let (width, height) = idct_size(&mut decoder, target_width, target_height, fit.decoded)?;
         let decoded = u64::from(width) * u64::from(height) * frame.sampling.len() as u64;
         let coefficients = if frame.progressive {
             frame.coefficient_bytes()
@@ -327,13 +405,13 @@ fn idct_size<R: std::io::Read>(
     }
 }
 
-fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
+fn jpeg(bytes: &[u8], fit: Fit) -> Option<RgbaImage> {
     let mut decoder = jpeg_decoder::Decoder::new(bytes);
     decoder.read_info().ok()?;
     let info = decoder.info()?;
     let (target_width, target_height) =
-        reduced_size(u32::from(info.width), u32::from(info.height), max_pixels)?;
-    let (width, height) = idct_size(&mut decoder, target_width, target_height, max_pixels)?;
+        target_size(u32::from(info.width), u32::from(info.height), fit)?;
+    let (width, height) = idct_size(&mut decoder, target_width, target_height, fit.decoded)?;
     let samples = match decoder.info()?.pixel_format {
         jpeg_decoder::PixelFormat::RGB24 => 3,
         jpeg_decoder::PixelFormat::L8 => 1,
@@ -354,7 +432,7 @@ fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
     reducer.finish()
 }
 
-fn png(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
+fn png(bytes: &[u8], fit: Fit) -> Option<RgbaImage> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
@@ -363,7 +441,7 @@ fn png(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
         return None;
     }
     let (width, height) = (info.width, info.height);
-    let (target_width, target_height) = reduced_size(width, height, max_pixels)?;
+    let (target_width, target_height) = target_size(width, height, fit)?;
     let (color, depth) = reader.output_color_type();
     if depth != png::BitDepth::Eight {
         return None;
@@ -548,6 +626,67 @@ mod tests {
         assert!(frame.progressive);
         assert!(cost >= frame.coefficient_bytes());
         assert!(frame.coefficient_bytes() >= 64_000_000 * 2);
+    }
+
+    #[test]
+    fn a_full_page_keeps_a_picture_smaller_and_pays_for_it_first() {
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&vec![90; 3000 * 2000], 3000, 2000, ExtendedColorType::L8)
+            .unwrap();
+        let photo = jpeg_of(3000, 2000);
+        for picture in [&png, &photo] {
+            let (mut read, mut kept) = (0, 100);
+            let (pixels, width, height) =
+                decode_for_full_page(picture, u64::MAX, &mut read, &mut kept, u64::MAX).unwrap();
+            let drawn = u64::from(width) * u64::from(height);
+            assert_eq!((width, height), (2443, 1629));
+            assert_eq!((read, kept), (6_000_000, 100 + drawn * 4));
+            assert_eq!(pixels.len() as u64, drawn * 4);
+            for (read, kept, max_bytes) in [
+                (MAX_PAGE_REDUCED_PIXELS - 5_999_999, 0, u64::MAX),
+                (0, 1, u64::MAX),
+                (0, 0, 1_000),
+            ] {
+                let mut spent = (read, kept);
+                let (read, kept) = (&mut spent.0, &mut spent.1);
+                assert!(decode_for_full_page(picture, max_bytes, read, kept, drawn * 4).is_none());
+            }
+        }
+        let small = jpeg_of(16, 8);
+        let (_, width, height) =
+            decode_for_full_page(&small, u64::MAX, &mut 0, &mut 0, u64::MAX).unwrap();
+        assert_eq!((width, height), (16, 8));
+        let huge = jpeg_of(8000, 4200);
+        let (_, width, height) =
+            decode_for_full_page(&huge, u64::MAX, &mut 0, &mut 0, u64::MAX).unwrap();
+        assert!(u64::from(width) * u64::from(height) <= FULL_PAGE_PIXELS);
+    }
+
+    #[test]
+    fn a_full_page_does_not_pay_for_a_kind_that_is_not_reduced() {
+        let mut interlaced = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut interlaced)
+            .write_image(&[90; 64], 8, 8, ExtendedColorType::L8)
+            .unwrap();
+        interlaced[28] = 1;
+        let photo = jpeg_of(1600, 1200);
+        let frame = photo
+            .windows(2)
+            .position(|marker| marker == [0xFF, 0xC0])
+            .unwrap();
+        let mut four_colors = photo[..frame].to_vec();
+        four_colors.extend([0xFF, 0xC0, 0, 20, 8, 4, 176, 6, 64, 4]);
+        four_colors.extend((1..=4).flat_map(|id| [id, 0x11, 0]));
+        four_colors.extend(&photo[frame + 19..]);
+        for picture in [&interlaced, &four_colors] {
+            assert!(declared_size(picture).is_some());
+            let (mut read, mut kept) = (0, 0);
+            assert!(
+                decode_for_full_page(picture, u64::MAX, &mut read, &mut kept, u64::MAX).is_none()
+            );
+            assert_eq!((read, kept), (0, 0));
+        }
     }
 
     #[test]

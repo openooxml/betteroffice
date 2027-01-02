@@ -3,6 +3,7 @@ import {
   type CellPoint, type Rect, type TextCmd,
 } from '@betteroffice/xlsx';
 import type { WorkbookAck } from '@betteroffice/xlsx/worker';
+import { paintedText, retyped } from '../viewer/cellReadingOrder';
 import type { PeerlessWorkerPaintSource as WorkerPaintSource, WorkerPaintResult } from './PeerlessWorkerPaintSource';
 
 export interface WorkerCellEchoCell {
@@ -32,6 +33,8 @@ export interface WorkerCellEchoOptions {
 
 interface CellAppearance {
   bounds: Rect;
+  /** The box `text` is placed in. */
+  cell: Rect;
   text: TextCmd;
 }
 
@@ -45,11 +48,6 @@ function intersection(left: Rect, right: Rect): Rect | null {
   const w = Math.min(left.x + left.w, right.x + right.w) - x;
   const h = Math.min(left.y + left.h, right.y + right.h) - y;
   return w > 0 && h > 0 ? { x, y, w, h } : null;
-}
-
-function belongs(text: TextCmd, bounds: Rect): boolean {
-  return !text.chart && text.x >= bounds.x && text.x < bounds.x + bounds.w &&
-    text.y >= bounds.y && text.y < bounds.y + bounds.h;
 }
 
 function subtract(bounds: Rect, covered: Rect): Rect[] {
@@ -283,9 +281,8 @@ export class WorkerCellEcho {
       w: Math.min(list.width, request.viewport.width, request.width / request.zoom),
       h: Math.min(list.height, request.viewport.height, request.height / request.zoom) });
     if (!bounds || list.charts?.some((chart) => intersection(chart.clip, bounds))) return null;
-    const text = list.commands.find((command): command is TextCmd =>
-      command.op === 'text' && !command.ghost && belongs(command, full));
-    const appearance: CellAppearance = { bounds, text: text ? { ...text, clip: bounds } : {
+    const text = paintedText(list, full);
+    const appearance: CellAppearance = { bounds, cell: text ? full : bounds, text: text ? { ...text, clip: bounds } : {
       op: 'text', text: '', x: bounds.x + 4, y: bounds.y + Math.min(18, bounds.h - 2),
       fontSize: 11, color: '#000000', clip: bounds,
     } };
@@ -311,8 +308,7 @@ export class WorkerCellEcho {
     const echoes: TextCmd[] = [];
     for (const [id, cell] of latest) {
       const appearance = this.appearance.get(id);
-      // a number layout indexes the frame's formatted text, never the typed input
-      if (appearance) echoes.push({ ...appearance.text, text: cell.text, numberFormat: undefined });
+      if (appearance) echoes.push(retyped(appearance.text, cell.text, appearance.cell));
     }
     const list = this.frame.displayList;
     const viewport = { x: 0, y: 0, w: list.width, h: list.height };

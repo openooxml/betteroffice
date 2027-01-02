@@ -808,7 +808,7 @@ describe('what a document others can have open leaves out of a tracked change', 
   const PARTED: Array<[string, string[], (session: YrsSession) => void, string[]]> = [
     ['a letter typed in front of it', ['{May} tail'], session => session.insertText(lineAt(0), 'X'), ['X{May} tail']],
     ['a letter typed into what it shows', ['{May} tail'], session => session.insertText(lineAt(1), 'X'), ['{MXay} tail']],
-    ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['ay tail']],
+    ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['{ay} tail']],
     ['all it shows deleted', ['{May} tail'], session => remove(session, 0, 3), [' tail']],
     ['one of two in the line deleted', ['A{x}B{y}C'], session => remove(session, 1, 2), ['AB{y}C']],
     ['a letter typed ahead of its beginning', ['Head {', '}Next'], session => session.insertText(lineAt(0), 'X'), ['XHead ', 'Next']],
@@ -1643,7 +1643,7 @@ describe('what a document others can have open leaves out of a tracked change', 
       }
     });
 
-    it('leaves no change open around text whose own change was decided', async () => {
+    it('leaves no change open around a field whose own changes were decided', async () => {
       for (const [field, decision] of [
         ['[{=][|][x][}]', 'accept'], ['[{=]|[x][}]', 'accept'], ['[{=|][x][}]', 'accept'], ['[{][=][|][x][}]', 'accept'],
         ['({=|)(x)(})', 'reject'], ['({=)(|)(x)(})', 'reject'], ['({=)|(x)(})', 'reject'],
@@ -1651,7 +1651,7 @@ describe('what a document others can have open leaves out of a tracked change', 
         const saved = await savedAfter(docx(`${drawn(`A${field}B`).join('')}${MORE}`), (session) => {
           for (const { revisionId } of session.listRevisions()) session[`${decision}Change`]({ revisionId });
         });
-        expect(saved[0], field).toBe('AxB');
+        expect(saved[0], field).toBe('A{=|x}B');
       }
     });
 

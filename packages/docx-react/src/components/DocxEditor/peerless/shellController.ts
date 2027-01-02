@@ -2,7 +2,7 @@ import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
 import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
 import { en } from '@betteroffice/docx-i18n/en';
 import type { LocaleStrings } from '@betteroffice/docx-i18n';
-import { shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
+import { equationRefusal, shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
@@ -263,7 +263,7 @@ export function createPeerlessShellController(initial: Options) {
       mode: mode(), modeControl: options.mode ? options.onModeChange ? 'host' : 'fixed' : 'internal',
       sidebarOpen: options.commentsSidebar?.open ?? false, sidebarControl: options.commentsSidebar?.control ?? 'fixed', zoom: options.zoom, zoomWhileOpening: true, footnotes: true, tableGridlines: options.tableGridlines === true, canOpen: options.showFileOpen !== false, canReportIssue: options.showHelpMenu !== false,
       bodyStory: (view?.workerSelection?.focus.story ?? 'body') === 'body' || view?.workerSelection?.focus.story.startsWith('body:') === true, pendingInput: false,
-      supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'insertShape', 'setShape', 'tableAction',
+      supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'insertShape', 'insertEquation', 'setShape', 'tableAction',
         'insertPageBreak', 'insertFootnote', 'deleteFootnote', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
       tableActions: new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
@@ -498,7 +498,7 @@ export function createPeerlessShellController(initial: Options) {
     if (!outcome.declined && (outcome.status === 'applied' || outcome.status === 'noop')) return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
       : outcome.reason === 'unknown-revision' ? 'revision-not-found' : outcome.reason === 'changed-revision' ? 'target-changed'
-      : shapeRefusal(outcome.reason) ? 'invalid-arguments' : 'command-failed';
+      : shapeRefusal(outcome.reason) || equationRefusal(outcome.reason) ? 'invalid-arguments' : 'command-failed';
     return { result: { ok: false, failure: { code, message: outcome.reason ?? 'Worker command failed.' } }, seq: outcome.seq };
   };
   const settleCommand = async (current: PeerlessEditSessionBinding, held: PeerlessAdmissionResult): Promise<DocxCommandResult> =>
@@ -825,6 +825,7 @@ export function createPeerlessShellController(initial: Options) {
         const { id: shape, ...change } = args as DocxCommandArgs['setShape'];
         return submit({ kind: 'setShape', payload: { ...(shape === undefined ? {} : { id: shape }), change } });
       }
+      if (id === 'insertEquation') return submit({ kind: 'insertEquation', payload: { omml: (args as DocxCommandArgs['insertEquation']).omml } });
       if (id === 'insertFootnote' || id === 'deleteFootnote') return submit({ kind: id, payload: {} });
       if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} }).then((result) => {
         if (!result.ok && result.failure.message === 'unsupported-section-end') options.onSectionEndRefused?.();

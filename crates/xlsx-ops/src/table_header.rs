@@ -412,6 +412,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["Status".into()],
                 style: Vec::new(),
+                filtered: false,
                 created: None,
             }],
             ..Workbook::default()

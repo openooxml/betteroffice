@@ -1728,7 +1728,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertEquation' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||

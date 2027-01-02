@@ -347,6 +347,24 @@ struct Lines<'l, 't, 'a> {
     bound: &'l dyn Fn(&str) -> bool,
 }
 
+/// What is left of a field the model leaves parts of out.
+struct Field {
+    /// The letters it showed that are left, by their pieces in the source.
+    letters: Vec<(usize, Live)>,
+    /// How the changes around its parts were decided, if they were.
+    fate: Option<Fate>,
+}
+
+impl Field {
+    /// What is left of its part `xml`.
+    fn left<'x>(&self, xml: &'x str) -> Option<Cow<'x, str>> {
+        match self.fate {
+            Some(fate) => decided(xml, fate).map(Cow::Owned),
+            None => Some(Cow::Borrowed(xml)),
+        }
+    }
+}
+
 /// What becomes of something nobody was shown, once the changes that tell it are decided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fate {
@@ -489,70 +507,210 @@ impl<'a> Lines<'_, '_, 'a> {
         shared(right) > shared(left)
     }
 
-    /// Whether the source's piece at `index` still stands in the changes and links it stood in, and
-    /// in no others.
-    fn undecided(&self, index: usize) -> bool {
+    /// Whether the source's piece at `index` stands, as `live`, in the links it stood in and in no
+    /// change but those it stood in, of which some may be decided.
+    fn keeps_place(&self, index: usize, live: Live) -> bool {
         let source = &self.source.paragraph;
-        let was = source.around(self.source.pieces[index].anchor());
-        self.live(index).is_some_and(|live| {
-            let line = &self.written[&live.at];
-            let now = line.paragraph.around(line.pieces[live.piece].anchor());
-            let same = |(&was, &now)| source.same_host(was, &line.paragraph, now);
-            was.len() == now.len() && was.iter().zip(&now).all(same)
-        })
+        let mut was = source.around(self.source.pieces[index].anchor());
+        was.retain(|&at| !CHANGES.contains(&source.name(at)) || self.stands(at, live).is_some());
+        let line = &self.written[&live.at];
+        let now = line.paragraph.around(line.pieces[live.piece].anchor());
+        let same = |(&was, &now)| source.same_host(was, &line.paragraph, now);
+        was.len() == now.len() && was.iter().zip(&now).all(same)
+    }
+
+    /// Whether the piece of the written paragraph `at` stood in the source.
+    fn stood(&self, at: S13WrittenParagraph, piece: usize) -> bool {
+        let unit = self.written[&at].starts[piece];
+        let mut runs = self.stayed.runs.iter().filter(|run| run.paragraph == at);
+        runs.any(|run| (run.at..run.at + run.to - run.from).contains(&unit))
     }
 
     /// The places of `parts`, one by itself or all of a field: around what the field shows, or all
-    /// beside one character when it shows nothing. `None` unless all it shows still stands in one
-    /// paragraph, with nothing deleted or decided there.
+    /// beside one character when it shows nothing.
     fn together(&self, parts: &[Gone]) -> Option<Vec<(S13WrittenParagraph, Put)>> {
-        let source = self.source;
         let (first, last) = (parts.first()?, parts.last()?);
-        let between = first.span.end..last.span.start;
-        let ahead_of = |end: usize| {
-            let pieces = &source.pieces;
-            pieces.partition_point(|piece| piece.span.start < end)
-        };
-        let inner = ahead_of(between.start)..ahead_of(between.end.max(between.start));
-        let mut shown = inner.filter(|&at| source.pieces[at].width > 0);
-        let from = shown.next();
-        if let Some(from) = from {
-            let to = shown.next_back().unwrap_or(from);
-            let shown = (from..=to).filter(|&at| source.pieces[at].width > 0);
-            let shown: Vec<usize> = shown.collect();
-            let live = shown.iter().map(|&at| {
-                let live = self.live(at).filter(|_| self.undecided(at));
-                Some((source.pieces[at].span.start, live?))
-            });
-            let live: Vec<(usize, Live)> = live.collect::<Option<_>>()?;
-            // What somebody typed between two of them belongs to the field, if no part of it does.
-            let stand = |pair: &[(usize, Live)]| {
-                let [(from, left), (to, right)] = [pair[0], pair[1]];
-                let line = &self.written[&left.at].pieces;
-                let typed = || {
-                    line[left.piece + 1..right.piece]
-                        .iter()
-                        .any(|at| at.width > 0)
-                };
-                let parted = || (parts.iter()).any(|gone| (from..to).contains(&gone.span.start));
-                left.at == right.at && left.piece < right.piece && !(typed() && parted())
-            };
-            live.windows(2).all(stand).then_some(())?;
+        let shown = self.source.showing(&(first.span.end..last.span.start));
+        if shown.is_empty() {
+            let ahead = self.leans_ahead(&last.span);
+            let placed = |gone: &Gone| self.placed(&gone.span, ahead, parts.len() > 1);
+            return parts.iter().map(placed).collect();
         }
-        let leans_ahead = self.leans_ahead(&last.span);
-        let ahead = |gone: &Gone| match from {
-            Some(from) => gone.span.start < source.pieces[from].span.start,
-            None => leans_ahead,
+        let field = self.field(parts, &shown)?;
+        let left = |gone: &Gone| field.left(&self.source.paragraph.xml[gone.span.clone()]);
+        let left: Vec<Cow<str>> = parts.iter().map(left).collect::<Option<_>>()?;
+        // A mark that begins in one part of it may end in another.
+        let all = left.concat();
+        (!holds_lone_mark(&all) && (self.bound)(&all)).then_some(())?;
+        let placed = |(gone, left): (&Gone, &Cow<str>)| self.placed_part(&gone.span, left, &field);
+        parts.iter().zip(&left).map(placed).collect()
+    }
+
+    /// What is left of a field with these `parts` that showed the pieces `shown`. `None` unless
+    /// those that are left stand in one paragraph and in no new change, where the changes of its
+    /// parts tell two things, and where nothing is left between two of the parts.
+    fn field(&self, parts: &[Gone], shown: &[usize]) -> Option<Field> {
+        let pieces = &self.source.pieces;
+        let emptied = |pair: &[Gone]| {
+            let was = self.source.showing(&(pair[0].span.end..pair[1].span.start));
+            !was.is_empty() && was.iter().all(|&at| self.live(at).is_none())
         };
-        let placed = |gone: &Gone| self.placed(&gone.span, ahead(gone), parts.len() > 1);
-        parts.iter().map(placed).collect()
+        if parts.windows(2).any(emptied) {
+            return None;
+        }
+        let left = shown.iter().filter_map(|&at| Some((at, self.live(at)?)));
+        let letters: Vec<(usize, Live)> = left.collect();
+        let keeps = letters.iter().all(|&(at, live)| self.keeps_place(at, live));
+        // Once a letter is gone, one typed in the field or right beside it may correct it, and an
+        // update would take that back or write it twice. Else what somebody typed between two of
+        // them belongs to the field, if no part of it does.
+        let lost = letters.len() < shown.len();
+        let stand = |pair: &[(usize, Live)]| {
+            let [(from, left), (to, right)] = [pair[0], pair[1]];
+            let line = &self.written[&left.at].pieces;
+            let typed = || {
+                let mut inner = line[left.piece + 1..right.piece].iter();
+                inner.any(|piece| piece.width > 0)
+            };
+            let between = pieces[from].span.start..pieces[to].span.start;
+            let parted = || (parts.iter()).any(|gone| between.contains(&gone.span.start));
+            let apart = left.at != right.at || left.piece >= right.piece;
+            !apart && !(typed() && (lost || parted()))
+        };
+        if !keeps || !letters.windows(2).all(stand) || lost && self.typed_beside(&letters)? {
+            return None;
+        }
+        let fate = self.told(parts, shown)?;
+        Some(Field { letters, fate })
+    }
+
+    /// Whether somebody typed right ahead of the `letters` left of a field, or right behind them.
+    fn typed_beside(&self, letters: &[(usize, Live)]) -> Option<bool> {
+        let (&(_, ahead), &(_, behind)) = (letters.first()?, letters.last()?);
+        let pieces = &self.written[&ahead.at].pieces;
+        let shows = |piece: &usize| pieces[*piece].width > 0;
+        let typed = |piece: Option<usize>| piece.is_some_and(|piece| !self.stood(ahead.at, piece));
+        let mut following = behind.piece + 1..pieces.len();
+        Some(typed((0..ahead.piece).rev().find(shows)) || typed(following.find(shows)))
+    }
+
+    /// How the changes around the `parts` of a field were decided, one answer for all of them, and
+    /// no fate while they stand. The letters of a change among those `shown` tell, or where it has
+    /// none there those it showed beside the field: one that still stands there is enough. A change
+    /// that showed no letter tells nothing. `None` where they tell two things, where nothing is left
+    /// of what a change showed in the field, and where a deletion shows nothing any more.
+    fn told(&self, parts: &[Gone], shown: &[usize]) -> Option<Option<Fate>> {
+        let source = &self.source.paragraph;
+        let holders: Vec<usize> = (parts.iter())
+            .flat_map(|gone| {
+                let within = source.within(&gone.span);
+                let parent = source.elements[within.start].parent;
+                let own = within.clone();
+                let own = own.filter(move |&at| source.elements[at].parent == parent);
+                source.around(within.start).into_iter().chain(own)
+            })
+            .filter(|&at| CHANGES.contains(&source.name(at)))
+            .collect();
+        let (mut fate, mut open) = (None, false);
+        for (index, &change) in holders.iter().enumerate() {
+            let one = |at: &usize| source.same_host(change, source, *at);
+            if holders[..index].iter().any(one) {
+                continue;
+            }
+            let inside = shown.iter().copied().filter(|&at| {
+                let around = source.around(self.source.pieces[at].anchor());
+                around.iter().any(one)
+            });
+            let of_it = holders[index..].iter().filter(|&at| one(at));
+            let beside = of_it.flat_map(|&at| self.source.showing(&source.elements[at].span));
+            let beside = beside.filter(|at| !(shown[0]..=shown[shown.len() - 1]).contains(at));
+            let (inside, beside): (Vec<usize>, Vec<usize>) = (inside.collect(), beside.collect());
+            let stand = |letters: &[usize]| -> Vec<bool> {
+                let live = letters.iter().filter_map(|&at| self.live(at));
+                live.map(|live| self.stands(change, live).is_some())
+                    .collect()
+            };
+            let own = !inside.is_empty();
+            let stand_now = stand(if own { &inside } else { &beside });
+            match (stand_now.contains(&true), stand_now.contains(&false)) {
+                (true, true) if own => return None,
+                (true, _) => open = true,
+                (false, true) => {
+                    let now = if source.inserts(change) {
+                        Fate::Accepted
+                    } else {
+                        Fate::Rejected
+                    };
+                    if fate.replace(now).is_some_and(|before| before != now) {
+                        return None;
+                    }
+                }
+                (false, false) if own => return None,
+                (false, false) if beside.is_empty() => {}
+                (false, false) if source.inserts(change) => open = true,
+                (false, false) => return None,
+            }
+        }
+        (fate.is_none() || !open).then_some(fate)
+    }
+
+    /// Where the part `gone` of a `field` goes, of which `left` is left: beside the nearest of its
+    /// letters, into the changes that hold it there, or into none once they are decided. An
+    /// insertion of which no letter is left goes back around it.
+    fn placed_part(
+        &self,
+        gone: &Range<usize>,
+        left: &str,
+        field: &Field,
+    ) -> Option<(S13WrittenParagraph, Put)> {
+        let source = &self.source.paragraph;
+        let pieces = &self.source.pieces;
+        let stood_ahead = |(at, _): &&(usize, Live)| pieces[*at].span.start < gone.start;
+        let ahead = field.letters.iter().rev().find(stood_ahead);
+        let behind = ahead.is_some();
+        let &(at, live) = ahead.or(field.letters.first())?;
+        let (next, ..) = self.neighbours(gone);
+        let around = self.around(gone)?;
+        let mut hosts = self.hosts(&around, next, Some(at), false, true)?;
+        let is_change = |host: &Host| CHANGES.contains(&host.name.as_str());
+        let taken = |host: &Host| host.standing.is_none() && !is_change(host);
+        if hosts.iter().any(taken) {
+            return None;
+        }
+        let rest = if field.fate.is_some() {
+            for host in &mut hosts {
+                if is_change(host) {
+                    host.standing = None;
+                }
+            }
+            Cow::Borrowed(left)
+        } else if let Some(lost) = hosts.iter().position(|host| host.standing.is_none()) {
+            let all = hosts[lost..].iter().all(|host| host.standing.is_none());
+            let wrap = |inner: String, &at: &usize| {
+                format!("{}{inner}</{}>", source.open(at), source.name(at))
+            };
+            let inserts = around[lost..].iter().all(|&at| source.inserts(at));
+            (all && inserts).then_some(())?;
+            Cow::Owned(around[lost..].iter().rev().fold(left.to_owned(), wrap))
+        } else {
+            let stand: Vec<_> = around.iter().map(|&at| (at, true)).collect();
+            self.rest(gone, &stand)?
+        };
+        let line = &self.written[&live.at];
+        let cut = line.cut(live.piece, behind);
+        let (cut, anchor) = match self.beside_marker(gone, live.at, cut.at) {
+            Some((at, marker)) => (Cut::whole(at), marker),
+            None => (cut, line.pieces[live.piece].anchor()),
+        };
+        let put = line.put(cut, anchor, &hosts, live.at, &rest)?;
+        Some((live.at, put))
     }
 
     /// The paragraph `gone` goes into, where in it, and what goes in there. It goes behind the
     /// character it stood behind, or `ahead` of the one it stood ahead of, or beside the only one
     /// of the two that is left. `None` when neither is left, not even an edge that no other line
     /// was joined to, when nothing is left of what a change or link around it showed, and when one
-    /// of those was decided or taken away and it is a part of a `field`.
+    /// of those was decided or taken away and it is a part of a `field` that shows nothing.
     fn placed(
         &self,
         gone: &Range<usize>,
@@ -608,7 +766,7 @@ impl<'a> Lines<'_, '_, 'a> {
             _ => return None,
         };
         let equation = source.xml[gone.clone()].starts_with("<m:oMath");
-        let mut hosts = self.hosts(&around, next, neighbour, equation)?;
+        let mut hosts = self.hosts(&around, next, neighbour, equation, false)?;
         if field && hosts.iter().any(|host| host.standing.is_none()) {
             return None;
         }
@@ -785,14 +943,16 @@ impl<'a> Lines<'_, '_, 'a> {
 
     /// The changes and links `around` something that stood ahead of the piece `next` as they stand
     /// now: at its `neighbour`, or at the nearest character left of those they showed. Those that
-    /// were decided or taken away there say so. `None` when one of them shows nothing any more, and
-    /// for all but an `equation` in a shared document where another change of the kind stands there.
+    /// were decided or taken away there say so, and for a `part` of a field insertions that show
+    /// nothing any more. `None` when another one of them shows nothing any more, and for all but an
+    /// `equation` in a shared document where another change of the kind stands there.
     fn hosts(
         &self,
         around: &[usize],
         next: usize,
         neighbour: Option<usize>,
         equation: bool,
+        part: bool,
     ) -> Option<Vec<Host>> {
         let source = &self.source.paragraph;
         let count = self.source.pieces.len();
@@ -803,10 +963,17 @@ impl<'a> Lines<'_, '_, 'a> {
                 .chain(next..count)
                 .chain((0..next).rev())
                 .filter(|&at| self.shows(host, at));
-            let live = nearest.find_map(|at| self.live(at))?;
+            let name = source.name(host);
+            let Some(live) = nearest.find_map(|at| self.live(at)) else {
+                (part && source.inserts(host)).then_some(())?;
+                hosts.push(Host {
+                    name: name.to_owned(),
+                    standing: None,
+                });
+                continue;
+            };
             let line = &self.written[&live.at].paragraph;
             let standing = self.stands(host, live);
-            let name = source.name(host);
             if standing.is_none() && !self.alone && !equation && CHANGES.contains(&name) {
                 let anchor = self.written[&live.at].pieces[live.piece].anchor();
                 if line.around(anchor).iter().any(|&at| line.name(at) == name) {
@@ -947,6 +1114,14 @@ impl<'t, 'a> Line<'t, 'a> {
                 piece.span.start
             }),
         }
+    }
+
+    /// The pieces that begin in `span` and show something.
+    fn showing(&self, span: &Range<usize>) -> Vec<usize> {
+        let ahead = |end: usize| self.pieces.partition_point(|piece| piece.span.start < end);
+        let from = ahead(span.start);
+        let inner = from..ahead(span.end).max(from);
+        inner.filter(|&at| self.pieces[at].width > 0).collect()
     }
 
     /// The place between two neighbouring pieces of `run`, which it cuts in two.
@@ -2465,13 +2640,47 @@ mod tests {
             let back = crate::xml::with_fields_in_changes(alone, back);
             assert_eq!(back, [Some(drawn("XA[{=]|[7}]B")), None], "{alone}");
         }
-        // Something deleted in what it shows, one of its changes decided, half a bookmark, and a part
-        // of it in another line.
+        // One letter of two deleted, its change decided, and that of a letter beside it alone.
+        for (source, runs, now, saved) in [
+            (
+                "A[{=]|[12][}]B",
+                vec![(0..1, 0), (2..4, 1)],
+                "A[2]B",
+                "A[{=]|[2][}]B",
+            ),
+            ("A[{=][|][x][}]B", vec![(0..3, 0)], "AxB", "A{=|x}B"),
+            ("[A{=][|x}B]", vec![(0..3, 0)], "A[xB]", "A[{=][|x}B]"),
+        ] {
+            let runs: Vec<_> = (runs.into_iter())
+                .map(|(units, at)| (units, Source(0), at))
+                .collect();
+            let written = [(Source(0), &*drawn(now), units(now))];
+            let line = drawn(source);
+            let back = || put_back((&line, units(source)), &runs, &written);
+            for alone in [false, true] {
+                let put = crate::xml::with_fields_in_changes(alone, back);
+                assert_eq!(put, [Some(drawn(saved)), None], "{source} {now} {alone}");
+            }
+        }
+        // The last of them in the changes of two days, where the letter stands in the other one.
+        let ins = r#"<w:ins w:id="4" w:author="Ada">"#;
+        let dated = ins.replace('>', r#" w:date="2026-01-02T00:00:00Z">"#);
+        let two = |line: &str| {
+            let line = drawn(line);
+            let (ahead, behind) = line.rsplit_once(ins).unwrap();
+            format!("{ahead}{dated}{behind}")
+        };
+        let source = two("[A{=][|x}B]");
+        let written = [(Source(0), &*two("A[xB]"), 3)];
+        let back = || put_back((&source, 3), &[(0..3, Source(0), 0)], &written);
+        for alone in [false, true] {
+            let put = crate::xml::with_fields_in_changes(alone, back);
+            assert_eq!(put, [None, None], "{alone}");
+        }
+        // All of what it shows deleted, half of it decided, a letter in a new change, half a
+        // bookmark, code in a control, and a part of it in another line.
         for (source, runs, now) in [
-            ("A[{=]|[12][}]B", vec![(0..1, 0), (2..4, 1)], "A[2]B"),
             ("A[{=]|[1][}]B", vec![(0..1, 0), (2..3, 1)], "AB"),
-            ("[A{=][|x}B]", vec![(0..3, 0)], "A[xB]"),
-            ("A[{=][|][x][}]B", vec![(0..3, 0)], "AxB"),
             ("A({=|)(xy)(})B", vec![(0..4, 0)], "A(x)yB"),
             ("A[{=][|][x][}]B", vec![(0..3, 0)], "A[(x)]B"),
             ("A[{=*]|[x][}]B", vec![(0..3, 0)], "A[x]B"),

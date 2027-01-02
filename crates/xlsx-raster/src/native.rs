@@ -410,6 +410,9 @@ pub(crate) fn paint_label(
         rotation_box,
         rotation_valign,
         stacked,
+        rtl,
+        reading_order: _,
+        explicit_align: _,
         wrap,
         runs,
     } = cmd
@@ -465,6 +468,7 @@ pub(crate) fn paint_label(
         strike: *strike,
         highlight: highlight.as_deref().map(parse_color).transpose()?,
         dashed_underline: *dashed_underline,
+        rtl: *rtl,
         faces: fonts.chain(font_family.as_deref().unwrap_or("Calibri"), *bold, *italic),
         stack: &fonts.stack,
     };
@@ -493,7 +497,7 @@ pub(crate) fn paint_label(
             *align,
             pixmap.numbers_use_padding().then_some((clip.x, clip.w)),
             pixmap.fill_limit(),
-            |literal| font::measure_text_with_fonts(run.faces, run.stack, literal, *font_size),
+            |literal| run.measure(literal),
             |literal, x| {
                 font::paint_text(
                     pixmap,
@@ -510,9 +514,7 @@ pub(crate) fn paint_label(
             pixmap.fill_limit_exceeded();
         }
     } else if let Some(wrap) = wrap {
-        let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| {
-            font::measure_text_with_fonts(run.faces, run.stack, line, *font_size)
-        });
+        let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| run.measure(line));
         let count = xlsx_render::wrap::wrapped_lines_kept(lines.len(), wrap);
         for (index, line) in lines.iter().take(count).enumerate() {
             font::paint_text(
@@ -574,6 +576,7 @@ fn paint_pieces(
                 strike: piece.strike,
                 highlight: None,
                 dashed_underline: false,
+                rtl: false,
             },
             in_line(text, pieces, piece),
         );
@@ -610,6 +613,7 @@ fn in_line<'t>(
     font::InLine {
         direction: Some(direction),
         around,
+        ..Default::default()
     }
 }
 

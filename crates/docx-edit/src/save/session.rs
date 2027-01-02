@@ -2993,7 +2993,7 @@ fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) 
         ([], [marker]) => {
             marker.ordinal == ordinal
                 && marker.code == PatchErrorCode::UnsupportedStructure
-                && marker.detail == "marker: mutation or touch"
+                && crate::paragraph_patch_plan::BOOKMARK_REFUSALS.contains(&marker.detail.as_str())
         }
         _ => false,
     }

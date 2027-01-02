@@ -448,6 +448,7 @@ export interface DocxCommandPayloads {
   insertShape: DocxSelectionIntent & { shape: ShapeDraft };
   /** Changes the selected shape, or the one with a drawing ID. */
   setShape: { selection?: DocxCommandSelection; id?: string; change: DocxShapeChange };
+  insertEquation: DocxSelectionIntent & { omml: string };
   /** Adds an empty footnote at the end of the selection and puts the caret in it. */
   insertFootnote: DocxSelectionIntent;
   /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -858,7 +859,7 @@ export interface DocxTypedText {
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,
   | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload'
-  | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
+  | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
   | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle'
   | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable'
   | 'mergeCells' | 'splitCell' | 'setCellShading'

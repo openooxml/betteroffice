@@ -8,6 +8,7 @@ use ooxml_pdf::{
     GlyphRun, ImageData, ImageId, ImageSource, LineCap, LineJoin, LinkTarget, Op, Page, Paint,
     Path, PathSeg, Point, Rect, Stroke, TextMode,
 };
+use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
 use xlsx_render::{DisplayList, DrawCmd, Rect as DlRect};
 
 use crate::font::PdfFonts;
@@ -580,7 +581,14 @@ impl SheetPdfPainter {
             && clusters
                 .windows(2)
                 .all(|pair| pair[0].text.start > pair[1].text.start);
-        let mut run = GlyphRun {
+        let mode = if placed.made_bold {
+            let mut stroke = stroke(placed.size_px * EMBOLDEN_EM_PER_SIDE * 2.0, None);
+            stroke.join = LineJoin::Round;
+            TextMode::FillStroke(stroke)
+        } else {
+            TextMode::Fill
+        };
+        let run = GlyphRun {
             font,
             size: placed.size_px,
             origin: Point {
@@ -592,7 +600,7 @@ impl SheetPdfPainter {
             text: placed.text,
             level: u8::from(rtl),
             paint: solid(placed.color, self.black_and_white),
-            mode: TextMode::Fill,
+            mode,
             reading_index: ops.len() as u32,
         };
         transformed(ops, placed.transform, |ops| {
@@ -600,15 +608,6 @@ impl SheetPdfPainter {
                 ops.push(Op::PushState);
                 let slant = Affine([1.0, 0.0, -shear, 1.0, shear * baseline, 0.0]);
                 ops.push(Op::Transform(slant));
-            }
-            if placed.bold_offset != 0.0 {
-                ops.push(Op::GlyphRun(run.clone()));
-                run.origin.x += placed.bold_offset;
-                run.text.clear();
-                run.clusters = vec![Cluster {
-                    glyphs: 0..run.glyphs.len() as u32,
-                    text: 0..0,
-                }];
             }
             ops.push(Op::GlyphRun(run));
             if shear != 0.0 {

@@ -1,8 +1,9 @@
 import type { FormatConventions } from '../formatLocale';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import type { Rect } from '@betteroffice/xlsx';
+import type { Rect, TextCmd } from '@betteroffice/xlsx';
 import { cellEditorColors } from '../viewer/cellEditorColors';
+import { readsRightToLeft } from '../viewer/cellReadingOrder';
 import { xlsxCommandController } from '../commands/createXlsxCommandStore';
 import { XlsxCommandContext } from '../commands/XlsxCommandProvider';
 import { KEYBOARD_FIELD } from '../commands/useCommandShortcuts';
@@ -97,13 +98,15 @@ export interface KeyboardFieldOptions {
   typing(cell: { row: number; col: number }): boolean;
 }
 
-export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ controller, keyboard, selected, rect, colors, disabled, zoom }: {
+export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ controller, keyboard, selected, rect, colors, text, disabled, zoom }: {
   controller: WorkerDraftController;
   keyboard?: KeyboardFieldOptions;
   /** The active cell, where the keyboard field waits. */
   selected?: { row: number; col: number; sheet: number } | null;
   rect(row: number, col: number, sheet: number): { x: number; y: number; w: number; h: number } | null;
   colors?(sheet: number, bounds: Rect): { color: string; background: string };
+  /** The text that is painted in the cell. */
+  text?(sheet: number, bounds: Rect): TextCmd | undefined;
   disabled: boolean;
   zoom: number;
 }) {
@@ -205,6 +208,7 @@ export const PeerlessWorkerCellInput = memo(function PeerlessWorkerCellInput({ c
   const locked = !open && !composing && (draft !== null || !selected || !keyboard?.typing(selected));
   return <input ref={attach} data-testid={open ? 'xlsx-cell-editor' : 'xlsx-keyboard-field'} {...!open && { [KEYBOARD_FIELD]: '' }}
     tabIndex={open ? undefined : -1} readOnly={locked} autoComplete="off"
+    dir={shown !== undefined && readsRightToLeft(draft?.value ?? '', text?.(shown, at)) ? 'rtl' : 'ltr'}
     aria-label={open ? t('a11y.cellInputLabel', { address: cellAddress(draft) }) : keyboard?.label}
     disabled={disabled} style={style}
     onChange={(event) => {

@@ -26,8 +26,7 @@ pub mod fuzzing {
         let mut budget = crate::ImageBudget {
             pixels: crate::MAX_SLIDE_IMAGE_PIXELS - pixels,
             bytes: crate::MAX_SLIDE_IMAGE_BYTES - pixels * 8,
-            work: 0,
-            output_limit: None,
+            ..Default::default()
         };
         let image = budget.decode(bytes, &[])?;
         Some((image.pixmap.width(), image.pixmap.height()))
@@ -1769,9 +1768,32 @@ impl ImageCache {
             let (data, size, intrinsic) =
                 self.metafile_pixels(&source.to_string(), bytes, budget, fonts)?;
             decoded_image(data, size, intrinsic, effects)?
+        } else if let Some(image) = budget.decode(bytes, effects) {
+            image
         } else {
-            budget.decode(bytes, effects)?
+            return self.decode_smaller(key, bytes, effects, budget);
         };
+        self.remember(key, image.clone());
+        Some(image)
+    }
+
+    /// A JPEG or PNG the slide has no room left for as it is, under a key of its
+    /// own: the next slide may have room for the whole one.
+    fn decode_smaller(
+        &mut self,
+        (source, effects_key): ImageKey,
+        bytes: &[u8],
+        effects: &[pptx_render::ImageEffect],
+        budget: &mut ImageBudget,
+    ) -> Option<DecodedImage> {
+        if !budget.full {
+            return None;
+        }
+        let key = (!source, effects_key);
+        if let Some(image) = self.decoded.get(&key) {
+            return Some(image.clone());
+        }
+        let image = budget.decode_smaller(bytes, effects)?;
         self.remember(key, image.clone());
         Some(image)
     }
@@ -1892,9 +1914,12 @@ fn effects_fingerprint(effects: &[pptx_render::ImageEffect]) -> u64 {
 #[derive(Default)]
 struct ImageBudget {
     pixels: u64,
+    reduced: u64,
     bytes: u64,
     work: u64,
     output_limit: Option<u64>,
+    /// The last picture was left out only for want of room.
+    full: bool,
 }
 
 /// Decoder limits holding one image to what the slide may still spend on
@@ -1926,10 +1951,34 @@ impl ImageBudget {
         bytes: &[u8],
         effects: &[pptx_render::ImageEffect],
     ) -> Option<DecodedImage> {
+        self.full = false;
         let (data, size, intrinsic) = self.source_pixels(bytes)?;
         Some(DecodedImage {
             quarter_turn: QuarterTurn::read(bytes),
             ..decoded_image(data, size, intrinsic, effects)?
+        })
+    }
+
+    /// The same from a JPEG or PNG kept at fewer pixels, which still spans the
+    /// size it has in its file.
+    fn decode_smaller(
+        &mut self,
+        bytes: &[u8],
+        effects: &[pptx_render::ImageEffect],
+    ) -> Option<DecodedImage> {
+        let closed = ooxml_raster::png_with_end(bytes);
+        let (width, height) = ooxml_raster::downscale::declared_size(&closed)?;
+        let (data, kept_width, kept_height) = ooxml_raster::downscale::decode_for_full_page(
+            &closed,
+            MAX_IMAGE_BYTES,
+            &mut self.reduced,
+            &mut self.bytes,
+            MAX_SLIDE_IMAGE_BYTES,
+        )?;
+        let size = IntSize::from_wh(kept_width, kept_height)?;
+        Some(DecodedImage {
+            quarter_turn: QuarterTurn::read(bytes),
+            ..decoded_image(data, size, (width as f32, height as f32), effects)?
         })
     }
 
@@ -1938,7 +1987,10 @@ impl ImageBudget {
             self.rasterize_svg(bytes)
         } else {
             let (data, size) = self.decode_raster(bytes)?;
-            Some((data, size, (size.width() as f32, size.height() as f32)))
+            let (width, height) = ooxml_raster::downscale::declared_size(bytes)
+                .filter(|(width, height)| u64::from(*width) * u64::from(*height) > MAX_IMAGE_PIXELS)
+                .unwrap_or((size.width(), size.height()));
+            Some((data, size, (width as f32, height as f32)))
         }
     }
 
@@ -1977,7 +2029,10 @@ impl ImageBudget {
         let cost = decoder
             .total_bytes()
             .saturating_add(pixels.saturating_mul(4));
-        self.charge(pixels, cost)?;
+        if self.charge(pixels, cost).is_none() {
+            self.full = cost <= MAX_IMAGE_BYTES;
+            return None;
+        }
         let limits = decoder_limits(width, height, cost, self.bytes);
         decoder.set_limits(limits).ok()
     }
@@ -1997,7 +2052,8 @@ impl ImageBudget {
 
     /// A JPEG or PNG past [`MAX_IMAGE_PIXELS`], decoded at a reduced size, or
     /// `None` when no reduction fits. The slide is charged the source pixels the
-    /// decode reads and the bytes it may hold, before it allocates.
+    /// decode reads, beside those of the pictures it decodes whole, and the
+    /// bytes it keeps, before it allocates.
     fn decode_reduced(
         &mut self,
         bytes: &[u8],
@@ -2006,20 +2062,20 @@ impl ImageBudget {
     ) -> Option<(Vec<u8>, IntSize)> {
         let (pixels, cost) =
             ooxml_raster::downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS)?;
-        if let Some(limit) = self.output_limit {
-            let (w, h) = ooxml_raster::downscale::reduced_size(width, height, MAX_IMAGE_PIXELS)?;
-            if u64::from(w) * u64::from(h) > limit {
-                return None;
-            }
-        }
-        if self.pixels + pixels > MAX_SLIDE_IMAGE_PIXELS
+        let (w, h) = ooxml_raster::downscale::reduced_size(width, height, MAX_IMAGE_PIXELS)?;
+        let kept = u64::from(w) * u64::from(h);
+        if self.output_limit.is_some_and(|limit| kept > limit)
+            || self.reduced + pixels > ooxml_raster::downscale::MAX_PAGE_REDUCED_PIXELS
             || cost > MAX_IMAGE_BYTES
-            || self.bytes + cost > MAX_SLIDE_IMAGE_BYTES
         {
             return None;
         }
-        self.pixels += pixels;
-        self.bytes += cost;
+        if self.bytes + kept * 4 > MAX_SLIDE_IMAGE_BYTES {
+            self.full = true;
+            return None;
+        }
+        self.reduced += pixels;
+        self.bytes += kept * 4;
         let (data, width, height) =
             ooxml_raster::downscale::decode_reduced(bytes, MAX_IMAGE_PIXELS)?;
         Some((data, IntSize::from_wh(width, height)?))
@@ -4204,6 +4260,65 @@ mod tests {
     }
 
     #[test]
+    fn a_full_slide_shows_a_photo_smaller_and_leaves_the_next_slide_the_whole_one() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 3000, 2000);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![90; 3000 * 2000])
+            .unwrap();
+        let mut cache = ImageCache::default();
+        let mut decode = |budget: &mut ImageBudget| {
+            let image = cache.decode(image_key("a.png", &png, &[]), &png, &[], budget)?;
+            assert_eq!(image.intrinsic, (3000.0, 2000.0));
+            Some((image.pixmap.width(), image.pixmap.height()))
+        };
+        let full = || ImageBudget {
+            pixels: MAX_SLIDE_IMAGE_PIXELS - 5_999_999,
+            ..ImageBudget::default()
+        };
+        let mut slide = full();
+        for _ in 0..2 {
+            assert_eq!(decode(&mut slide), Some((2443, 1629)));
+            assert_eq!(slide.reduced, 6_000_000);
+            assert_eq!(slide.bytes, 2443 * 1629 * 4);
+        }
+        assert_eq!(decode(&mut ImageBudget::default()), Some((3000, 2000)));
+        let mut huge = Vec::new();
+        let mut encoder = png::Encoder::new(&mut huge, 6000, 6000);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![90; 6000 * 6000])
+            .unwrap();
+        for (left, side) in [(4096 * 4096 * 4, 4096), (4096 * 4096 * 4 - 1, 1997)] {
+            let mut slide = ImageBudget {
+                bytes: MAX_SLIDE_IMAGE_BYTES - left,
+                ..ImageBudget::default()
+            };
+            let image = ImageCache::default()
+                .decode(image_key("c.png", &huge, &[]), &huge, &[], &mut slide)
+                .expect("photo");
+            assert_eq!(image.pixmap.width(), side);
+            assert_eq!(image.intrinsic, (6000.0, 6000.0));
+        }
+        let mut unread = ImageBudget {
+            reduced: ooxml_raster::downscale::MAX_PAGE_REDUCED_PIXELS,
+            ..full()
+        };
+        let other = [png.as_slice(), b" "].concat();
+        let key = image_key("b.png", &other, &[]);
+        assert!(
+            ImageCache::default()
+                .decode(key, &other, &[], &mut unread)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_gif_frame_past_its_screen_is_refused_once_the_budget_is_spent() {
         let mut gif = gif_bytes(64, 64);
         gif[6] = 1;
@@ -4213,8 +4328,7 @@ mod tests {
         let mut budget = ImageBudget {
             pixels: MAX_SLIDE_IMAGE_PIXELS - 16,
             bytes: MAX_SLIDE_IMAGE_BYTES - 1024,
-            work: 0,
-            output_limit: None,
+            ..ImageBudget::default()
         };
         assert!(budget.decode_raster(&gif).is_none());
 
@@ -4331,9 +4445,7 @@ mod tests {
         let tiff = cmyka_tiff(2, 1, &[0; 10]);
         let mut budget = ImageBudget {
             pixels: MAX_SLIDE_IMAGE_PIXELS - 1,
-            bytes: 0,
-            work: 0,
-            output_limit: None,
+            ..ImageBudget::default()
         };
         assert!(budget.decode_raster(&tiff).is_none());
         assert_eq!(budget.pixels, MAX_SLIDE_IMAGE_PIXELS - 1);

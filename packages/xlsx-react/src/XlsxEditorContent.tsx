@@ -129,6 +129,7 @@ import {
 } from './components/ReplaceDialog';
 import { cellInViewport, coversWholeTrack, deriveLimits, extendScrollExtent, positionAtPoint, scaledRect } from './viewer/sessionGeometry';
 import { cellEditorColors } from './viewer/cellEditorColors';
+import { paintedText, readsRightToLeft } from './viewer/cellReadingOrder';
 import type {
   XlsxAdmission,
   XlsxPluginEditorAccess,
@@ -3430,6 +3431,7 @@ export function XlsxEditorContent({
                   <input
                     ref={attachCellInput}
                     data-testid="xlsx-cell-editor"
+                    dir={readsRightToLeft(editing.value, paintedText(frameRef.current, editRect)) ? 'rtl' : 'ltr'}
                     value={editing.value}
                     onChange={(e) => {
                       const value = e.target.value;

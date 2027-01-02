@@ -38,6 +38,8 @@ pub(crate) struct PatchContext<'a> {
     pub next_changes: Option<&'a dyn Fn() -> bool>,
     /// Whether the save changes a table of the part.
     pub tables_change: bool,
+    /// Whether the part holds permission ranges.
+    pub permissions: bool,
 }
 
 impl PatchContext<'_> {
@@ -1526,12 +1528,17 @@ fn validate_carriers(
             } else {
                 PatchErrorCode::UnsupportedKey
             };
-            let prefix = if code == PatchErrorCode::UnsupportedStructure {
-                "marker:"
-            } else {
-                "key:"
+            let path = change.path.join(".");
+            let detail = match code {
+                PatchErrorCode::UnsupportedStructure
+                    if context.stays_with_the_part() || marks(before) != marks(after) =>
+                {
+                    format!("marker:{path}")
+                }
+                PatchErrorCode::UnsupportedStructure => format!("marker:{path}{ALONE}"),
+                _ => format!("key:{path}"),
             };
-            return Err(context.legacy(code, format!("{prefix}{}", change.path.join("."))));
+            return Err(context.legacy(code, detail));
         }
     }
     Ok(())
@@ -2037,6 +2044,40 @@ fn simple_field_reason(
     unsupported(&before, &context, true, true).or_else(|| unsupported(&after, &context, true, true))
 }
 
+/// Ends a refusal that leaves the paragraph fit to be written alone, until [`settle`] says how.
+const ALONE: &str = ", alone";
+
+/// The refusals of an edit that changes the bookmarks of its paragraph, and of one at their edge.
+pub(crate) const BOOKMARK_REFUSALS: [&str; 2] =
+    ["marker: mutation or touch", "ambiguous: mutation or touch"];
+
+/// The bookmarks of a paragraph, wherever they stand in it. One that came or went with an edit may
+/// stand beside the paragraph in the file too.
+fn marks(snapshot: &Snapshot) -> Option<Value> {
+    let mut marks = snapshot.carriers.get("bookmarks").cloned();
+    let each = marks.iter_mut().filter_map(Value::as_array_mut).flatten();
+    for mark in each.filter_map(Value::as_object_mut) {
+        mark.remove("offset");
+    }
+    marks
+}
+
+/// Whether `legacy` leaves its paragraph fit to be written alone.
+pub(crate) fn is_alone(legacy: &LegacyParagraphV1) -> bool {
+    legacy.detail.ends_with(ALONE)
+}
+
+/// Gives `legacy` the reason a save reads: for the whole part, or for the paragraph `alone` where
+/// it is fit for that.
+pub(crate) fn settle(legacy: &mut LegacyParagraphV1, alone: bool) {
+    if let Some(reason) = legacy.detail.strip_suffix(ALONE) {
+        legacy.detail = match reason.strip_prefix("marker:").filter(|_| alone) {
+            Some(reason) => format!("ambiguous:{reason}"),
+            None => reason.to_owned(),
+        };
+    }
+}
+
 /// Whether a save writes the whole part from the model for this refusal.
 fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
     ["marker:", "key:pageBreak", "key:columnBreak"]
@@ -2076,6 +2117,7 @@ pub(crate) fn beside_fields(
                 })
         });
     if field == Some(true) {
+        let reason = reason.strip_suffix(ALONE).unwrap_or(reason);
         legacy.detail = format!("field: {}", reason.trim_start());
     }
     legacy
@@ -2310,6 +2352,15 @@ fn plan_paragraph_inner(
     let mut previous_run: Option<(usize, usize)> = None;
     let source_runs = OnceCell::new();
     let misplaces = OnceCell::new();
+    let stays = || *misplaces.get_or_init(|| context.stays_with_the_part());
+    let touches = |reason: &str, marker: bool| {
+        let whole = marker || stays() || marks(&before) != marks(&after);
+        let alone = if whole { "" } else { ALONE };
+        context.legacy(
+            PatchErrorCode::UnsupportedStructure,
+            format!("{reason}{alone}"),
+        )
+    };
     let mut run_changes = Vec::new();
     let mut previous = (0, 0);
     let end = (old.len(), new.len());
@@ -2344,7 +2395,7 @@ fn plan_paragraph_inner(
             if i == previous.0
                 && (old[..i].last().is_some_and(field_atom) || old.get(i).is_some_and(field_atom))
             {
-                if *misplaces.get_or_init(|| context.stays_with_the_part()) {
+                if stays() {
                     return Err(context.legacy(
                         PatchErrorCode::UnsupportedStructure,
                         "field: insertion at field edge",
@@ -2353,10 +2404,8 @@ fn plan_paragraph_inner(
                 field_edge.set(true);
             }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
-                return Err(context.legacy(
-                    PatchErrorCode::UnsupportedStructure,
-                    "marker: edit touches an atom",
-                ));
+                let marker = removed.iter().chain(inserted).any(marker_atom);
+                return Err(touches("marker: edit touches an atom", marker));
             }
             // Text typed right after a field, or before one that opens the paragraph.
             let beside_field = Some(i.saturating_sub(1))
@@ -2468,10 +2517,8 @@ fn plan_paragraph_inner(
                 return Err(context.restyle("run inheritance"));
             }
             if retained_atom(&old[i]) && !same_attrs(&old[i].attrs, &new[j].attrs) {
-                return Err(context.legacy(
-                    PatchErrorCode::UnsupportedStructure,
-                    "marker: formatting touches a marker atom",
-                ));
+                let reason = "marker: formatting touches a marker atom";
+                return Err(touches(reason, marker_atom(&old[i])));
             }
             let same_run = previous_run.is_some_and(|(old_at, new_at)| {
                 Rc::ptr_eq(&old[old_at].attrs, &old[i].attrs)
@@ -2507,8 +2554,12 @@ fn plan_paragraph_inner(
             }
             let inherit = &new_inherit[j];
             if !run_changes.is_empty() && !readonly_atom(&old[i], context.package_depth) {
+                // Text typed here stands between two edits: the writer takes none that overlap.
+                let typed = !context.permissions
+                    && text_edits.last().is_some_and(|edit| edit.to == offsets[i]);
                 if let Some(last) = run_edits.last_mut()
                     && last.to == offsets[i]
+                    && !typed
                     && (same_run
                         || (last.deltas == run_changes
                             && last.target == *new[j].attrs
@@ -2693,12 +2744,7 @@ fn validate_markers(
     edits: &[TextEditV1],
     context: &PatchContext<'_>,
 ) -> Result<(), LegacyParagraphV1> {
-    let failure = || {
-        context.legacy(
-            PatchErrorCode::UnsupportedStructure,
-            "marker: mutation or touch",
-        )
-    };
+    let failure = || context.legacy(PatchErrorCode::UnsupportedStructure, BOOKMARK_REFUSALS[0]);
     let moved: Option<Vec<_>> = context
         .seeded_markers
         .iter()
@@ -2727,7 +2773,13 @@ fn validate_markers(
                 .and_then(Value::as_u64)
                 .and_then(|at| u32::try_from(at).ok())
                 .ok_or_else(failure)?;
-            let moved = shifted_marker(at, edits).ok_or_else(failure)?;
+            let moved = shifted_marker(at, edits).ok_or_else(|| {
+                let mut refusal = failure();
+                if !context.stays_with_the_part() && marks(before) == marks(after) {
+                    refusal.detail.push_str(ALONE);
+                }
+                refusal
+            })?;
             marker["offset"] = json!(moved);
         }
     }
@@ -2740,6 +2792,12 @@ fn validate_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settled(legacy: &LegacyParagraphV1, alone: bool) -> String {
+        let mut legacy = legacy.clone();
+        settle(&mut legacy, alone);
+        legacy.detail
+    }
 
     fn paragraph(text: &str, properties: Value) -> Vec<StorySegment> {
         let properties = properties
@@ -2783,6 +2841,7 @@ mod tests {
             loose_marks: None,
             next_changes: None,
             tables_change: false,
+            permissions: false,
         }
     }
 
@@ -2835,7 +2894,7 @@ mod tests {
             }
             let legacy = diff_paragraph_v1(&before, &changed, context()).unwrap_err();
             assert_eq!(legacy.code, PatchErrorCode::UnsupportedStructure);
-            assert!(legacy.detail.starts_with("marker:"));
+            assert!(settled(&legacy, true).starts_with("ambiguous:"));
         }
     }
 
@@ -3091,12 +3150,80 @@ mod tests {
     }
 
     #[test]
+    fn text_typed_into_formatted_text_stands_between_two_formatting_edits() {
+        let bold = |text: &str| {
+            let mut segments = paragraph(text, json!({}));
+            let attributes = &mut segments[0].attributes;
+            attributes.insert("bold".to_owned(), Any::Bool(true));
+            segments
+        };
+        let patch = diff_paragraph_v1(&paragraph("abc", json!({})), &bold("aXbc"), context());
+        let patch = patch.unwrap();
+        let formatted: Vec<_> = (patch.run_edits.iter())
+            .map(|edit| (edit.from, edit.to))
+            .collect();
+        assert_eq!(formatted, [(0, 1), (1, 3)]);
+        assert_eq!((patch.text_edits[0].from, patch.text_edits[0].to), (1, 1));
+        let beside_passages = PatchContext {
+            permissions: true,
+            ..context()
+        };
+        let before = paragraph("abc", json!({}));
+        let patch = diff_paragraph_v1(&before, &bold("aXbc"), beside_passages).unwrap();
+        assert_eq!(patch.run_edits.len(), 1);
+    }
+
+    #[test]
     fn cached_bookmarks_must_match_the_script_transform() {
         let before = paragraph("abcd", bookmarks(1, 3));
         let after = paragraph("Xabcd", bookmarks(1, 3));
         let legacy = diff_paragraph_v1(&before, &after, context()).unwrap_err();
         assert_eq!(legacy.code, PatchErrorCode::UnsupportedStructure);
-        assert!(legacy.detail.starts_with("marker:"));
+        // The bookmarks are not the ones the text edit leaves: the whole part is written.
+        assert_eq!(settled(&legacy, true), BOOKMARK_REFUSALS[0]);
+        let over_the_edge = paragraph("ad", bookmarks(1, 1));
+        let legacy = diff_paragraph_v1(&before, &over_the_edge, context()).unwrap_err();
+        assert_eq!(settled(&legacy, true), BOOKMARK_REFUSALS[1]);
+        assert_eq!(settled(&legacy, false), BOOKMARK_REFUSALS[0]);
+        // Another came with the edit: its other end may stand beside the paragraph.
+        let mut joined = bookmarks(1, 1);
+        let end = json!({ "id": 5, "kind": "end", "offset": 2 });
+        joined["bookmarks"].as_array_mut().unwrap().push(end);
+        let legacy = diff_paragraph_v1(&before, &paragraph("ad", joined), context()).unwrap_err();
+        assert_eq!(settled(&legacy, true), BOOKMARK_REFUSALS[0]);
+    }
+
+    #[test]
+    fn an_object_put_in_with_new_bookmarks_writes_the_whole_part() {
+        let with_break = |properties| {
+            let mut segments = paragraph("abcd", properties);
+            segments.insert(
+                0,
+                StorySegment {
+                    content: SegmentContent::OtherEmbed {
+                        kind: "break".to_owned(),
+                        payload: BTreeMap::new(),
+                    },
+                    attributes: BTreeMap::new(),
+                },
+            );
+            segments
+        };
+        let mut other = bookmarks(1, 3);
+        other["bookmarks"][0]["name"] = json!("other");
+        for (was, properties, prefix) in [
+            (json!({}), json!({}), "ambiguous:"),
+            (json!({}), bookmarks(1, 3), "marker:"),
+            (bookmarks(1, 3), bookmarks(2, 4), "ambiguous:"),
+            (other, bookmarks(2, 4), "marker:"),
+        ] {
+            let before = paragraph("abcd", was);
+            let legacy = diff_paragraph_v1(&before, &with_break(properties), context());
+            assert_eq!(
+                settled(&legacy.unwrap_err(), true),
+                format!("{prefix} edit touches an atom")
+            );
+        }
     }
 
     #[test]
@@ -3438,11 +3565,14 @@ mod tests {
         changed[1]
             .attributes
             .insert("bold".to_owned(), Any::Bool(true));
+        let legacy = diff_paragraph_v1(&before, &changed, context()).unwrap_err();
         assert_eq!(
-            diff_paragraph_v1(&before, &changed, context())
-                .unwrap_err()
-                .detail,
+            settled(&legacy, false),
             "marker: formatting touches a marker atom"
+        );
+        assert_eq!(
+            settled(&legacy, true),
+            "ambiguous: formatting touches a marker atom"
         );
     }
 

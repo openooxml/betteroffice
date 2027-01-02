@@ -363,6 +363,9 @@ impl PrintHeadings<'_> {
                         rotation_box: None,
                         rotation_valign: None,
                         stacked: false,
+                        rtl: false,
+                        reading_order: None,
+                        explicit_align: false,
                         wrap: None,
                         runs: Vec::new(),
                     });

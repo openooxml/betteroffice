@@ -13,6 +13,7 @@ import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePrev
 import {
   isLockedContentRefusal,
   shapeRefusal,
+  equationRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
   type YrsRevisionInfo,
@@ -733,6 +734,15 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           } catch (error) {
             if (isLockedContentRefusal(error)) return executed(false);
             const message = shapeRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
+        case 'insertEquation':
+          try {
+            return executed(editor?.command({ type: 'insertEquation', ...(args as DocxCommandArgs['insertEquation']) }) ?? false);
+          } catch (error) {
+            if (isLockedContentRefusal(error)) return executed(false);
+            const message = equationRefusal(error);
             if (message === null) throw error;
             return { ok: false, failure: { code: 'invalid-arguments', message } };
           }
