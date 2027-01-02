@@ -61,6 +61,8 @@ pub use styles::{
     Stylesheet, Theme, VAlign, Xf,
 };
 pub use value::{CellValue, ErrorValue};
+#[doc(hidden)]
+pub use workbook::FILTER_CRITERIA;
 pub use workbook::{
     AutoFilter, Cell, CellProvider, ColStyle, ConditionalFormatRule, ConditionalFormatting,
     CreatedTable, DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat,

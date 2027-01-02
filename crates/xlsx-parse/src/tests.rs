@@ -585,6 +585,64 @@ fn reads_a_table_part_through_the_worksheet_relationships() {
 }
 
 #[test]
+fn a_table_is_filtered_once_a_value_is_chosen() {
+    let part = |filter: &str| {
+        format!(
+            r#"<table id="1" displayName="Sales" ref="B2:D12"><autoFilter ref="B2:D12">{filter}</autoFilter><tableColumns count="1"><tableColumn id="1" name="Region"/></tableColumns></table>"#
+        )
+    };
+    for (filter, filtered) in [
+        ("", false),
+        (r#"<filterColumn colId="0" hiddenButton="1"/>"#, false),
+        (
+            r#"<sortState ref="B3:D12"><sortCondition ref="B3:B12" customList="top10"/></sortState>"#,
+            false,
+        ),
+        (
+            r#"<filterColumn colId="0"><filters><filter val="North"/></filters></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><filters blank="1"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><customFilters><customFilter operator="greaterThan" val="5"/></customFilters></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><top10 val="3"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><dynamicFilter type="today"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><colorFilter dxfId="0"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><iconFilter iconSet="3Arrows" iconId="0"/></filterColumn>"#,
+            true,
+        ),
+        // as newer kinds of filters may stand there
+        (
+            r#"<filterColumn colId="0"><extLst><ext uri="{0}"><x14:iconFilter xmlns:x14="urn:14" iconSet="3Stars" iconId="0"/></ext></extLst></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="x14"><x14:iconFilter xmlns:x14="urn:14" iconSet="3Stars" iconId="0"/></mc:Choice></mc:AlternateContent></filterColumn>"#,
+            true,
+        ),
+    ] {
+        let wb = parse_workbook(&package_with_table(&part(filter))).unwrap();
+        assert_eq!(wb.tables[0].filtered, filtered, "{filter}");
+        assert_eq!(wb.tables[0].columns, ["Region"], "{filter}");
+    }
+}
+
+#[test]
 fn a_table_part_without_a_usable_ref_or_name_is_skipped() {
     for table in [
         r#"<table id="1" displayName="Sales"><tableColumns/></table>"#,
@@ -3780,6 +3838,7 @@ fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
             totals_rows: 0,
             columns: vec!["A & B".into()],
             style: Vec::new(),
+            filtered: false,
             created: Some(xlsx_model::CreatedTable::default()),
         });
         let saved =

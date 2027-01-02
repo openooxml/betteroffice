@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 13;
+const CODEC_VERSION: u8 = 14;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -1235,6 +1235,44 @@ mod tests {
         assert_eq!(restored.save().unwrap(), saved);
         assert!(!restored.history_state().can_undo);
         assert!(!restored.history_state().can_redo);
+    }
+
+    #[test]
+    fn recovery_checkpoint_preserves_a_filtered_table() {
+        let options = CalculationOptions::default();
+        let mut source = model();
+        source.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: SheetId(0),
+            range: CellRange::parse_a1("A1:B3").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["Region".into(), "Amount".into()],
+            style: Vec::new(),
+            created: None,
+            filtered: true,
+        });
+        for history in [false, true] {
+            let mut live = Workbook::from_model(source.clone()).unwrap();
+            let rows = Op::InsertRows {
+                sheet: SheetId(0),
+                at: 0,
+                count: 1,
+            };
+            live.apply_ops(vec![rows], options).unwrap();
+            let bytes = live
+                .recovery_checkpoint_with_history(2, None, history)
+                .unwrap();
+            let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&bytes).unwrap();
+            assert!(restored.model.tables[0].filtered);
+            assert_eq!(restored.model, live.model);
+            if history {
+                assert!(live.undo(options).unwrap().applied);
+                assert!(restored.undo(options).unwrap().applied);
+                assert!(restored.model.tables[0].filtered);
+                assert_eq!(restored.model, live.model);
+            }
+        }
     }
 
     #[test]
