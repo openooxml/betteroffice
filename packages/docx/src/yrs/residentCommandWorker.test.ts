@@ -4089,6 +4089,33 @@ for (const tracked of [false, true]) {
   }, TIMEOUT);
 }
 
+test('Delete behind a picture that moved is for the picture, and a resize for an older version takes it along', async () => {
+  for (const resized of [false, true]) {
+    const { client, engine, initial } = await openWorker({ bodyXml: '<w:p><w:r><w:t>AB</w:t></w:r></w:p><w:p><w:r><w:t>CD</w:t></w:r></w:p>', prepare(engine) {
+      engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: { id: 'inline', src: 'data:image/png;base64,', width: 40, height: 20 } }]);
+      return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 0 };
+    } });
+    try {
+      const { payload } = initial.frame, frame = applyFrameDeltaOwned(null, decodeFrameDelta(payload.frame));
+      const box = displayPrimitiveRect(frame.displayList.pages[0]!.primitives.filter(p => p.kind === 'glyphRun' || p.kind === 'text').at(-1)!);
+      const { paraId } = engine.geometryReader.paragraphSpans('body')[0]!, at = (offset: number) => ({ story: 'body', paraId, offset });
+      const named = { handle: payload.geometry!.objects.find(o => o.kind === 'image')!.handle, expectVersion: payload.documentVersion! };
+      const sent = [
+        intent(1, 0, 'select', { selection: { anchor: at(0), focus: at(1) } }),
+        intent(2, 0, 'moveEmbed', { ...named, drop: { page: { pageId: String(frame.pages[0]!.pageId), pageIndex: 0 }, x: box.x + box.w, y: box.y + box.h / 2,
+          frameEpoch: frame.frameEpoch, layoutRevision: payload.layoutRevision, clickCount: 1, modifiers: { shift: false, alt: false, ctrl: false, meta: false } } }),
+        ...(resized ? [intent(3, 0, 'resizeObject', { ...named, widthEmu: 381000, heightEmu: 190500 })] : []),
+        intent(4, 0, 'deleteForward', {}),
+      ];
+      const outcomes = [];
+      for (const [index, command] of sent.entries()) outcomes.push((await client.edit({ ...command, ...(index > 0 ? { afterSeq: sent[index - 1]!.seq } : {}) })).outcomes[0]!);
+      expect(outcomes.map(({ status }) => status)).toEqual(resized ? ['noop', 'applied', 'refused', 'cancelled'] : ['noop', 'applied', 'applied']);
+      expect(engine.storySegments('body').filter(segment => segment.kind === 'embed')).toHaveLength(resized ? 1 : 0);
+      expect(engine.paragraphs('body').map(({ text }) => text)).toEqual(['AB', 'CD']);
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
 test('worker moveEmbed moves from body text into a table cell in the body part', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>', prepare(engine) {
     engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: { id: 'inline', src: 'data:image/png;base64,', width: 40, height: 20 } }]);
@@ -4539,6 +4566,28 @@ test('worker refuses to drag the borders of a table in a locked content control 
     const at = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
     expect((await client.edit(intent(3, 0, 'select', { selection: { anchor: at, focus: at } }))).outcomes[0]?.status).toBe('noop');
     expect((await client.edit(intent(4, 0, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body')[0]?.text).toBe('xSeed');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('what hangs on a change goes on when a lock refused it in this very document, and not when anything else did', async () => {
+  const bodyXml = THREE_COLUMNS.replace('<w:tbl>', '<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:tbl>') +
+    '<w:p><w:r><w:t>Held</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml });
+  try {
+    const at = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
+    const drag = { handle: initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!.handle, columnEdge: 1, deltaTwips: 600 };
+    const both = async (seq: number, basis: number, expectVersion: string) => {
+      const refused = await client.edit(intent(seq, basis, 'resizeObject', { ...drag, expectVersion }));
+      const typed = await client.edit({ ...intent(seq + 1, basis, 'insertText', { text: 'x' }), afterSeq: seq });
+      return { typed, told: [refused, typed].map(({ outcomes: [outcome] }) => [outcome!.status, outcome!.reason, outcome!.inert]) };
+    };
+    await client.edit(intent(1, 0, 'select', { selection: { anchor: at, focus: at } }));
+    const first = initial.frame.payload.documentVersion!, here = await both(2, 0, first);
+    expect(here.told).toEqual([['refused', 'locked-target', true], ['applied', undefined, undefined]]);
+    const now = here.typed.frame!.payload.documentVersion!;
+    expect((await both(4, 1, first)).told).toEqual([['refused', 'stale-version', undefined], ['cancelled', 'dependency-refused', undefined]]);
+    expect((await both(6, 0, now)).told).toEqual([['refused', 'locked-target', undefined], ['cancelled', 'dependency-refused', undefined]]);
     expect(engine.paragraphs('body')[0]?.text).toBe('xSeed');
   } finally { client.destroy(); }
 }, TIMEOUT);

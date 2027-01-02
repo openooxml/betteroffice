@@ -4712,7 +4712,7 @@ test('collaboration disables inline picture moves and keeps floating moves avail
 });
 
 for (const refused of [false, true]) {
-  test(`an inline picture move uses command admission with a basis and reports refusal: ${refused}`, async () => {
+  test(`an inline picture move uses command admission with a basis, is sent once and reports refusal: ${refused}`, async () => {
     const onError = mock((_error: Error) => {});
     render(<DocxEditor {...peerlessProps} mode="editing" onError={onError} />);
     await waitFor(() => expect(binding).toBeDefined());
@@ -4730,8 +4730,9 @@ for (const refused of [false, true]) {
     expect(request.command).toMatchObject({ kind: 'moveEmbed', payload,
       basis: { epoch: workers[0]!.initial!.epoch, version: workers[0]!.initial!.version } });
     await act(async () => { await binding!.session.flush(); });
-    if (refused) await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    if (refused) await waitFor(() => expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['stale-version']));
     else expect(onError).not.toHaveBeenCalled();
+    expect(requests.filter(request => request.type === 'edit' && request.command.kind === 'moveEmbed')).toHaveLength(1);
   });
 }
 
