@@ -8,6 +8,8 @@ mod color;
 mod emit;
 mod fmath;
 mod geometry;
+#[doc(hidden)]
+pub mod json;
 #[cfg(feature = "tiff")]
 pub mod media;
 mod picture;
