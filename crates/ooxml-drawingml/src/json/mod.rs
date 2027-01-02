@@ -390,7 +390,69 @@ impl<'a> TextReader<'a> {
 
     /// For records that may hold more than we know.
     pub fn skip_field(&mut self, _: &str) -> Result<(), String> {
-        self.skip()
+        let mut ends = Vec::new();
+        loop {
+            match self.peek() {
+                Some(open @ (b'{' | b'[')) => {
+                    self.at += 1;
+                    let end = if open == b'{' { b'}' } else { b']' };
+                    if !self.take(end) {
+                        ends.push(end);
+                        if end == b'}' {
+                            self.skip_string()?;
+                            self.expect(b':')?;
+                        }
+                        continue;
+                    }
+                }
+                Some(b'"') => self.skip_string()?,
+                Some(b't' | b'f') => {
+                    bool::read(self)?;
+                }
+                Some(b'n') if self.null() => {}
+                _ => {
+                    self.number()?;
+                }
+            }
+            loop {
+                let Some(&end) = ends.last() else {
+                    return Ok(());
+                };
+                if self.take(end) {
+                    ends.pop();
+                } else {
+                    self.expect(b',')?;
+                    if end == b'}' {
+                        self.skip_string()?;
+                        self.expect(b':')?;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn skip_string(&mut self) -> Result<(), String> {
+        self.expect(b'"')?;
+        loop {
+            match self.text.as_bytes().get(self.at).copied() {
+                Some(b'"') => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    self.at += 1;
+                    if self.text.as_bytes().get(self.at) == Some(&b'u') {
+                        self.at += 1;
+                        self.hex()?;
+                    } else {
+                        self.escaped()?;
+                    }
+                }
+                None | Some(0..=0x1f) => return Err(self.wrong("expected a string")),
+                _ => self.at += 1,
+            }
+        }
     }
 
     /// For records that may not.
