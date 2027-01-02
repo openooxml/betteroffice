@@ -424,7 +424,7 @@ impl<T: Visit> Visit for Box<T> {
     }
 }
 
-impl<T: Visit> Visit for (String, T) {
+impl<K: Visit, T: Visit> Visit for (K, T) {
     fn visit<const PATHS: bool>(&self, collector: &mut Collector<PATHS>) {
         let (key, value) = self;
         collector.index(0, |collector| key.visit(collector));
@@ -432,12 +432,10 @@ impl<T: Visit> Visit for (String, T) {
     }
 }
 
-impl Visit for (u32, String) {
-    fn visit<const PATHS: bool>(&self, collector: &mut Collector<PATHS>) {
-        let (ordinal, value) = self;
-        scalar(ordinal);
-        collector.index(1, |collector| value.visit(collector));
-    }
+impl Visit for u32 {
+    const SCAN: bool = false;
+
+    fn visit<const PATHS: bool>(&self, _: &mut Collector<PATHS>) {}
 }
 
 trait Scalar {}
@@ -448,14 +446,11 @@ impl Scalar for u32 {}
 impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
-impl Scalar for docx_parse::serializer::S13PageNumbers {}
 impl Scalar for docx_parse::serializer::S13StayedUnits {}
-impl Scalar for docx_parse::serializer::S13EditedLines {}
-impl Scalar for docx_parse::serializer::FieldOrigins {}
+impl Scalar for (u32, u32, u32) {}
 impl Scalar for docx_parse::serializer::S13ToldBreaks {}
 /// A part as it was opened, whose numbers the written one does not take.
 impl Scalar for (String, Option<String>) {}
-impl Scalar for (Option<String>, Vec<Option<String>>) {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1213,7 +1208,10 @@ record!(docx_parse::paragraph::Paragraph {
     content,
     list_rendering => "listRendering",
     section_properties => "sectionProperties",
-} skip { repeated_para_id, source_ordinal, field_origins, rendered_page_break_before });
+    field_origins => "fieldOrigins",
+} skip { repeated_para_id, source_ordinal, rendered_page_break_before });
+
+record!(docx_parse::serializer::FieldOrigins { part } skip { fields });
 
 record!(docx_parse::paragraph::TrackedInline { node_type => "type", info, content });
 
@@ -1831,8 +1829,17 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
+    page_numbers => "pageNumbers",
     opened_watermarks => "openedWatermarks",
-} skip { page_numbers, opened_fields });
+} skip { opened_fields });
+
+record!(docx_parse::serializer::S13PageNumbers {
+    part,
+    sha256,
+    paragraphs
+});
+
+record!(docx_parse::serializer::S13PageNumber { code, from, to } skip { locked });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
 
@@ -1863,8 +1870,12 @@ record!(docx_parse::serializer::S13SplicedPart {
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
     unedited,
+    lines,
     opened,
-} skip { touched, lines, names });
+    names,
+} skip { touched });
+
+record!(docx_parse::serializer::S13EditedLines { edited, made } skip { stayed });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,
