@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "مسافة بادئة من اليسار",
       "indentRange": "أدخل مسافة بادئة من {min} إلى {max} twips.",
+      "cellSpacing": "التباعد بين الخلايا",
+      "cellSpacingRange": "أدخل تباعدًا بين الخلايا من 0 إلى {max} twips.",
       "altText": {
         "title": "عنوان",
         "description": "الوصف"

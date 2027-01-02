@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Thụt lề từ trái",
       "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
+      "cellSpacing": "Khoảng cách giữa các ô",
+      "cellSpacingRange": "Nhập khoảng cách giữa các ô từ 0 đến {max} twips.",
       "altText": {
         "title": "Tiêu đề",
         "description": "Mô tả"

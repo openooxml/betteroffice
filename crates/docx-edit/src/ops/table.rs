@@ -375,6 +375,16 @@ fn to_any_array(values: Vec<Any>) -> Any {
 /// Word's largest table indent in twips, 22 inches.
 const MAX_TABLE_INDENT: f64 = 31_680.0;
 
+fn style_cell_spacing(source: Option<&crate::seed::SourceMetadata>, style_id: Option<&Any>) -> f64 {
+    let style_id = match style_id {
+        Some(Any::String(id)) => Some(id.as_ref()),
+        _ => None,
+    };
+    source
+        .and_then(|source| source.table_style_property(style_id, "cellSpacing"))
+        .map_or(0.0, crate::seed::cell_spacing)
+}
+
 /// Sets or removes a table property where seeding puts it, in `_originalFormatting`: earlier
 /// versions in a shared document draw and save it from there. A table inserted by an edit has no
 /// `_originalFormatting`, and gaining one would end the drawing of its style.
@@ -3945,6 +3955,19 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
+    /// The twips the style of `table` keeps free on each side of a cell. The table's own spacing
+    /// comes first.
+    pub fn style_cell_spacing(&self, table: &TableLocator) -> OpResult<f64> {
+        let source = self.source_metadata();
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, table)?;
+        let style_id = match table.get(&txn, "tblPr") {
+            Some(Out::Any(Any::Map(tbl_pr))) => tbl_pr.get("styleId").cloned(),
+            _ => None,
+        };
+        Ok(style_cell_spacing(source.as_deref(), style_id.as_ref()))
+    }
+
     /// Whether the table style keeps the text of a cell from wrapping. The cell's own setting
     /// comes first.
     pub fn style_no_wrap(&self, at: &CellLoc) -> OpResult<bool> {
@@ -4586,6 +4609,13 @@ impl EditingDoc {
                             indent.abs() <= MAX_TABLE_INDENT && indent.fract() == 0.0
                         })
                 }
+                "cellSpacing" => {
+                    matches!(value, Any::Null | Any::Undefined)
+                        || any_number(Some(value)).is_some_and(|spacing| {
+                            (0.0..=crate::seed::MAX_CELL_SPACING).contains(&spacing)
+                                && spacing.fract() == 0.0
+                        })
+                }
                 "caption" | "description" => {
                     matches!(value, Any::Null | Any::Undefined | Any::String(_))
                 }
@@ -4597,21 +4627,32 @@ impl EditingDoc {
                 )));
             }
         }
+        let source = self.source_metadata();
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let before = data.tbl_pr.clone();
         for (key, value) in patch {
             match (key.as_str(), value) {
-                ("indent" | "caption" | "description", Any::Null | Any::Undefined) => {
+                (
+                    "indent" | "cellSpacing" | "caption" | "description",
+                    Any::Null | Any::Undefined,
+                ) => {
                     set_own_table_property(&mut data.tbl_pr, key, None);
                 }
-                ("indent", _) => {
-                    let indent = to_any_map(HashMap::from([
+                // Without spacing in the style, none needs no property.
+                ("cellSpacing", _)
+                    if any_number(Some(value)) == Some(0.0)
+                        && style_cell_spacing(source.as_deref(), before.get("styleId")) == 0.0 =>
+                {
+                    set_own_table_property(&mut data.tbl_pr, key, None);
+                }
+                ("indent" | "cellSpacing", _) => {
+                    let twips = to_any_map(HashMap::from([
                         ("value".to_owned(), value.clone()),
                         ("type".to_owned(), Any::from("dxa")),
                     ]));
-                    set_own_table_property(&mut data.tbl_pr, key, Some(indent));
+                    set_own_table_property(&mut data.tbl_pr, key, Some(twips));
                 }
                 ("caption" | "description", Any::String(text)) => {
                     let text = super::text::xml_text(text);
@@ -4633,7 +4674,23 @@ impl EditingDoc {
                 data.tbl_pr.insert("width".to_owned(), width.clone());
             }
         }
-        if data.tbl_pr != before {
+        let mut rows_changed = false;
+        if patch.contains_key("cellSpacing") {
+            for row in &mut data.rows {
+                let Some(Any::Map(original)) = row.tr_pr.get("_originalFormatting") else {
+                    continue;
+                };
+                let mut original = original.as_ref().clone();
+                if original.remove("cellSpacing").is_some() {
+                    let original = to_any_map(original);
+                    row.tr_pr.insert("_originalFormatting".to_owned(), original);
+                    rows_changed = true;
+                }
+            }
+        }
+        if rows_changed {
+            write_table(&mut txn, &table, &data);
+        } else if data.tbl_pr != before {
             table.insert(&mut txn, "tblPr", to_any_map(data.tbl_pr.clone()));
         }
         receipt(

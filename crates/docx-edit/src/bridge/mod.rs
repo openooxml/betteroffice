@@ -2818,6 +2818,41 @@ fn lower_table<T: ReadTxn>(
     let mut column_row_ends = vec![0usize; grid_widths.len()];
     let mut rows = Vec::with_capacity(row_values.len());
     let shape = std::cell::OnceCell::new();
+    let own_property = |key: &str| {
+        tbl_pr
+            .get(key)
+            .or_else(|| original?.get(key))
+            .and_then(any_json)
+    };
+    let style_property = |key: &str| {
+        let style_id = map_string(tbl_pr, "styleId");
+        let source = source.as_ref()?;
+        source
+            .table_style_property(style_id.as_deref(), key)
+            .cloned()
+    };
+    let cell_spacing = |spacing: Value| twips_to_pixels(crate::seed::cell_spacing(&spacing));
+    let table_spacing = own_property("cellSpacing")
+        .or_else(|| style_property("cellSpacing"))
+        .map_or(0.0, cell_spacing);
+    let row_spacing: Vec<f64> = row_values
+        .iter()
+        .map(|row| {
+            any_map(row)
+                .and_then(|row| row.get("trPr").and_then(any_map))
+                .and_then(|tr_pr| tr_pr.get("_originalFormatting").and_then(any_map))
+                .and_then(|formatting| formatting.get("cellSpacing").and_then(any_json))
+                .map_or(table_spacing, cell_spacing)
+        })
+        .collect();
+    let spaced = row_spacing.iter().any(|spacing| *spacing > 0.0);
+    let spaced_borders = spaced
+        .then(|| own_property("borders").or_else(|| style_property("borders")))
+        .flatten()
+        .and_then(|borders| {
+            let bidi = map_bool(tbl_pr, "bidi") == Some(true);
+            SpacedBorders::new(crate::seed::left_right_borders(Some(&borders), bidi)?, env)
+        });
     let mut excluded_rows = Vec::with_capacity(row_values.len());
     let mut vertical_merge_end = 0;
     let mut row_pm_start = pm_start + 1;
@@ -3082,6 +3117,25 @@ fn lower_table<T: ReadTxn>(
                 let line = source.merged_line(&cell_story, tc_pr.get("borders"), shape);
                 line.cloned()
             });
+            let mut borders = match (style_borders.as_ref().and_then(any_map), last_line) {
+                (Some(merged), _) => lower_cell_borders(merged, env),
+                (None, Some(line)) => Some(with_bottom_line(tc_pr, &line, env)),
+                (None, None) => lower_cell_borders(tc_pr, env),
+            };
+            if let (Some(table), Some(cell)) = (&spaced_borders, &mut borders) {
+                let end = (column + colspan).saturating_add(grid_after.unwrap_or(0) as usize);
+                let edges = [
+                    row_index == 0,
+                    end >= grid_widths.len(),
+                    row_index.saturating_add(rowspan) >= row_values.len(),
+                    column == grid_before.unwrap_or(0) as usize,
+                ];
+                let own = match tc_pr.get("_originalFormatting").and_then(any_map) {
+                    Some(original) => original.get("borders"),
+                    None => tc_pr.get("borders").filter(|_| original.is_none()),
+                };
+                table.move_inside(cell, edges, own.and_then(any_map));
+            }
             cells.push(TableCell {
                 text_direction: map_string(tc_pr, "textDirection"),
                 id: BlockId::Str(cell_story),
@@ -3100,17 +3154,14 @@ fn lower_table<T: ReadTxn>(
                 max_content_width: None,
                 vertical_align: map_string(tc_pr, "verticalAlign"),
                 background,
-                borders: match (style_borders.as_ref().and_then(any_map), last_line) {
-                    (Some(merged), _) => lower_cell_borders(merged, env),
-                    (None, Some(line)) => Some(with_bottom_line(tc_pr, &line, env)),
-                    (None, None) => lower_cell_borders(tc_pr, env),
-                },
+                borders,
                 padding: Some(lower_cell_padding(
                     tc_pr,
                     row_margins,
                     table_margins,
                     default_margins,
                 )),
+                spacing: None,
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr
                     .get("cellMarker")
@@ -3210,6 +3261,7 @@ fn lower_table<T: ReadTxn>(
         table_layout: Some(layout_mode.unwrap_or_else(|| "autofit".to_owned())),
         width_algorithm: None,
         background: None,
+        borders: None,
         justification: map_string(tbl_pr, "justification"),
         bidi: (map_bool(tbl_pr, "bidi") == Some(true)).then_some(true),
         indent,
@@ -3257,6 +3309,17 @@ fn lower_table<T: ReadTxn>(
                 }
             }
         }
+    }
+    if spaced {
+        let row_spacing: Vec<f64> = (block.rows.iter().enumerate())
+            .map(|(index, row)| row_spacing[row.source_row.map_or(index, |source| source as usize)])
+            .collect();
+        docx_layout::table_grid::space_cells(&mut block, &row_spacing);
+        // The spacing of the table lies outside of its text margins, that of a row inside.
+        for margin in [&mut block.cell_margin_left, &mut block.cell_margin_right] {
+            *margin = Some(margin.unwrap_or(0.0) + 2.0 * table_spacing);
+        }
+        block.borders = spaced_borders.map(|borders| borders.outline);
     }
     Ok((block, node_size))
 }
@@ -4588,6 +4651,63 @@ fn lower_cell_borders(
         tl2br: diagonal("tl2br"),
         tr2bl: diagonal("tr2bl"),
     })
+}
+
+/// The borders of a table with space between its cells: its outer ones form an outline, and its
+/// inner ones go around every cell.
+struct SpacedBorders {
+    outline: CellBorders,
+    /// `[top, right, bottom, left]` of a cell.
+    inner: [Option<CellBorderSpec>; 4],
+}
+
+impl SpacedBorders {
+    fn new(borders: std::borrow::Cow<'_, Value>, env: &RenderEnv) -> Option<Self> {
+        let lower = |borders: Value| {
+            let borders = serde_json::json!({ "borders": borders });
+            let borders = crate::session::args::json_to_any(&borders).ok()?;
+            lower_cell_borders(any_map(&borders)?, env)
+        };
+        let [across, down] = ["insideH", "insideV"].map(|key| borders.get(key));
+        let inner = lower(serde_json::json!({
+            "top": across, "right": down, "bottom": across, "left": down,
+        }))?;
+        Some(Self {
+            outline: lower(borders.into_owned())?,
+            inner: [inner.top, inner.right, inner.bottom, inner.left],
+        })
+    }
+
+    /// Gives `cell` the inner borders on the `edges` `[top, right, bottom, left]` that it only has
+    /// from the outside of the table, not from its `own` borders.
+    fn move_inside(
+        &self,
+        cell: &mut CellBorders,
+        edges: [bool; 4],
+        own: Option<&std::collections::HashMap<String, Any>>,
+    ) {
+        let has = |key: &str| own.is_some_and(|own| own.get(key).and_then(any_json).is_some());
+        let sides = [
+            (&mut cell.top, &self.outline.top, has("top")),
+            (
+                &mut cell.right,
+                &self.outline.right,
+                has("right") || has("start") || has("end"),
+            ),
+            (&mut cell.bottom, &self.outline.bottom, has("bottom")),
+            (
+                &mut cell.left,
+                &self.outline.left,
+                has("left") || has("start") || has("end"),
+            ),
+        ];
+        for (((side, outer, own), on_edge), inner) in sides.into_iter().zip(edges).zip(&self.inner)
+        {
+            if on_edge && !own && side == outer {
+                side.clone_from(inner);
+            }
+        }
+    }
 }
 
 /// The borders of a merged cell whose last row gives it the bottom side `line`.

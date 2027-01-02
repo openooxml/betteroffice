@@ -867,6 +867,8 @@ export interface YrsTablePropertiesPatch {
     tableLayout?: 'fixed' | 'autofit' | null;
     /** Whole twips from the left margin; negative to the left of it. */
     indent?: number | null;
+    /** Whole twips kept free on each side of a cell, so that two cells are twice as far apart. */
+    cellSpacing?: number | null;
     /** Title and description for screen readers. */
     caption?: string | null;
     description?: string | null;

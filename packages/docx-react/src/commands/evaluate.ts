@@ -726,6 +726,7 @@ function evaluate<K extends DocxCommandId>(
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
                   ...(table.tableIndent === undefined ? {} : { tableIndent: table.tableIndent }),
+                  ...(table.tableCellSpacing === undefined ? {} : { tableCellSpacing: table.tableCellSpacing }),
                   ...(table.tableCaption === undefined ? {} : { tableCaption: table.tableCaption }),
                   ...(table.tableDescription === undefined ? {} : { tableDescription: table.tableDescription }),
                   columnIndex: table.columnIndex,

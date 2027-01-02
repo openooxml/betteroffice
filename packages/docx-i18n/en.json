@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Indent from left",
       "indentRange": "Enter an indent from {min} to {max} twips.",
+      "cellSpacing": "Cell spacing",
+      "cellSpacingRange": "Enter a cell spacing from 0 to {max} twips.",
       "altText": {
         "title": "Title",
         "description": "Description"

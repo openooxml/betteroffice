@@ -153,6 +153,9 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   const original = table?._originalFormatting as Record<string, unknown> | null | undefined;
   const own = (key: string) => table?.[key] ?? original?.[key];
   const indent = own('indent') as { value?: unknown; type?: unknown } | null | undefined;
+  const rowFormatting = (row: number) =>
+    payload.rows[row]?.trPr?._originalFormatting as { cellMargins?: CellMargins; cellSpacing?: unknown } | null | undefined;
+  const spacing = (rowFormatting(head.row)?.cellSpacing ?? own('cellSpacing')) as { value?: unknown; type?: unknown } | null | undefined;
   const text = (key: string) => {
     const value = own(key);
     return typeof value === 'string' ? value : '';
@@ -168,8 +171,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     const style = (borders as Record<string, { style?: unknown } | null | undefined> | null | undefined)?.[side]?.style;
     return typeof style === 'string' && style !== 'none' && style !== 'nil';
   };
-  const rowFormatting = payload.rows[focusedCell.row]?.trPr?._originalFormatting as { cellMargins?: CellMargins } | null | undefined;
-  const rowMargins = rowFormatting?.cellMargins;
+  const rowMargins = rowFormatting(focusedCell.row)?.cellMargins;
   const bidi = payload.tblPr?.bidi === true;
   const ownMargins = properties?.margins as Partial<DocxCellMargins> | null | undefined;
   const inherited = payload.tblPr?.cellMargins as Partial<DocxCellMargins> | null | undefined;
@@ -195,6 +197,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableCellSpacing: !spacing ? engine.styleCellSpacing({ story: focused.story, tableIndex: focused.tableIndex })
+      : spacing.type === 'dxa' && typeof spacing.value === 'number' ? spacing.value : 0,
     tableCaption: text('caption'), tableDescription: text('description'),
     ...(height === undefined ? {} : { rowHeight: height }),
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),

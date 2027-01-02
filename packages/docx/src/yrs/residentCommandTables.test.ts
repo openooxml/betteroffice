@@ -567,6 +567,52 @@ test('table_indent_title_and_description_change_undo_and_survive_a_save', async 
   }
 }, TIMEOUT);
 
+test('cell_spacing_replaces_that_of_the_rows_undoes_and_survives_a_save', async () => {
+  const spacing = (twips: number) => `<w:tblCellSpacing w:w="${twips}" w:type="dxa"/>`;
+  const borders = '<w:tblBorders><w:top w:val="single" w:sz="8" w:color="0070C0"/><w:insideH w:val="single" w:sz="4" w:color="C00000"/></w:tblBorders>';
+  const bodyWith = (own: string) => body.replace('<w:tblGrid>', `<w:tblPr>${own}${borders}</w:tblPr><w:tblGrid>`)
+    .replaceAll('<w:tr>', own ? `<w:tr><w:trPr>${own}</w:trPr>` : '<w:tr>');
+  // Word writes the spacing on the table and on every row.
+  for (const twips of [0, 30]) {
+    const arm = await inCell('A', bodyWith(twips ? spacing(twips) : ''));
+    const before = JSON.stringify(payload(arm));
+    const shown = (on = arm) => projectDocxEditState(on.engine, on.state).tableContext!.tableCellSpacing;
+    const set = (cellSpacing: unknown) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { cellSpacing } }));
+    const saved = async () => {
+      const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+      return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+    };
+    expect(shown()).toBe(twips);
+    expect(set(57).status).toBe('applied');
+    expect(shown()).toBe(57);
+    const xml = await saved();
+    expect(xml.match(/<w:tblCellSpacing [^>]*>/g)).toEqual([spacing(57)]);
+    expect(xml).not.toContain('tcBorders');
+    expect(shown(await inCell('A', xml.match(/<w:body>(.*)<\/w:body>/s)![1]))).toBe(57);
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    for (const none of [0, null]) {
+      expect(set(57).status).toBe('applied');
+      expect(set(none).status).toBe('applied');
+      expect(shown()).toBe(0);
+      expect(await saved()).not.toContain('tblCellSpacing');
+    }
+    for (const wrong of [-1, 0.5, 15841, '57']) expect(set(wrong)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
+test('a_table_shows_the_cell_spacing_of_its_style_until_it_has_its_own', async () => {
+  const styles = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="table" w:styleId="Web"><w:name w:val="Web"/>' +
+    '<w:tblPr><w:tblCellSpacing w:w="20" w:type="dxa"/></w:tblPr></w:style></w:styles>';
+  const arm = await openCommandEngine([], { stylesXml: styles, bodyXml: body.replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Web"/></w:tblPr><w:tblGrid>') });
+  await inCellOn(arm, 'A');
+  const shown = () => projectDocxEditState(arm.engine, arm.state).tableContext!.tableCellSpacing;
+  for (const [cellSpacing, expected] of [[0, 0], [57, 57], [null, 20]]) {
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { cellSpacing } })).status).toBe('applied');
+    expect(shown()).toBe(expected!);
+  }
+}, TIMEOUT);
+
 test('borders_named_start_and_end_stay_beside_a_new_indent_and_title', async () => {
   const line = (side: string, color: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="${color}"/>`;
   const bodyXml = paragraph('Before') + table([cell('A', `<w:tcBorders>${line('start', 'E00000')}${line('end', '0040E0')}</w:tcBorders>`) + cell('B'), cell('C') + cell('D')])

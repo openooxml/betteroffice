@@ -144,6 +144,7 @@ async function savedTable(page: Page, info: TestInfo, step: string) {
       tblW: tblW ? `${tblW.getAttributeNS(w, 'w')}/${tblW.getAttributeNS(w, 'type')}` : null,
       jc: jc?.getAttributeNS(w, 'val') ?? null,
       tblInd: tblInd ? `${tblInd.getAttributeNS(w, 'w')}/${tblInd.getAttributeNS(w, 'type')}` : null,
+      spacing: Array.from(table.getElementsByTagNameNS('*', 'tblCellSpacing')).map((spacing) => `${spacing.getAttributeNS(w, 'w')}/${spacing.getAttributeNS(w, 'type')}`),
       title: text('tblCaption'),
       description: text('tblDescription'),
       rows: Array.from(table.getElementsByTagNameNS('*', 'tr')).map((row) => row.textContent),
@@ -256,6 +257,24 @@ test('worker table properties dialog moves and names the table, and saves decima
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(async () => (await savedTable(page, info, 'decimal')).tblW).toBe('5000/dxa');
+});
+
+test('worker table properties dialog sets the space between the cells', async ({ page }, info) => {
+  const input = await open(page);
+  const border = page.locator('.layout-table-row-resize-handle').first();
+  const top = async () => Math.round((await border.boundingBox())!.y);
+  await expect(border).toBeAttached();
+  const start = await top();
+  await openTableProperties(page);
+  const dialog = page.getByRole('dialog', { name: 'Table Properties', exact: true });
+  await dialog.getByLabel('Cell spacing', { exact: true }).fill('240');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(top).toBe(start + 24);
+  expect((await savedTable(page, info, 'spacing')).spacing).toEqual(['120/dxa']);
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await expect.poll(top).toBe(start);
+  expect((await savedTable(page, info, 'spacing-undone')).spacing).toEqual([]);
 });
 
 test('worker rows sorted through the dialog are saved and undone in one step', async ({ page }, info) => {

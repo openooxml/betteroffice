@@ -257,6 +257,7 @@ export interface TableSaveAttrs extends Record<string, unknown> {
   look?: TableFormatting['look'];
   bidi?: boolean;
   indent?: TableFormatting['indent'];
+  cellSpacing?: TableFormatting['cellSpacing'];
   caption?: string;
   description?: string;
   _originalFormatting?: TableFormatting;
@@ -264,7 +265,7 @@ export interface TableSaveAttrs extends Record<string, unknown> {
 }
 
 /** Table properties that an opened table keeps in the original formatting and an inserted one on itself. */
-const OWN_TABLE_KEYS = ['indent', 'caption', 'description'] as const;
+const OWN_TABLE_KEYS = ['indent', 'cellSpacing', 'caption', 'description'] as const;
 
 export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting | undefined {
   const own: TableFormatting = Object.fromEntries(

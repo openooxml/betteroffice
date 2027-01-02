@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Einzug von links",
       "indentRange": "Geben Sie einen Einzug von {min} bis {max} Twips ein.",
+      "cellSpacing": "Abstand zwischen Zellen",
+      "cellSpacingRange": "Geben Sie einen Zellenabstand von 0 bis {max} Twips ein.",
       "altText": {
         "title": "Titel",
         "description": "Beschreibung"

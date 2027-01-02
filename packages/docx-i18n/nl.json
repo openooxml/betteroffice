@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Inspringing van links",
       "indentRange": "Voer een inspringing in van {min} tot en met {max} twips.",
+      "cellSpacing": "Afstand tussen cellen",
+      "cellSpacingRange": "Voer een afstand tussen cellen in van 0 tot en met {max} twips.",
       "altText": {
         "title": "Titel",
         "description": "Beschrijving"

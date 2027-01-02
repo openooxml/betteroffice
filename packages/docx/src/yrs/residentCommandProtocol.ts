@@ -90,6 +90,8 @@ export interface DocxTablePatch {
   width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null;
   /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
   indent?: number | null;
+  /** Whole twips kept free on each side of a cell, so that two cells are twice as far apart. */
+  cellSpacing?: number | null;
   /** Title and description for screen readers. */
   caption?: string | null; description?: string | null;
 }
@@ -133,6 +135,8 @@ export interface DocxCommandTableContext {
   justification?: string;
   /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
   tableIndent?: number;
+  /** Twips a cell keeps free on each side; two cells are twice as far apart. */
+  tableCellSpacing?: number;
   /** Title and description of the table for screen readers. */
   tableCaption?: string;
   tableDescription?: string;

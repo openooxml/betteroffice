@@ -398,6 +398,11 @@ fn row_formatting(
             }
             body.end_element();
         }
+        write_measurement(
+            &mut body,
+            formatting.cell_spacing.as_ref(),
+            "w:tblCellSpacing",
+        );
         if let Some(value) = nonempty(formatting.justification.as_deref()) {
             empty_attr(&mut body, "w:jc", "w:val", value);
         }

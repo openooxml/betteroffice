@@ -308,6 +308,7 @@ function validTablePatch(value: unknown): boolean {
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
     indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_TWIPS),
+    cellSpacing: nullable((entry) => twipsFrom(0)(entry) && (entry as number) <= MAX_TABLE_TWIPS / 2),
     caption: nullable(string),
     description: nullable(string),
   });

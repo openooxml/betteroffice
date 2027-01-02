@@ -496,6 +496,7 @@ pub fn parse_document_table_row_properties(
     }
     formatting.header = boolean_child(element, "tblHeader");
     formatting.cant_split = boolean_child(element, "cantSplit");
+    formatting.cell_spacing = parse_table_measurement(element.child("w", "tblCellSpacing"));
     formatting.justification =
         child_attribute_in(element, "jc", "val", &["left", "center", "right"]);
     formatting.hidden = true_child(element, "hidden");

@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Recuo à esquerda",
       "indentRange": "Insira um recuo de {min} a {max} twips.",
+      "cellSpacing": "Espaçamento entre células",
+      "cellSpacingRange": "Insira um espaçamento entre células de 0 a {max} twips.",
       "altText": {
         "title": "Título",
         "description": "Descrição"

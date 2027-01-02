@@ -764,9 +764,9 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            const { rowHeight, rowCantSplit, cellMargins, tableIndent, tableCaption, tableDescription } = snapshot.view?.editState?.tableContext ?? {};
+            const { rowHeight, rowCantSplit, cellMargins, tableIndent, tableCellSpacing, tableCaption, tableDescription } = snapshot.view?.editState?.tableContext ?? {};
             const shownRowHeight = snapshot.view?.geometry?.documentVersion === opened.version ? paintedRowHeight(snapshot.view) : undefined;
-            options.openTableProperties({ ...opened.value.properties, indent: tableIndent, caption: tableCaption, description: tableDescription }, async (props, change) => tellRefused(await deferred.complete(async () => {
+            options.openTableProperties({ ...opened.value.properties, indent: tableIndent, cellSpacing: tableCellSpacing, caption: tableCaption, description: tableDescription }, async (props, change) => tellRefused(await deferred.complete(async () => {
               if (change?.columns && !await tableShown()) return tableNotShown(originBinding);
               if (change && cells !== selectedCells()) return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
               const denied = deniedNow(args as DocxCommandArgs['tableAction']);

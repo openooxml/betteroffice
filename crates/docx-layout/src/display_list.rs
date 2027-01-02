@@ -3289,6 +3289,8 @@ pub(crate) struct TableBlockIn {
     #[serde(default)]
     pub(crate) rows: Vec<TableRowIn>,
     #[serde(default)]
+    borders: Option<CellBordersIn>,
+    #[serde(default)]
     bidi: Option<bool>,
     #[serde(default)]
     justification: Option<String>,
@@ -3381,6 +3383,8 @@ struct TableCellIn {
     borders: Option<CellBordersIn>,
     #[serde(default)]
     padding: Option<CellPaddingIn>,
+    #[serde(default)]
+    spacing: Option<CellPaddingIn>,
     /// Cell content vertical alignment.
     #[serde(default)]
     vertical_align: Option<String>,
@@ -14356,15 +14360,26 @@ fn emit_table_fragment_inner(
             if b - t <= 0.0 { None } else { Some((t, b)) }
         };
 
+        // the drawn cell: its grid slot less the space around it
+        let space = cell.spacing.unwrap_or_default();
+        let box_left = cx + space.left.unwrap_or(0.0);
+        let box_top = cy + space.top.unwrap_or(0.0);
+        let inside = |size: f64, before: Option<f64>, after: Option<f64>| {
+            (size - before.unwrap_or(0.0) - after.unwrap_or(0.0)).max(0.0)
+        };
+        let box_width = inside(p.g.width, space.left, space.right);
+        let box_right = box_left + box_width;
+        let box_bottom = box_top + inside(p.cell_h, space.top, space.bottom);
+
         if let Some(bg) = &cell.background
-            && let Some((t, b)) = clip(cy, cy + p.cell_h)
+            && let Some((t, b)) = clip(box_top, box_bottom)
         {
             let mut bg_attrs = block_ref.attrs();
             bg_attrs.cell = Some(Box::new(cell_ref.clone()));
             prims.push(Primitive::Rect(RectPrimitive {
-                x: px(cx),
+                x: px(box_left),
                 y: px(t),
-                w: px(p.g.width),
+                w: px(box_width),
                 h: px(b - t),
                 fill: bg.clone(),
                 attrs: bg_attrs,
@@ -14417,12 +14432,10 @@ fn emit_table_fragment_inner(
             p.g.column_index
         );
 
-        // shared-edge collapse: every cell owns bottom and right, resolved against
-        // the neighbour's facing edge; top and left draw only on the outer boundary
         let borders = cell.borders.as_ref();
         let bidi = block.bidi == Some(true);
         let gridlines = ctx.gridlines.filter(|_| block.gridlines == Some(true));
-        let mut push_edge = |x1: f64, y1: f64, x2: f64, y2: f64, e: Option<&BorderEdgeIn>| {
+        let mut push_line = |x1: f64, y1: f64, x2: f64, y2: f64, e: Option<&BorderEdgeIn>| {
             let visible = e.filter(|e| border_visible(e));
             if visible.is_none() && gridlines.is_none() {
                 return;
@@ -14480,6 +14493,14 @@ fn emit_table_fragment_inner(
                 attrs: line_attrs,
                 ..LinePrimitive::contract_defaults()
             }));
+        };
+        // shared-edge collapse of cells without space between them: every cell
+        // owns bottom and right, resolved against the neighbour's facing edge;
+        // top and left draw only on the outer boundary
+        let mut push_edge = |x1: f64, y1: f64, x2: f64, y2: f64, e: Option<&BorderEdgeIn>| {
+            if cell.spacing.is_none() {
+                push_line(x1, y1, x2, y2, e);
+            }
         };
         if p.is_first_row {
             let e = borders.and_then(|b| b.top.as_ref());
@@ -14639,18 +14660,52 @@ fn emit_table_fragment_inner(
                 borders.and_then(|b| b.left.as_ref()),
             );
         }
-        let (right, bottom) = (cx + p.g.width, cy + p.cell_h);
+        if cell.spacing.is_some() {
+            for (x1, y1, x2, y2, e) in [
+                (
+                    box_left,
+                    box_top,
+                    box_right,
+                    box_top,
+                    borders.and_then(|b| b.top.as_ref()),
+                ),
+                (
+                    box_right,
+                    box_top,
+                    box_right,
+                    box_bottom,
+                    borders.and_then(|b| b.right.as_ref()),
+                ),
+                (
+                    box_left,
+                    box_bottom,
+                    box_right,
+                    box_bottom,
+                    borders.and_then(|b| b.bottom.as_ref()),
+                ),
+                (
+                    box_left,
+                    box_top,
+                    box_left,
+                    box_bottom,
+                    borders.and_then(|b| b.left.as_ref()),
+                ),
+            ] {
+                push_line(x1, y1, x2, y2, e);
+            }
+        }
         let diagonals = [
-            (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
-            (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
+            (box_left, box_right, borders.and_then(|b| b.tl2br.as_ref())),
+            (box_right, box_left, borders.and_then(|b| b.tr2bl.as_ref())),
         ];
         // an unset diagonal gets no gridline, a cell without a size no line
-        let sized = p.g.width > 0.0 && p.cell_h > 0.0;
+        let sized = box_width > 0.0 && box_bottom > box_top;
         for (x1, x2, e) in diagonals {
             if sized && e.is_some_and(border_visible) {
                 let (from, to) = frag.row_band(p.g, measure);
                 if from < to {
-                    push_edge(x1 + (x2 - x1) * from, cy, x1 + (x2 - x1) * to, bottom, e);
+                    let x_at = |part: f64| x1 + (x2 - x1) * part;
+                    push_line(x_at(from), box_top, x_at(to), box_bottom, e);
                 }
             }
         }
@@ -14789,10 +14844,11 @@ fn emit_table_fragment_inner(
                 })),
                 ..DocAttrs::default()
             };
+            let space = cell.spacing.unwrap_or_default();
             prims.push(Primitive::Line(LinePrimitive {
-                x1: px(frag.x + g.x),
+                x1: px(frag.x + g.x + space.left.unwrap_or(0.0)),
                 y1: px(y),
-                x2: px(frag.x + g.x + g.width),
+                x2: px(frag.x + g.x + g.width - space.right.unwrap_or(0.0)),
                 y2: px(y),
                 stroke_width: px(bw),
                 color: spec.color.clone().unwrap_or_else(|| "#000000".to_string()),
@@ -14814,6 +14870,39 @@ fn emit_table_fragment_inner(
         draw_cut_edge(frag.row_end.saturating_sub(1), true, visible_height, false);
     } else if frag.carried_to_next == Some(true) {
         draw_cut_edge(frag.row_end.saturating_sub(1), true, visible_height, true);
+    }
+    if let Some(borders) = &block.borders {
+        let (left, top) = (frag.x, frag.y);
+        let (right, bottom) = (left + measure.total_width, top + visible_height);
+        let sides = [
+            (&borders.top, [left, top, right, top], 0.5),
+            (&borders.bottom, [left, bottom, right, bottom], -0.5),
+            (&borders.left, [left, top, left, bottom], 0.0),
+            (&borders.right, [right, top, right, bottom], 0.0),
+        ];
+        for (border, [x1, y1, x2, y2], inset) in sides {
+            let Some(border) = border.as_ref().filter(|border| border_visible(border)) else {
+                continue;
+            };
+            let width = border.width.unwrap_or(1.0);
+            let style = display_border_style(border.style.as_deref());
+            prims.push(Primitive::Line(LinePrimitive {
+                x1: px(x1),
+                y1: px(y1 + inset * width),
+                x2: px(x2),
+                y2: px(y2 + inset * width),
+                stroke_width: px(width),
+                color: border
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| "#000000".to_string()),
+                dash: border_dash(style, width),
+                role: Some(LineRole::TableBorder),
+                border_style: Some(style),
+                border_owner: Some(BorderOwner::Fragment),
+                ..LinePrimitive::contract_defaults()
+            }));
+        }
     }
     let metadata = table_metadata(&table_id, frag, block, measure, semantic_header_count);
     for primitive in &mut prims[stamp_from..] {

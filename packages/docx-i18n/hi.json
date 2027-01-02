@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "बाएँ से इंडेंट",
       "indentRange": "{min} से {max} twips तक का इंडेंट दर्ज करें।",
+      "cellSpacing": "सेल के बीच की दूरी",
+      "cellSpacingRange": "0 से {max} twips तक की सेल के बीच की दूरी दर्ज करें।",
       "altText": {
         "title": "शीर्षक",
         "description": "विवरण"

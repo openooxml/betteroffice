@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Отступ слева",
       "indentRange": "Введите отступ от {min} до {max} твипов.",
+      "cellSpacing": "Интервал между ячейками",
+      "cellSpacingRange": "Введите интервал между ячейками от 0 до {max} твипов.",
       "altText": {
         "title": "Название",
         "description": "Описание"

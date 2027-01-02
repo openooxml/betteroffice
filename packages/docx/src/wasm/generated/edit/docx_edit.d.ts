@@ -1598,6 +1598,11 @@ export class EditSession {
      */
     style_cant_split(table_json: string, first_row: number, last_row: number): string;
     /**
+     * The twips the style of the table `table_json` ([`TableLocator`]) names keeps free on each
+     * side of a cell. The table's own spacing comes first.
+     */
+    style_cell_spacing(table_json: string): number;
+    /**
      * Current style and document-default language overrides as JSON.
      */
     style_languages_json(): string;
@@ -2316,6 +2321,7 @@ export interface InitOutput {
     readonly editsession_story_segment_units: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_style_cant_split: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_style_cell_spacing: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
     readonly editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];

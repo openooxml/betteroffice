@@ -184,6 +184,27 @@ fn row_header_and_cant_split_keep_on_off_and_absent_through_a_save() {
 }
 
 #[test]
+fn the_cell_spacing_of_a_row_or_its_exceptions_survives_a_save() {
+    let spacing = r#"<w:tblCellSpacing w:w="30" w:type="dxa"/>"#;
+    let exceptions = format!("<w:tblPrEx>{spacing}</w:tblPrEx>");
+    let in_row = table("", &[spacing]);
+    let in_exceptions = table("", &[""]).replacen("<w:tr>", &format!("<w:tr>{exceptions}"), 1);
+    for body in [in_row, in_exceptions] {
+        let source = fixture(&document(&body), false);
+        let model = package(&source);
+        let expected = json!({ "value": 30.0, "type": "dxa" });
+        assert_eq!(flag(&model, "cellSpacing"), expected, "{body}");
+        let saved = save(&source, &model);
+        let xml = part(&saved, "word/document.xml");
+        assert!(
+            xml.contains(&format!("<w:trPr>{spacing}</w:trPr>")),
+            "{xml}"
+        );
+        assert_eq!(flag(&package(&saved), "cellSpacing"), expected, "{xml}");
+    }
+}
+
+#[test]
 fn an_explicit_header_off_under_a_header_row_table_style_survives_a_save() {
     let body = table(
         r#"<w:tblStyle w:val="HeaderGrid"/><w:tblLook w:firstRow="1"/>"#,

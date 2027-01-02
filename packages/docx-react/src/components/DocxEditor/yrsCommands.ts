@@ -77,6 +77,7 @@ export type YrsEditorCommand =
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
         indent?: number | null;
+        cellSpacing?: number | null;
         caption?: string | null;
         description?: string | null;
       };

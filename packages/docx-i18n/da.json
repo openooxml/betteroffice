@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Indrykning fra venstre",
       "indentRange": "Angiv en indrykning fra {min} til {max} twips.",
+      "cellSpacing": "Afstand mellem celler",
+      "cellSpacingRange": "Angiv en afstand mellem celler fra 0 til {max} twips.",
       "altText": {
         "title": "Titel",
         "description": "Beskrivelse"

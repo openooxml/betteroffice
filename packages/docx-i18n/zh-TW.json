@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "左邊縮排",
       "indentRange": "請輸入 {min} 到 {max} twips 之間的縮排。",
+      "cellSpacing": "儲存格間距",
+      "cellSpacingRange": "請輸入 0 到 {max} twips 之間的儲存格間距。",
       "altText": {
         "title": "標題",
         "description": "描述"

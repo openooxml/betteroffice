@@ -5,6 +5,7 @@
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
  * - Indent from the left margin (twips)
+ * - Spacing between the cells (twips)
  * - Height and page splitting of the selected rows, width of the selected columns
  * - Margins of the selected cells
  * - Title and description for screen readers
@@ -25,6 +26,8 @@ export interface TableProperties {
   justification?: 'left' | 'center' | 'right' | null;
   /** Twips from the left margin. */
   indent?: number | null;
+  /** Twips kept free on each side of a cell. The dialog shows the distance between two cells, twice that. */
+  cellSpacing?: number | null;
   /** Title and description for screen readers. */
   caption?: string | null;
   description?: string | null;
@@ -215,11 +218,15 @@ export function TablePropertiesDialog({
     String(currentProps?.justification || 'left')
   );
   const shown = typeof currentProps?.indent === 'number' ? (currentProps as TableProperties) : null;
-  const [edits, setEdits] = useState<{ indent?: string; caption?: string; description?: string }>({});
+  const [edits, setEdits] = useState<{ indent?: string; cellSpacing?: string; caption?: string; description?: string }>({});
 
   const indentText = justification === 'left' ? edits.indent?.trim() : undefined;
   const indentChanged = !!indentText && Number(indentText) !== shown?.indent;
   const indentError = indentChanged && !(Math.abs(Number(indentText)) <= MAX_TWIPS);
+  const spacingText = edits.cellSpacing?.trim();
+  const spacing = Number(spacingText);
+  const spacingChanged = !!spacingText && spacing !== 2 * (shown?.cellSpacing ?? 0);
+  const spacingError = spacingChanged && !(spacing >= 0 && spacing <= MAX_TWIPS);
   const [chosen, setChosen] = useState({ width: false, justification: false });
   const [sizes, setSizes] = useState(() => sizeFields(currentSizes));
   const opened = sizeFields(currentSizes);
@@ -242,7 +249,7 @@ export function TablePropertiesDialog({
     return !(Number(text) >= 0 && Number(text) <= MAX_TWIPS);
   };
   const marginError = MARGIN_SIDES.some(invalidMargin);
-  const invalid = indentError || invalidHeight || invalidColumn || marginError;
+  const invalid = indentError || spacingError || invalidHeight || invalidColumn || marginError;
 
   useEffect(() => {
     if (isOpen) {
@@ -273,6 +280,7 @@ export function TablePropertiesDialog({
     };
     const indent = Math.round(Number(indentText));
     if (indentChanged && indent !== shown?.indent) props.indent = indent;
+    if (spacingChanged) props.cellSpacing = Math.round(spacing / 2);
     for (const [key, , field] of ALT_TEXT_FIELDS) {
       const text = edits[key];
       if (text !== undefined && text !== fieldText(field, shown?.[key])) props[key] = text || null;
@@ -436,6 +444,36 @@ export function TablePropertiesDialog({
               {indentError && (
                 <div id={`${id}-indent-error`} role="alert" style={errorStyle}>
                   {t('dialogs.tableProperties.indentRange', { min: -MAX_TWIPS, max: MAX_TWIPS })}
+                </div>
+              )}
+            </>
+          )}
+
+          {typeof shown?.cellSpacing === 'number' && (
+            <>
+              <div style={rowStyle}>
+                <label htmlFor={`${id}-spacing`} style={labelStyle}>{t('dialogs.tableProperties.cellSpacing')}</label>
+                <input
+                  id={`${id}-spacing`}
+                  type="number"
+                  style={inputStyle}
+                  min={0}
+                  max={MAX_TWIPS}
+                  aria-invalid={spacingError}
+                  aria-describedby={spacingError ? `${id}-spacing-error` : undefined}
+                  value={edits.cellSpacing ?? 2 * shown.cellSpacing}
+                  onChange={(e) => {
+                    const { value } = e.target;
+                    setEdits((current) => ({ ...current, cellSpacing: value }));
+                  }}
+                />
+                <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>
+                  {t('dialogs.tableProperties.units.twips')}
+                </span>
+              </div>
+              {spacingError && (
+                <div id={`${id}-spacing-error`} role="alert" style={errorStyle}>
+                  {t('dialogs.tableProperties.cellSpacingRange', { max: MAX_TWIPS })}
                 </div>
               )}
             </>

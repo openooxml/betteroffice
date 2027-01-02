@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Retrait à gauche",
       "indentRange": "Saisissez un retrait compris entre {min} et {max} twips.",
+      "cellSpacing": "Espacement entre les cellules",
+      "cellSpacingRange": "Saisissez un espacement entre les cellules compris entre 0 et {max} twips.",
       "altText": {
         "title": "Titre",
         "description": "Description"
