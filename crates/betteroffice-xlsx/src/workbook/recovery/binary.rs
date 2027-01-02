@@ -2,6 +2,7 @@ use crate::authority::snapshot::{
     Codec, CreatedTableRecord, EditedChart, StyledTable, created_table, edited_charts, styled_table,
 };
 use crate::snapshot::SnapshotError;
+use xlsx_model::workbook::{AddedPicture, ChangedPicture, PictureEdits};
 use xlsx_model::{CellFormat, Color, ErrorValue, Font, NumberFormat, Table};
 use xlsx_ops::{BorderPatch, KeptFacets, PreservedCellFormat, StyleProperty};
 
@@ -74,13 +75,16 @@ macro_rules! tagged_codec {
     };
 }
 
+record_codec!(AddedPicture = 0 { id, media, anchor, alt_text });
+record_codec!(ChangedPicture = 0 { media, anchor, removed });
+record_codec!(PictureEdits = 0 { added, changed });
 record_codec!(RecoveryCheckpoint = 0 {
     engine, through_seq, header, calculation, proposals, proposal_id_counter, axes, history
 }; collaborative = false);
 record_codec!(RecoveryHeader = 0 {
     edited_since_open, recalculated_since_open, moved_references_since_open, active_sheet,
     rand_seed, version_nonce, committed_changes, last_calculation, calculation_context,
-    client_id, next_sheet_id, formula_locale
+    client_id, next_sheet_id, formula_locale, written, calculated_now
 });
 record_codec!(RecoveryDiagnostics = 0 { cycle_cells, limited_cells, budget_exhausted });
 record_codec!(CalculationOptions = 0 { now_serial } => validate_calculation_options);
@@ -102,6 +106,7 @@ impl Codec for RecoveryPreservedHistory {
         }
         self.closed.write(w);
         self.refused_before.write(w);
+        self.written.write(w);
     }
 
     fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
@@ -128,6 +133,7 @@ impl Codec for RecoveryPreservedHistory {
             },
             closed: Codec::read(r)?,
             refused_before: Codec::read(r)?,
+            written: Codec::read(r)?,
         })
     }
 }
@@ -424,15 +430,19 @@ impl Codec for Stylesheet {
     }
 }
 
-type TableRecord = (Option<StyledTable>, Option<CreatedTableRecord>);
+/// Whether its filter is on, then the table.
+type TableRecord = (bool, (Option<StyledTable>, Option<CreatedTableRecord>));
 
 fn write_tables(tables: &[Table], w: &mut Writer) {
     let styled = |table: &Table| (table.clone(), table.style.clone());
     tables
         .iter()
-        .map(|table| match &table.created {
-            Some(created) => (None, Some((styled(table), created.style.clone()))),
-            None => (Some(styled(table)), None),
+        .map(|table| {
+            let record = match &table.created {
+                Some(created) => (None, Some((styled(table), created.style.clone()))),
+                None => (Some(styled(table)), None),
+            };
+            (table.filtered, record)
         })
         .collect::<Vec<TableRecord>>()
         .write(w);
@@ -441,10 +451,13 @@ fn write_tables(tables: &[Table], w: &mut Writer) {
 fn read_tables(r: &mut Reader<'_>) -> SnapshotResult<Vec<Table>> {
     Vec::<TableRecord>::read(r)?
         .into_iter()
-        .map(|entry| match entry {
-            (Some(table), None) => Ok(styled_table(table)),
-            (None, Some(table)) => Ok(created_table(table)),
-            _ => Err(SnapshotError::new("invalid recovery table")),
+        .map(|(filtered, entry)| {
+            let table = match entry {
+                (Some(table), None) => styled_table(table),
+                (None, Some(table)) => created_table(table),
+                _ => return Err(SnapshotError::new("invalid recovery table")),
+            };
+            Ok(Table { filtered, ..table })
         })
         .collect()
 }
@@ -709,9 +722,9 @@ impl Codec for Op {
                 formulas.write(w);
             }
             Self::SetTables { tables }
-                if tables
-                    .iter()
-                    .all(|table| table.style.is_empty() && table.created.is_none()) =>
+                if tables.iter().all(|table| {
+                    table.style.is_empty() && table.created.is_none() && !table.filtered
+                }) =>
             {
                 w.u8(37);
                 tables.write(w);
@@ -810,7 +823,7 @@ impl Codec for Op {
                 w.u8(48);
                 sheet.write(w);
                 range.write(w);
-                w.str(&serde_json::to_string(rule).expect("a data validation always encodes"));
+                crate::data_validation::write_rule(w, rule);
             }
             Self::RemoveDataValidation { sheet, range } => {
                 w.u8(49);
@@ -821,13 +834,14 @@ impl Codec for Op {
                 w.u8(50);
                 sheet.write(w);
                 from.write(w);
-                edits
-                    .iter()
-                    .map(crate::data_validation::encode_edit)
-                    .collect::<Vec<_>>()
-                    .write(w);
+                w.var_usize(edits.len());
+                for edit in edits {
+                    w.bytes(&crate::data_validation::encode_edit(edit));
+                }
             }
-            Self::SetTables { tables } if tables.iter().any(|table| table.created.is_some()) => {
+            Self::SetTables { tables }
+                if (tables.iter()).any(|table| table.created.is_some() || table.filtered) =>
+            {
                 w.u8(46);
                 write_tables(tables, w);
             }
@@ -844,6 +858,50 @@ impl Codec for Op {
                     .map(|table| (table.clone(), table.style.clone()))
                     .collect::<Vec<StyledTable>>()
                     .write(w);
+            }
+            Self::AddPicture {
+                sheet,
+                picture,
+                anchor,
+                content_type,
+                data,
+                alt_text,
+                index,
+            } => {
+                w.u8(51);
+                sheet.write(w);
+                picture.write(w);
+                anchor.write(w);
+                content_type.write(w);
+                w.bytes(data);
+                alt_text.write(w);
+                index.write(w);
+            }
+            Self::SetPictureAnchor {
+                sheet,
+                picture,
+                part,
+                from,
+                to,
+            } => {
+                w.u8(52);
+                sheet.write(w);
+                picture.write(w);
+                part.write(w);
+                from.write(w);
+                to.write(w);
+            }
+            Self::RemovePicture {
+                sheet,
+                picture,
+                part,
+                from,
+            } => {
+                w.u8(53);
+                sheet.write(w);
+                picture.write(w);
+                part.write(w);
+                from.write(w);
             }
             Self::RestoreTableColumn { .. } => {
                 unreachable!("table column history must use absolute recovery operations")
@@ -1092,8 +1150,7 @@ impl Codec for Op {
             48 => Self::AddDataValidation {
                 sheet: Codec::read(r)?,
                 range: Codec::read(r)?,
-                rule: serde_json::from_str(r.str()?)
-                    .map_err(|_| SnapshotError::new("invalid recovery data validation"))?,
+                rule: crate::data_validation::read_rule(r)?,
             },
             49 => Self::RemoveDataValidation {
                 sheet: Codec::read(r)?,
@@ -1102,11 +1159,33 @@ impl Codec for Op {
             50 => Self::SetDataValidations {
                 sheet: Codec::read(r)?,
                 from: Codec::read(r)?,
-                edits: Vec::<String>::read(r)?
-                    .iter()
-                    .map(|edit| crate::data_validation::decode_edit(edit))
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(SnapshotError::new)?,
+                edits: (0..r.var_usize()?)
+                    .map(|_| {
+                        crate::data_validation::decode_edit(r.bytes()?).map_err(SnapshotError::new)
+                    })
+                    .collect::<SnapshotResult<_>>()?,
+            },
+            51 => Self::AddPicture {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                anchor: Codec::read(r)?,
+                content_type: Codec::read(r)?,
+                data: Arc::from(r.bytes()?),
+                alt_text: Codec::read(r)?,
+                index: Codec::read(r)?,
+            },
+            52 => Self::SetPictureAnchor {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                part: Codec::read(r)?,
+                from: Codec::read(r)?,
+                to: Codec::read(r)?,
+            },
+            53 => Self::RemovePicture {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                part: Codec::read(r)?,
+                from: Codec::read(r)?,
             },
             _ => return Err(SnapshotError::new("invalid recovery Op")),
         })

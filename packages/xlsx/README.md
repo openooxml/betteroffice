@@ -9,6 +9,8 @@ engine. Includes canvas painting, viewport, hit-testing, accessibility, and clip
 bun add @betteroffice/xlsx
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 No peer dependencies.
 
 ## Usage
@@ -38,6 +40,7 @@ On a protected sheet, `editCell`, `editCells`, `patchRangeStyle`, `setNumberForm
 `applyFormat`, `moveChart` and `resizeChart` throw for locked cells, formats and chart moves and resizes the protection
 forbids, as Excel does. Pass `{ protectedSheets: 'allow' }` as their last argument to write
 through the protection, which stays in the file; a collaborative workbook refuses it.
+`addPicture` inserts PNG or JPEG bytes. Use its `pictureId` or an ID from `pictures(sheet)` with `movePicture`, `resizePicture` or `removePicture`. The same protection rules apply.
 
 ## Entry points
 
@@ -112,7 +115,8 @@ measured from the workbook's normal font. The caller chooses paper size, margins
 `await workbook.renderPng({ sheet, range })` a cell range, as PNG bytes. `sheet` is a zero-based index or
 a tab name; `range` is an A1 string, `{ kind: 'a1', a1 }`, zero-based `{ kind: 'rowCol', start, end }`, or `'used'`
 for the sheet's used range at call time.
-Options are `{ scale, maxWidth, maxHeight, signal, fonts }`. The editor's painter draws on a canvas. Without
+Options are `{ scale, maxWidth, maxHeight, signal, fonts, onDiagnostic }`. `onDiagnostic` is told once per export, as
+`{ code: 'picture-unavailable', pictures }`, which pictures could not be drawn. The editor's painter draws on a canvas. Without
 `fonts`, it loads the bundled faces `@betteroffice/xlsx-native` draws the sheet's fonts with, so both engines
 match, and rejects if one fails to load. A `fonts` list, even an empty one, replaces the bundled faces: a family it
 does not cover is painted with the engine's built-in substitute, whose pixels differ between the canvas and native

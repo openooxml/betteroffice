@@ -14,7 +14,7 @@ use super::wire::{ChunkKind, Reader, Writer, frame, frame_records, packed_record
 use super::{SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult};
 use crate::authority::snapshot::{
     CalculationSettings, Codec, ConditionalFormatSnapshot, LegacyConditionalFormatSnapshot,
-    Released, released, released_conditional_formats, sets_italic,
+    Released, StoredBytes, released, released_conditional_formats, sets_italic,
     write_released_conditional_formats,
 };
 use crate::data_validation::{decode_edit, encode_edit};
@@ -77,7 +77,10 @@ const HAS_AUTO_FILTERS: u8 = 1 << 1;
 const HAS_DATA_VALIDATIONS: u8 = 1 << 2;
 
 /// Each sheet's data validation edits in their stored form.
-type DataValidationSnapshot = Vec<Vec<String>>;
+type DataValidationSnapshot = Vec<Vec<StoredBytes>>;
+/// A table record laid out as `STYLED_TABLE` whose own filter has a value
+/// chosen.
+const FILTERED_TABLE: u8 = 41;
 
 /// A `STYLED_TABLE` record: the `TABLE` layout, then the style.
 type StyledTableRecord = (
@@ -100,7 +103,7 @@ fn run_tag(tag: u8) -> u8 {
         CONDITIONAL_HEADER | AUTO_FILTER_HEADER | FEATURE_HEADER => HEADER,
         STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => SHEET,
         CHART_XML => CHART,
-        STYLED_TABLE | CREATED_TABLE => TABLE,
+        STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => TABLE,
         XF_V2 => XF,
         CONDITIONAL_FORMATS_V2 => CONDITIONAL_FORMATS,
         FILL_V2 => FILL,
@@ -215,6 +218,7 @@ fn exact_len(iter: impl Iterator) -> SnapshotResult<usize> {
 fn global_counts(model: &Workbook) -> [usize; 10] {
     let Workbook {
         sheets,
+        picture_media: _,
         date_system: _,
         full_precision: _,
         iterate: _,
@@ -309,6 +313,7 @@ fn add_count(total: &mut usize, value: usize) -> SnapshotResult<()> {
 fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
     let Workbook {
         sheets,
+        picture_media: _,
         date_system,
         full_precision,
         iterate,
@@ -317,6 +322,11 @@ fn write_header(w: &mut Writer, model: &Workbook) -> SnapshotResult<()> {
         styles: _,
         tables,
     } = model;
+    if sheets.iter().any(|sheet| !sheet.pictures.is_empty()) {
+        return Err(SnapshotError::new(
+            "Use a recovery checkpoint for edited pictures.",
+        ));
+    }
     let counts = global_counts(model);
     let features = features(model);
     let mut records = 13 + features.count_ones() as usize;
@@ -397,7 +407,7 @@ impl MetadataCursor {
                     for sheet in &model.sheets {
                         w.var_usize(sheet.data_validation_edits.len());
                         for edit in &sheet.data_validation_edits {
-                            w.str(&encode_edit(edit));
+                            w.bytes(&encode_edit(edit));
                         }
                     }
                     return Ok(true);
@@ -472,6 +482,7 @@ impl MetadataCursor {
             let tag = match self.phase {
                 TABLE if self.child != 0 => TABLE_COLUMN,
                 TABLE if model.tables[self.index].created.is_some() => CREATED_TABLE,
+                TABLE if model.tables[self.index].filtered => FILTERED_TABLE,
                 TABLE if !model.tables[self.index].style.is_empty() => STYLED_TABLE,
                 FILL => FILL_V2,
                 BORDER => BORDER_V2,
@@ -882,7 +893,7 @@ impl ModelSnapshotBuilder {
                 String,
                 (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
             )),
-            STYLED_TABLE => preflight!(StyledTableRecord),
+            STYLED_TABLE | FILTERED_TABLE => preflight!(StyledTableRecord),
             CREATED_TABLE => preflight!(CreatedTableRecord),
             CHART => preflight!((String, (String, (usize, (ChartAnchor, usize))))),
             CHART_XML => preflight!((String, (String, (usize, (ChartAnchor, (usize, String)))))),
@@ -1025,13 +1036,13 @@ impl ModelSnapshotBuilder {
                     .push(value);
                 end
             }
-            TABLE | STYLED_TABLE | CREATED_TABLE => {
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => {
                 let (table, style, created, end) = match tag {
                     CREATED_TABLE => {
                         let (((table, style), named), end) = decoded!(CreatedTableRecord);
                         (table, style, Some(CreatedTable { style: named }), end)
                     }
-                    STYLED_TABLE => {
+                    STYLED_TABLE | FILTERED_TABLE => {
                         let ((table, style), end) = decoded!(StyledTableRecord);
                         (table, style, None, end)
                     }
@@ -1053,6 +1064,7 @@ impl ModelSnapshotBuilder {
                     columns: Vec::new(),
                     style,
                     created,
+                    filtered: tag == FILTERED_TABLE,
                 });
                 if columns != 0 {
                     self.runs.push_front((TABLE_COLUMN, columns));
@@ -1100,7 +1112,7 @@ impl ModelSnapshotBuilder {
         };
         let index = if matches!(
             tag,
-            TABLE | STYLED_TABLE | CREATED_TABLE | CHART | CHART_XML
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE | CHART | CHART_XML
         ) {
             usize::from(
                 self.runs
@@ -1318,7 +1330,7 @@ impl ModelSnapshotBuilder {
         }
         self.data_validations = sheets
             .iter()
-            .map(|edits| edits.iter().map(|edit| decode_edit(edit)).collect())
+            .map(|edits| edits.iter().map(|edit| decode_edit(&edit.0)).collect())
             .collect::<Result<Vec<_>, String>>()
             .map_err(SnapshotError::new)?
             .into_iter();
@@ -1380,8 +1392,9 @@ impl ModelSnapshotBuilder {
                 self.theme_index += 1;
             }
             INDEXED => self.model.styles.indexed_colors.push(r.str()?.to_owned()),
-            TABLE | STYLED_TABLE | CREATED_TABLE => {
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => {
                 let (mut table, columns) = read_table(r)?;
+                table.filtered = raw == FILTERED_TABLE;
                 if raw != TABLE {
                     table.style = Codec::read(r)?;
                 }
@@ -1793,6 +1806,7 @@ fn write_table(w: &mut Writer, value: &Table) {
         columns,
         style: _,
         created: _,
+        filtered: _,
     } = value;
     let SheetId(index) = sheet;
     w.str(name);
@@ -1812,6 +1826,7 @@ fn read_table(r: &mut Reader<'_>) -> SnapshotResult<(Table, usize)> {
         totals_rows: r.var_u32()?,
         columns: Vec::new(),
         style: Vec::new(),
+        filtered: false,
         created: None,
     };
     Ok((table, r.var_usize()?))
@@ -2752,10 +2767,13 @@ mod tests {
     /// the header it had, so what it wrote before still opens and matches.
     #[test]
     fn data_validation_edits_ride_their_own_header() {
-        let edit = |rule: Option<xlsx_model::DataValidationRule>| xlsx_model::DataValidationEdit {
-            range: xlsx_model::CellRange::parse_a1("B2:C5").unwrap(),
-            rule,
-            source: Some(1),
+        let edit = |rule: Option<xlsx_model::DataValidationRule>| {
+            let range = if rule.is_some() { "B2:C5" } else { "A1" };
+            xlsx_model::DataValidationEdit {
+                range: xlsx_model::CellRange::parse_a1(range).unwrap(),
+                rule,
+                source: Some(1),
+            }
         };
         let list = xlsx_model::DataValidationRule {
             values: vec!["Yes".into(), "No".into()],
@@ -2768,8 +2786,9 @@ mod tests {
             filter_columns: Vec::new(),
             has_sort_state: false,
         };
+        let edits = vec![edit(Some(list.clone())), edit(None)];
         for filtered in [false, true] {
-            for edits in [Vec::new(), vec![edit(Some(list.clone())), edit(None)]] {
+            for edits in [Vec::new(), edits.clone()] {
                 let mut sheet = Sheet::new("Second");
                 sheet.auto_filter = filtered.then(|| filter.clone());
                 sheet.data_validation_edits = edits.clone();
@@ -2801,6 +2820,40 @@ mod tests {
                     assert_eq!(advance_all(&chunks, budget).unwrap(), model);
                 }
             }
+        }
+        // edits that are longer than one step are read in several, none above its budget
+        let mut sheet = Sheet::new("Long");
+        sheet.data_validation_edits = [20_000, 300, 9_001]
+            .map(|length| {
+                edit(Some(xlsx_model::DataValidationRule {
+                    error: Some("\u{5d0}".repeat(length)),
+                    ..list.clone()
+                }))
+            })
+            .to_vec();
+        let model = Workbook {
+            sheets: vec![sheet],
+            ..Workbook::default()
+        };
+        let chunks = encode(&model, SnapshotBudget::new(1, 1 << 17).unwrap());
+        for (records, bytes) in [(1, 1024), (64, 1024), (64, 16384)] {
+            let budget = SnapshotBudget::new(records, bytes).unwrap();
+            let mut builder = ModelSnapshotBuilder::new();
+            let mut read = 0;
+            for chunk in &chunks {
+                loop {
+                    crate::snapshot::step::reset();
+                    let ready = builder.advance_bounded(chunk, budget).unwrap().is_ready();
+                    let work = crate::snapshot::step::current();
+                    assert!(work.allocated_bytes <= bytes, "{work:?} of {bytes}");
+                    read += work.allocated_bytes;
+                    if ready {
+                        break;
+                    }
+                }
+            }
+            assert!(read > 2 * (20_000 + 300 + 9_001), "{read}");
+            assert_eq!(builder.finish().unwrap(), model);
         }
         for features in [8u8, 0x80] {
             let mut r = Reader::new(std::slice::from_ref(&features));
@@ -2878,7 +2931,7 @@ mod tests {
                 .unwrap();
             let (kind, ordinal, payload) = unframe(chunk).unwrap();
             let mut payload = payload.to_vec();
-            payload[0] = DATA_VALIDATIONS + 1;
+            payload[0] = FILTERED_TABLE + 1;
             *chunk = frame(kind, ordinal, &payload);
             let mut builder = ModelSnapshotBuilder::new();
             let refused = unknown
@@ -3676,6 +3729,7 @@ mod tests {
             sheets: vec![sheet, Sheet::new(""), Sheet::new("Last")],
             date_system: DateSystem::V1904,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: vec![
                 DefinedName {
@@ -3702,6 +3756,7 @@ mod tests {
                     totals_rows: u32::MAX,
                     columns: vec!["same".into(), String::new(), "same".into()],
                     style: Vec::new(),
+                    filtered: false,
                     created: None,
                 },
                 Table {
@@ -3719,6 +3774,7 @@ mod tests {
                             ..Default::default()
                         },
                     }],
+                    filtered: false,
                     created: None,
                 },
                 Table {
@@ -3729,6 +3785,7 @@ mod tests {
                     totals_rows: 0,
                     columns: vec!["First".into(), "Second".into()],
                     style: Vec::new(),
+                    filtered: false,
                     created: Some(CreatedTable {
                         style: Some("TableStyleLight1".into()),
                     }),
@@ -3741,7 +3798,19 @@ mod tests {
                     totals_rows: 0,
                     columns: Vec::new(),
                     style: Vec::new(),
+                    filtered: false,
                     created: Some(CreatedTable { style: None }),
+                },
+                Table {
+                    name: "Filtered".into(),
+                    sheet: SheetId(0),
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: vec!["First".into()],
+                    style: Vec::new(),
+                    filtered: true,
+                    created: None,
                 },
             ],
         }
@@ -3808,6 +3877,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Tail")],
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
@@ -3883,6 +3953,7 @@ mod tests {
             sheets: vec![Sheet::new("Empty"), sheet, Sheet::new("Gap"), tail],
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: Vec::new(),
@@ -4083,6 +4154,7 @@ mod tests {
             sheets: Vec::new(),
             date_system: DateSystem::V1900,
             full_precision: true,
+            picture_media: Default::default(),
             iterate: false,
             defined_names: Vec::new(),
             shared_strings: vec!["x".repeat(400)],

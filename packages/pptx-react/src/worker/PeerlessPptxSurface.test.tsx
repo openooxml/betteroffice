@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spy
 import { budgetedTest, budgetedWaitFor } from '../../../../shared/office-session/testing/loadBudget';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { StrictMode } from 'react';
+import { StrictMode, Suspense, use } from 'react';
 import * as pptx from '@betteroffice/pptx';
 import * as pptxWorker from '@betteroffice/pptx/worker';
 import * as browserImage from '../../../pptx/src/render/browserImage';
@@ -742,6 +742,28 @@ test('a throwing onReady leaves the presentation available for saving', async ()
     expect(errors.mock.calls[0]).toEqual([failure, { recoverable: true }]);
     await expect(ready.mock.calls[0][0].save()).resolves.toBeInstanceOf(Uint8Array);
   } finally { log.mockRestore(); }
+});
+
+test('a running save goes to the last committed onSave, not to that of a dropped render', async () => {
+  const value = session();
+  const bytes = Promise.withResolvers<Uint8Array>();
+  value.client.save.mockImplementation(() => bytes.promise);
+  const kept = mock((_bytes: Uint8Array) => {});
+  const dropped = mock((_bytes: Uint8Array) => {});
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const never = new Promise<never>(() => {});
+  function Loading() { use(never); return null; }
+  const page = (onSave: typeof kept, loading = false) => <Suspense fallback={null}>
+    <PptxEditor fonts={[]} file={file} onReady={ready} onSave={onSave} />{loading && <Loading />}
+  </Suspense>;
+  const view = render(page(kept));
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const saving = ready.mock.calls[0][0].commands.execute('save', null);
+  await waitFor(() => expect(value.client.save).toHaveBeenCalledTimes(1));
+  await act(async () => { view.rerender(page(dropped, true)); });
+  await act(async () => { bytes.resolve(Uint8Array.of(7)); await saving; });
+  expect(kept.mock.calls).toEqual([[Uint8Array.of(7)]]);
+  expect(dropped).not.toHaveBeenCalled();
 });
 
 test('a failed save command says that the changes are still there, unless the session has ended', async () => {
@@ -3506,6 +3528,21 @@ describe('peerless stage fit', () => {
       await flushStage(() => { clock.advance(1000); });
       expect(paints).toHaveLength(settled);
     } finally { view.unmount(); value.dispose(); replacement.dispose(); }
+  });
+
+  test('a_changed_slide_size_fits_the_stage_again', async () => {
+    const value = await mountedStage();
+    try {
+      const shown = () => [value.canvas.width, value.canvas.height];
+      expect(shown()).toEqual([960, 540]);
+      for (const [width, height, raster] of [[540, 960, [304, 540]], [960, 540, [960, 540]]] as const) {
+        const frame = value.client.state.frame;
+        const list = { ...pptxWorker.decodeCommandDisplayList(frame), width, height };
+        await flushStage(() => { value.client.ack(value.client.state.throughSeq, { ...frame, epoch: frame.epoch + 1,
+          displayList: new TextEncoder().encode(JSON.stringify(list)).buffer }); });
+        expect(shown()).toEqual([...raster]);
+      }
+    } finally { value.view.unmount(); }
   });
 
   test('scaled_overlays_stay_inside_committed_viewport', async () => {

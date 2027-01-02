@@ -276,14 +276,36 @@ test('model counts include fields nested in content controls', () => {
   expect(docxModelCounts(session)).toMatchObject({ comments: 0, parts: { 'word/document.xml': { paragraphs: 1, controls: 2, drawings: 1, fields: { PAGE: 1, DATE: 1 } } } });
 });
 
+/** How many elements the searches and loops over arrays visit while `work` runs: the same on every machine. */
+async function visited(work: () => Promise<unknown>): Promise<number> {
+  const array = Array.prototype as unknown as Record<PropertyKey, (...args: unknown[]) => unknown>;
+  const names = ['find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'filter', 'map', 'flatMap', 'forEach', 'reduce', 'includes', 'indexOf', 'lastIndexOf'];
+  const kept = [...names, Symbol.iterator].map((name) => [name, array[name]!] as const);
+  let count = 0;
+  for (const [name, original] of kept) {
+    array[name] = typeof name === 'symbol' ? function* (this: unknown[]) { for (let at = 0; at < this.length; at += 1) { count += 1; yield this[at]; } }
+      : /ncludes|ndexOf/.test(name) ? function (this: unknown[], ...args) { count += this.length; return original.apply(this, args); }
+      : function (this: unknown[], call, ...args) {
+        return original.call(this, function (this: unknown, ...of: unknown[]) { count += 1; return (call as (...of: unknown[]) => unknown).apply(this, of); }, ...args);
+      };
+  }
+  try { await work(); } finally { for (const [name, original] of kept) array[name] = original; }
+  return count;
+}
+
 test('many relationships compare in linear time', async () => {
-  const links = Array.from({ length: 50_000 }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
-  const body = Array.from({ length: 50_000 }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
-  const bytes = await mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
-  const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
-  expect(report).toMatchObject({ ok: true, relationships: { source: 50_003, saved: 50_003 } });
-  expect(report.ms).toBeLessThan(10_000);
-}, 60_000);
+  const work = async (count: number) => {
+    const links = Array.from({ length: count }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
+    const body = Array.from({ length: count }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
+    const bytes = await mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
+    return visited(async () => {
+      const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
+      expect(report).toMatchObject({ ok: true, relationships: { source: count + 3, saved: count + 3 } });
+    });
+  };
+  const [small, large] = [await work(1_000), await work(4_000)];
+  expect(large / small).toBeLessThan(5);
+});
 
 test('office_verify reports a clean structure after agent edits', async () => {
   const doc = await open(await source());

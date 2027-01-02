@@ -579,7 +579,7 @@ pub fn insertion_keeps_chart_anchor_on_grid(anchor: ChartAnchor, op: &Op) -> boo
 /// anchor moves without resizing, an absolute anchor does neither. `Ok(None)`
 /// when the anchor does not move, `Err` when a marker it must move would leave
 /// the grid.
-fn remap_anchor(anchor: ChartAnchor, op: &Op) -> Result<Option<ChartAnchor>, ()> {
+pub(crate) fn remap_anchor(anchor: ChartAnchor, op: &Op) -> Result<Option<ChartAnchor>, ()> {
     #[derive(Clone, Copy)]
     enum Mode {
         Insert,
@@ -3265,6 +3265,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Old".into()],
             style: Vec::new(),
+            filtered: false,
             created: None,
         });
         workbook.defined_names = vec![defined("Input", "SUM(A:N (A1:B2,C1:D2))+Amt[Old]")];
@@ -3400,6 +3401,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            filtered: false,
             created: None,
         });
         set_formula(&mut workbook, report, "B1", source);
@@ -3560,6 +3562,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            filtered: false,
             created: None,
         });
         set_formula(

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import type { ShapePrimitive, SlideDisplayList } from '../types';
 import { hitEditable } from '../../../../shared/pptxEditableHit';
-import { hitGeometry, indexGeometry, indexHitGeometry } from './commandGeometry';
+import { letterSpans, letterUnder, staysAtLetter } from '../../../../shared/pptxLineLetters';
+import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry, selectionGeometry } from './commandGeometry';
 
 function displayListWithEmptyBoxes(): SlideDisplayList {
   return {
@@ -175,4 +176,82 @@ test('hitGeometry hits stroked horizontal and vertical connectors in full and co
     // Non-connector zero-height rect does NOT gain connector stroke tolerance
     expect(hitGeometry(index, { x: 250, y: 402 }, undefined, 1)).toBeNull();
   }
+});
+
+test('a Hebrew word in an English line is selected, clicked and followed by the caret letter by letter', () => {
+  const list = displayListWithEmptyBoxes();
+  const box = list.primitives[0]!;
+  if (box.kind !== 'textBox') throw new Error('Expected a text box');
+  const run = (text: string, start: number, clusters: [cluster: number, x: number][]) => ({
+    text, start, end: start + text.length, x: Math.min(...clusters.map(([, x]) => x)), width: clusters.length * 10,
+    fontId: 0, fontFamily: 'Arial', fontSizePx: 16, bold: false, italic: false, underline: false, color: '#000000',
+    glyphs: clusters.map(([cluster, x]) => ({ glyphId: 1, cluster, x, advance: 10, xOffset: 0, yOffset: 0 })),
+  });
+  // On the slide: A, then the word from its last letter to its first, then B.
+  box.lines[0] = { ...box.lines[0]!, x: 100, width: 40, end: 4,
+    runs: [run('A', 0, [[0, 100]]), run('אב', 1, [[1, 120], [2, 110]]), run('B', 3, [[3, 130]])],
+    caretStops: [100, 130, 120, 130, 140].map((x, position) => ({ position, x })) };
+  const at = { slideId: 's', shapeId: 'shape-body', storyId: 'story:shape-body:0' };
+  const drawn = (anchor: number, focus: number, affinity: 'upstream' | 'downstream' = 'downstream') =>
+    selectionGeometry(indexGeometry(list), { ...at, anchor, focus, affinity });
+  const spans = (anchor: number, focus: number) => drawn(anchor, focus).selectionRects.map(({ x, width }) => [x, x + width]);
+  expect(spans(1, 2)).toEqual([[120, 130]]);
+  expect(spans(2, 3)).toEqual([[110, 120]]);
+  expect(spans(0, 2)).toEqual([[100, 110], [120, 130]]);
+  expect(spans(3, 1)).toEqual([[110, 130]]);
+  for (const index of [indexGeometry(list), indexHitGeometry(list)]) {
+    const clicked = (x: number) => {
+      const hit = hitGeometry(index, { x, y: 160 });
+      return hit?.kind === 'text' ? [hit.position, hit.affinity] : hit;
+    };
+    expect([102, 108, 112, 118, 122, 128, 132, 138].map(clicked)).toEqual([
+      [0, 'downstream'], [1, 'upstream'], [3, 'upstream'], [2, 'downstream'],
+      [2, 'upstream'], [1, 'downstream'], [3, 'downstream'], [4, 'upstream'],
+    ]);
+  }
+  expect(drawn(3, 3).caret?.x).toBe(130);
+  expect(drawn(3, 3, 'upstream').caret?.x).toBe(110);
+  // The letter a point is on goes with the position, so a double click takes that letter's word.
+  const letter = (x: number) => letterUnder.get(hitGeometry(indexHitGeometry(list), { x, y: 160 })!);
+  expect([102, 112, 118, 122, 138].map(letter)).toEqual([0, 2, 2, 1, 3]);
+  // Up and down start from the caret that is drawn and land beside the letter below it.
+  box.lines[1] = { ...box.lines[0]!, y: 180, start: 5, end: 9, runs: [run('AAAA', 5, [[5, 100], [6, 110], [7, 120], [8, 130]])],
+    caretStops: [100, 110, 120, 130, 140].map((x, at) => ({ position: 5 + at, x })) };
+  const move = (focus: number, affinity: 'upstream' | 'downstream', motion: 'up' | 'down') => {
+    const moved = navigateGeometry(indexHitGeometry(list), { ...at, anchor: focus, focus, affinity }, motion, false);
+    return moved && [moved.focus, moved.affinity];
+  };
+  expect(move(1, 'upstream', 'down')).toEqual([6, 'downstream']);
+  expect(move(1, 'downstream', 'down')).toEqual([8, 'downstream']);
+  expect(move(6, 'downstream', 'up')).toEqual([1, 'upstream']);
+  expect(move(1, 'upstream', 'up')).toEqual([1, 'upstream']);
+});
+
+test('an Arabic digit is a letter that reads from left to right', () => {
+  const list = displayListWithEmptyBoxes();
+  const box = list.primitives[0]!;
+  if (box.kind !== 'textBox') throw new Error('Expected a text box');
+  box.lines[0] = { ...box.lines[0]!, x: 100, width: 10, end: 1, caretStops: [{ position: 0, x: 100 }, { position: 1, x: 110 }],
+    runs: [{ text: '\u0661', start: 0, end: 1, x: 100, width: 10, fontId: 0, fontFamily: 'Arial', fontSizePx: 16, bold: false, italic: false,
+      underline: false, color: '#000000', glyphs: [{ glyphId: 1, cluster: 0, x: 100, advance: 10, xOffset: 0, yOffset: 0 }] }] };
+  const positions = [102, 108].map((x) => {
+    const hit = hitGeometry(indexHitGeometry(list), { x, y: 160 });
+    return hit?.kind === 'text' && hit.position;
+  });
+  expect(positions).toEqual([0, 1]);
+});
+
+test('the caret stays at a letter just written only beside right-to-left letters', () => {
+  expect(staysAtLetter('\u05d1', 'Say now')).toBe(true);
+  expect(staysAtLetter('x', '\u05e9\u05dc\u05d5\u05dd')).toBe(true);
+  expect(staysAtLetter(' ', '\u05e9\u05dc\u05d5\u05dd')).toBe(false);
+  expect(staysAtLetter('\u0661', '\u0661\u0662\u0663')).toBe(false);
+  expect(staysAtLetter('x', 'Say now')).toBe(false);
+});
+
+test('of two stretches the one with the last letter of the range comes last', () => {
+  const letter = (start: number, left: number, rtl: boolean) => ({ start, end: start + 1, left, right: left + 10, rtl });
+  const letters = [letter(0, 0, false), letter(1, 30, true), letter(2, 20, true), letter(3, 10, true), letter(4, 40, false)];
+  expect(letterSpans(letters, 0, 2).map(({ left, right }) => [left, right])).toEqual([[0, 10], [30, 40]]);
+  expect(letterSpans(letters, 2, 5).map(({ left, right }) => [left, right])).toEqual([[10, 30], [40, 50]]);
 });

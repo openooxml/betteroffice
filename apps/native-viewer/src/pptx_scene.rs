@@ -226,7 +226,7 @@ impl PptxImages {
             .media
             .iter()
             .map(|part| {
-                let image = crate::picture_decode::decode_bounded(&part.bytes, false, &mut budget)
+                let image = crate::picture_decode::decode_bounded(&part.bytes, &mut budget)
                     .map(PptxImage::Decoded)
                     .unwrap_or_else(|error| {
                         PptxImage::Failed(format!(
@@ -1184,7 +1184,7 @@ mod tests {
     fn a_tiff_whose_decode_its_size_does_not_bound_is_not_loaded() {
         let tiff = jpeg_tiff();
         assert!(image::load_from_memory(&tiff).is_ok());
-        assert!(crate::picture_decode::decode_bounded(&tiff, false, &mut unlimited()).is_err());
+        assert!(crate::picture_decode::decode_bounded(&tiff, &mut unlimited()).is_err());
     }
 
     fn unlimited() -> u64 {
@@ -1208,13 +1208,11 @@ mod tests {
     #[test]
     fn a_picture_past_the_raster_size_limit_is_not_decoded() {
         const { assert!(8192 * 4096 == crate::picture_decode::MAX_IMAGE_PIXELS) };
-        let error =
-            crate::picture_decode::decode_bounded(&png(8192, 4097), false, &mut unlimited())
-                .err()
-                .unwrap();
+        let error = crate::picture_decode::decode_bounded(&png(8192, 4097), &mut unlimited())
+            .err()
+            .unwrap();
         assert!(error.contains("size limit"), "{error}");
-        let small =
-            crate::picture_decode::decode_bounded(&png(3, 2), false, &mut unlimited()).unwrap();
+        let small = crate::picture_decode::decode_bounded(&png(3, 2), &mut unlimited()).unwrap();
         assert_eq!((small.width, small.height), (3, 2));
     }
 
@@ -1223,10 +1221,10 @@ mod tests {
         let picture = png(16, 16);
         let mut budget = 2 * 16 * 16 * 4;
         for _ in 0..2 {
-            assert!(crate::picture_decode::decode_bounded(&picture, false, &mut budget).is_ok());
+            assert!(crate::picture_decode::decode_bounded(&picture, &mut budget).is_ok());
         }
         assert_eq!(budget, 0);
-        let error = crate::picture_decode::decode_bounded(&picture, false, &mut budget)
+        let error = crate::picture_decode::decode_bounded(&picture, &mut budget)
             .err()
             .unwrap();
         assert!(error.contains("budget"), "{error}");

@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_pdf::{
     Affine as PdfAffine, Cluster, Color, Dash, Document, FillRule, Font as PdfFont,
     FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, LineJoin, LinearGradient, LinkTarget,
     Op, OutlineItem, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point, RadialGradient,
     Rect as PdfRect, Stroke as PdfStroke, TextMode,
 };
+use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
 use ooxml_text::{BaseDirection, FontId, FontStore, SymbolFont, bidi_paragraphs};
 use pptx_parse::{PptxPackage, ShapeClick};
 
@@ -527,11 +529,14 @@ impl SlidePaint<'_> {
             return entry;
         }
         let entry = (self.media)(asset).map(|bytes| {
-            let index = self.builder.document.images.len() as u32;
+            let id = ImageId(self.builder.document.images.len() as u32);
+            if let Some(turn) = QuarterTurn::read(&bytes) {
+                self.builder.pictures.quarter_turns.insert(id, turn);
+            }
             self.builder.document.images.push(ImageData {
                 source: ImageSource::Encoded(Arc::from(bytes)),
             });
-            ImageId(index)
+            id
         });
         self.builder.images.insert(asset.to_owned(), entry);
         entry
@@ -814,12 +819,40 @@ impl SlidePaint<'_> {
                                 rule: FillRule::NonZero,
                             });
                         }
-                        self.ops.push(Op::Image {
-                            image,
-                            rect,
-                            opacity,
-                            alt: None,
-                        });
+                        let upright = self
+                            .builder
+                            .pictures
+                            .quarter_turns
+                            .get(&image)
+                            .filter(|_| tile.is_none())
+                            .and_then(|turn| {
+                                let whole = [rect.x, rect.y, rect.width, rect.height];
+                                turn.upright(whole, [0.0; 4])
+                            });
+                        if let Some(photo) = upright {
+                            let [x, y, width, height] = photo.rect;
+                            self.ops.push(Op::PushState);
+                            self.ops.push(Op::Transform(PdfAffine(photo.matrix)));
+                            self.ops.push(Op::Image {
+                                image,
+                                rect: PdfRect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                                opacity,
+                                alt: None,
+                            });
+                            self.ops.push(Op::PopState);
+                        } else {
+                            self.ops.push(Op::Image {
+                                image,
+                                rect,
+                                opacity,
+                                alt: None,
+                            });
+                        }
                         if bounded {
                             self.ops.push(Op::PopState);
                         }
@@ -994,7 +1027,10 @@ impl SlidePaint<'_> {
         let level = bidi_paragraphs(&run.text, BaseDirection::Auto)
             .first()
             .map_or(0, |paragraph| paragraph.base_level & 1);
-        self.ops.push(Op::GlyphRun(GlyphRun {
+        let mut paint_color = color;
+        let (mode, group_alpha) =
+            text_mode(synthetic_bold(self.fonts, run), size, &mut paint_color);
+        let glyph_run = Op::GlyphRun(GlyphRun {
             font,
             size,
             origin: Point {
@@ -1005,10 +1041,18 @@ impl SlidePaint<'_> {
             clusters,
             text: run.text.clone(),
             level,
-            paint: PdfPaint::Solid(color),
-            mode: TextMode::Fill,
+            paint: PdfPaint::Solid(paint_color),
+            mode,
             reading_index: self.reading_index,
-        }));
+        });
+        self.ops.push(if group_alpha < 1.0 {
+            Op::Group {
+                opacity: group_alpha,
+                ops: vec![glyph_run],
+            }
+        } else {
+            glyph_run
+        });
         self.reading_index += 1;
         self.decorations(run, line, color);
         Ok(())
@@ -1025,6 +1069,11 @@ impl SlidePaint<'_> {
         let Ok(scale) = self.fonts.advance_scale(face) else {
             return Ok(false);
         };
+        let size = run.font_size_px * PT;
+        let mut paint_color = color;
+        let (mode, group_alpha) =
+            text_mode(synthetic_bold(self.fonts, run), size, &mut paint_color);
+        let (first_op, memory) = (self.ops.len(), self.memory);
         for piece in fitted.chunk_by(|a, b| a.source.piece == b.source.piece) {
             let first = &piece[0];
             let Some(text) = run.text.get(first.source.piece.clone()) else {
@@ -1067,20 +1116,29 @@ impl SlidePaint<'_> {
             }
             self.ops.push(Op::GlyphRun(GlyphRun {
                 font,
-                size: run.font_size_px * PT,
+                size,
                 origin,
                 glyphs,
                 clusters,
                 text: text.to_owned(),
                 level,
-                paint: PdfPaint::Solid(color),
-                mode: TextMode::Fill,
+                paint: PdfPaint::Solid(paint_color),
+                mode: mode.clone(),
                 reading_index: self.reading_index,
             }));
             self.reading_index += 1;
             if stretch != 1.0 {
                 self.ops.push(Op::PopState);
             }
+            self.check_memory()?;
+        }
+        if group_alpha < 1.0 {
+            let ops = self.ops.split_off(first_op);
+            self.ops.push(Op::Group {
+                opacity: group_alpha,
+                ops,
+            });
+            self.memory = memory;
             self.check_memory()?;
         }
         Ok(true)
@@ -1438,6 +1496,31 @@ fn glyph_clusters(starts: impl Iterator<Item = usize>, text_len: usize) -> Vec<C
         }
     }
     clusters
+}
+
+fn synthetic_bold(fonts: &FontStore, run: &PositionedTextRun) -> bool {
+    run.bold
+        && !fonts
+            .face_is_bold(FontId::from_u32(run.font_id))
+            .unwrap_or(false)
+}
+
+fn text_mode(synthetic: bool, size: f32, color: &mut Color) -> (TextMode, f32) {
+    if !synthetic {
+        return (TextMode::Fill, 1.0);
+    }
+    let group_alpha = f32::from(color.a) / 255.0;
+    color.a = 255;
+    (
+        TextMode::FillStroke(PdfStroke {
+            width: size * EMBOLDEN_EM_PER_SIDE * 2.0,
+            cap: ooxml_pdf::LineCap::Butt,
+            join: LineJoin::Round,
+            miter_limit: 10.0,
+            dash: None,
+        }),
+        group_alpha,
+    )
 }
 
 fn parse_color(value: &str) -> Option<Color> {
@@ -2245,6 +2328,56 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+        let fonts = FontStore::new();
+        for (orientation, w, h, rotation, upright) in [
+            (6, 40.0, 20.0, 0.0, false),
+            (6, 40.0, 20.0, 90.0, false),
+            (6, 30.0, 25.0, 0.0, false),
+            (3, 20.0, 40.0, 0.0, false),
+            (6, 20.0, 40.0, 0.0, true),
+            (6, 20.0, 40.0, 90.0, true),
+        ] {
+            let media = |_: &str| {
+                let photo = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg");
+                let mut photo = photo.to_vec();
+                photo[30] = orientation;
+                Some(photo)
+            };
+            let mut builder = PdfBuilder::new();
+            let mut paint = paint(&mut builder, &fonts);
+            paint.media = &media;
+            let primitive = serde_json::from_value(serde_json::json!({
+                "kind": "image", "objectId": 1, "name": "photo", "assetId": "photo",
+                "x": 10, "y": 10, "w": w, "h": h, "transform": {"rotationDeg": rotation}
+            }))
+            .unwrap();
+            paint.primitive(&primitive, None).unwrap();
+            let ops = &paint.ops;
+            let at = ops
+                .iter()
+                .position(|op| matches!(op, Op::Image { .. }))
+                .unwrap();
+            let Op::Image { rect, .. } = &ops[at] else {
+                unreachable!()
+            };
+            let (w, h) = (w * PT, h * PT);
+            if upright {
+                let Op::Transform(PdfAffine([a, b, c, d, ..])) = ops[at - 1] else {
+                    panic!("{ops:?}")
+                };
+                assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+                assert_eq!([rect.width, rect.height], [h, w]);
+                assert_eq!(rect.x + h / 2.0, 10.0 * PT + w / 2.0);
+                assert_eq!(rect.y + w / 2.0, 10.0 * PT + h / 2.0);
+            } else {
+                assert_eq!([rect.width, rect.height], [w, h]);
+                assert_eq!([rect.x, rect.y], [10.0 * PT; 2]);
+            }
+        }
+    }
+
+    #[test]
     fn missing_images_and_placeholders_warn_once_for_nonempty_frames() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -2457,6 +2590,72 @@ mod tests {
                 reading_index: 0,
             })]
         );
+    }
+
+    #[test]
+    fn bold_text_without_a_bold_face_strokes_its_fill() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run("ab", 7);
+        run.bold = true;
+        let ops = text_ops(&fonts, &run);
+        let [Op::GlyphRun(piece)] = ops.as_slice() else {
+            panic!("expected the whole text on one run")
+        };
+        assert_eq!(piece.text, "ab");
+        assert_eq!(
+            piece.paint,
+            PdfPaint::Solid(parse_color("#000000").unwrap())
+        );
+        let TextMode::FillStroke(stroke) = &piece.mode else {
+            panic!("expected a filled and stroked run")
+        };
+        assert_eq!(stroke.join, LineJoin::Round);
+        assert!(stroke.dash.is_none());
+        let expected = piece.size * EMBOLDEN_EM_PER_SIDE * 2.0;
+        assert!((stroke.width - expected).abs() < 1e-6, "{stroke:?}");
+
+        let mut faded = run.clone();
+        faded.color = "#00000080".into();
+        let ops = text_ops(&fonts, &faded);
+        let [
+            Op::Group {
+                opacity,
+                ops: inner,
+            },
+        ] = ops.as_slice()
+        else {
+            panic!("expected the translucent run in one group")
+        };
+        assert!((*opacity - 128.0 / 255.0).abs() < 1e-6, "{opacity}");
+        let [Op::GlyphRun(piece)] = inner.as_slice() else {
+            panic!("expected the whole text on one run in the group")
+        };
+        assert_eq!(piece.text, "ab");
+        assert_eq!(
+            piece.paint,
+            PdfPaint::Solid(parse_color("#000000").unwrap())
+        );
+        assert!(matches!(piece.mode, TextMode::FillStroke(_)));
+
+        faded.glyphs[1].x += 5.0;
+        faded.width = 25.0;
+        let ops = text_ops(&fonts, &faded);
+        let [Op::Group { ops: inner, .. }] = ops.as_slice() else {
+            panic!("expected all pieces in one group")
+        };
+        let pieces = inner.iter().filter(|op| matches!(op, Op::GlyphRun(_)));
+        assert_eq!(pieces.count(), 2);
+
+        let bold_bytes = include_bytes!("../../../packages/fonts/assets/LiberationSans-Bold.ttf");
+        let mut bold_fonts = FontStore::new();
+        bold_fonts.register_slice(bold_bytes).unwrap();
+        let ops = text_ops(&bold_fonts, &run);
+        let [Op::GlyphRun(piece)] = ops.as_slice() else {
+            panic!("expected the whole text on one run")
+        };
+        assert_eq!(piece.text, "ab");
+        assert_eq!(piece.mode, TextMode::Fill);
     }
 
     #[test]

@@ -513,6 +513,7 @@ pub(crate) fn build(
         }
     }
     for (paragraph, (_, key)) in paragraphs.iter().zip(&map.paragraphs) {
+        navigation.paragraph(key);
         for (instruction, target) in &paragraph.fields {
             navigation.field(key, instruction, target.as_deref());
         }
@@ -575,7 +576,15 @@ pub(crate) fn build(
             && paragraph.title.has_text
             && !paragraph.stale
         {
-            navigation.heading(level, paragraph.title.text.clone(), at.page, at.x, at.y);
+            let key = &map.paragraphs[index].1;
+            navigation.heading(
+                key,
+                level,
+                paragraph.title.text.clone(),
+                at.page,
+                at.x,
+                at.y,
+            );
         }
         for (name, offset) in &paragraph.starts {
             if winners[name] == (index, *offset)
@@ -590,8 +599,26 @@ pub(crate) fn build(
     navigation
 }
 
-/// A fingerprint of a layout. Numbers count by value: a host may write them its own way.
-pub(crate) fn layout_print(layout: &Value) -> u64 {
+/// A fingerprint of a layout and of the text in its blocks. Numbers count by value: a host may
+/// write them its own way.
+pub(crate) fn layout_print(
+    layout: &Value,
+    blocks: impl Iterator<Item = impl std::borrow::Borrow<Value>>,
+) -> u64 {
+    fn texts(value: &Value, hasher: &mut DefaultHasher) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| texts(item, hasher)),
+            Value::Object(entries) => entries.iter().for_each(|(key, value)| match value {
+                Value::String(text) if key == "text" => {
+                    hasher.write(text.as_bytes());
+                    hasher.write_u8(0xff);
+                }
+                _ => texts(value, hasher),
+            }),
+            _ => {}
+        }
+    }
+
     fn add(value: &Value, hasher: &mut DefaultHasher) {
         match value {
             Value::Null => hasher.write_u8(0),
@@ -625,6 +652,7 @@ pub(crate) fn layout_print(layout: &Value) -> u64 {
 
     let mut hasher = DefaultHasher::new();
     add(layout, &mut hasher);
+    blocks.for_each(|block| texts(block.borrow(), &mut hasher));
     hasher.finish()
 }
 
@@ -705,7 +733,9 @@ mod tests {
 
     #[test]
     fn a_layout_counts_by_value_not_by_how_a_host_writes_it() {
-        let print = |json: &str| layout_print(&serde_json::from_str(json).unwrap());
+        let text = |text: &str| serde_json::json!({"rows": [{"runs": [{"text": text}]}]});
+        let print =
+            |json: &str| layout_print(&serde_json::from_str(json).unwrap(), [text("a")].iter());
         let layout = print(r#"{"pages":[{"y":100.0,"x":-0.0,"number":1}],"partial":false}"#);
         assert_eq!(
             layout,
@@ -714,6 +744,13 @@ mod tests {
         assert_ne!(
             layout,
             print(r#"{"pages":[{"y":100.5,"x":0,"number":1}],"partial":false}"#)
+        );
+        let texts = |texts: &[Value]| layout_print(&Value::Null, texts.iter());
+        assert_eq!(texts(&[text("ab")]), texts(&[text("ab")]));
+        assert_ne!(texts(&[text("ab")]), texts(&[text("ac")]));
+        assert_ne!(
+            texts(&[text("ab"), text("c")]),
+            texts(&[text("a"), text("bc")])
         );
     }
 

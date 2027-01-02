@@ -13,6 +13,7 @@ files/docx/rezip/parts.api.d.ts
 files/docx/rustSaveFacade.api.d.ts
 files/docx/settingsParser.api.d.ts
 files/docx/unzip.api.d.ts
+files/docx/usualPartNames.api.d.ts
 files/docx/wrapTypes.api.d.ts
 files/docx/zipContainer.api.d.ts
 files/layout/drawing.api.d.ts
@@ -110,6 +111,7 @@ files/yrs/documentToYrs.api.d.ts
 files/yrs/editorSave.api.d.ts
 files/yrs/editorSaveKeys.api.d.ts
 files/yrs/edits.api.d.ts
+files/yrs/equationRefusal.api.d.ts
 files/yrs/findMatches.api.d.ts
 files/yrs/findParagraphs.api.d.ts
 files/yrs/formattingError.api.d.ts
@@ -117,8 +119,10 @@ files/yrs/index.api.d.ts
 files/yrs/inputPositionMap.api.d.ts
 files/yrs/layoutMeta.api.d.ts
 files/yrs/listCommands.api.d.ts
+files/yrs/lockedControls.api.d.ts
 files/yrs/pagedExport.api.d.ts
 files/yrs/paragraphIdentity.api.d.ts
+files/yrs/paragraphRuns.api.d.ts
 files/yrs/peerMetadata.api.d.ts
 files/yrs/pointPosition.api.d.ts
 files/yrs/preloadDocxEngine.api.d.ts
@@ -131,6 +135,7 @@ files/yrs/residentCaret.api.d.ts
 files/yrs/residentCollaboration.api.d.ts
 files/yrs/residentCommandCells.api.d.ts
 files/yrs/residentCommandConnection.api.d.ts
+files/yrs/residentCommandLists.api.d.ts
 files/yrs/residentCommandPresentation.api.d.ts
 files/yrs/residentCommandProtocol.api.d.ts
 files/yrs/residentCommandSelection.api.d.ts
@@ -160,11 +165,14 @@ files/yrs/sectionBreak.api.d.ts
 files/yrs/sections.api.d.ts
 files/yrs/selectionChanges.api.d.ts
 files/yrs/sessionInternals.api.d.ts
+files/yrs/shapeDraft.api.d.ts
 files/yrs/sidebarReads.api.d.ts
 files/yrs/stories.api.d.ts
 files/yrs/storyPlainText.api.d.ts
 files/yrs/structuredExport.api.d.ts
+files/yrs/tabStops.api.d.ts
 files/yrs/tableBoundaryDelete.api.d.ts
+files/yrs/tableSort.api.d.ts
 files/yrs/viewerSelection.api.d.ts
 files/yrs/wasm/index.api.d.ts
 files/yrs/yrsPositionProjection.api.d.ts

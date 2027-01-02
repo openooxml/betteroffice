@@ -289,7 +289,7 @@ fn only_the_first_reference_of_a_range_end_paragraph_stays() {
 }
 
 #[test]
-fn references_of_a_comment_without_a_range_end_stay() {
+fn of_the_references_of_a_comment_without_a_range_end_the_first_stays() {
     let (original, request) = comment_request(json!([
         paragraph("11111111", json!([text_run("One"), reference(9)])),
         paragraph("22222222", json!([reference(9), reference(9)])),
@@ -297,7 +297,7 @@ fn references_of_a_comment_without_a_range_end_stay() {
     let saved = write_docx_s13(request, &original).unwrap();
     assert_eq!(
         element_ids(&saved, "word/document.xml", b"w:commentReference"),
-        ["9", "9", "9"]
+        ["9"]
     );
 }
 

@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 10;
+const CODEC_VERSION: u8 = 14;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -122,6 +122,24 @@ struct RecoveryPreservedHistory {
     active_sheet: Option<ActiveSheetHistory>,
     closed: bool,
     refused_before: bool,
+    written: Vec<RecoverySourceCell>,
+}
+
+/// A [`SourceCell`] as a checkpoint writes it.
+type RecoverySourceCell = (u32, u32, u32);
+
+fn capture_written<'a>(cells: impl IntoIterator<Item = &'a SourceCell>) -> Vec<RecoverySourceCell> {
+    let cells = cells.into_iter();
+    cells
+        .map(|&(sheet, row, col)| (sheet as u32, row, col))
+        .collect()
+}
+
+fn restore_written<T: FromIterator<SourceCell>>(cells: Vec<RecoverySourceCell>) -> T {
+    let cells = cells.into_iter();
+    cells
+        .map(|(sheet, row, col)| (sheet as usize, row, col))
+        .collect()
 }
 
 struct RecoveryPreserved {
@@ -183,6 +201,7 @@ impl RecoveryPreservedHistory {
             active_sheet: history.active_sheet,
             closed: history.closed,
             refused_before: history.refused_before,
+            written: capture_written(&history.written),
         };
         pulse();
         Ok(history)
@@ -198,6 +217,7 @@ impl RecoveryPreservedHistory {
             active_sheet: self.active_sheet,
             closed: self.closed,
             refused_before: self.refused_before,
+            written: restore_written(self.written),
         };
         pulse();
         Ok(history)
@@ -325,6 +345,9 @@ struct RecoveryHeader {
     client_id: u64,
     next_sheet_id: u64,
     formula_locale: Option<String>,
+    /// The source cells written since the file was opened, `None` where not every write is known.
+    written: Option<Vec<RecoverySourceCell>>,
+    calculated_now: Option<f64>,
 }
 
 struct RecoveryDiagnostics {
@@ -495,6 +518,12 @@ impl RecoveryCalculation {
             },
         };
         let mut applied = state.apply(projection)?;
+        if !collaborative && model.sheets.iter().any(|s| !s.pictures.is_empty()) {
+            applied.picture_media.clone_from(&model.picture_media);
+            for (sheet, target) in model.sheets.iter().zip(&mut applied.sheets) {
+                target.pictures.clone_from(&sheet.pictures);
+            }
+        }
         if collaborative {
             for (sheet, applied) in model.sheets.iter().zip(&mut applied.sheets) {
                 applied
@@ -641,6 +670,105 @@ fn read_state_table<'a>(reader: &mut Reader<'a>) -> Result<Vec<Vec<&'a [u8]>>> {
 
 const DIGEST_CHUNK: usize = 16 << 20;
 
+fn encode_pictures(model: &WorkbookModel, limit: &CaptureLimit) -> Result<Option<Vec<u8>>> {
+    if model.sheets.iter().all(|sheet| sheet.pictures.is_empty()) {
+        return Ok(None);
+    }
+    let mut writer = Writer::bounded(limit.max - limit.used);
+    writer.var_usize(model.sheets.len());
+    for sheet in &model.sheets {
+        sheet.pictures.write(&mut writer);
+    }
+    writer.var_usize(model.picture_media.len());
+    for (key, bytes) in &model.picture_media {
+        writer.str(key);
+        writer.bytes(bytes);
+    }
+    limit.check(writer.len())?;
+    Ok(Some(writer.into_bytes()))
+}
+
+fn restore_pictures(workbook: &mut Workbook, bytes: &[u8]) -> Result<()> {
+    use xlsx_model::workbook::PictureEdits;
+
+    let mut reader = Reader::new(bytes);
+    let stale = || invalid("The picture is missing or has changed.");
+    let package = workbook
+        .source_package
+        .as_ref()
+        .map(PackageSlot::materialize)
+        .transpose()?;
+    let model = &mut workbook.model;
+    let theme = model.styles.theme.clone();
+    if reader.var_usize().map_err(invalid)? != model.sheets.len() {
+        return Err(stale());
+    }
+    let mut ids = HashSet::new();
+    let mut keys = HashSet::new();
+    for (index, sheet) in model.sheets.iter_mut().enumerate() {
+        let edits = PictureEdits::read(&mut reader).map_err(invalid)?;
+        if edits.is_empty() {
+            continue;
+        }
+        let origin = workbook.preserved.origins[index];
+        xlsx_parse::PreservedPackage::picture_drawing(package, origin, &edits, false)?;
+        for picture in &edits.added {
+            let ChartAnchor::OneCell { from, extent } = picture.anchor else {
+                return Err(stale());
+            };
+            if picture.id.trim().is_empty()
+                || picture.id.contains('#')
+                || !picture
+                    .alt_text
+                    .as_deref()
+                    .is_none_or(pictures::is_description)
+                || !ids.insert(picture.id.clone())
+                || from.col >= MAX_COLS
+                || from.row >= MAX_ROWS
+                || from.col_off < 0
+                || from.row_off < 0
+                || extent.cx <= 0
+                || extent.cy <= 0
+            {
+                return Err(stale());
+            }
+            keys.insert(picture.media.clone());
+        }
+        if !edits.changed.is_empty() {
+            let source = package
+                .ok_or_else(stale)?
+                .source_sheet_pictures(origin.ok_or_else(stale)?, &theme);
+            for (id, change) in &edits.changed {
+                if !source.iter().any(|picture| {
+                    picture.media() == Some(change.media.as_str())
+                        && pictures::source_id(picture).as_ref() == Some(id)
+                        && picture.anchor.edit_as() == change.anchor.edit_as()
+                        && std::mem::discriminant(&picture.anchor)
+                            == std::mem::discriminant(&change.anchor)
+                }) {
+                    return Err(stale());
+                }
+            }
+        }
+        *sheet.pictures = edits;
+    }
+    if reader.var_usize().map_err(invalid)? != keys.len() {
+        return Err(stale());
+    }
+    while !keys.is_empty() {
+        let key = reader.str().map_err(invalid)?;
+        let data = reader.bytes().map_err(invalid)?;
+        let ext = key.rsplit_once('.').ok_or_else(stale)?.1;
+        pictures::image_size(&format!("image/{ext}"), data)?;
+        if !keys.remove(key) || key != format!("xl/media/{:x}.{ext}", Sha256::digest(data)) {
+            return Err(stale());
+        }
+        model.picture_media.insert(key.into(), Arc::from(data));
+    }
+    reader.finish().map_err(invalid)?;
+    Ok(())
+}
+
 fn digest(payload: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for chunk in payload.chunks(DIGEST_CHUNK) {
@@ -741,7 +869,7 @@ impl Workbook {
         limit.take(
             self.pending_remote_updates
                 .iter()
-                .map(|update| update.len() + SECTION_PREFIX_BYTES)
+                .map(|update| update.bytes.len() + SECTION_PREFIX_BYTES)
                 .fold(
                     42 + 5 * SECTION_PREFIX_BYTES
                         + source.map_or(0, |source| source.len() + SECTION_PREFIX_BYTES),
@@ -768,6 +896,10 @@ impl Workbook {
             client_id,
             next_sheet_id,
             formula_locale: self.model.styles.application_language().map(str::to_owned),
+            written: (!self.is_collaborative())
+                .then(|| self.invalidated_text_sources.as_ref().map(capture_written))
+                .flatten(),
+            calculated_now: self.calculated_now,
         };
         let projection = built.materialize().map_err(authority_error)?;
         pulse();
@@ -805,7 +937,9 @@ impl Workbook {
         let metadata = metadata.into_bytes();
         drop(checkpoint);
         pulse();
-        let authority = built.recovery_state_parts().map_err(invalid)?;
+        let pictures = encode_pictures(&self.model, &limit)?;
+        let authority = built.recovery_parts(pictures.as_deref()).map_err(invalid)?;
+        drop(pictures);
         pulse();
         let authority_len = authority.iter().map(Vec::len).sum();
         limit.take(authority_len)?;
@@ -831,7 +965,7 @@ impl Workbook {
         writer.option(source, |writer, source| writer.bytes(source));
         writer.var_usize(self.pending_remote_updates.len());
         for update in &self.pending_remote_updates {
-            writer.bytes(update);
+            writer.bytes(&update.bytes);
         }
         let mut bytes = writer.into_bytes();
         let digest = digest(&bytes[41..]);
@@ -874,7 +1008,7 @@ impl Workbook {
         reader.finish().map_err(invalid)?;
         let header = checkpoint.header;
         let source_markers = source.and_then(source_style_xml_markers);
-        let mut authority = WorkbookAuthority::restore_recovery_state(
+        let (mut authority, pictures) = WorkbookAuthority::restore_recovery_parts(
             authority_bytes,
             header.client_id,
             header.next_sheet_id,
@@ -954,6 +1088,7 @@ impl Workbook {
         pulse();
         validate_chart_source(&model, workbook.source_package.is_some())?;
         model.styles.share_text_languages(&workbook.model.styles);
+        model.styles.inherit_dxf_fill_notes(&workbook.model.styles);
         show_formulas_in(&model.styles, header.formula_locale.as_deref());
         authority.share_text_languages(&model.styles);
         workbook.graph = Some(DepGraph::build(&model));
@@ -968,21 +1103,26 @@ impl Workbook {
         }
         for update in pending_remote_updates {
             validate_collaboration_size(update)?;
-            workbook.validate_pending_remote_update(update)?;
-            workbook
+            let staged = workbook
                 .authority
                 .get()?
                 .stage_updates_v1(&[update], None)
                 .map_err(authority_error)?;
-            workbook.pending_remote_updates.push(update.to_vec());
+            let waiting = workbook.waiting_update(update, staged.unshown)?;
+            workbook.validate_pending_remote_update(&waiting)?;
+            workbook.pending_remote_updates.push(waiting);
         }
         workbook.preserved = preserved;
-        workbook.invalidated_text_sources = None;
+        if let Some(bytes) = pictures {
+            restore_pictures(&mut workbook, bytes)?;
+        }
+        workbook.invalidated_text_sources = header.written.map(restore_written);
         workbook.edited_since_open = header.edited_since_open;
         workbook.recalculated_since_open = header.recalculated_since_open;
         workbook.moved_references_since_open = header.moved_references_since_open;
         workbook.set_active_sheet(header.active_sheet)?;
         workbook.rand_seed = header.rand_seed;
+        workbook.calculated_now = header.calculated_now;
         workbook.version_nonce = header.version_nonce;
         workbook.committed_changes = header.committed_changes;
         if let Some(calculation) = calculation {
@@ -1096,6 +1236,44 @@ mod tests {
         assert_eq!(restored.save().unwrap(), saved);
         assert!(!restored.history_state().can_undo);
         assert!(!restored.history_state().can_redo);
+    }
+
+    #[test]
+    fn recovery_checkpoint_preserves_a_filtered_table() {
+        let options = CalculationOptions::default();
+        let mut source = model();
+        source.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: SheetId(0),
+            range: CellRange::parse_a1("A1:B3").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["Region".into(), "Amount".into()],
+            style: Vec::new(),
+            created: None,
+            filtered: true,
+        });
+        for history in [false, true] {
+            let mut live = Workbook::from_model(source.clone()).unwrap();
+            let rows = Op::InsertRows {
+                sheet: SheetId(0),
+                at: 0,
+                count: 1,
+            };
+            live.apply_ops(vec![rows], options).unwrap();
+            let bytes = live
+                .recovery_checkpoint_with_history(2, None, history)
+                .unwrap();
+            let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&bytes).unwrap();
+            assert!(restored.model.tables[0].filtered);
+            assert_eq!(restored.model, live.model);
+            if history {
+                assert!(live.undo(options).unwrap().applied);
+                assert!(restored.undo(options).unwrap().applied);
+                assert!(restored.model.tables[0].filtered);
+                assert_eq!(restored.model, live.model);
+            }
+        }
     }
 
     #[test]
@@ -1677,7 +1855,14 @@ mod tests {
         workbook
             .apply_update_v1(&pending, CalculationOptions::default())
             .unwrap();
-        assert_eq!(workbook.pending_remote_updates, vec![pending]);
+        let waiting = |workbook: &Workbook| {
+            let updates = workbook.pending_remote_updates.iter();
+            updates
+                .map(|update| (update.bytes.clone(), update.awaited.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(waiting(&workbook).len(), 1);
+        assert_eq!(waiting(&workbook)[0].0, pending);
         let bytes = workbook.recovery_checkpoint(5, None).unwrap();
         let (mut restored, through_seq, _, history_reset) =
             Workbook::restore_recovery_checkpoint(&bytes).unwrap();
@@ -1688,10 +1873,7 @@ mod tests {
         assert_ne!(restored_identity.0, original_identity.0);
         assert_ne!(restored_identity.1, original_identity.1);
         assert_eq!(restored_identity.2, original_identity.2);
-        assert_eq!(
-            restored.pending_remote_updates,
-            workbook.pending_remote_updates
-        );
+        assert_eq!(waiting(&restored), waiting(&workbook));
         assert_eq!(
             restored.encode_state_vector_v1(),
             workbook.encode_state_vector_v1()

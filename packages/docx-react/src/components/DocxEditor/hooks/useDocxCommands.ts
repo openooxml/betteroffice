@@ -11,6 +11,9 @@ import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
 import {
+  isLockedContentRefusal,
+  shapeRefusal,
+  equationRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
   type YrsRevisionInfo,
@@ -720,6 +723,29 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const { rows, columns } = args as DocxCommandArgs['insertTable'];
           return executed(editor?.command({ type: 'insertTable', rows, columns }) ?? false);
         }
+        case 'insertShape':
+        case 'setShape':
+          try {
+            if (id === 'setShape') {
+              const { id: shape, ...change } = args as DocxCommandArgs['setShape'];
+              return executed(editor?.command({ type: 'setShape', id: shape, change }) ?? false);
+            }
+            return executed(editor?.command({ type: 'insertShape', shape: args as DocxCommandArgs['insertShape'] }) ?? false);
+          } catch (error) {
+            if (isLockedContentRefusal(error)) return executed(false);
+            const message = shapeRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
+        case 'insertEquation':
+          try {
+            return executed(editor?.command({ type: 'insertEquation', ...(args as DocxCommandArgs['insertEquation']) }) ?? false);
+          } catch (error) {
+            if (isLockedContentRefusal(error)) return executed(false);
+            const message = equationRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
         case 'insertPageBreak':
           return executed(editor?.command({ type: 'insertPageBreak' }) ?? false);
         case 'insertSectionBreakNextPage':
@@ -1142,6 +1168,17 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             }
             for (const revisionId of requested) {
               if (byId.has(revisionId)) accept({ revisionId });
+            }
+            // What somebody else wrote in a new fraction of an equation is listed once that one is
+            // accepted. A change of the file has a plain number, one just made in an editor has not.
+            const known = new Set([...stories.values()].flat().map(({ revisionId }) => revisionId));
+            for (let more = byId.size > 0 && requested.size === sidebarIds.size; more;) {
+              const next = session.listRevisions().filter(({ revisionId }) => /^\d+$/.test(revisionId) && !known.has(revisionId));
+              for (const { revisionId } of next) {
+                known.add(revisionId);
+                accept({ revisionId });
+              }
+              more = next.length > 0;
             }
           } finally {
             if (grouped && latest.current.session === session) {

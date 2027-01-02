@@ -131,7 +131,6 @@ pub fn decode_tiff_png(data: &[u8]) -> Result<Vec<u8>, String> {
         return Err("Malformed TIFF image data".to_owned());
     }
     let pixels = u64::from(width) * u64::from(height);
-    let orientation = tag_u16(&mut decoder, Tag::Orientation)?.unwrap_or(1);
     let photometric = tag_u16(&mut decoder, Tag::PhotometricInterpretation)?.unwrap_or(1);
     let color = match decoder.colortype() {
         Ok(color) => Some(color),
@@ -171,7 +170,6 @@ pub fn decode_tiff_png(data: &[u8]) -> Result<Vec<u8>, String> {
             palette_to_rgba8(&mut decoder, raw, width as usize, height as usize, pixels)?
         }
     };
-    let (rgba, width, height) = apply_orientation(rgba, width, height, orientation);
     crate::png_encode::encode_rgba8(&rgba, width, height)
 }
 
@@ -660,42 +658,6 @@ fn map_palette(
         }
     }
     Ok(rgba)
-}
-
-/// EXIF orientation applied to an RGBA8 raster.
-fn apply_orientation(
-    rgba: Vec<u8>,
-    width: u32,
-    height: u32,
-    orientation: u16,
-) -> (Vec<u8>, u32, u32) {
-    let (width, height) = (width as usize, height as usize);
-    if !matches!(orientation, 2..=8) || rgba.len() != width * height * 4 {
-        return (rgba, width as u32, height as u32);
-    }
-    let swap = matches!(orientation, 5..=8);
-    let (output_width, output_height) = if swap {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let mut out = vec![0; rgba.len()];
-    for y in 0..output_height {
-        for x in 0..output_width {
-            let (source_x, source_y) = match orientation {
-                2 => (width - 1 - x, y),
-                3 => (width - 1 - x, height - 1 - y),
-                4 => (x, height - 1 - y),
-                5 => (y, x),
-                6 => (y, height - 1 - x),
-                7 => (width - 1 - y, height - 1 - x),
-                _ => (width - 1 - y, x),
-            };
-            out[(y * output_width + x) * 4..][..4]
-                .copy_from_slice(&rgba[(source_y * width + source_x) * 4..][..4]);
-        }
-    }
-    (out, output_width as u32, output_height as u32)
 }
 
 trait U16Bytes {
@@ -1273,27 +1235,6 @@ mod tests {
             Compression::Uncompressed,
         ));
         assert_eq!(pixels, &[0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn applies_orientation() {
-        let rgba = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        let (identity, width, height) = apply_orientation(rgba.clone(), 2, 1, 1);
-        assert_eq!((identity, width, height), (rgba.clone(), 2, 1));
-        let (flipped, width, height) = apply_orientation(rgba.clone(), 2, 1, 2);
-        assert_eq!(
-            (flipped, width, height),
-            (vec![5, 6, 7, 8, 1, 2, 3, 4], 2, 1)
-        );
-        let (rotated, width, height) = apply_orientation(rgba.clone(), 2, 1, 6);
-        assert_eq!(
-            (rotated, width, height),
-            (vec![1, 2, 3, 4, 5, 6, 7, 8], 1, 2)
-        );
-        let (upside, _, _) = apply_orientation(rgba.clone(), 2, 1, 3);
-        assert_eq!(upside, vec![5, 6, 7, 8, 1, 2, 3, 4]);
-        let (unknown, width, height) = apply_orientation(rgba.clone(), 2, 1, 9);
-        assert_eq!((unknown, width, height), (rgba, 2, 1));
     }
 
     #[test]

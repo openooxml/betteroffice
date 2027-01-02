@@ -29,11 +29,53 @@ fn image(reference: &str, width: f32, height: f32) -> serde_json::Value {
     })
 }
 
+fn described(mut image: serde_json::Value) -> serde_json::Value {
+    image["altText"] = json!("A picture");
+    image
+}
+
 fn paint_display(
     page: &DisplayPage,
     resources: &mut Resources<'_>,
 ) -> Result<ooxml_pdf::Page, Error> {
     paint_page(page, 0, &Default::default(), &Default::default(), resources)
+}
+
+#[test]
+fn each_picture_without_a_text_is_reported_with_its_page() {
+    let picture = |more: serde_json::Value| {
+        let mut picture = image(&inline_picture("image/png", &png_pixel()), 10.0, 10.0);
+        let more = more.as_object().unwrap().clone();
+        picture.as_object_mut().unwrap().extend(more);
+        picture
+    };
+    let page = display_page(vec![
+        picture(json!({})),
+        picture(json!({"altText": "A cat"})),
+        picture(json!({"altText": " "})),
+        picture(json!({"decorative": true})),
+    ]);
+    let reported = |tagged: bool| {
+        let mut resources = Resources::new(None, None, None);
+        if !tagged {
+            resources.tree = None;
+        }
+        paint_page(
+            &page,
+            3,
+            &Default::default(),
+            &Default::default(),
+            &mut resources,
+        )
+        .unwrap();
+        resources.warnings
+    };
+    let missing = PdfWarning {
+        page: Some(3),
+        kind: PdfWarningKind::AltTextMissing,
+    };
+    assert_eq!(reported(true), [missing.clone(), missing]);
+    assert_eq!(reported(false), []);
 }
 
 pub(super) fn inline_picture(mime: &str, bytes: &[u8]) -> String {
@@ -56,6 +98,49 @@ pub(super) fn png_pixel() -> Vec<u8> {
 }
 
 #[test]
+fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+    let mut bytes = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    for (orientation, w, h, rotation, upright) in [
+        (6, 40, 20, 0, false),
+        (6, 40, 20, 90, false),
+        (6, 30, 25, 0, false),
+        (3, 20, 40, 0, false),
+        (6, 20, 40, 0, true),
+        (6, 20, 40, 90, true),
+    ] {
+        bytes[30] = orientation;
+        let mut picture = image(&inline_picture("image/jpeg", &bytes), w as f32, h as f32);
+        picture["rotationDeg"] = json!(rotation);
+        let mut resources = Resources::new(None, None, None);
+        let page = paint_display(&display_page(vec![picture]), &mut resources).unwrap();
+        let at = page
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &page.ops[at] else {
+            unreachable!()
+        };
+        let (w, h) = (w as f32 * PT, h as f32 * PT);
+        if upright {
+            let Op::Transform(ooxml_pdf::Affine([a, b, c, d, ..])) = page.ops[at - 1] else {
+                panic!("{:?}", page.ops)
+            };
+            assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+            assert_eq!([rect.width, rect.height], [h, w]);
+            let middle = 10.0 * PT;
+            assert_eq!(
+                [rect.x + h / 2.0, rect.y + w / 2.0],
+                [middle + w / 2.0, middle + h / 2.0]
+            );
+        } else {
+            assert!(!matches!(page.ops[at - 1], Op::Transform(_)));
+            assert_eq!([rect.width, rect.height], [w, h]);
+        }
+    }
+}
+
+#[test]
 fn warning_kind_names_cover_every_variant_without_duplicates() {
     let variants = [
         PdfWarningKind::TextShadowDropped,
@@ -73,6 +158,7 @@ fn warning_kind_names_cover_every_variant_without_duplicates() {
         PdfWarningKind::VerticalTextUnsupported,
         PdfWarningKind::OpUnsupported,
         PdfWarningKind::TextUnmapped,
+        PdfWarningKind::AltTextMissing,
         PdfWarningKind::Other,
     ];
     assert_eq!(variants.len(), super::PDF_WARNING_KIND_NAMES.len());
@@ -405,6 +491,72 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     assert_eq!(resources.warnings[0].kind, PdfWarningKind::ImageUndecodable);
 }
 
+#[test]
+fn a_photo_stored_on_its_side_and_a_png_without_its_closing_chunk_share_a_page() {
+    let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    photo[30] = 6;
+    let mut png = png_pixel();
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let page = display_page(vec![
+        described(image(&inline_picture("image/jpeg", &photo), 20.0, 40.0)),
+        described(image(&inline_picture("image/png", &png), 20.0, 40.0)),
+    ]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let ops = &resources.document.pages[0].ops;
+    let drawn: Vec<_> = (0..ops.len())
+        .filter(|&at| matches!(ops[at], Op::Image { .. }))
+        .map(|at| matches!(ops[at - 1], Op::Transform(_)))
+        .collect();
+    assert_eq!(drawn, [true, false]);
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let pictures = output
+        .bytes
+        .windows(b"/Subtype /Image".len())
+        .filter(|window| window == b"/Subtype /Image");
+    assert_eq!(pictures.count(), 2);
+}
+
+#[test]
+fn a_png_without_its_closing_chunk_is_drawn_without_a_raster_helper() {
+    let mut png = png_pixel();
+    assert!(png.ends_with(b"IEND\xaeB`\x82"));
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let picture = image(&inline_picture("image/png", &png), 10.0, 10.0);
+    let page = display_page(vec![described(picture)]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+}
+
+#[test]
+fn a_page_shows_every_photo_of_twelve_megapixels() {
+    let photos: Vec<_> = (0..8)
+        .map(|index| {
+            let (width, height) = (4000, 3000 + index);
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::One);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![0; (width / 8 * height) as usize])
+                .unwrap();
+            described(image(&inline_picture("image/png", &bytes), 10.0, 10.0))
+        })
+        .collect();
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(photos), &mut resources).unwrap();
+    let shown = page.ops.iter().filter(|op| matches!(op, Op::Image { .. }));
+    assert_eq!(shown.count(), 8);
+    assert!(resources.warnings.is_empty());
+}
+
 struct SvgStub;
 
 impl super::PictureRaster for SvgStub {
@@ -472,6 +624,7 @@ fn retained_image_bytes_are_capped_across_pages() {
     let images = std::collections::HashMap::from([("registered".to_owned(), png)]);
     let mut stub = SvgStub;
     let mut resources = Resources::new(None, Some(&images), Some(&mut stub));
+    resources.tree = None;
     assert_eq!(
         resources.image_bytes_left,
         super::budget::MAX_IMAGE_CACHE_BYTES
@@ -565,7 +718,6 @@ fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
 #[cfg(feature = "base-latin")]
 const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
-#[cfg(feature = "base-latin")]
 fn text_run(text: &str, font: &str) -> serde_json::Value {
     json!({
         "kind": "text", "text": text, "font": font, "width": 60,
@@ -604,10 +756,98 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     })
 }
 
+#[cfg(feature = "base-latin")]
+#[test]
+fn an_undirected_run_keeps_the_override_level() {
+    let run = text_run("x\u{202e}AZ\u{202c}", BASE_LATIN);
+    let (page, _) = written_page(&display_page(vec![run]));
+    let written: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(
+        (written[0].text.chars().next(), written[0].level),
+        (Some('x'), 0)
+    );
+    assert!(written[1].text.contains("AZ"));
+    assert_eq!(written[1].level, 1);
+}
+
+#[test]
+fn an_undirected_run_is_written_in_source_order() {
+    let mut fonts = ooxml_text::FontStore::new();
+    let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let face = fonts.register_slice(bytes).unwrap();
+    let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+    let page = display_page(vec![text_run("xאyאב 12", "12px Face")]);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&page, 0, &fonts, &chains, &mut res).unwrap();
+    let written: Vec<_> = runs(&page.ops).collect();
+    let pieces: Vec<_> = written
+        .iter()
+        .map(|run| (run.text.as_str(), run.level))
+        .collect();
+    assert_eq!(
+        pieces,
+        [("x", 0), ("א", 1), ("y", 0), ("אב ", 1), ("12", 2)]
+    );
+    assert!(written[4].origin.x < written[3].origin.x);
+    res.document.pages.push(page);
+    ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+}
+
 #[allow(dead_code)]
 mod measured {
     use crate as docx_layout;
     include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn a_marked_list_label_shows_its_number_on_the_right_and_copies_without_the_mark() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let latin = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let unmarked = include_bytes!("../../../../packages/fonts/assets/OpenSans-Regular.ttf");
+        let latin = fonts.register_slice(latin).unwrap();
+        let unmarked = fonts.register_slice(unmarked).unwrap();
+        assert!(!fonts.covers(unmarked, '\u{200e}').unwrap());
+        assert!(!fonts.covers(latin, '\u{2011}').unwrap());
+        let spaced = ("אבג 1.2)", "אבג \u{200e}1.2)");
+        let hyphen = ("א\u{2011}1", "א\u{2011}\u{200e}1");
+        for (faces, hanging, (label, drawn)) in [
+            (vec![latin], 0, spaced),
+            (vec![latin], 72, spaced),
+            (vec![latin], 0, hyphen),
+            (vec![latin], 72, hyphen),
+            (vec![unmarked, latin], 0, spaced),
+            (vec![unmarked, latin], 72, spaced),
+        ] {
+            let ids: Vec<_> = faces.iter().map(|face| face.to_u32()).collect();
+            let block = json!({
+                "kind": "paragraph", "id": 0,
+                "attrs": {"listMarker": label, "listMarkerDrawn": drawn,
+                          "listMarkerFontFamily": "Face",
+                          "listMarkerFontSize": 12, "indent": {"left": hanging, "hanging": hanging}},
+                "runs": [{"kind": "text", "text": "Item", "fontFamily": "Face",
+                          "fontSize": 12, "pmStart": 1, "pmEnd": 5}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": ids}), 200);
+            let chains = std::collections::HashMap::from([("face|0|0".to_owned(), faces)]);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            let source = source.replace(['\u{2010}', '-'], "\u{2011}");
+            assert_eq!(source, format!("{label}Item"));
+            let x = |text: &str| {
+                let run = ordered.iter().find(|run| run.text.contains(text));
+                run.unwrap().origin.x
+            };
+            assert!(x("א") < x("1"), "{label} {hanging} {ordered:?}");
+            assert!(x("1") < x("Item"), "{label} {hanging} {ordered:?}");
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
 
     #[test]
     fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {
@@ -1154,6 +1394,347 @@ fn glyphless_source_space_is_kept_in_the_merged_run() {
         glyphs: 5..5,
         text: 5..6,
     }));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn words_in_two_languages_are_one_run_that_names_the_second() {
+    let word = |text: &str, start: i64, x: f64, lang: &str| {
+        let mut word = glyph_word(text, start, x);
+        word["lang"] = json!(lang);
+        word
+    };
+    let told = |words: Vec<serde_json::Value>| {
+        let mut resources = Resources::new(None, None, None);
+        let page = paint_display(&display_page(words), &mut resources).unwrap();
+        let mut texts = runs(&page.ops).map(|run| run.text.clone());
+        let text = texts.next().unwrap();
+        assert!(texts.next().is_none());
+        let languages = resources.tree.unwrap().finish(&[]).languages;
+        assert!(languages.iter().all(|part| part.page == 0
+            && matches!(&page.ops[part.op], Op::GlyphRun(run) if run.text == text)));
+        let parts = languages.into_iter();
+        let parts = parts.map(|part| (part.text, part.lang));
+        (text, parts.collect::<Vec<_>>())
+    };
+    let mut space = word(" ", 5, 16.0, "en");
+    space["glyphs"] = json!([]);
+    let (hello, world) = (word("hello", 0, 1.0, "en"), word("world", 6, 19.0, "de"));
+    assert_eq!(
+        told(vec![hello.clone(), space, world]),
+        ("hello world".to_owned(), vec![(6..11, "de".to_owned())])
+    );
+    let touching = [
+        hello,
+        word("world", 5, 16.0, "de"),
+        word("again", 10, 31.0, "en"),
+    ];
+    assert_eq!(
+        told(touching.to_vec()),
+        ("helloworldagain".to_owned(), vec![(5..10, "de".to_owned())])
+    );
+    let mut blank = word(" ", 8, 25.0, "en");
+    blank["glyphs"] = json!([]);
+    let phrase = vec![
+        word("hello", 0, 1.0, "en"),
+        word("das", 5, 16.0, "de"),
+        blank,
+        word("M", 9, 28.0, "de"),
+        word("eer", 10, 31.0, "de"),
+        word("again", 13, 40.0, "en"),
+    ];
+    assert_eq!(
+        told(phrase),
+        (
+            "hellodas Meeragain".to_owned(),
+            vec![(5..13, "de".to_owned())]
+        )
+    );
+    let unnamed_first = vec![
+        glyph_word("hello", 0, 1.0),
+        word("world", 5, 16.0, "de"),
+        glyph_word("again", 10, 31.0),
+    ];
+    assert_eq!(
+        told(unnamed_first),
+        ("helloworldagain".to_owned(), vec![(5..10, "de".to_owned())])
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn runs_that_join_keep_their_places_in_the_structure() {
+    let word = |index: i64, decorative: bool, color: &str| {
+        let mut word = glyph_word("ab", index * 2, 1.0 + 6.0 * index as f64);
+        word["blockKey"] = json!("p");
+        word["color"] = json!(color);
+        if decorative {
+            word["decorative"] = json!(true);
+        }
+        word
+    };
+    let pieces = |words: Vec<serde_json::Value>| {
+        let mut painter = super::PdfPainter::new(None, None, None);
+        let (fonts, chains) = Default::default();
+        painter
+            .paint_page(&display_page(words), 0, &fonts, &chains)
+            .unwrap();
+        let (document, _) = painter.finish();
+        ooxml_pdf::write(&document, &ooxml_pdf::WriteOptions::default()).unwrap();
+        let structure = document.structure.unwrap();
+        let ops = &document.pages[0].ops;
+        let kids = structure.elements.iter().flat_map(|element| &element.kids);
+        kids.map(|kid| match kid {
+            ooxml_pdf::Kid::Content { ops: range, .. } => runs(&ops[range.clone()])
+                .map(|run| run.text.clone())
+                .collect::<Vec<_>>(),
+            kid => panic!("{kid:?}"),
+        })
+        .collect::<Vec<_>>()
+    };
+    let (red, blue) = ("#ff0000", "#0000ff");
+    let words = (0..12).map(|index| word(index, false, if index % 6 < 3 { red } else { blue }));
+    assert_eq!(pieces(words.collect()), [vec!["ababab"; 4]]);
+    let mixed = vec![word(0, false, red), word(1, true, red), word(2, false, red)];
+    assert_eq!(pieces(mixed), [vec!["ab"], vec!["ab"]]);
+    let mixed = vec![word(0, true, red), word(1, false, red), word(2, false, red)];
+    assert_eq!(pieces(mixed), [vec!["abab"]]);
+}
+
+/// What the structure of `pages` tells of each paragraph: its words, and each picture in brackets.
+#[cfg(feature = "base-latin")]
+fn told_paragraphs(pages: Vec<Vec<serde_json::Value>>) -> Vec<String> {
+    fn told(document: &ooxml_pdf::Document, id: ooxml_pdf::ElementId) -> String {
+        let element = &document.structure.as_ref().unwrap().elements[id.0 as usize];
+        if let Some(said) = element.words.as_ref().or(element.alt.as_ref()) {
+            return if element.words.is_some() {
+                said.clone()
+            } else {
+                format!("[{said}]")
+            };
+        }
+        let kids = element.kids.iter().map(|kid| match kid {
+            ooxml_pdf::Kid::Element(id) => told(document, *id),
+            ooxml_pdf::Kid::Content { page, ops } => {
+                runs(&document.pages[*page as usize].ops[ops.clone()])
+                    .map(|run| run.text.as_str())
+                    .collect()
+            }
+            ooxml_pdf::Kid::Link { .. } => String::new(),
+        });
+        kids.collect()
+    }
+    let mut painter = super::PdfPainter::new(None, None, None);
+    let (fonts, chains) = Default::default();
+    for (index, words) in pages.into_iter().enumerate() {
+        painter
+            .paint_page(&display_page(words), index as u32, &fonts, &chains)
+            .unwrap();
+    }
+    let (document, _) = painter.finish();
+    ooxml_pdf::write(&document, &ooxml_pdf::WriteOptions::default()).unwrap();
+    let blocks = document.structure.as_ref().unwrap().kids.iter();
+    blocks.map(|&id| told(&document, id)).collect()
+}
+
+#[cfg(feature = "base-latin")]
+fn in_block(mut primitive: serde_json::Value, block: &str) -> serde_json::Value {
+    primitive["blockKey"] = json!(block);
+    primitive
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn a_break_is_told_where_another_paragraph_is_read_between_its_lines() {
+    let mut next = in_block(rtl_word("cd", 3, 1.0), "p");
+    next["separatorBefore"] = json!("\n");
+    let pages = vec![
+        vec![
+            in_block(rtl_word("ab", 0, 1.0), "p"),
+            in_block(glyph_word("note", 50, 1.0), "n"),
+        ],
+        vec![next],
+    ];
+    assert_eq!(told_paragraphs(pages), ["ab\ncd", "note"]);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn a_tab_beside_a_picture_is_told_on_its_own_side() {
+    let told = |picture: i64, number: i64, tabs: &str| {
+        let image = json!({
+            "kind": "image", "relId": inline_picture("image/png", &png_pixel()), "altText": "$",
+            "x": 20, "y": 1, "w": 5, "h": 5, "docStart": picture, "docEnd": picture + 1,
+        });
+        let mut number = glyph_word("10", number, 30.0);
+        number["separatorBefore"] = json!(tabs);
+        let line = [glyph_word("Price", 0, 1.0), image, number];
+        told_paragraphs(vec![line.map(|part| in_block(part, "p")).to_vec()])
+    };
+    assert_eq!(told(6, 7, "\t"), ["Price\t[$]10"]);
+    assert_eq!(told(5, 7, "\t"), ["Price[$]\t10"]);
+    assert_eq!(told(6, 8, "\t\t"), ["Price\t[$]\t10"]);
+}
+
+/// The words that elements of `pages` carry.
+#[cfg(feature = "base-latin")]
+fn carried_words(pages: Vec<Vec<serde_json::Value>>) -> Vec<String> {
+    let mut painter = super::PdfPainter::new(None, None, None);
+    let (fonts, chains) = Default::default();
+    for (index, page) in pages.into_iter().enumerate() {
+        painter
+            .paint_page(&display_page(page), index as u32, &fonts, &chains)
+            .unwrap();
+    }
+    let elements = painter.finish().0.structure.unwrap().elements;
+    elements.into_iter().filter_map(|part| part.words).collect()
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn the_shorter_of_two_plain_texts_carries_the_gap_and_others_as_they_did() {
+    let text = |text: &str, start: i64, x: f64, marks: &str| {
+        let mut word = in_block(glyph_word(text, start, x), "p");
+        if !marks.is_empty() {
+            word["separatorBefore"] = json!(marks);
+        }
+        word
+    };
+    let picture = |name: &str, start: i64| {
+        let picture = json!({
+            "kind": "image", "relId": inline_picture("image/png", &png_pixel()), "altText": name,
+            "x": 20, "y": 1, "w": 5, "h": 5, "docStart": start, "docEnd": start + 1,
+        });
+        in_block(picture, "p")
+    };
+    let without_place = |mut part: serde_json::Value| {
+        part.as_object_mut().unwrap().remove("docStart");
+        part.as_object_mut().unwrap().remove("docEnd");
+        part
+    };
+    let linked = |mut part: serde_json::Value| {
+        part["href"] = json!("https://example.com/");
+        part
+    };
+    let german = |mut part: serde_json::Value| {
+        part["lang"] = json!("de");
+        part
+    };
+    let raised = |mut part: serde_json::Value| {
+        part["glyphs"][0]["y"] = json!(6);
+        part
+    };
+    let line = [
+        text("1", 0, 1.0, ""),
+        text("Title", 2, 20.0, "\t"),
+        text("13", 8, 50.0, "\t"),
+    ];
+    assert_eq!(told_paragraphs(vec![line.to_vec()]), ["1\tTitle\t13"]);
+    assert_eq!(carried_words(vec![line.to_vec()]), ["1\t", "\t13"]);
+
+    let bilingual = [
+        text("hello", 8, 1.0, "\n"),
+        german(text("Welt", 13, 16.0, "")),
+    ];
+    let pages = vec![line[..2].to_vec(), bilingual.to_vec()];
+    assert_eq!(told_paragraphs(pages), ["1\tTitle\nhelloWelt"]);
+
+    let mut decorative = picture("", 1);
+    decorative["decorative"] = json!(true);
+    let first = || text("A", 0, 1.0, "");
+    let told = [
+        vec![
+            vec![first()],
+            vec![picture("X", 1), text("B", 3, 40.0, "\t")],
+        ],
+        vec![vec![
+            first(),
+            picture("X", 2),
+            without_place(picture("Y", 3)),
+            text("B", 4, 40.0, "\t"),
+        ]],
+        vec![
+            vec![first(), decorative, picture("X", 2)],
+            vec![text("B", 4, 1.0, "\n")],
+        ],
+        vec![
+            vec![first()],
+            vec![without_place(picture("X", 1))],
+            vec![text("B", 3, 1.0, "\t")],
+        ],
+        vec![
+            [first(), picture("X", 1), text("B", 3, 40.0, "\t")]
+                .map(without_place)
+                .to_vec(),
+        ],
+    ];
+    assert_eq!(
+        told.map(|pages| told_paragraphs(pages).concat()),
+        ["A[X]\tB", "A\t[X][Y]B", "A[X]\nB", "A[X]\tB", "A[X]\tB"]
+    );
+
+    let power = [
+        text("1", 0, 1.0, ""),
+        linked(text("m", 2, 20.0, "\t")),
+        linked(raised(text("2", 3, 23.0, ""))),
+    ];
+    let caption = [
+        linked(picture("Logo", 0)),
+        linked(text("Go", 2, 30.0, "\t")),
+        text("Details", 5, 50.0, "\t"),
+    ];
+    let cell = power.clone().map(without_place);
+    let pages = vec![power[..2].to_vec(), vec![without_place(power[2].clone())]];
+    for pages in [vec![power.to_vec()], vec![cell.to_vec()], pages] {
+        assert_eq!(carried_words(pages), ["\tm2"]);
+    }
+    assert_eq!(carried_words(vec![caption.to_vec()]), ["\tDetails"]);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn a_tab_between_a_number_and_a_picture_is_told_by_the_number() {
+    let picture = json!({
+        "kind": "image", "relId": inline_picture("image/png", &png_pixel()), "altText": "$",
+        "x": 20, "y": 1, "w": 5, "h": 5, "docStart": 2, "docEnd": 3,
+    });
+    let mut text = glyph_word("Price", 3, 40.0);
+    text["separatorBefore"] = json!("\t");
+    let number = json!({"listMarker": true, "fragmentDocStart": 0});
+    let mut marker = glyph_word("1", 0, 1.0);
+    for key in ["docStart", "docEnd", "lineIndex"] {
+        marker.as_object_mut().unwrap().remove(key);
+    }
+    marker
+        .as_object_mut()
+        .unwrap()
+        .extend(number.as_object().unwrap().clone());
+    let line = [marker, picture, text].map(|part| in_block(part, "p"));
+    assert_eq!(told_paragraphs(vec![line.to_vec()]), ["1\t[$]Price"]);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn a_number_in_two_fonts_is_told_in_one_piece() {
+    let marker = |text: &str, x: f64, color: &str| {
+        let mut marker = in_block(glyph_word(text, 0, x), "p");
+        let attrs = marker.as_object_mut().unwrap();
+        attrs.remove("docStart");
+        attrs.remove("docEnd");
+        attrs.remove("lineIndex");
+        marker["listMarker"] = json!(true);
+        marker["fragmentDocStart"] = json!(0);
+        marker["color"] = json!(color);
+        marker
+    };
+    let number = [marker("A", 1.0, "#ff0000"), marker("1", 4.0, "#0000ff")];
+    let line = |word: serde_json::Value| {
+        let mut word = in_block(word, "p");
+        word["fragmentDocStart"] = json!(0);
+        told_paragraphs(vec![[number.to_vec(), vec![word]].concat()])
+    };
+    assert_eq!(line(glyph_word("Scope", 0, 20.0)), ["A1 Scope"]);
+    assert_eq!(line(rtl_word("epocS", 0, 20.0)), ["A1 epocS"]);
 }
 
 #[cfg(feature = "base-latin")]

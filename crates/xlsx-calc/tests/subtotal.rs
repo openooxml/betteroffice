@@ -5,7 +5,7 @@
 use xlsx_calc::{EvalContext, evaluate, parse_formula, rebuild_and_recalc_all, recalc_after};
 use xlsx_model::{
     AutoFilter, Cell, CellRange, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId,
-    Workbook,
+    Table, Workbook,
 };
 
 fn n(v: f64) -> CellValue {
@@ -429,7 +429,7 @@ fn even_options_count_hidden_rows() {
 }
 
 #[test]
-fn one_to_eleven_leave_out_only_rows_the_filter_hides() {
+fn one_to_eleven_leave_out_every_hidden_row_once_a_filter_is_on() {
     let button = r#"<filterColumn colId="1" hiddenButton="1"/>"#;
     let sorted = r#"<sortState ref="A2:B5"><sortCondition ref="B2:B5" customList="filters,top10"/></sortState>"#;
     for filter in [None, Some(button), Some(sorted)] {
@@ -446,10 +446,187 @@ fn one_to_eleven_leave_out_only_rows_the_filter_hides() {
         &[
             ("SUBTOTAL(9,B2:B5)", n(8.0)),
             ("SUBTOTAL(2,B2:B5)", n(3.0)),
-            ("SUBTOTAL(9,B2:B7)", n(19.0)),
-            ("SUBTOTAL(9,B7)", n(6.0)),
+            // row 7 is hidden too, outside the filter's range
+            ("SUBTOTAL(9,B2:B7)", n(13.0)),
+            ("SUBTOTAL(9,B7)", n(0.0)),
         ],
     );
+}
+
+/// what Excel 16.118 answers in one workbook: table Sales over Data!A1:B7, table Costs over
+/// Data!A12:B16, two plain numbers between them and two below the list Plain!A1:B5.
+const ASKED: [&str; 20] = [
+    "SUBTOTAL(9,Sales[Amount])",
+    "SUBTOTAL(109,Sales[Amount])",
+    "SUBTOTAL(3,Sales[Amount])",
+    "SUBTOTAL(103,Sales[Amount])",
+    "AGGREGATE(9,4,Sales[Amount])",
+    "AGGREGATE(9,5,Sales[Amount])",
+    "AGGREGATE(9,7,Sales[Amount])",
+    "SUBTOTAL(9,Data!B2:B7)",
+    "SUBTOTAL(9,Data!B2:B16)",
+    "SUBTOTAL(109,Data!B2:B16)",
+    "SUBTOTAL(9,Costs[Cost])",
+    "SUBTOTAL(9,Data!B9:B10)",
+    "SUBTOTAL(1,Sales[Amount])",
+    "SUM(Sales[Amount])",
+    "SUBTOTAL(9,Plain!B2:B5)",
+    "SUBTOTAL(109,Plain!B2:B5)",
+    "SUBTOTAL(9,Plain!B8:B9)",
+    "SUBTOTAL(109,Plain!B8:B9)",
+    "AGGREGATE(9,4,Data!B9:B10)",
+    "AGGREGATE(9,5,Data!B9:B10)",
+];
+
+/// the workbook with the filters of Sales, Costs and Plain on or off and these rows hidden.
+fn asked([sales, costs, plain]: [bool; 3], data_hidden: &[u32], plain_hidden: &[u32]) -> Workbook {
+    let amounts = |cells: &[(u32, f64)]| -> Vec<(String, Cell)> {
+        let each = cells
+            .iter()
+            .map(|&(row, value)| (format!("B{row}"), plain_number(value)));
+        each.collect()
+    };
+    let data = [
+        (2, 1.0),
+        (3, 2.0),
+        (4, 4.0),
+        (5, 8.0),
+        (6, 16.0),
+        (7, 32.0),
+        (9, 100.0),
+        (10, 200.0),
+        (13, 1000.0),
+        (14, 2000.0),
+        (15, 4000.0),
+        (16, 8000.0),
+    ];
+    let list = [(2, 1.0), (3, 2.0), (4, 4.0), (5, 8.0), (8, 10.0), (9, 20.0)];
+    let mut wb = Workbook::default();
+    for (name, cells, hidden) in [
+        ("Data", &data[..], data_hidden),
+        ("Plain", &list[..], plain_hidden),
+    ] {
+        let mut sheet = Sheet::new(name);
+        for (at, cell) in amounts(cells) {
+            sheet.set_cell(a1(&at), cell);
+        }
+        sheet
+            .row_heights
+            .extend(hidden.iter().map(|row| (row - 1, 0.0)));
+        wb.sheets.push(sheet);
+    }
+    if plain {
+        wb.sheets[1].auto_filter = hidden_rows(Some(CHOSEN)).sheets[0].auto_filter.clone();
+    }
+    for (name, range, column, filtered) in [
+        ("Sales", "A1:B7", "Amount", sales),
+        ("Costs", "A12:B16", "Cost", costs),
+    ] {
+        wb.tables.push(Table {
+            name: name.into(),
+            sheet: SheetId(0),
+            range: CellRange::parse_a1(range).unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["Kind".into(), column.into()],
+            style: Vec::new(),
+            created: None,
+            filtered,
+        });
+    }
+    wb
+}
+
+fn plain_number(value: f64) -> Cell {
+    plain(n(value))
+}
+
+#[test]
+fn totals_over_hidden_rows_are_those_of_excel() {
+    for (filters, data, list, answers) in [
+        (
+            [false; 3],
+            &[][..],
+            &[][..],
+            "63 63 6 6 63 63 63 63 15363 15363 15000 300 10.5 63 15 15 30 30 300 300",
+        ),
+        // rows 10 and 4 hidden by hand, without and with a filter on the sheet
+        (
+            [false; 3],
+            &[10],
+            &[],
+            "63 63 6 6 63 63 63 63 15363 15163 15000 300 10.5 63 15 15 30 30 300 100",
+        ),
+        (
+            [true, false, false],
+            &[3, 5, 7, 10],
+            &[],
+            "21 21 3 3 63 21 21 21 15121 15121 15000 100 7 63 15 15 30 30 300 100",
+        ),
+        (
+            [false; 3],
+            &[4],
+            &[],
+            "63 59 6 5 63 59 59 63 15363 15359 15000 300 10.5 63 15 15 30 30 300 300",
+        ),
+        (
+            [false, true, false],
+            &[4, 14, 16],
+            &[],
+            "59 59 5 5 63 59 59 59 5359 5359 5000 300 11.8 63 15 15 30 30 300 300",
+        ),
+        (
+            [true, true, false],
+            &[3, 5, 7, 14, 16],
+            &[],
+            "21 21 3 3 63 21 21 21 5321 5321 5000 300 7 63 15 15 30 30 300 300",
+        ),
+        // a filter that hides nothing
+        (
+            [true, false, false],
+            &[10],
+            &[],
+            "63 63 6 6 63 63 63 63 15163 15163 15000 100 10.5 63 15 15 30 30 300 100",
+        ),
+        // the other sheet, without and with a filter of its own
+        (
+            [false; 3],
+            &[],
+            &[9],
+            "63 63 6 6 63 63 63 63 15363 15363 15000 300 10.5 63 15 15 30 10 300 300",
+        ),
+        (
+            [false, false, true],
+            &[10],
+            &[3, 5, 9],
+            "63 63 6 6 63 63 63 63 15363 15163 15000 300 10.5 63 5 5 10 10 300 100",
+        ),
+        (
+            [true, false, true],
+            &[3, 4, 5, 7, 10],
+            &[3, 5, 9],
+            "17 17 2 2 63 17 17 17 15117 15117 15000 100 8.5 63 5 5 10 10 300 100",
+        ),
+        // a filter on the one sheet, rows hidden by hand on the other
+        (
+            [true, false, false],
+            &[3, 5, 7],
+            &[3, 9],
+            "21 21 3 3 63 21 21 21 15321 15321 15000 300 7 63 15 13 30 10 300 300",
+        ),
+        (
+            [false, false, true],
+            &[4, 10],
+            &[3, 5],
+            "63 59 6 5 63 59 59 63 15363 15159 15000 300 10.5 63 5 5 30 30 300 100",
+        ),
+    ] {
+        let wb = asked(filters, data, list);
+        let answers = answers.split(' ').map(|answer| n(answer.parse().unwrap()));
+        let cases: Vec<_> = ASKED.into_iter().zip(answers).collect();
+        assert_eq!(cases.len(), ASKED.len());
+        check_in(&wb, &cases);
+    }
 }
 
 #[test]

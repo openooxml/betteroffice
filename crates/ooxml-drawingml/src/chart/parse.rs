@@ -6,11 +6,13 @@ mod user_shapes;
 
 pub use user_shapes::{parse_anchored_shapes, parse_chart_user_shapes, parse_shape_label};
 
+use super::geometry::{CHART_BACKGROUND_COLOR, EMU_PER_PIXEL, NO_FILL};
 use super::model::{
-    ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
-    ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
-    ChartSpace, ChartTextProperties,
+    ChartAxes, ChartAxis, ChartDataLabels, ChartDisplayBlanksAs, ChartFill, ChartLabelRun,
+    ChartLegend, ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint,
+    ChartPointLabel, ChartSeries, ChartSpace, ChartTextProperties,
 };
+use crate::{ColorTransform, ColorValue, resolve_color_value_alpha};
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
     "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#264478", "#9E480E",
@@ -92,6 +94,10 @@ pub trait ChartXml: Sized {
     /// `#RRGGBB` for an `a:solidFill` element, resolved through the host's own
     /// theme and color modifiers.
     fn solid_fill_hex(&self) -> Option<String>;
+    /// Whether [`Self::solid_fill_hex`] resolves theme colours through the document's own theme.
+    fn knows_theme(&self) -> bool {
+        true
+    }
     /// `#RRGGBB` for a theme slot such as `accent1`. `None` where the host has
     /// no theme, which falls the series palette back to Office's defaults.
     fn theme_color_hex(&self, _slot: &str) -> Option<String> {
@@ -159,9 +165,15 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
             continue;
         }
         for (element, series) in children(*chart, "ser").zip(&mut group.series) {
-            if explicit_fill(element).is_none() {
+            if explicit_fill(*chart, element).is_none() {
                 vary_point_colors(*chart, series, budget);
             }
+        }
+    }
+    // a 3-D area chart stands at zero there as at a blank
+    if shows_not_available_as_blank(chart_space) || child(plot_area, "area3DChart").is_some() {
+        for series in plot_groups.iter_mut().flat_map(|group| &mut group.series) {
+            series.not_available_indices.clear();
         }
     }
     let first_type = plot_groups[0].chart_type.as_deref();
@@ -192,6 +204,8 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
             smooth: None,
             x_values: None,
             bubble_sizes: None,
+            not_available_indices: Vec::new(),
+            error_indices: Vec::new(),
             data_labels: None,
             line: None,
         })
@@ -232,6 +246,7 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
         user_shapes: Vec::new(),
+        display_blanks_as: parse_display_blanks_as(chart_space, plot_area),
         omitted_series: budget.omitted_series,
         omitted_points: budget.omitted_points,
     })
@@ -564,22 +579,72 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
 }
 
 fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<f64> {
-    let Some(parent) = parent else {
-        return Vec::new();
-    };
-    let Some(cache) = first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
-    else {
-        return Vec::new();
+    parse_values(parent, budget).numbers
+}
+
+/// What a cache of numbers holds. The positions are ascending.
+#[derive(Default)]
+struct CachedValues {
+    numbers: Vec<f64>,
+    not_available: Vec<usize>,
+    errors: Vec<usize>,
+}
+
+fn parse_values<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> CachedValues {
+    let mut values = CachedValues::default();
+    let Some(cache) = parent.and_then(|parent| {
+        first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
+    }) else {
+        return values;
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
         let text = decode_xstring(&child(point, "v")?.descendant_text());
-        let value = parse_number(Some(text.trim()))?;
         let index = point_index_attr(point, next);
-        next = index.saturating_add(1);
-        Some((index, value))
+        let text = text.trim();
+        let number = parse_number(Some(text));
+        if number.is_some() || text == "#N/A" {
+            next = index.saturating_add(1);
+        }
+        match (number, text) {
+            (Some(_), _) | (None, "") => {}
+            (None, "#N/A") => values.not_available.push(index),
+            (None, _) => values.errors.push(index),
+        }
+        Some((index, number?))
     });
-    place_points(cache, entries, &f64::NAN, budget)
+    for positions in [&mut values.not_available, &mut values.errors] {
+        positions.sort_unstable();
+        positions.dedup();
+    }
+    values.numbers = place_points(cache, entries, &f64::NAN, budget);
+    values
+}
+
+/// `c:dispBlanksAs`, whose `val` defaults to zero. A 3-D area chart supports
+/// nothing else.
+fn parse_display_blanks_as<E: ChartXml>(
+    chart_space: &E,
+    plot_area: &E,
+) -> Option<ChartDisplayBlanksAs> {
+    let element = child(child(chart_space, "chart")?, "dispBlanksAs")?;
+    if child(plot_area, "area3DChart").is_some() {
+        return None;
+    }
+    match val_attr(Some(element)) {
+        Some("gap") => Some(ChartDisplayBlanksAs::Gap),
+        Some("span") => Some(ChartDisplayBlanksAs::Span),
+        _ => Some(ChartDisplayBlanksAs::Zero),
+    }
+}
+
+/// `c16r3:dispNaAsBlank`: whether the chart shows `#N/A` as an empty cell.
+fn shows_not_available_as_blank<E: ChartXml>(chart_space: &E) -> bool {
+    child(chart_space, "chart")
+        .and_then(|chart| child(chart, "extLst"))
+        .and_then(|extensions| first_deep(extensions, "dispNaAsBlank", 0))
+        // `CT_Boolean` defaults to true
+        .is_some_and(|switch| !matches!(val_attr(Some(switch)), Some("0" | "false")))
 }
 
 fn parse_num_cache_with_strings<E: ChartXml>(
@@ -620,10 +685,37 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
     text_from_rich_text(child(series, "tx"))
 }
 
-fn explicit_fill<E: ChartXml>(element: &E) -> Option<String> {
-    child(element, "spPr")
-        .and_then(|properties| first_deep(properties, "solidFill", 0))
-        .and_then(E::solid_fill_hex)
+fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
+    let properties = child(element, "spPr")?;
+    if !draws_shapes(chart) {
+        return first_deep(properties, "solidFill", 0)?.solid_fill_hex();
+    }
+    if child(properties, "noFill").is_some() {
+        return Some(NO_FILL.to_owned());
+    }
+    child(properties, "solidFill")?.solid_fill_hex()
+}
+
+/// Whether a chart's points are closed shapes, each with an outline, which never fills them.
+fn draws_shapes<E: ChartXml>(chart: &E) -> bool {
+    matches!(
+        chart.local_name(),
+        "pieChart" | "pie3DChart" | "ofPieChart" | "doughnutChart" | "bubbleChart"
+    )
+}
+
+/// No fill, or a clear one: a point with a fill of its own is seen all the same.
+fn is_unseen(fill: &str) -> bool {
+    fill == NO_FILL || (fill.len() == 9 && fill.ends_with("00"))
+}
+
+/// Whether a point has a fill of its own, also one that is not a single colour.
+fn is_filled<E: ChartXml>(point: &E) -> bool {
+    child(point, "spPr").is_some_and(|properties| {
+        ["solidFill", "gradFill", "pattFill", "blipFill"]
+            .iter()
+            .any(|fill| child(properties, fill).is_some())
+    })
 }
 
 /// A series or point the deck gives no `c:spPr` is drawn in the theme's
@@ -683,6 +775,7 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
                 index: Some(index as f64),
                 explosion: None,
                 color: accent_color(chart, index),
+                line: None,
             }),
     );
     budget.spend_points(points.len() - before);
@@ -761,24 +854,27 @@ fn parse_series<E: ChartXml>(
                 .and_then(E::solid_fill_hex);
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
-            let series_fill = explicit_fill(series);
-            let varied = varies && series_fill.is_none();
+            let series_fill = explicit_fill(chart, series);
+            let hollow = series_fill.as_deref() == Some(NO_FILL);
+            let unseen = draws_shapes(chart) && series_fill.as_deref().is_some_and(is_unseen);
+            let varied = varies && (unseen || series_fill.is_none());
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
                     None => None,
                 };
+                let automatic = || match point_index {
+                    Some(point_index) if varied => accent_color(point, point_index as usize),
+                    _ => accent_color(point, index),
+                };
+                let color = explicit_fill(chart, point)
+                    .or_else(|| series_fill.clone().filter(|_| !unseen || !is_filled(point)))
+                    .unwrap_or_else(automatic);
                 Some(ChartPoint {
                     index: point_index,
                     explosion: parse_number(val_attr(child(point, "explosion"))),
-                    color: explicit_fill(point)
-                        .or_else(|| series_fill.clone())
-                        .unwrap_or_else(|| match point_index {
-                            Some(point_index) if varied => {
-                                accent_color(point, point_index as usize)
-                            }
-                            _ => accent_color(point, index),
-                        }),
+                    line: parse_shape_line(chart, point, (color == NO_FILL).then_some(automatic)),
+                    color,
                 })
             });
             budget.cut = false;
@@ -788,7 +884,11 @@ fn parse_series<E: ChartXml>(
             } else {
                 (parse_string_cache(category, budget), Vec::new())
             };
-            let values = parse_num_cache(value, budget);
+            let CachedValues {
+                numbers: values,
+                not_available: not_available_indices,
+                errors: error_indices,
+            } = parse_values(value, budget);
             if !uses_x_as_category {
                 x_values = parse_num_cache(x_value, budget);
             }
@@ -841,8 +941,14 @@ fn parse_series<E: ChartXml>(
                 smooth: (val_attr(child(series, "smooth")) == Some("1")).then_some(true),
                 x_values: (!x_values.is_empty()).then_some(x_values),
                 bubble_sizes,
+                not_available_indices,
+                error_indices,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
-                line: parse_line(child(series, "spPr")),
+                line: parse_shape_line(
+                    chart,
+                    series,
+                    hollow.then_some(|| accent_color(series, index)),
+                ),
             }
         })
         .collect::<Vec<_>>();
@@ -1118,6 +1224,64 @@ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
         none: child(line, "noFill").is_some(),
         color: child(line, "solidFill").and_then(E::solid_fill_hex),
         width_emu: parse_number(line.attribute(None, "w")),
+    })
+}
+
+/// A series' or point's line, with the colour `hollow` where nothing but a line would show the
+/// shape. A host may resolve a colour without its `a:alpha`, which would paint a clear outline
+/// around a shape solid.
+fn parse_shape_line<E: ChartXml>(
+    chart: &E,
+    element: &E,
+    hollow: Option<impl FnOnce() -> String>,
+) -> Option<ChartLine> {
+    let properties = child(element, "spPr")?;
+    let mut line = parse_line(Some(properties))?;
+    if !draws_shapes(chart) {
+        return Some(line);
+    }
+    let outline = child(properties, "ln")?;
+    if !names_a_color(outline) {
+        let Some(automatic) = hollow else {
+            return Some(ChartLine {
+                none: false,
+                color: Some(CHART_BACKGROUND_COLOR.to_owned()),
+                width_emu: Some(EMU_PER_PIXEL),
+            });
+        };
+        line.color = line.color.or_else(|| Some(automatic()));
+    }
+    if let Some(color) = line.color.as_mut().filter(|color| color.len() == 7) {
+        let alpha = child(outline, "solidFill").map_or(1.0, fill_alpha);
+        if alpha < 1.0 {
+            color.push_str(&format!("{:02X}", (alpha * 255.0).round() as u8));
+        }
+    }
+    Some(line)
+}
+
+/// Whether one colour stands for an outline's paint, or it leaves its paint to the series. None
+/// does for a gradient, a pattern, a colour the host cannot read, or a theme colour where it does
+/// not know the theme: such a shape has the thin line between slices, as one without an outline.
+fn names_a_color<E: ChartXml>(outline: &E) -> bool {
+    child(outline, "gradFill").is_none()
+        && child(outline, "pattFill").is_none()
+        && child(outline, "solidFill").is_none_or(|fill| {
+            fill.solid_fill_hex().is_some()
+                && (outline.knows_theme() || child(fill, "schemeClr").is_none())
+        })
+}
+
+fn fill_alpha<E: ChartXml>(fill: &E) -> f64 {
+    let transforms = fill
+        .child_elements()
+        .take(1)
+        .flat_map(|color| color.child_elements())
+        .filter_map(|change| ColorTransform::from_xml(change.local_name(), val_attr(Some(change))))
+        .collect();
+    resolve_color_value_alpha(&ColorValue {
+        transforms,
+        ..ColorValue::default()
     })
 }
 
@@ -1603,6 +1767,131 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].index, Some(1.0));
         assert_eq!(red_wedges(&space), 1);
+    }
+
+    #[test]
+    fn a_slice_without_a_fill_does_not_take_an_automatic_color() {
+        let color = |fill: Node| {
+            let outline = Node::el(
+                "a:ln",
+                vec![Node::el(
+                    "a:solidFill",
+                    vec![Node::val("a:srgbClr", "FFFFFF")],
+                )],
+            );
+            let slice = Node::el(
+                "c:dPt",
+                vec![
+                    Node::val("c:idx", "1"),
+                    Node::el("c:spPr", vec![fill, outline]),
+                ],
+            );
+            let space = parse_chart_space(&pie_with(vec![slice])).unwrap();
+            let points = space.plot_groups[0].series[0].points.clone().unwrap();
+            (points[0].color.clone(), points[0].line.clone().unwrap())
+        };
+        let white = ChartLine {
+            none: false,
+            color: Some("#FFFFFF".to_owned()),
+            width_emu: None,
+        };
+        let empty = Node::el("a:noFill", Vec::new());
+        assert_eq!(color(empty), (NO_FILL.to_owned(), white.clone()));
+        let gradient = Node::el("a:gradFill", Vec::new());
+        assert_eq!(
+            color(gradient),
+            (DEFAULT_SERIES_COLORS[0].to_owned(), white)
+        );
+    }
+
+    #[test]
+    fn an_outline_without_one_color_is_the_thin_line_between_slices() {
+        let thin = Some(ChartLine {
+            none: false,
+            color: Some(CHART_BACKGROUND_COLOR.to_owned()),
+            width_emu: Some(EMU_PER_PIXEL),
+        });
+        for paint in ["a:gradFill", "a:pattFill", "a:solidFill"] {
+            let shape = || {
+                let paint = Node::el(paint, Vec::new());
+                let outline = Node::el("a:ln", vec![paint]).attr("w", "38100");
+                Node::el("c:spPr", vec![outline])
+            };
+            let slice = Node::el("c:dPt", vec![Node::val("c:idx", "0"), shape()]);
+            let series = shape();
+            let space = parse_chart_space(&pie_with(vec![series, slice])).unwrap();
+            let series = &space.plot_groups[0].series[0];
+            assert_eq!(series.line, thin);
+            assert_eq!(series.points.as_ref().unwrap()[0].line, thin);
+        }
+    }
+
+    #[test]
+    fn a_hollow_slice_keeps_an_outline_without_one_color_in_sight() {
+        for paint in ["a:gradFill", "a:solidFill"] {
+            let paint = Node::el(paint, Vec::new());
+            let outline = Node::el("a:ln", vec![paint]).attr("w", "38100");
+            let properties = vec![Node::el("a:noFill", Vec::new()), outline];
+            let slice = vec![Node::val("c:idx", "0"), Node::el("c:spPr", properties)];
+            let space = parse_chart_space(&pie_with(vec![Node::el("c:dPt", slice)])).unwrap();
+            let point = &space.plot_groups[0].series[0].points.as_ref().unwrap()[0];
+            let line = ChartLine {
+                none: false,
+                color: Some(DEFAULT_SERIES_COLORS[0].to_owned()),
+                width_emu: Some(38100.0),
+            };
+            assert_eq!(
+                (point.color.as_str(), point.line.as_ref()),
+                (NO_FILL, Some(&line))
+            );
+        }
+    }
+
+    #[test]
+    fn an_outline_never_fills_a_slice() {
+        let slice = |index: &str, fill: Option<Node>| {
+            let mut children = vec![Node::val("c:idx", index)];
+            children.extend(fill.map(|fill| Node::el("c:spPr", vec![fill])));
+            Node::el("c:dPt", children)
+        };
+        let white = Node::el("a:solidFill", vec![Node::val("a:srgbClr", "FFFFFF")]);
+        let outline = Node::el("c:spPr", vec![Node::el("a:ln", vec![white])]);
+        let empty = Node::el("a:noFill", Vec::new());
+        let space = pie_with(vec![outline, slice("0", None), slice("1", Some(empty))]);
+        let space = parse_chart_space(&space).unwrap();
+        let points = space.plot_groups[0].series[0].points.clone().unwrap();
+        let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
+        assert_eq!(colors, [DEFAULT_SERIES_COLORS[0], NO_FILL]);
+    }
+
+    #[test]
+    fn a_slice_has_its_series_fill_where_the_host_reads_a_clear_one() {
+        let outline = |color: &str| {
+            let color = Node::val("a:srgbClr", color);
+            Node::el("a:ln", vec![Node::el("a:solidFill", vec![color])])
+        };
+        let slice = |index: &str, properties: Vec<Node>| {
+            let properties = Node::el("c:spPr", properties);
+            Node::el("c:dPt", vec![Node::val("c:idx", index), properties])
+        };
+        let clear = Node::el("a:solidFill", vec![Node::val("a:srgbClr", "11223300")]);
+        for (fill, color) in [
+            (Node::el("a:noFill", Vec::new()), NO_FILL),
+            (clear, "#11223300"),
+        ] {
+            let gradient = Node::el("a:gradFill", Vec::new());
+            let space = pie_with(vec![
+                Node::el("c:spPr", vec![fill]),
+                slice("0", vec![outline("FF0000")]),
+                slice("1", vec![gradient, outline("FFFFFF")]),
+            ]);
+            let space = parse_chart_space(&space).unwrap();
+            let series = &space.plot_groups[0].series[0];
+            let points = series.points.iter().flatten();
+            let colors: Vec<_> = points.map(|point| point.color.as_str()).collect();
+            assert_eq!(colors, [color, DEFAULT_SERIES_COLORS[0]]);
+            assert_eq!(series.color, color);
+        }
     }
 
     #[test]
@@ -2108,6 +2397,62 @@ mod tests {
             parse_string_cache(Some(&strings), &mut Budget::new()),
             ["a\rb", "_x0041_"]
         );
+    }
+
+    /// A chart of `kind` whose cells hold 1, nothing, `#N/A` and 4.
+    fn blank_chart(kind: &str, blanks: Option<Node>, extensions: Option<Node>) -> ChartSpace {
+        let point = |index: &str, value: &str| {
+            Node::el("c:pt", vec![Node::text("c:v", value)]).attr("idx", index)
+        };
+        let cache = vec![
+            Node::val("c:ptCount", "4"),
+            point("0", "1"),
+            point("2", "#N/A"),
+            point("3", "4"),
+        ];
+        let values = Node::el("c:val", vec![Node::el("c:numCache", cache)]);
+        let series = Node::el("c:ser", vec![values]);
+        let mut chart = vec![Node::el("c:plotArea", vec![Node::el(kind, vec![series])])];
+        chart.extend(blanks);
+        chart.extend(extensions);
+        parse_chart_space(&Node::el("c:chartSpace", vec![Node::el("c:chart", chart)])).unwrap()
+    }
+
+    #[test]
+    fn a_chart_says_how_it_shows_a_blank() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let says = |kind: &str, blanks| blank_chart(kind, blanks, None).display_blanks_as;
+        let element = |value| Some(Node::val("c:dispBlanksAs", value));
+        assert_eq!(says("c:lineChart", None), None);
+        assert_eq!(says("c:lineChart", element("gap")), Some(Gap));
+        assert_eq!(says("c:lineChart", element("span")), Some(Span));
+        assert_eq!(says("c:lineChart", element("zero")), Some(Zero));
+        let bare = Node::el("c:dispBlanksAs", Vec::new());
+        assert_eq!(says("c:lineChart", Some(bare)), Some(Zero));
+        assert_eq!(says("c:area3DChart", element("gap")), None);
+    }
+
+    #[test]
+    fn a_not_available_point_is_told_from_a_blank_unless_the_chart_shows_it_as_one() {
+        let extensions = |switch| {
+            let options = Node::el("c16r3:dataDisplayOptions16", vec![switch]);
+            Node::el("c:extLst", vec![Node::el("c:ext", vec![options])])
+        };
+        let switch = |value| Some(extensions(Node::val("c16r3:dispNaAsBlank", value)));
+        let bare = Node::el("c16r3:dispNaAsBlank", Vec::new());
+        for (kind, extensions, positions) in [
+            ("c:lineChart", None, vec![2]),
+            ("c:lineChart", switch("0"), vec![2]),
+            ("c:lineChart", switch("1"), Vec::new()),
+            ("c:lineChart", Some(extensions(bare)), Vec::new()),
+            ("c:area3DChart", None, Vec::new()),
+        ] {
+            let space = blank_chart(kind, None, extensions);
+            let series = &space.plot_groups[0].series[0];
+            assert_eq!(series.not_available_indices, positions);
+            assert!(series.values[1].is_nan() && series.values[2].is_nan());
+            assert_eq!([series.values[0], series.values[3]], [1.0, 4.0]);
+        }
     }
 
     #[test]

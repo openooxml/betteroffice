@@ -266,6 +266,14 @@ struct ResidentRegionState {
     fast_path: Option<RegionFastPathState>,
 }
 
+impl ResidentRegionState {
+    /// The sections and regions that `request_json` lays the document out with.
+    fn document_regions(&self) -> Option<DocumentRegions> {
+        let mut request: serde_json::Value = serde_json::from_str(&self.request_json).ok()?;
+        serde_json::from_value(request.get_mut("regions")?.take()).ok()
+    }
+}
+
 /// Retained region-pass configuration consumed by
 /// [`EngineSession::apply_and_layout_regions_resident`]. `Rc` keeps the
 /// per-keystroke handoff clone-free.
@@ -3327,7 +3335,7 @@ struct DisplayState {
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
     /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
-    /// the layout in that JSON.
+    /// the layout and the text in that JSON.
     #[cfg(feature = "pdf")]
     json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
@@ -3385,6 +3393,10 @@ pub struct ResidentCaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// See [`CaretRect::width`]. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -3494,6 +3506,42 @@ pub struct EngineSession {
     preview_refresh: Cell<bool>,
 }
 
+type PagesDisplayList = (
+    DisplayList,
+    Vec<docx_layout::display_list::UnreadableDisplayInput>,
+);
+
+/// A laid-out document without its session.
+#[doc(hidden)]
+pub struct LaidOutPages {
+    input: LayoutInput,
+    layout: Layout,
+    extras: String,
+}
+
+impl LaidOutPages {
+    /// [`EngineSession::retained_pages_display_list`] of this layout.
+    pub fn display_list(&self, build: &dyn Fn(usize) -> bool) -> Result<PagesDisplayList, String> {
+        pages_display_list(&self.input, &self.layout, &self.extras, build)
+    }
+}
+
+fn pages_display_list(
+    input: &LayoutInput,
+    layout: &Layout,
+    extras: &str,
+    build: &dyn Fn(usize) -> bool,
+) -> Result<PagesDisplayList, String> {
+    docx_layout::build_resident_display_list_partial_observed(
+        input,
+        layout,
+        extras,
+        build,
+        &mut || {},
+    )
+    .map(|(resident, list)| (list, resident.unreadable().to_vec()))
+}
+
 /// What the retained layout knows about a table.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaidOutTable<T> {
@@ -3505,37 +3553,115 @@ pub enum LaidOutTable<T> {
 }
 
 /// Reads the measured table named `id` in `block`, at any depth of nesting. `read` also gets
-/// whether the table is in a cell.
+/// the width inside the cell the table is in, if any. A turned cell without a stated height
+/// offers the one around it, which is `width` outside every cell.
 fn find_measured_table<T>(
     block: &LayoutBlock,
     extent: &BlockExtent,
     id: &BlockId,
-    nested: bool,
-    read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, bool) -> T,
+    width: f64,
+    room: Option<f64>,
+    read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, Option<f64>) -> T,
 ) -> Option<T> {
     let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, extent) else {
         return None;
     };
     if table.id == *id {
-        return Some(read(table, extent, nested));
+        return Some(read(table, extent, room));
     }
     table
         .rows
         .iter()
         .zip(&extent.rows)
-        .find_map(|(row, extent)| {
+        .enumerate()
+        .find_map(|(index, (row, extent))| {
             row.cells
                 .iter()
                 .zip(&extent.cells)
                 .find_map(|(cell, extent)| {
+                    let around = room.unwrap_or(width);
+                    let room = docx_layout::measure_blocks::cell_blocks_width(
+                        table,
+                        index,
+                        cell,
+                        extent.width,
+                        around,
+                    );
                     cell.blocks
                         .iter()
                         .zip(&extent.blocks)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, id, true, read)
+                            find_measured_table(block, extent, id, width, Some(room), read)
                         })
                 })
         })
+}
+
+/// The width of the column that block `index` stands in when the columns of its section differ: a
+/// block that the flow takes into the next column was first measured in the one before.
+fn settled_column_width(
+    input: &LayoutInput,
+    spacing: &[BlockSpacing],
+    regions: &DocumentRegions,
+    index: usize,
+) -> Option<f64> {
+    let blocks = input.measured.iter().map(|measured| &measured.block);
+    if !unequal_column_blocks(blocks, &input.options, regions)[index] {
+        return None;
+    }
+    let mut input = input.clone();
+    for (measured, spacing) in input.measured.iter_mut().zip(spacing) {
+        spacing.restore(&mut measured.block);
+    }
+    let id = input.measured[index].block.block_id()?.clone();
+    let (_, placed) = docx_layout::place::layout_document_with_column_widths(&mut input).ok()?;
+    placed
+        .into_iter()
+        .find_map(|(block, width)| (block == id).then_some(width))
+}
+
+/// The grid in twips that fits `block`, measured at `width`, to its content. Empty when the table
+/// already autofits at it or its indent leaves it no room.
+fn fitted_grid(
+    block: &docx_layout::types::TableBlock,
+    extent: &docx_layout::types::TableExtent,
+    width: f64,
+    measurement: &docx_layout::measure_blocks::MeasurementConfig,
+) -> Result<Vec<f64>, String> {
+    let widths =
+        docx_layout::measure_blocks::content_fitted_column_widths(block, width, measurement)?;
+    let Some(widths) = widths else {
+        return Ok(Vec::new());
+    };
+    let autofits = block.table_layout.as_deref() != Some("fixed")
+        && matches!(block.width_type.as_deref(), None | Some("auto"))
+        && block
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| cell.width_value.is_none());
+    let shown = widths.len() == extent.column_widths.len()
+        && widths
+            .iter()
+            .zip(&extent.column_widths)
+            .all(|(fitted, shown)| (fitted - shown).abs() < 0.5);
+    // Rounded up, so the text that sets a column's width still fits on its line.
+    let widths: Vec<f64> = widths
+        .into_iter()
+        .map(|px| (px * 15.0 - 1e-6).ceil().max(1.0))
+        .collect();
+    // Layout can show other widths than the grid it is given, a hanging indent for one.
+    let grid = block.column_widths.as_deref().unwrap_or_default();
+    let stored = widths.len() <= grid.len()
+        && widths
+            .iter()
+            .zip(grid)
+            .all(|(fitted, stored)| (fitted - stored * 15.0).abs() < 1.5);
+    Ok(if autofits && (shown || stored) {
+        Vec::new()
+    } else {
+        widths
+    })
 }
 
 struct RelayoutTriggerReset<'a>(&'a EngineSession);
@@ -9364,7 +9490,12 @@ impl EngineSession {
         for watermark in regions.header_watermarks.values() {
             collector.collect_watermark(watermark);
         }
-        let requirements = collector.finish();
+        let requirements = collector.finish_with_alternates(
+            self.doc
+                .source_metadata()
+                .as_deref()
+                .map(crate::seed::SourceMetadata::font_alternates),
+        );
         let preview_superset_safe = stable_markers
             && requirements
                 .values()
@@ -9463,6 +9594,62 @@ impl EngineSession {
         })
     }
 
+    /// The grid widths in twips that fit the columns of a body table to their content, empty when
+    /// the table already autofits at them or its indent leaves it no room. `None` until the layout
+    /// of the document as it is now is retained.
+    pub fn fitted_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<Option<Vec<f64>>, String> {
+        let pagination = self.pagination.borrow();
+        let regions = self.regions.borrow();
+        let (Some(input), Some(regions)) = (
+            pagination
+                .input
+                .as_ref()
+                .filter(|_| pagination.doc_epoch == self.doc_epoch()),
+            regions.as_ref().filter(|state| !state.provisional),
+        ) else {
+            return Ok(None);
+        };
+        let story = self
+            .doc
+            .first_cell_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(None);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
+        input
+            .measured
+            .iter()
+            .zip(&pagination.measured_widths)
+            .enumerate()
+            .find_map(|(index, (entry, width))| {
+                find_measured_table(
+                    &entry.block,
+                    &entry.measure,
+                    &id,
+                    *width,
+                    None,
+                    &|table, extent, room| {
+                        let settled = || {
+                            let spacing = &pagination.measured_spacing;
+                            settled_column_width(
+                                input,
+                                spacing,
+                                &regions.document_regions()?,
+                                index,
+                            )
+                        };
+                        let width = room.or_else(settled).unwrap_or(*width);
+                        fitted_grid(table, extent, width, &regions.measurement)
+                    },
+                )
+            })
+            .transpose()
+    }
+
     /// The heights that paint the rows `first..=last` of `table` equally high, by row. A row that
     /// has an exact height keeps that rule. With each goes the exact height, in twips, that paints
     /// the row the same.
@@ -9472,13 +9659,13 @@ impl EngineSession {
         first: u32,
         last: u32,
     ) -> Result<LaidOutTable<Vec<(u32, crate::RowHeight, f64)>>, String> {
-        self.read_laid_out_table(table, |table, extent, nested| {
+        self.read_laid_out_table(table, |table, extent, room| {
             docx_layout::measure_blocks::equal_row_heights(
                 table,
                 extent,
                 first as usize,
                 last as usize,
-                nested,
+                room.is_some(),
             )
             .into_iter()
             .map(|row| {
@@ -9516,7 +9703,11 @@ impl EngineSession {
     fn read_laid_out_table<T>(
         &self,
         table: &crate::TableLocator,
-        read: impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, bool) -> T,
+        read: impl Fn(
+            &docx_layout::types::TableBlock,
+            &docx_layout::types::TableExtent,
+            Option<f64>,
+        ) -> T,
     ) -> Result<LaidOutTable<T>, String> {
         let pagination = self.pagination.borrow();
         let provisional = self
@@ -9540,7 +9731,7 @@ impl EngineSession {
         let id = BlockId::Str(format!("{}:table:{story}", table.story));
         let measured = |blocks: &[MeasuredBlock]| {
             blocks.iter().find_map(|entry| {
-                find_measured_table(&entry.block, &entry.measure, &id, false, &read)
+                find_measured_table(&entry.block, &entry.measure, &id, 0.0, None, &read)
             })
         };
         let found = measured(&input.measured)
@@ -9559,7 +9750,7 @@ impl EngineSession {
                         .iter()
                         .zip(&note.measures)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, &id, false, &read)
+                            find_measured_table(block, extent, &id, 0.0, None, &read)
                         })
                 })
             });
@@ -14719,7 +14910,11 @@ impl EngineSession {
         let (list, print) = {
             let input: serde_json::Value =
                 serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
-            let print = crate::page_references::pdf::layout_print(&input["layout"]);
+            let blocks = input["measured"].as_array().into_iter().flatten();
+            let print = crate::page_references::pdf::layout_print(
+                &input["layout"],
+                blocks.map(|measured| &measured["block"]),
+            );
             (docx_layout::build_display_list_from_layout(input)?, print)
         };
         #[cfg(not(feature = "pdf"))]
@@ -15409,9 +15604,14 @@ impl EngineSession {
             return false;
         };
         let current = || {
-            let json = serde_json::to_string(self.pagination.borrow().layout.as_ref()?).ok()?;
+            let pagination = self.pagination.borrow();
+            let json = serde_json::to_string(pagination.layout.as_ref()?).ok()?;
             let layout = serde_json::from_str(&json).ok()?;
-            Some(crate::page_references::pdf::layout_print(&layout))
+            let blocks = pagination.input.as_ref()?.measured.iter();
+            Some(crate::page_references::pdf::layout_print(
+                &layout,
+                blocks.map(|measured| serde_json::to_value(&measured.block).unwrap_or_default()),
+            ))
         };
         doc_epoch == self.doc_epoch()
             && layout_epoch == self.pagination.borrow().layout_epoch
@@ -15447,35 +15647,39 @@ impl EngineSession {
         &self,
         font_chains: &BTreeMap<String, Vec<u32>>,
         build: &dyn Fn(usize) -> bool,
-    ) -> Result<
-        (
-            DisplayList,
-            Vec<docx_layout::display_list::UnreadableDisplayInput>,
-        ),
-        String,
-    > {
+    ) -> Result<PagesDisplayList, String> {
         let pagination = self.pagination.borrow();
-        let input = pagination
-            .input
-            .as_ref()
-            .ok_or_else(|| "resident pagination input is not built".to_owned())?;
-        let layout = pagination
-            .layout
-            .as_ref()
-            .ok_or_else(|| "resident layout is not built".to_owned())?;
+        let input = pagination.input.as_ref();
+        let input = input.ok_or("resident pagination input is not built")?;
+        let layout = pagination.layout.as_ref();
+        let layout = layout.ok_or("resident layout is not built")?;
+        pages_display_list(input, layout, &self.display_extras(font_chains), build)
+    }
+
+    /// The retained layout alone, to paint its pages once the session is gone.
+    #[doc(hidden)]
+    pub fn into_laid_out_pages(
+        self,
+        font_chains: &BTreeMap<String, Vec<u32>>,
+    ) -> Result<LaidOutPages, String> {
+        let extras = self.display_extras(font_chains);
+        let mut pagination = self.pagination.borrow_mut();
+        let input = pagination.input.take();
+        let layout = pagination.layout.take();
+        Ok(LaidOutPages {
+            input: input.ok_or("resident pagination input is not built")?,
+            layout: layout.ok_or("resident layout is not built")?,
+            extras,
+        })
+    }
+
+    fn display_extras(&self, font_chains: &BTreeMap<String, Vec<u32>>) -> String {
         let regions = self.regions.borrow();
-        let extras = serde_json::json!({
+        serde_json::json!({
             "headersFooters": regions.as_ref().and_then(|state| state.headers_footers.as_ref()),
             "fontChains": font_chains,
-        });
-        docx_layout::build_resident_display_list_partial_observed(
-            input,
-            layout,
-            &extras.to_string(),
-            build,
-            &mut || {},
-        )
-        .map(|(resident, list)| (list, resident.unreadable().to_vec()))
+        })
+        .to_string()
     }
 
     /// The faces the typing echo needs for the line from display position `line_start` to
@@ -15621,6 +15825,7 @@ impl EngineSession {
                     x: rect.x,
                     y: rect.y,
                     height: rect.height,
+                    width: rect.width,
                 })
             });
         Ok(ResidentCaretSnapshot {
@@ -23288,6 +23493,46 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             patched && enabled,
             "{story} [{start}, {end}) {text:?} enabled={enabled}"
         );
+    }
+
+    #[test]
+    fn typing_that_turns_a_list_item_moves_the_mark_of_its_label() {
+        let item = local_patch_list_paragraph(
+            "10000001",
+            1,
+            0,
+            "",
+            "<w:r><w:rPr><w:rtl/></w:rPr><w:t>1a</w:t></w:r>",
+        );
+        let bytes = lowering_fixture::Package::new(&item)
+            .numbering(&local_patch_numbering("decimal", "א%1 1"))
+            .bytes();
+        for enabled in [false, true] {
+            docx_layout::clear_measure_fonts();
+            let (engine, request) = local_patch_laid_out(&bytes, 9611, enabled);
+            let label = || {
+                let render = engine.render.borrow();
+                let LayoutBlock::Paragraph(paragraph) =
+                    render.stories["body"].blocks.shared()[0].as_ref()
+                else {
+                    panic!("expected a paragraph");
+                };
+                let attrs = paragraph.attrs.as_ref().unwrap();
+                assert_eq!(attrs.list_marker.as_deref(), Some("א1 1"));
+                attrs.list_marker_drawn.clone()
+            };
+            let marked = Some("א\u{200e}1 1".to_owned());
+            assert_eq!(label(), marked);
+            for (edit, patched, expected) in [
+                ((2, 2, Some("b")), true, &marked),
+                ((1, 1, Some("ב")), false, &None),
+                ((2, 2, Some("ג")), true, &None),
+                ((1, 3, None), false, &marked),
+            ] {
+                local_patch_step(&engine, &request, "body", edit, patched);
+                assert_eq!(&label(), expected, "{edit:?} enabled={enabled}");
+            }
+        }
     }
 
     #[test]
@@ -31523,6 +31768,59 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(requirements[0].get("blocks").is_none());
         assert_eq!(engine.stats().layout_epoch, 0);
         assert_eq!(engine.stats().retained_measured_blocks, 0);
+    }
+
+    #[test]
+    fn region_font_preflight_names_alternates_without_asking_for_them() {
+        let run = |family: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr><w:t>Silver</w:t></w:r></w:p>"#
+            )
+        };
+        let font_table = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard, Willow"/></w:font></w:fonts>"#,
+            lowering_fixture::NS
+        );
+        let bytes = lowering_fixture::Package::new(&(run("Garden") + &run("Aptos Narrow")))
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &font_table,
+            )
+            .bytes();
+        let engine = EngineSession::new(1372);
+        crate::seed::seed_stories(engine.doc(), &bytes).unwrap();
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(r#"{"bodyStory":"body","renderEnv":{}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let named: Vec<_> = requirements
+            .iter()
+            .filter(|requirement| requirement["family"] != "Calibri")
+            .map(|requirement| {
+                json!([
+                    requirement["key"],
+                    requirement["alternates"],
+                    requirement["exactAlternates"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                json!(["aptos narrow|0|0", ["Calibri"], true]),
+                json!(["garden|0|0", ["Orchard", "Willow"], null]),
+            ]
+        );
+        assert!(
+            requirements
+                .iter()
+                .all(|requirement| requirement["family"] != "Orchard")
+        );
     }
 
     #[test]

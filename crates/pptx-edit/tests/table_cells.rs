@@ -53,6 +53,29 @@ fn a_reattached_source_restores_cell_pictures_to_the_package_and_snapshot() {
 }
 
 #[test]
+fn a_table_styles_background_comes_from_the_file_and_is_not_stored() {
+    let source =
+        include_bytes!("../../betteroffice-pptx/tests/fixtures/table-background-fill.pptx");
+    let has_background = |session: &DeckSession| {
+        let mut styles = session.package().table_styles.styles.iter();
+        styles.any(|style| style.table_bg.is_some())
+    };
+    let session = DeckSession::open(source, 34120).unwrap();
+    assert!(has_background(&session));
+    let update = session.encode_state_as_update_v1();
+    let detached = DeckSession::open_from_update(&update, 34121).unwrap();
+    assert!(!has_background(&detached));
+
+    let attached = DeckSession::open_from_update_with_source(&update, source, 34122).unwrap();
+    assert!(has_background(&attached));
+    assert_eq!(attached.encode_state_as_update_v1(), update);
+
+    let same = session.attach_source_if_matching(source).unwrap();
+    assert!(has_background(&same));
+    assert_eq!(same.encode_state_as_update_v1(), update);
+}
+
+#[test]
 fn editing_a_picture_filled_cell_preserves_its_blip_and_relationship() {
     let source = include_bytes!("../../pptx-render/tests/fixtures/table-picture-fill.pptx");
     let session = DeckSession::open(source, 34107).unwrap();

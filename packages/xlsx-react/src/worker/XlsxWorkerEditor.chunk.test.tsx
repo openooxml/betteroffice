@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { Profiler, StrictMode } from 'react';
 import * as React from 'react';
+import { WorkbookFailure } from '../components/WorkbookFailure';
 import { XlsxWorkerEditor, XlsxWorkerEditorChunkLoadError, xlsxPeerlessEditorLoader } from './XlsxWorkerEditor';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -119,6 +120,24 @@ for (const failure of ['rejected', 'thrown'] as const) {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 }
+
+test('a browser too old for the engine is named as the reason, with no reload', async () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  spyOn(xlsxPeerlessEditorLoader, 'load').mockRejectedValue(new TypeError('Load failed'));
+  spyOn(console, 'error').mockImplementation(() => {});
+  const view = render(<XlsxWorkerEditor {...props} />);
+  await waitFor(() => expect(view.queryByTestId('xlsx-error') !== null).toBe(true));
+  expect(view.getByTestId('xlsx-error').textContent).toContain('This browser is too old for the editor.');
+  expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+});
+
+test('a browser too old for the engine is not taken for a damaged file, nor for a failure after opening', () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  const opening = render(<WorkbookFailure kind="open" details="engine" />);
+  expect(opening.container.textContent).toContain("The editor couldn't loadThis browser is too old for the editor.");
+  const stopped = render(<WorkbookFailure kind="stopped" details="engine" />);
+  expect(stopped.container.textContent).not.toContain('too old');
+});
 
 test('a failed chunk load offers a page reload, since the browser keeps failing the same chunk URL', async () => {
   const specifier = './XlsxPeerlessWorkerEditor.js';

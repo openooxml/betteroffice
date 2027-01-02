@@ -1,11 +1,12 @@
 import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { ConnectionEnded } from '../../../shared/ConnectionEnded';
+import { applySharedState, isSharedStateRefusal } from '../../../shared/office-session/sharedState';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
 import {
-  anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectionDataRequest, selectionHidden, selectionMerges,
+  anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectedBlock, selectionDataRequest, selectionHidden, selectionMerges,
   workbookSelectionMerges,
 } from './selectionData';
 import {
@@ -69,13 +70,20 @@ import type {
 } from '@betteroffice/xlsx';
 import type { AwarenessPeer, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
-import { CellClipboard, clipboardMarker, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { followSheets, type SheetList } from './sheetList';
+import {
+  CellClipboard, clipboardMarker, copyRangeStep, holdsPicture, parseCellClipboardText, readCellClipboard,
+  type CellCapture,
+} from './clipboard';
+import { localNowSerial } from '@betteroffice/xlsx/worker';
+import { pastesWholeBlock, prepareRangePaste } from '../../../shared/office-session/xlsxClipboard';
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type SelectedChart } from './worker/chartResize';
 import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from './i18n';
-import { editorExportFaces, useDefaultFonts } from './useDefaultFonts';
+import { useDefaultFonts } from './useDefaultFonts';
+import { inThreadExportFaces, type InThreadFonts } from './useInThreadFonts';
 import {
   createXlsxCommandController,
   XlsxCommandAdmissionError,
@@ -121,6 +129,7 @@ import {
 } from './components/ReplaceDialog';
 import { cellInViewport, coversWholeTrack, deriveLimits, extendScrollExtent, positionAtPoint, scaledRect } from './viewer/sessionGeometry';
 import { cellEditorColors } from './viewer/cellEditorColors';
+import { paintedText, readsRightToLeft } from './viewer/cellReadingOrder';
 import type {
   XlsxAdmission,
   XlsxPluginEditorAccess,
@@ -133,7 +142,7 @@ import { ROW_GUTTER_WIDTH } from './plugins/rowDecorations';
 import { frozenGridExtent, visibleGridRange } from './plugins/geometry';
 import { PluginDock, useDockArea, type DockPlacement } from './plugins/PluginPanels';
 import {
-  cellEditable as cellEditableByPlugins, gateClear, GATE_CELL_LIMIT, gatePaste, gateWrites,
+  cellEditable as cellEditableByPlugins, formatsGate, gateClear, GATE_CELL_LIMIT, gatePaste, gateWrites,
 } from './plugins/editGate';
 import type { XlsxPluginSelection } from './plugins/types';
 import { useXlsxPluginHost } from './plugins/useXlsxPluginHost';
@@ -474,6 +483,7 @@ export function XlsxEditorContent({
   collaboration,
   onReady,
   asyncHostRef,
+  openedFonts,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -494,6 +504,8 @@ export function XlsxEditorContent({
 }: Omit<XlsxInThreadEditorProps, 'file'> & {
   file?: Uint8Array;
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
+  /** The fonts read from `fontSource`, `fontLoading` and `fonts`; they replace the deprecated font props. */
+  openedFonts?: InThreadFonts;
 }) {
   const { t, lang } = useTranslation();
   const conventions = useInputConventions(formatLocale, formulaLocale, file);
@@ -584,9 +596,17 @@ export function XlsxEditorContent({
   const allowHostProposalsRef = useRef(allowHostProposals);
   allowHostProposalsRef.current = allowHostProposals;
 
-  const [sheetInfo, setSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const [sheetInfo, storeSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const sheetListRef = useRef<SheetList | null>(null);
+  const sharedRef = useRef(collaborationEnabled);
+  sharedRef.current = collaborationEnabled;
+  const setSheetInfo = useCallback((next: SheetInfo | null) => {
+    sheetListRef.current = next && followSheets(sheetListRef.current, next, sharedRef.current);
+    storeSheetInfo(next);
+  }, [storeSheetInfo]);
   const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [joinRefused, setJoinRefused] = useState(false);
   const [refusal, setRefusal] = useState<{ code?: XlsxCommandFailureCode; message?: string } | null>(null);
   /** Shows a failed edit: a sheet protection refusal as a notice, anything else as a failure. */
   const reportEditFailure = useCallback((cause: unknown) => {
@@ -933,9 +953,12 @@ export function XlsxEditorContent({
     };
   });
   const [openedHandle, setOpenedHandle] = useState<WorkbookHandle | null>(null);
-  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, defaultFonts,
+  const workbookFonts = openedFonts?.current;
+  const fontsPending = openedFonts?.pending === true;
+  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, openedFonts ? false : defaultFonts,
     () => setRevision((revision) => revision + 1),
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace, workbookFonts);
+  useEffect(() => { if (workbookFonts) setRevision((revision) => revision + 1); }, [workbookFonts]);
   const pluginSelection = useMemo<XlsxPluginSelection>(() => {
     const sheetId = sheetInfo?.sheetIds[activeSheet];
     if (sheetId === undefined) return null;
@@ -1045,6 +1068,7 @@ export function XlsxEditorContent({
         cleanup();
       } catch {}
     };
+    setJoinRefused(false);
     const failOpen = (e: unknown) => {
       if (pendingReadyRef.current?.handle === handle) pendingReadyRef.current = null;
       runReadyCleanup();
@@ -1055,6 +1079,7 @@ export function XlsxEditorContent({
       handleRef.current = null;
       setSheetInfo(null);
       setSelection(null);
+      setJoinRefused(isSharedStateRefusal(e));
       setError(e instanceof Error ? e.message : String(e));
       try { onErrorRef.current?.(e instanceof Error ? e : new Error(String(e))); } catch {}
     };
@@ -1068,7 +1093,8 @@ export function XlsxEditorContent({
             ...conventionsRef.current?.formulaLocale && { formulaLocale: conventionsRef.current.formulaLocale },
           });
           if (collaborationInitialUpdate) {
-            handle.applyUpdate(collaborationInitialUpdate.slice());
+            const opened = handle;
+            applySharedState(() => opened.applyUpdate(collaborationInitialUpdate.slice()));
           }
           handleRef.current = handle;
           lastDocumentVersionRef.current = handle.version();
@@ -1355,7 +1381,7 @@ export function XlsxEditorContent({
       } catch {}
     }
     try {
-      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom))
+      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom)) && !fontsPending
         ? 'settled' : 'pending';
     } catch (paintError) {
       failPaint(paintError);
@@ -1389,7 +1415,7 @@ export function XlsxEditorContent({
     for (const waiter of waiters) if (covers(painted, waiter.mark)) waiter.resolve(true);
     releaseReady(pendingReadyRef, handle);
     return dl;
-  }, [activeSheet, paintWithDefaultFonts, presentGrid, t, zoom, conventions]);
+  }, [activeSheet, paintWithDefaultFonts, fontsPending, presentGrid, t, zoom, conventions]);
 
   // paint loop: repaint on scroll/resize (rAF-coalesced) and whenever the open
   // workbook, active sheet, or a mutation (revision) changes the pixels.
@@ -2042,13 +2068,20 @@ export function XlsxEditorContent({
     const token = cellClipboard.begin();
     try {
       const { range, cells } = copiedCells(target);
+      let source: Pick<CellCapture, 'sheetKey' | 'version' | 'block'> = {};
+      try {
+        source = {
+          sheetKey: sheetListRef.current?.keys[sheet], version: handle.version(),
+          block: selectedBlock(target.range, handle.selectionData(sheet, range.top, range.left, 'merge').merge),
+        };
+      } catch { /* a copy without them pastes as text */ }
       const marked = !cut && typeof ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function';
       if (marked) await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([toTsv(cells)], { type: 'text/plain' }), 'text/html': clipboardMarker(token, toTsv(cells)),
       })]);
       else await navigator.clipboard.writeText(toTsv(cells));
       if (marked && handleRef.current === handle) {
-        cellClipboard.capture(token, { owner: handle, sheet, range, cells, cut: false }, marked);
+        cellClipboard.capture(token, { owner: handle, sheet, ...source, range, cells, cut: false }, marked);
       }
       return true;
     } catch (e) {
@@ -2075,7 +2108,13 @@ export function XlsxEditorContent({
     const decide = (): { cleared: CellInputEdit[]; text: string } | null => {
       try {
         const cleared = current() ? gatedClear(target, 'cut') : null;
-        return cleared && { cleared, text: toTsv(copiedCells(target).cells) };
+        if (!cleared) return null;
+        const { cells } = copiedCells(target);
+        if (holdsPicture(cells)) {
+          setRefusal({ message: t('commands.reasons.editUnsupportedCellPicture') });
+          return null;
+        }
+        return { cleared, text: toTsv(cells) };
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         return null;
@@ -2136,7 +2175,7 @@ export function XlsxEditorContent({
       if (write) resolve(new Blob([decided.text], { type: 'text/plain' }));
       return clear(write ?? writeText(decided.text), decided.cleared);
     });
-  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure]);
+  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure, t]);
 
   const pasteSelection = useCallback((plain = false) => {
     const handle = handleRef.current;
@@ -2170,10 +2209,34 @@ export function XlsxEditorContent({
           width = Math.max(width, rowArr.length);
           rowArr.forEach((input, dc) => edits.push({ row: r.top + dr, col: r.left + dc, input }));
         });
-        const written = gateOutcome(gatePaste(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
-          t('commands.reasons.hostStarting'), t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT })));
-        if (!Array.isArray(written)) return;
-        applyResult(handle.editCells(sheet, written));
+        const gated = gatePaste(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
+          t('commands.reasons.hostStarting'), t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }));
+        if (!('edits' in gated)) {
+          gateOutcome(gated);
+          return;
+        }
+        const { edits: written, unasked } = gated;
+        const catalog = () => {
+          try { return handle.sheetInfo(); } catch { return null; }
+        };
+        const info = pasted?.sheetKey === undefined ? null : catalog();
+        const copy = pasted?.sheetKey !== undefined && info && copyRangeStep(pasted, written,
+          info.sheetIds[followSheets(sheetListRef.current, info, sharedRef.current).keys.indexOf(pasted.sheetKey)],
+          info.sheetIds[sheet], unasked, formatsGate(editGate, info.sheetIds[sheet], written.length - unasked.length),
+          (step) => !editGate.gatesEdits() || pastesWholeBlock(handle, info.sheetIds, step));
+        if (copy && pasted?.version) {
+          const expectVersion = handle.version();
+          const paste = prepareRangePaste(handle, handle, info.sheetIds, copy.step, copy.inputs, pasted.version, expectVersion);
+          const pinned = Reflect.get(handle, Symbol.for('@betteroffice/xlsx/calculationContextSet')) === true;
+          const apply = (attempt: typeof copy.step) => handle.applyEdits({ expectVersion, steps: [attempt],
+            ...(pinned ? {} : { calculation: { nowSerial: localNowSerial(Date.now()) } }) });
+          let result = apply(paste.steps[0]);
+          if (!result.ok && paste.steps.length > 1) result = apply(paste.steps[1]);
+          if (result.ok) {
+            paste.committed(result.version);
+            applyResult({ applied: result.applied, sheetInfo: handle.sheetInfo() });
+          } else applyResult(handle.editCells(sheet, written));
+        } else applyResult(handle.editCells(sheet, written));
         if (selectionRef.current === selection && activeSheetRef.current === sheet) {
           setSelection({
             anchor: { row: r.top, col: r.left },
@@ -2252,10 +2315,10 @@ export function XlsxEditorContent({
         height: scroll.clientHeight / zoom,
       },
     };
-    const fonts = await editorExportFaces(handle.renderPngFonts(target), null, defaultFonts, target);
+    const fonts = await inThreadExportFaces(openedFonts, handle.renderPngFonts(target), defaultFonts, target);
     const png = await handle.renderPng(target, { fonts });
     downloadBytes(png, pngName(fileName), 'image/png');
-  }, [activeSheetRef, defaultFonts, fileName, zoom]);
+  }, [activeSheetRef, defaultFonts, fileName, openedFonts, zoom]);
 
   // commit the formula bar draft to the focused cell.
   /** False when the write was refused and the formula bar keeps the draft. */
@@ -3368,6 +3431,7 @@ export function XlsxEditorContent({
                   <input
                     ref={attachCellInput}
                     data-testid="xlsx-cell-editor"
+                    dir={readsRightToLeft(editing.value, paintedText(frameRef.current, editRect)) ? 'rtl' : 'ltr'}
                     value={editing.value}
                     onChange={(e) => {
                       const value = e.target.value;
@@ -3456,7 +3520,7 @@ export function XlsxEditorContent({
         </div>
       )}
 
-      {error && <WorkbookFailure kind="open" details={error} />}
+      {error && <WorkbookFailure kind={joinRefused ? 'join' : 'open'} details={error} />}
       {refusal && (
         <div data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.code && commandReason(refusal.code, { translate: t }).message)}

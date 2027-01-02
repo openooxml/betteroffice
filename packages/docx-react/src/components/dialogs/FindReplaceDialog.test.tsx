@@ -119,3 +119,25 @@ test('letters typed right after the shortcut that opens the dialog go to the Fin
   expect((view.getByRole('textbox', { name: 'Find text' }) as HTMLInputElement).value).toBe('zq');
   expect(page.value).toBe('Text');
 });
+
+test('a replacement says how many matches it left, until the next one', async () => {
+  const matches = [0, 1, 2].map((paragraphIndex) => ({ paragraphIndex, contentIndex: 0, startOffset: 0, endOffset: 4, text: 'word' }));
+  const answers = [1, 3, 0];
+  const view = render(<FindReplaceDialog isOpen replaceMode {...HANDLERS} initialSearchText="word" currentResult={{ matches, totalCount: 3, currentIndex: 0 }}
+    onFind={() => ({ matches, totalCount: 3, currentIndex: 0 })} onReplaceAll={async () => answers.shift()!} />);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+  const press = (name: string) => act(async () => { fireEvent.click(view.getByRole('button', { name })); });
+  const search = () => act(async () => { fireEvent.click(view.getByRole('checkbox', { name: 'Match case' })); await new Promise((resolve) => setTimeout(resolve, 300)); });
+  await press('Replace All');
+  expect(view.getByRole('status').textContent).toBe('Matches that could not be changed: 2');
+  await search();
+  expect(view.queryByRole('status')).toBeNull();
+  await press('Replace All');
+  expect(view.queryByRole('status')).toBeNull();
+  await search();
+  await press('Replace All');
+  expect(view.getByRole('status').textContent).toBe('Matches that could not be changed: 3');
+  await search();
+  await press('Replace');
+  expect(view.getByRole('status').textContent).toBe('Matches that could not be changed: 1');
+});

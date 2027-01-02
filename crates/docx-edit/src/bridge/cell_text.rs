@@ -107,15 +107,11 @@ pub(super) struct CellParagraph {
 
 impl CellParagraph {
     /// `None` leaves the paragraph and its runs as the live attributes render them.
-    pub(super) fn new(
-        cell: &CellText,
-        story_id: &str,
-        live: BTreeMap<String, Any>,
-    ) -> Option<Self> {
+    pub(super) fn new(cell: &CellText, live: BTreeMap<String, Any>) -> Option<Self> {
         let inherited = cell
             .style
             .exported_paragraph_inheritance(live.get("pStyle").and_then(any_str));
-        let written = crate::projection::written_paragraph_formatting(story_id, &live, inherited)
+        let written = crate::projection::written_paragraph_formatting(&live, inherited)
             .ok()?
             .map(serde_json::to_value)
             .transpose()

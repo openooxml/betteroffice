@@ -30,18 +30,20 @@ use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
 use crate::target::{
-    EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView, TextRange,
-    TextTarget, Views, comment_spans, field_result_blocks,
+    AtomKind, EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView,
+    TextRange, TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
-    EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
-    deterministic, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, SegmentContent, StoryRange,
+    StorySegment, UndoSession, deterministic, story_ref,
 };
 
 const MAX_STEPS: usize = 128;
 const MAX_INSERTED_UNITS: usize = 1_048_576;
 const MAX_INSERTED_PARAGRAPHS: usize = 1_024;
 const MAX_STAGING_BYTES: usize = 256 * 1024 * 1024;
+/// As many places as a search returns.
+const MAX_PLACES: usize = 10_000;
 /// Transaction origin of batches that stay out of local undo history.
 pub(crate) const HOST_ORIGIN: &str = "host";
 
@@ -795,6 +797,28 @@ pub struct EditApplication {
     pub receipts: Vec<EditReceipt>,
 }
 
+/// A replacement of many places as one step, as a person replaces all matches.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PlacesRequest {
+    pub(crate) expect_version: DocumentVersion,
+    pub(crate) targets: Vec<TextRange>,
+    pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) suggest: Option<EditSuggestion>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlacesReplaced {
+    pub(crate) version: DocumentVersion,
+    pub(crate) applied: bool,
+    pub(crate) replaced: usize,
+    /// Places that cannot be changed and stayed.
+    pub(crate) kept: usize,
+    pub(crate) changed_stories: Vec<String>,
+}
+
 /// JSON of a policy outcome: the success body or the refusal, tagged with `ok`.
 pub(crate) fn outcome_json<T: Serialize, R: Serialize>(
     outcome: &Result<T, R>,
@@ -1065,6 +1089,23 @@ struct Base {
     state_vector: StateVector,
 }
 
+impl Base {
+    fn capture<T: ReadTxn>(txn: &T, limit: usize) -> Result<Self, EditFailure> {
+        let update = deterministic::encode_state_as_update_v1(txn, &StateVector::default());
+        if update.len() > limit {
+            return Err(failure(
+                EditFailureCode::LimitExceeded,
+                format!("batches stage documents of at most {limit} bytes"),
+                None,
+            ));
+        }
+        Ok(Self {
+            update,
+            state_vector: txn.state_vector(),
+        })
+    }
+}
+
 /// A plan executed on a private clone, with the update that adopts it.
 struct Staged {
     stage: EditingDoc,
@@ -1221,6 +1262,19 @@ fn paragraph_limit() -> EditFailure {
     )
 }
 
+/// Whether `place` names a line whose mark a pending change moves.
+fn lies_in_joined_line<T: ReadTxn>(views: &mut Views<'_, T>, place: &TextRange) -> bool {
+    let line = ParagraphTarget {
+        story: place.story.clone(),
+        para_id: place.start.para_id.clone(),
+    };
+    place.start.para_id == place.end.para_id
+        && place.start.offset <= place.end.offset
+        && views
+            .paragraph(&line, place.view)
+            .is_ok_and(|(view, index)| view.structurally_revised(index))
+}
+
 /// What a text step or new paragraph holds.
 #[derive(Clone, Copy)]
 enum Content<'a> {
@@ -1372,6 +1426,59 @@ fn plan_rich<T: ReadTxn>(
     )
 }
 
+/// The pending changes a selection meets; each of them is a reason not to write there.
+struct PendingChanges {
+    /// A change of a paragraph mark moves where the line begins or ends.
+    mark: bool,
+    /// Runs kept from the source carry changes of their formatting.
+    runs: bool,
+    /// Text inside the selection is not shown.
+    hidden: bool,
+    /// Text inside the selection is inserted.
+    inserted: bool,
+    /// Text inside the selection is deleted, as the original view shows it.
+    struck: bool,
+    /// Text inside the selection has suggested formatting.
+    formatted: bool,
+    /// The selection touches a change, into which a suggestion would merge.
+    beside: bool,
+}
+
+impl PendingChanges {
+    fn at(selection: &Selection) -> Self {
+        let paragraph = selection.paragraph();
+        let (start, end) = (selection.start, selection.end);
+        let (raw_start, raw_end) = (paragraph.raw_at(start), paragraph.raw_after(end));
+        let stamps = paragraph.has_stamped_in(start, end);
+        let stamped = |raw: u32| {
+            raw >= paragraph.node_start && raw < paragraph.pilcrow && paragraph.stamped_at(raw)
+        };
+        Self {
+            mark: selection.view.structurally_revised(selection.paragraph),
+            runs: paragraph.run_revisions,
+            hidden: raw_end.checked_sub(raw_start) != Some(end - start),
+            inserted: stamps && selection.view.view == EditTextView::Accepted,
+            struck: stamps && selection.view.view == EditTextView::Original,
+            formatted: paragraph.has_suggested_formatting_in(start, end),
+            beside: raw_start.checked_sub(1).is_some_and(stamped) || stamped(raw_end),
+        }
+    }
+
+    /// Whether anything but inserted text is in the way, which is replaced as Word replaces it.
+    fn keep_from_replacing(&self, suggesting: bool) -> bool {
+        let Self {
+            mark,
+            runs,
+            hidden,
+            inserted: _,
+            struck,
+            formatted,
+            beside,
+        } = self;
+        *mark || *runs || *hidden || *struck || *formatted || (suggesting && *beside)
+    }
+}
+
 fn plan_selection<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
@@ -1386,13 +1493,14 @@ fn plan_selection<T: ReadTxn>(
     let story = selection.view.story.clone();
     views.check_story_writable(&story, &requested)?;
     check_opaque_order(views, source, &story, &requested)?;
-    if selection.view.structurally_revised(selection.paragraph) {
+    let pending = PendingChanges::at(&selection);
+    if pending.mark {
         return Err(revision_conflict(
             "the paragraph has a pending paragraph-mark revision",
             &requested,
         ));
     }
-    if selection.paragraph().run_revisions {
+    if pending.runs {
         return Err(revision_conflict(
             "the paragraph's runs carry tracked formatting changes",
             &requested,
@@ -1470,32 +1578,46 @@ fn plan_selection<T: ReadTxn>(
     };
     let span = |start: u32, end: u32| -> Result<(u32, u32), EditFailure> {
         let (raw_start, raw_end) = (paragraph.raw_at(start), paragraph.raw_after(end));
-        if raw_end - raw_start != end - start {
+        if pending.hidden {
             return Err(revision_conflict(
                 "the range bridges hidden tracked content",
                 &requested,
             ));
         }
-        if paragraph.has_stamped_in(start, end)
-            || (!suggesting && paragraph.has_suggested_formatting_in(start, end))
-        {
+        if pending.inserted || pending.struck || (!suggesting && pending.formatted) {
             return Err(revision_conflict(
                 "the range overlaps a tracked change",
                 &requested,
             ));
         }
         if paragraph.has_atom_in(start, end) {
+            if let Some(atom) = paragraph
+                .atoms
+                .iter()
+                .find(|atom| (start..end).contains(&atom.offset))
+            {
+                let kind = match atom.kind {
+                    AtomKind::LineBreak => "a line break",
+                    AtomKind::Image => "an image",
+                    AtomKind::ContentControl => "a content control",
+                    AtomKind::NoteReference => "a note reference",
+                    AtomKind::Field => "a field",
+                    AtomKind::Other => "an inline object",
+                };
+                return Err(unsupported(
+                    format!(
+                        "the range includes {kind} at offset {}; replacing or deleting inline atoms is not supported, end the range before it or start after it",
+                        atom.offset
+                    ),
+                    &requested,
+                ));
+            }
             return Err(unsupported(
                 "replacing or deleting inline atoms is not supported",
                 &requested,
             ));
         }
-        if suggesting
-            && ((raw_start > 0
-                && inline_unit(raw_start - 1)
-                && paragraph.stamped_at(raw_start - 1))
-                || (inline_unit(raw_end) && paragraph.stamped_at(raw_end)))
-        {
+        if suggesting && pending.beside {
             return Err(revision_conflict(
                 "a suggestion here would merge into an existing tracked change",
                 &requested,
@@ -3685,10 +3807,18 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                 runs,
                 ctx,
             }) => {
-                let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
-                let (receipt, at) = stage
-                    .replace_runs_placed(ctx, StoryRange::new(story, *start, *end), &runs)
-                    .map_err(fail)?;
+                let range = StoryRange::new(story, *start, *end);
+                let (receipt, at) = match runs.as_slice() {
+                    // Keeps the paragraph index, so a place does not cost a read of the story.
+                    [run] if run.overlay.is_empty() => {
+                        stage.replace_range_placed(ctx, range, &run.text)
+                    }
+                    runs => {
+                        let runs: Vec<_> = runs.iter().map(OverlayRun::slice).collect();
+                        stage.replace_runs_placed(ctx, range, &runs)
+                    }
+                }
+                .map_err(fail)?;
                 outcome.revision_ids = receipt.revision_ids;
                 outcome.inserted_offset = at - start;
             }
@@ -4136,24 +4266,13 @@ impl EditingDoc {
                 direct = true;
                 None
             } else {
-                let update =
-                    deterministic::encode_state_as_update_v1(&txn, &StateVector::default());
-                if update.len() > staging_limit {
-                    return Err(refusal(
-                        version,
-                        numbered.first_refusal.unwrap_or_else(|| {
-                            failure(
-                                EditFailureCode::LimitExceeded,
-                                format!("batches stage documents of at most {staging_limit} bytes"),
-                                None,
-                            )
-                        }),
-                    ));
-                }
-                Some(Base {
-                    update,
-                    state_vector: txn.state_vector(),
-                })
+                let base = Base::capture(&txn, staging_limit).map_err(|failure| {
+                    refusal(
+                        version.clone(),
+                        numbered.first_refusal.clone().unwrap_or(failure),
+                    )
+                })?;
+                Some(base)
             }
         } else {
             None
@@ -4287,13 +4406,35 @@ impl EditingDoc {
             Ok(staged) => staged,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let adoption = Update::decode_v1(&staged.update)
-            .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         let receipts = {
             let txn = staged.stage.yrs_doc().transact();
             let mut views = Views::new(&staged.stage, &txn);
             receipts(&mut views, &plan.steps, &staged.executed)
         };
+        let source = plan.source;
+        let base_version = plan.base_version.clone();
+        Ok(self
+            .adopt_staged(plan, staged, history_mode, history)?
+            .map(|changed_stories| EditApplication {
+                base_version,
+                version: self.version(),
+                applied: true,
+                source,
+                changed_stories,
+                receipts,
+            }))
+    }
+
+    /// Commits a staged plan as one transaction; returns the stories it changed.
+    fn adopt_staged(
+        &self,
+        plan: Plan,
+        staged: Staged,
+        history_mode: EditHistory,
+        history: &UndoSession,
+    ) -> EditResult<Result<Vec<String>, EditRefusal>> {
+        let adoption = Update::decode_v1(&staged.update)
+            .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         if let Err(refusal) = self.check_commit(&plan) {
             return Ok(Err(refusal));
         }
@@ -4327,14 +4468,182 @@ impl EditingDoc {
         history.add_undo_barrier();
         self.drop_values(&valued);
         self.ids.adopt(&staged.stage.ids);
-        Ok(Ok(EditApplication {
-            base_version: plan.base_version,
-            version: self.version(),
-            applied: true,
-            source: plan.source,
-            changed_stories: staged.changed_stories,
-            receipts,
-        }))
+        Ok(Ok(staged.changed_stories))
+    }
+
+    /// Replaces every place of `request` as typing over it does, inserted text included, in one
+    /// transaction and one undo step, or none of them. Places where nobody can type, around objects
+    /// and beside pending changes that are not shown stay.
+    pub(crate) fn replace_places(
+        &self,
+        request: &PlacesRequest,
+        history: &UndoSession,
+    ) -> EditResult<Result<PlacesReplaced, EditRefusal>> {
+        let _host_edit = HostEditGuard::new(&self.host_edit_depth);
+        if !history.belongs_to(self) {
+            return Err(EditError::InvalidUpdate(
+                "the undo history belongs to another document".to_owned(),
+            ));
+        }
+        let (plan, base, kept) = match self.plan_places(request) {
+            Ok(planned) => planned,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let replaced = request.targets.len() - kept;
+        let Some(base) = base else {
+            return Ok(Ok(PlacesReplaced {
+                version: plan.base_version,
+                applied: false,
+                replaced,
+                kept,
+                changed_stories: Vec::new(),
+            }));
+        };
+        let staged = match self.stage(&plan, base)? {
+            Ok(staged) => staged,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        Ok(self
+            .adopt_staged(plan, staged, EditHistory::Separate, history)?
+            .map(|changed_stories| PlacesReplaced {
+                version: self.version(),
+                applied: true,
+                replaced,
+                kept,
+                changed_stories,
+            }))
+    }
+
+    /// Resolves every place before any is written; returns how many stay as they are.
+    fn plan_places(
+        &self,
+        request: &PlacesRequest,
+    ) -> Result<(Plan, Option<Base>, usize), EditRefusal> {
+        let nonce = self.version_nonce.load(Ordering::Relaxed);
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        let version = version_token(nonce, epoch);
+        let refuse = |failure| refusal(version.clone(), failure);
+        let text = edit_text(&request.text);
+        let inserted = request.targets.len().saturating_mul(text.len());
+        if request.targets.len() > MAX_PLACES || inserted > MAX_STAGING_BYTES {
+            return Err(refuse(failure(
+                EditFailureCode::LimitExceeded,
+                format!(
+                    "a replacement takes at most {MAX_PLACES} places and {MAX_STAGING_BYTES} bytes"
+                ),
+                None,
+            )));
+        }
+        if request.expect_version != version {
+            return Err(stale(version.clone()));
+        }
+        let txn = self.yrs_doc().transact();
+        if holds_pending(&txn) {
+            return Err(unintegrated(version.clone()));
+        }
+        let mut views = Views::committed(self, &txn);
+        // as for a letter that is typed there: the nearest control decides
+        let ownership = views.ownership();
+        let mut open: HashMap<&str, bool> = HashMap::new();
+        for place in &request.targets {
+            open.entry(&place.story).or_insert_with(|| {
+                !crate::empty_cells::is_empty_cell(&txn, &place.story)
+                    && ownership.locks(&place.story) == Some(false)
+            });
+        }
+        let mut steps = Vec::with_capacity(request.targets.len());
+        let mut kept = 0;
+        for (index, place) in request.targets.iter().enumerate() {
+            let index = index as u32;
+            let target = EditTarget::Range(place.clone());
+            let at = |failure: EditFailure| refuse(failure.at(index));
+            validate_text(&text).map_err(|_| {
+                at(invalid(
+                    "replacement text may not contain paragraph or line breaks",
+                    &target,
+                ))
+            })?;
+            let ctx = edit_ctx(&request.suggest, &target).map_err(at)?;
+            let selection = match views.text(&TextTarget::Range(place.clone())) {
+                Ok(selection) => selection,
+                // Lines a pending change joins are found as one, so a place may lie past the end of its own.
+                Err(_) if lies_in_joined_line(&mut views, place) => {
+                    kept += 1;
+                    continue;
+                }
+                Err(failure) => return Err(at(failure)),
+            };
+            let paragraph = selection.paragraph();
+            let (start, end) = (
+                paragraph.raw_at(selection.start),
+                paragraph.raw_after(selection.end),
+            );
+            if !open[place.story.as_str()]
+                || start >= end
+                || paragraph.has_atom_in(selection.start, selection.end)
+                || PendingChanges::at(&selection).keep_from_replacing(request.suggest.is_some())
+            {
+                kept += 1;
+                continue;
+            }
+            if selection.text() == text {
+                continue;
+            }
+            steps.push(Planned {
+                index,
+                story: place.story.clone(),
+                target,
+                claims: Vec::new(),
+                touched: Vec::new(),
+                exclusive: false,
+                effect: Some(Effect::Replace {
+                    start,
+                    end,
+                    runs: vec![OverlayRun::plain(&text)],
+                    ctx,
+                }),
+                shape: Shape::Story,
+                removed: Vec::new(),
+                new_paragraph_count: 0,
+                suggest: request.suggest.is_some(),
+                control: None,
+                also_changes: None,
+                companion: false,
+            });
+        }
+        let span = |step: &Planned| match &step.effect {
+            Some(Effect::Replace { start, end, .. }) => (*start, *end),
+            _ => unreachable!("every place is a replacement"),
+        };
+        steps.sort_by(|a, b| a.story.cmp(&b.story).then_with(|| span(a).cmp(&span(b))));
+        if let Some(pair) = steps
+            .windows(2)
+            .find(|pair| pair[0].story == pair[1].story && span(&pair[0]).1 > span(&pair[1]).0)
+        {
+            return Err(refuse(
+                failure(
+                    EditFailureCode::OverlappingSteps,
+                    "two of the places overlap".to_owned(),
+                    Some(pair[1].target.clone()),
+                )
+                .at(pair[1].index),
+            ));
+        }
+        let base = if steps.is_empty() {
+            None
+        } else {
+            Some(Base::capture(&txn, MAX_STAGING_BYTES).map_err(refuse)?)
+        };
+        let plan = Plan {
+            base_version: version.clone(),
+            nonce,
+            epoch,
+            source: EditSource::Host,
+            steps,
+            direct: false,
+            first_numbered_refusal: None,
+        };
+        Ok((plan, base, kept))
     }
 
     fn apply_direct(
@@ -4402,7 +4711,7 @@ impl EditingDoc {
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
         let changed_stories = changed_stories(&plan.steps, &executed);
-        if let Err(failure) = validate_stage(&stage, &executed, &changed_stories) {
+        if let Err(failure) = validate_stage(self, &stage, &executed, &changed_stories) {
             let failure = plan.first_numbered_refusal.clone().unwrap_or(failure);
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
@@ -4569,13 +4878,27 @@ fn stale(version: DocumentVersion) -> EditRefusal {
     )
 }
 
+/// The tables, controls and page or column breaks that stand behind the last paragraph mark of
+/// `story_id`, where nothing else does.
+fn block_end<T: ReadTxn>(doc: &EditingDoc, txn: &T, story_id: &str) -> Option<Vec<StorySegment>> {
+    let mut segments = doc.story_segments_in(txn, story_id).ok()?;
+    let is_mark = |segment: &StorySegment| matches!(segment.content, SegmentContent::Pilcrow(_));
+    let end = segments.split_off(segments.iter().rposition(is_mark)? + 1);
+    let is_block = |segment: &StorySegment| {
+        matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. }
+            if crate::segments::is_block_embed(kind))
+    };
+    (!end.is_empty() && end.iter().all(is_block)).then_some(end)
+}
+
 /// Checks the staged stories are well formed and the minted paragraph ids are unique.
 fn validate_stage(
+    before: &EditingDoc,
     stage: &EditingDoc,
     executed: &[Option<Executed>],
     changed_stories: &[String],
 ) -> Result<(), EditFailure> {
-    let txn = stage.yrs_doc().transact();
+    let (before_txn, txn) = (before.yrs_doc().transact(), stage.yrs_doc().transact());
     let malformed = |message: String| failure(EditFailureCode::Unsupported, message, None);
     let mut ids: Vec<String> = Vec::new();
     for story_id in changed_stories {
@@ -4586,7 +4909,12 @@ fn validate_stage(
         };
         let pilcrows = crate::pilcrows(&story, &txn);
         let len = yrs::Text::len(&story, &txn);
-        if pilcrows.last().is_none_or(|(index, _)| index + 1 != len) {
+        let ends_in_mark = pilcrows.last().is_some_and(|(index, _)| index + 1 == len);
+        let keeps_its_end = || {
+            let end = block_end(stage, &txn, story_id);
+            end.is_some() && end == block_end(before, &before_txn, story_id)
+        };
+        if !ends_in_mark && !keeps_its_end() {
             return Err(malformed(format!(
                 "story {story_id:?} would no longer end in a paragraph mark"
             )));

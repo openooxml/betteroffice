@@ -1,6 +1,8 @@
 use super::*;
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
-    GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, PathStroke, PatternType,
+    GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PatternType,
 };
 
 const PAGE: PageGeometry = PageGeometry {
@@ -18,6 +20,7 @@ fn frame(commands: Vec<DrawCmd>) -> DisplayList {
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     }
 }
@@ -225,13 +228,16 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
     paint.set_color(tiny_skia::Color::BLACK);
     paint.anti_alias = true;
     let data = &doc.fonts[run.font.0 as usize].data;
-    let font = rustybuzz::Face::from_slice(data, 0).unwrap();
-    let scale = run.size / font.units_per_em() as f32;
+    let metrics = skrifa::FontRef::new(data)
+        .unwrap()
+        .metrics(Size::unscaled(), LocationRef::default());
+    let scale = run.size / f32::from(metrics.units_per_em);
     crate::font::with_embedded(|face| {
         let mut cache = face.cache.borrow_mut();
         for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
             assert_eq!(Some(glyph.id), face.store.glyph_id(face.id, ch).unwrap());
-            let path = crate::font::glyph_path(face, &mut cache, u32::from(glyph.id)).unwrap();
+            let (path, _) =
+                crate::font::glyph_path(face, &mut cache, u32::from(glyph.id), false).unwrap();
             let transform = Transform::from_row(
                 scale,
                 0.0,
@@ -278,12 +284,19 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(runs.len(), 2);
-    assert_eq!(
-        runs[1].origin.x - runs[0].origin.x,
-        crate::font::BOLD_OFFSET_PX
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].text, "123.45");
+    assert!(
+        runs[0]
+            .clusters
+            .iter()
+            .all(|cluster| !cluster.text.is_empty())
     );
-    assert!(runs[1].text.is_empty());
+    let TextMode::FillStroke(stroke) = &runs[0].mode else {
+        panic!("made-bold run must fill and stroke")
+    };
+    assert_eq!(stroke.width, runs[0].size * EMBOLDEN_EM_PER_SIDE * 2.0);
+    assert_eq!(stroke.join, LineJoin::Round);
     assert_eq!(
         ops.iter()
             .filter(|op| matches!(op, Op::FillPath { .. }))
@@ -294,6 +307,64 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
         ops.iter()
             .any(|op| matches!(op, Op::Transform(t) if t.0[1] != 0.0))
     );
+}
+
+#[test]
+fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
+    let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    for (orientation, w, h, rotation_deg, upright) in [
+        (6, 40.0, 20.0, 0.0, false),
+        (6, 30.0, 25.0, 0.0, false),
+        (3, 20.0, 40.0, 0.0, false),
+        (6, 20.0, 40.0, 0.0, true),
+        (6, 20.0, 40.0, 90.0, false),
+    ] {
+        photo[30] = orientation;
+        let frame = frame(vec![DrawCmd::Image {
+            x: 20.0,
+            y: 5.0,
+            w,
+            h,
+            asset_id: "photo".into(),
+            crop: ImageCrop::default(),
+            turn: ImageTurn {
+                rotation_deg,
+                ..ImageTurn::default()
+            },
+            clip: None,
+        }]);
+        let images = ImageMap::from([("photo", photo.as_slice())]);
+        let mut painter = SheetPdfPainter::default();
+        painter
+            .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let at = ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &ops[at] else {
+            unreachable!()
+        };
+        if upright {
+            let Op::Transform(Affine([a, b, c, d, ..])) = ops[at - 1] else {
+                panic!("{ops:?}")
+            };
+            assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+            assert_eq!(
+                [rect.x, rect.y, rect.width, rect.height],
+                [10.0, 15.0, h, w]
+            );
+        } else {
+            let [x, y] = if rotation_deg == 0.0 {
+                [20.0, 5.0]
+            } else {
+                [-w / 2.0, -h / 2.0]
+            };
+            assert_eq!([rect.x, rect.y, rect.width, rect.height], [x, y, w, h]);
+        }
+    }
 }
 
 #[test]
@@ -310,6 +381,7 @@ fn picture_crop_clips_the_same_encoded_asset_across_pages() {
             right: 0.25,
             ..Default::default()
         },
+        turn: ImageTurn::default(),
         clip: None,
     }]);
     let fonts = RasterFonts::default();
@@ -545,6 +617,91 @@ fn clipped_curve_fills_before_stroking() {
 }
 
 #[test]
+fn a_turned_picture_is_cropped_before_its_turn() {
+    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let frame = frame(vec![DrawCmd::Image {
+        x: 20.0,
+        y: 5.0,
+        w: 40.0,
+        h: 20.0,
+        asset_id: "logo".into(),
+        crop: ImageCrop {
+            left: 0.5,
+            ..Default::default()
+        },
+        turn: ImageTurn {
+            rotation_deg: 90.0,
+            ..ImageTurn::default()
+        },
+        clip: None,
+    }]);
+    let images = ImageMap::from([("logo", png.as_slice())]);
+    let mut painter = SheetPdfPainter::default();
+    painter
+        .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+        .unwrap();
+    let (doc, _) = painter.finish();
+    let ops = &doc.pages[0].ops;
+    let at = ops
+        .iter()
+        .position(|op| *op == Op::Transform(Affine([0.0, 1.0, -1.0, 0.0, 40.0, 15.0])))
+        .unwrap();
+    let upright = DlRect {
+        x: -20.0,
+        y: -10.0,
+        w: 40.0,
+        h: 20.0,
+    };
+    assert_eq!(ops[at + 2], clip_rect(upright));
+    let Op::Image { rect, .. } = &ops[at + 3] else {
+        panic!("{:?}", ops[at + 3]);
+    };
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (-60.0, -10.0, 80.0, 20.0)
+    );
+}
+
+#[test]
+fn a_picture_past_the_pixel_cap_is_placed_smaller_or_reported() {
+    use crate::picture::tests::{large_interlaced_png, large_picture};
+
+    let frame = frame(vec![DrawCmd::Image {
+        x: 0.0,
+        y: 0.0,
+        w: 40.0,
+        h: 20.0,
+        asset_id: "photo".into(),
+        crop: ImageCrop::default(),
+        turn: ImageTurn::default(),
+        clip: None,
+    }]);
+    for (picture, placed) in [
+        (large_picture(ImageFormat::Png), true),
+        (large_picture(ImageFormat::Jpeg), true),
+        (large_interlaced_png(), false),
+    ] {
+        let images = ImageMap::from([("photo", picture.as_slice())]);
+        for black_and_white in [false, true] {
+            let page = PageGeometry {
+                black_and_white,
+                ..PAGE
+            };
+            let mut painter = SheetPdfPainter::default();
+            painter
+                .paint_print_page(&frame, page, &[], 0, &RasterFonts::default(), &images)
+                .unwrap();
+            let (doc, warnings) = painter.finish();
+            let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+            assert_eq!(warnings.len() + output.warnings.len(), usize::from(!placed));
+            let image = b"/Subtype /Image";
+            let drawn = output.bytes.windows(image.len()).any(|part| part == image);
+            assert_eq!(drawn, placed);
+        }
+    }
+}
+
+#[test]
 fn undecodable_picture_has_no_placeholder() {
     let frame = frame(vec![DrawCmd::Image {
         x: 0.0,
@@ -553,6 +710,7 @@ fn undecodable_picture_has_no_placeholder() {
         h: 20.0,
         asset_id: "logo".into(),
         crop: ImageCrop::default(),
+        turn: ImageTurn::default(),
         clip: None,
     }]);
     let images = ImageMap::from([("logo", b"broken".as_slice())]);
@@ -647,4 +805,144 @@ fn oversized_text_and_number_format_fills_are_refused() {
     }
     let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
     assert!(error.contains("glyph limit"));
+}
+
+#[test]
+fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    fonts
+        .register_font("Sans", false, false, sans.to_vec(), false, false)
+        .unwrap();
+    let long = "Aא".repeat(500);
+    for (text, seen) in [
+        ("א1", "1א"),
+        ("A-שלום 12", "A-12 םולש"),
+        ("(שלום)", "(םולש)"),
+        ("שלום", "םולש"),
+        (long.as_str(), long.as_str()),
+    ] {
+        let label: DrawCmd = serde_json::from_value(serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
+            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        }))
+        .unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let runs: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        let [run] = runs[..] else {
+            panic!("{text}: {} runs", runs.len())
+        };
+        assert_eq!(run.text, text);
+        let letters = run.clusters.iter();
+        let letters = letters.map(|c| &text[c.text.start as usize..c.text.end as usize]);
+        assert_eq!(letters.collect::<String>(), seen);
+        assert!(run.glyphs.windows(2).all(|pair| pair[0].x < pair[1].x));
+        // Only a line that reads in one direction is a right-to-left run.
+        assert_eq!(run.level, u8::from(!text.starts_with(['A', '('])));
+        let bars = ops.iter().filter(|op| matches!(op, Op::FillPath { .. }));
+        assert_eq!(bars.count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn the_pieces_of_a_cell_in_several_fonts_know_their_place_in_its_text() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
+    for (data, fallback) in [(&sans[..], false), (&naskh[..], true)] {
+        fonts
+            .register_font("Sans", false, false, data.to_vec(), fallback, false)
+            .unwrap();
+    }
+    let long = "Aא".repeat(200) + "م" + &"אA".repeat(200);
+    for (text, painted) in [
+        ("م1", 2),
+        ("1م", 2),
+        ("A-مرحبا 12", 3),
+        ("שלום مرحبا 12 now", 4),
+        (long.as_str(), 5),
+    ] {
+        let label: DrawCmd = serde_json::from_value(serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
+            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        }))
+        .unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let mut runs: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs.len(), painted, "{text}");
+        let bars = ops.iter().filter(|op| matches!(op, Op::FillPath { .. }));
+        assert_eq!(bars.count(), painted, "{text}");
+        let left = |run: &ooxml_pdf::GlyphRun| run.glyphs[0].x;
+        assert!(runs.windows(2).all(|pair| left(pair[0]) < left(pair[1])));
+        runs.sort_by_key(|run| run.reading_index);
+        let letters = |run: &&ooxml_pdf::GlyphRun| run.text.clone();
+        let read: String = runs.iter().map(letters).collect();
+        assert_eq!(read, text);
+        ooxml_pdf::write(&doc, &Default::default()).unwrap();
+    }
+}
+
+#[test]
+fn the_pieces_of_a_wrapped_cell_in_two_fonts_keep_the_order_of_the_cell() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
+    for data in [&sans[..], &naskh[..]] {
+        fonts
+            .register_font("Sans", false, false, data.to_vec(), false, false)
+            .unwrap();
+    }
+    let wrap = serde_json::json!({ "width": 100.0, "lineHeight": 16.0, "valign": "top" });
+    for text in ["Aم\nBمA", "א1م\nAمאB"] {
+        let label = serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans",
+            "color": "#000000", "x": 2.0, "y": 14.0, "align": "left", "wrap": wrap,
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        });
+        let label: DrawCmd = serde_json::from_value(label).unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let mut runs: Vec<_> = doc.pages[0]
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some((run.reading_index, run.text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert!(runs.len() > 3, "{text}");
+        runs.sort_unstable();
+        let read: String = runs.iter().map(|run| run.1).collect();
+        assert_eq!(read, text.replace('\n', ""));
+    }
 }

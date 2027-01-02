@@ -13,9 +13,39 @@ export interface TextPiece {
   end: number;
   cmd: TextCmd & { cssFontFamily?: string };
   baseline?: TextRun['baseline'];
+  bidiLevel?: number;
 }
 
 const RIGHT_TO_LEFT = /[֐-ࣿיִ-﷿ﹰ-ﻼ‏‫‮⁧\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+
+/** A letter or digit against the direction of its piece: only a control in the text (U+202D, U+202E) turns one so. */
+const FROM_LEFT = /(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}])[\p{L}\p{Nd}]/u;
+const FROM_RIGHT = /(?=[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}])\p{L}/u;
+
+/** An Arabic letter that joins with the next one, and one that joins with the letter before it, past any marks. */
+const JOINS_NEXT = /[\u0620\u0626\u0628\u062a-\u062e\u0633-\u0647\u0649\u064a\u066e\u066f\u0678-\u0687\u069a-\u06bf\u06c1\u06c2\u06cc\u06ce\u06d0\u06d1\u06fa-\u06fc\u06ff\u0750-\u0758\u075c-\u076a\u076d-\u0770\u0772\u0775-\u0777\u077a-\u077f\u08a0-\u08a9\u08af\u08b0\u08b3\u08b4\u08b6-\u08b8\u08ba-\u08c7]\p{Mn}*$/u;
+const JOINS_PREVIOUS = /^\p{Mn}*[\u0620\u0622-\u064a\u066e\u066f\u0671-\u0673\u0675-\u06d3\u06d5\u06ee\u06ef\u06fa-\u06fc\u06ff\u0750-\u077f\u08a0-\u08ac\u08ae-\u08c7]/u;
+
+/**
+ * What is drawn for `piece` on its `line` of `text` where its first or last letter joins with one of another piece: a
+ * zero width joiner stands for the letter behind it, and `before` is the one in front of it, drawn along out of sight.
+ * A joiner cannot stand for that one too: where a text begins with it, browsers take it from another font and nothing joins.
+ */
+export function joinedText(text: string, line: readonly TextPiece[], piece: TextPiece): { text: string; before: string } {
+  if (piece.bidiLevel === undefined) return { text: piece.text, before: '' };
+  const rtl = piece.bidiLevel % 2 === 1;
+  if ((rtl ? FROM_LEFT : FROM_RIGHT).test(piece.text)) {
+    return { text: `${rtl ? '\u202e' : '\u202d'}${piece.text}\u202c`, before: '' };
+  }
+  if (!rtl) return { text: piece.text, before: '' };
+  // Without a right-to-left letter Firefox does not mirror a bracket: a mark that is not seen stands for one.
+  if (!hasRightToLeft(piece.text)) return { text: `${piece.text}\u200f`, before: '' };
+  const from = Math.max(line[0]!.start, piece.start - 8);
+  const to = Math.min(line[line.length - 1]!.end, piece.end + 8);
+  const before = JOINS_PREVIOUS.test(piece.text) ? JOINS_NEXT.exec(text.slice(from, piece.start)) : null;
+  const after = JOINS_NEXT.test(piece.text) && JOINS_PREVIOUS.test(text.slice(piece.end, to));
+  return { text: after ? `${piece.text}\u200d` : piece.text, before: before ? `${before[0]}\u200d` : '' };
+}
 
 export function textWithNumberFormatParts({ text, numberFormat }: TextCmd): string {
   return (text ?? '') + (numberFormat?.parts.map(({ character }) => character).join('') ?? '');
@@ -64,23 +94,24 @@ function sameStyle(a: TextPiece, b: TextPiece): boolean {
 }
 
 /**
- * The pieces a painter draws for a text command left to right on one baseline, or on each line `wrapRunLines` breaks
- * them into, or `undefined` when it paints the command as one plain run: no runs, runs that all carry the command's
- * own font, and the cases the pieces do not cover yet (rotated, stacked, number-formatted or highlighted text, and
- * text with a right-to-left character). Neighbouring pieces in the same font join into one. Follows `run_pieces` in
- * the Rust display list.
+ * The pieces a painter draws for a text command on one baseline, or on each line `wrapRunLines` breaks them into, in
+ * the order of its text, each where `piecePlaces` puts it, or `undefined` when it paints the command as one plain run:
+ * no runs, runs that all carry the command's own font, and the cases the pieces do not cover yet (rotated, stacked,
+ * number-formatted or highlighted text, and right-to-left text whose runs carry no level). Neighbouring pieces in the
+ * same font and direction join into one. Follows `run_pieces` in the Rust display list.
  */
 export function runPieces(cmd: TextCmd & { cssFontFamily?: string }): TextPiece[] | undefined {
   const runs = cmd.runs as PaintedTextRun[] | undefined;
   if (!runs?.length || cmd.stacked || (cmd.rotationDeg !== undefined && cmd.rotationDeg !== null)
-    || cmd.numberFormat || cmd.highlight || cmd.dashedUnderline || hasRightToLeft(cmd.text)) return undefined;
+    || cmd.numberFormat || cmd.highlight || cmd.dashedUnderline
+    || (hasRightToLeft(cmd.text) && runs.every((run) => run.bidiLevel === undefined))) return undefined;
   const base: TextPiece = { text: '', start: 0, end: 0, cmd: styled(cmd) };
   const pieces: TextPiece[] = [];
   const push = (from: number, to: number, style: TextPiece) => {
     if (to <= from) return;
     const text = cmd.text.slice(from, to);
     const last = pieces[pieces.length - 1];
-    if (last && sameStyle(last, style)) {
+    if (last && sameStyle(last, style) && last.bidiLevel === style.bidiLevel) {
       last.text += text;
       last.cmd.text = last.text;
       last.end = to;
@@ -94,10 +125,32 @@ export function runPieces(cmd: TextCmd & { cssFontFamily?: string }): TextPiece[
     const end = boundary(cmd.text, run.end);
     if (end <= start) continue;
     push(cursor, start, base);
-    push(start, end, { text: '', start: 0, end: 0, cmd: styled(cmd, run), baseline: run.baseline });
+    push(start, end, { text: '', start: 0, end: 0, cmd: styled(cmd, run), baseline: run.baseline, bidiLevel: run.bidiLevel });
     cursor = end;
   }
   push(cursor, cmd.text.length, base);
-  if (pieces.length === 0 || (pieces.length === 1 && sameStyle(pieces[0]!, base))) return undefined;
-  return pieces;
+  return pieces.every((piece) => sameStyle(piece, base)) ? undefined : pieces;
+}
+
+/**
+ * Where each of the pieces of one line begins on a line that begins at `left`: next to each other in the order they are
+ * seen, which their levels give (UAX #9, rule L2). Follows `piece_places` in the Rust display list.
+ */
+export function piecePlaces(pieces: readonly TextPiece[], widths: readonly number[], left: number): number[] {
+  const order = pieces.map((_, index) => index);
+  for (let level = Math.max(0, ...pieces.map((piece) => piece.bidiLevel ?? 0)); level > 0; level--) {
+    const inside = (at: number) => at < order.length && (pieces[order[at]!]!.bidiLevel ?? 0) >= level;
+    for (let from = 0; from < order.length; from++) {
+      let to = from;
+      while (inside(to)) to++;
+      if (to > from) order.splice(from, to - from, ...order.slice(from, to).reverse());
+      from = to;
+    }
+  }
+  const places: number[] = [];
+  for (const index of order) {
+    places[index] = left;
+    left += widths[index]!;
+  }
+  return places;
 }

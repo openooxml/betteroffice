@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'bun:test';
-import { copyWorkerSelection, createClipboardPrefetch } from './clipboard';
+import { clipboardAnswer, copyWorkerSelection, createClipboardPrefetch } from './clipboard';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import type { DocxClipboardFragment, DocxClipboardSlice, DocxCommandSelection, YrsTableRange } from '@betteroffice/docx/yrs';
 
@@ -65,11 +65,25 @@ test('cut deletes the captured range after the event write and never after a fai
   expect(await copyWorkerSelection({ binding, readSelection, readClipboardSlice, isCurrent: () => true, cut: true,
     write: denied, writeSlice: denied, data: clipboardData, prefetched })).toBe(true);
   expect(data.get('text/plain')).toBe('bcd');
-  expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', selection: range } });
+  expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', cut: true, selection: range } });
   submit.mockClear();
   await expect(copyWorkerSelection({ binding, readSelection, readClipboardSlice, isCurrent: () => true, cut: true,
     write: denied, writeSlice: denied, data: transfer().transfer, prefetched: null })).rejects.toThrow('Write permission denied.');
   expect(submit).not.toHaveBeenCalled();
+});
+
+test('a clipboard that refuses rich text is asked for plain text, and one that does not answer is not asked again', async () => {
+  for (const silent of [false, true]) {
+    const { binding, publish, readClipboardSlice, readSelection, submit } = fixture();
+    publish({ workerSelection: range });
+    const write = mock(async (_text: string) => {});
+    const cut = copyWorkerSelection({ binding, readSelection, readClipboardSlice, isCurrent: () => true, cut: true, write,
+      writeSlice: silent ? () => clipboardAnswer(new Promise<void>(() => {}), 5) : denied, prefetched: null });
+    if (silent) await expect(cut).rejects.toThrow('The clipboard did not answer');
+    else expect(await cut).toBe(true);
+    expect(write.mock.calls).toEqual(silent ? [] : [['bcd']]);
+    expect(submit).toHaveBeenCalledTimes(silent ? 0 : 1);
+  }
 });
 
 test('a stale capture is not taken and copy falls back to the async read', async () => {

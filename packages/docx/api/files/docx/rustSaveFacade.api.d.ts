@@ -102,6 +102,8 @@ export interface RustParagraphIds {
             ordinal: number;
             before: unknown;
             after: unknown;
+            whole?: boolean;
+            rowPlan?: boolean;
         }>;
         inserted?: Array<{
             before: number;
@@ -129,6 +131,10 @@ export interface RustParagraphIds {
             /** Whether it now goes on behind the paragraph ahead of it, or the one behind it goes on in it. */
             joinedAhead?: boolean;
             joinedBehind?: boolean;
+            /** Whether somebody decided on its mark that it goes, where the mark had to stay. */
+            went?: boolean;
+            /** Whether this is known for the markers beside passages alone: nothing is put back by it. */
+            markersOnly?: boolean;
         }>;
     }>;
 }

@@ -71,6 +71,7 @@ pub(crate) fn add_table(
         totals_rows: u32::from(new.totals_row),
         columns,
         style,
+        filtered: false,
         created: Some(CreatedTable {
             style: new.style.map(str::to_owned),
         }),

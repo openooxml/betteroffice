@@ -72,6 +72,8 @@ export declare class DocxAgentDocument {
     private readonly cursors;
     private readonly unsubscribe;
     private readonly unsubscribeProposals;
+    private readonly prefix;
+    /** For the ids that are stored in the document, which others may hold too. */
     private readonly proposalPrefix;
     private nextRef;
     private nextProposal;
@@ -227,6 +229,8 @@ export declare class DocxAgentDocument {
     private previewOffset;
     private commit;
     private plan;
+    /** `bytes` with the part names a save gives, which a source may not have. */
+    private underUsualPartNames;
     private checkCommentPart;
     private commentBaselineBytes;
     private tableStyles;

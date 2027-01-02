@@ -4,7 +4,14 @@
 use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
-use ooxml_text::{FontId, FontStore, ShapedGlyph};
+use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
+use ooxml_text::shape::{ShapeContext, shape_in_context};
+use ooxml_text::{FontId, FontStore, ShapeDirection, ShapedGlyph};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::os2::SelectionFlags;
+use skrifa::raw::types::Version16Dot16;
+use skrifa::{FontRef, MetadataProvider};
 use tiny_skia::{Color, FillRule, IntRect, Paint, Pixmap, Rect, Transform};
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -12,13 +19,13 @@ use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign};
 
 use crate::fmath;
 
-// synthetic bold nudges a second glyph pass right; synthetic italic shears.
-pub(crate) const BOLD_OFFSET_PX: f32 = 0.35;
 pub(crate) const ITALIC_SHEAR: f32 = 0.21;
+/// How far aside a letter that cannot be widened is painted a second time.
+const BOLD_ASIDE_PX: f32 = 0.35;
 
 pub(crate) const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
 
-/// A face's metrics as rustybuzz reads them, taken once when the face is
+/// A face's metrics as skrifa reads them, taken once when the face is
 /// registered: units per em, ascender, descender, and the underline and
 /// strikeout position and thickness when the font has them.
 #[derive(Clone, Copy, Debug)]
@@ -32,17 +39,65 @@ pub(crate) struct FaceInfo {
 
 impl FaceInfo {
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
-        let face = rustybuzz::Face::from_slice(bytes, 0)?;
+        let font = FontRef::new(bytes).ok()?;
+        let head = font.head().ok()?;
+        let maxp = font.maxp().ok()?;
+        let usable = (16..=16_384).contains(&head.units_per_em())
+            && matches!(head.index_to_loc_format(), 0 | 1)
+            && matches!(
+                maxp.version(),
+                Version16Dot16::VERSION_0_5 | Version16Dot16::VERSION_1_0
+            )
+            && maxp.num_glyphs() > 0;
+        if !usable {
+            return None;
+        }
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        let hhea = font.hhea().ok()?;
+        let os2 = font.os2().ok().filter(|os2| {
+            let length = match os2.version() {
+                0 => 78,
+                1 => 86,
+                2..=4 => 96,
+                5 => 100,
+                _ => return false,
+            };
+            os2.offset_data().len() >= length
+        });
+        let typographic = os2.as_ref().is_some_and(|os2| {
+            os2.version() >= 4
+                && os2
+                    .fs_selection()
+                    .contains(SelectionFlags::USE_TYPO_METRICS)
+        });
+        // each value falls back on its own: some fonts leave one of the two at zero
+        let line = |hhea: i16, typo: Option<i16>, windows: Option<i16>| {
+            let hhea = (!typographic && hhea != 0).then_some(hhea);
+            let typo = typo.filter(|&value| typographic || value != 0);
+            hhea.or(typo).or(windows).unwrap_or(0)
+        };
+        let ascender = line(
+            hhea.ascender().to_i16(),
+            os2.as_ref().map(|os2| os2.s_typo_ascender()),
+            os2.as_ref().map(|os2| os2.us_win_ascent() as i16),
+        );
+        let descender = line(
+            hhea.descender().to_i16(),
+            os2.as_ref().map(|os2| os2.s_typo_descender()),
+            os2.as_ref()
+                .map(|os2| (os2.us_win_descent() as i16).wrapping_neg()),
+        );
         Some(Self {
-            upem: face.units_per_em(),
-            ascender: face.ascender(),
-            descender: face.descender(),
-            underline: face
-                .underline_metrics()
-                .map(|metrics| (metrics.position, metrics.thickness)),
-            strikeout: face
-                .strikeout_metrics()
-                .map(|metrics| (metrics.position, metrics.thickness)),
+            upem: i32::from(metrics.units_per_em),
+            ascender,
+            descender,
+            underline: metrics
+                .underline
+                .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
+            strikeout: metrics
+                .strikeout
+                .filter(|_| os2.is_some())
+                .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
         })
     }
 }
@@ -233,10 +288,16 @@ fn paint_text_with_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
-    let fully_inside = pen >= run.clip.x
-        && pen + run_width <= run.clip.x + run.clip.w
-        && run.y - ascent >= run.clip.y
-        && run.y - descent <= run.clip.y + run.clip.h;
+    // Made bold, the outlines reach past the letters' own box.
+    let reach = if run.bold {
+        run.font_size_pt * PX_PER_PT * EMBOLDEN_EM_PER_SIDE
+    } else {
+        0.0
+    };
+    let fully_inside = pen - reach >= run.clip.x
+        && pen + run_width + reach <= run.clip.x + run.clip.w
+        && run.y - ascent - reach >= run.clip.y
+        && run.y - descent + reach <= run.clip.y + run.clip.h;
 
     if fully_inside {
         paint_run(
@@ -288,6 +349,14 @@ pub(crate) trait TextTarget {
 
     #[cfg(feature = "fonts")]
     fn fill_limit_exceeded(&mut self) {}
+
+    /// A line of a cell, or a piece of it in its own style, begins.
+    #[cfg(feature = "fonts")]
+    fn line_begins(&mut self) {}
+
+    /// Where in its line's text the glyphs that follow begin.
+    #[cfg(feature = "fonts")]
+    fn text_starts_at(&mut self, _: usize) {}
 
     /// Whether a number uses its cell's padding before it turns into `####`.
     #[cfg(feature = "fonts")]
@@ -348,7 +417,7 @@ impl TextTarget for Pixmap {
         };
         let mut cache = face.cache.borrow_mut();
         for (pos, x, y) in positions {
-            let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) else {
+            let Some((path, aside)) = glyph_path(face, &mut cache, pos.glyph_id, run.bold) else {
                 continue;
             };
             let transform = match rotation {
@@ -363,16 +432,10 @@ impl TextTarget for Pixmap {
                 ),
             };
             self.fill_path(path, paint, FillRule::Winding, transform, None);
-            if run.bold {
-                let bold = match rotation {
-                    None => transform.post_translate(BOLD_OFFSET_PX, 0.0),
-                    Some(t) => Transform {
-                        tx: transform.tx + t.cos * BOLD_OFFSET_PX,
-                        ty: transform.ty + t.sin * BOLD_OFFSET_PX,
-                        ..transform
-                    },
-                };
-                self.fill_path(path, paint, FillRule::Winding, bold, None);
+            if aside > 0.0 {
+                let (cos, sin) = rotation.map_or((1.0, 0.0), |t| (t.cos, t.sin));
+                let second = transform.post_translate(cos * aside, sin * aside);
+                self.fill_path(path, paint, FillRule::Winding, second, None);
             }
         }
     }
@@ -612,7 +675,7 @@ fn paint_rotated_text_with_face(
         let glyphs = shape(face, segment);
         let mut pen = 0.0_f32;
         for pos in &glyphs {
-            if let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) {
+            if let Some((path, aside)) = glyph_path(face, &mut cache, pos.glyph_id, run.bold) {
                 let tx0 = segment_offset + pen + pos.x_offset * scale - run_width / 2.0;
                 let ty0 = -pos.y_offset * scale - center_y_local;
                 let e = cos * tx0 - sin * ty0 + cx - ox;
@@ -626,16 +689,9 @@ fn paint_rotated_text_with_face(
                     f,
                 );
                 scratch.fill_path(path, &paint, FillRule::Winding, transform, None);
-                if run.bold {
-                    let bold = Transform::from_row(
-                        cos * scale,
-                        sin * scale,
-                        cos * shear + sin * scale,
-                        sin * shear - cos * scale,
-                        e + cos * BOLD_OFFSET_PX,
-                        f + sin * BOLD_OFFSET_PX,
-                    );
-                    scratch.fill_path(path, &paint, FillRule::Winding, bold, None);
+                if aside > 0.0 {
+                    let second = transform.post_translate(cos * aside, sin * aside);
+                    scratch.fill_path(path, &paint, FillRule::Winding, second, None);
                 }
             }
             pen += pos.x_advance * scale;
@@ -731,13 +787,25 @@ pub fn paint_stacked_text(pixmap: &mut Pixmap, run: &TextRun, cell: &DlRect, val
 /// `text` shaped at the face's units per em, so advances and offsets come
 /// back as exact font units.
 pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
-    ooxml_text::shape(face.store, face.id, text, face.units_per_em() as f32, &[])
-        .unwrap_or_default()
+    shape_towards(face, text, ShapeDirection::Auto, ShapeContext::default())
+}
+
+/// [`shape`] for a piece of a line whose writing direction is known, and the letters it joins with.
+pub(crate) fn shape_towards(
+    face: RunFace<'_>,
+    text: &str,
+    direction: ShapeDirection,
+    around: ShapeContext<'_>,
+) -> Vec<ShapedGlyph> {
+    let (store, size) = (face.store, face.units_per_em() as f32);
+    shape_in_context(store, face.id, text, size, &[], direction, None, around).unwrap_or_default()
 }
 
 /// The summed advances of `glyphs`, in font units, added as integers.
 pub(crate) fn total_advance(glyphs: &[ShapedGlyph]) -> i32 {
-    glyphs.iter().map(|glyph| glyph.x_advance as i32).sum()
+    glyphs.iter().fold(0i32, |total, glyph| {
+        total.saturating_add(glyph.x_advance as i32)
+    })
 }
 
 /// The outline of `glyph_id`, built once per face and kept in the cache.
@@ -745,17 +813,38 @@ pub(crate) fn glyph_path<'a>(
     face: RunFace<'_>,
     cache: &'a mut GlyphCache,
     glyph_id: u32,
-) -> Option<&'a tiny_skia::Path> {
-    let CachedGlyph { path, .. } = cache
-        .lookup(
+    made_bold: bool,
+) -> Option<(&'a tiny_skia::Path, f32)> {
+    let cached = if made_bold {
+        cache.lookup_emboldened(
             face.store,
             face.id,
             glyph_id,
             || u16::try_from(glyph_id).map_err(|error| error.to_string()),
             |cmds| Ok(ooxml_raster::outline_path(cmds)),
         )
-        .ok()?;
-    path.as_ref()
+    } else {
+        cache.lookup(
+            face.store,
+            face.id,
+            glyph_id,
+            || u16::try_from(glyph_id).map_err(|error| error.to_string()),
+            |cmds| Ok(ooxml_raster::outline_path(cmds)),
+        )
+    }
+    .ok()?;
+    ink(cached, made_bold)
+}
+
+/// The outline a letter is filled with, and how far aside it is filled once more.
+fn ink(cached: &CachedGlyph, made_bold: bool) -> Option<(&tiny_skia::Path, f32)> {
+    match &cached.bold_path {
+        Some(widened) if made_bold => Some((widened, 0.0)),
+        _ => {
+            let aside = if made_bold { BOLD_ASIDE_PX } else { 0.0 };
+            cached.path.as_ref().map(|path| (path, aside))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -791,6 +880,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: true,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             paint_text(&mut pixels, &run);
         }
@@ -827,6 +918,8 @@ mod tests {
                     strike: false,
                     highlight: Some(Color::from_rgba8(252, 216, 32, 127)),
                     dashed_underline: false,
+                    #[cfg(feature = "fonts")]
+                    rtl: false,
                 };
                 let mut pixels = Pixmap::new(80, 48).unwrap();
                 if rotated {
@@ -906,6 +999,8 @@ mod tests {
                 strike: flags & 16 != 0,
                 highlight: (flags & 32 != 0).then_some(Color::from_rgba8(252, 216, 32, 127)),
                 dashed_underline: flags & 64 != 0,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
             let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
@@ -949,6 +1044,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels(size, &run, &cell, 45.0, TextValign::Top, false);
         }
@@ -985,6 +1082,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels((80, 48), &run, &cell, 90.0, TextValign::Top, true);
         }
@@ -1064,47 +1163,130 @@ mod tests {
     ];
     const SIZES: [f32; 8] = [-11.0, -0.0, 0.0, 1.0, 8.5, 11.0, 22.0, 72.0];
 
-    fn rustybuzz_width(face: &rustybuzz::Face<'_>, text: &str, size: f32) -> f32 {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
-        buffer.push_str(text);
-        let glyphs = rustybuzz::shape(face, &[], buffer);
-        let total: i32 = glyphs.glyph_positions().iter().map(|p| p.x_advance).sum();
-        total as f32 * (size * PX_PER_PT / face.units_per_em() as f32)
+    /// The bundled font's shaped advance sums, in font units, for `TEXTS`.
+    const ADVANCES: [i32; 9] = [0, 10704, 1389, 11816, 2667, 12919, 6691, 2076, 14002];
+
+    /// The shared stack shapes the bundled font to these advance sums.
+    #[test]
+    fn shaped_advances_are_pinned() {
+        with_embedded(|face| {
+            let totals: Vec<i32> = TEXTS
+                .iter()
+                .map(|text| total_advance(&shape(face, text)))
+                .collect();
+            assert_eq!(totals, ADVANCES);
+        });
     }
 
-    /// The shared stack measures exactly what rustybuzz did, bit for bit,
-    /// including a run long enough to overflow an f32 sum of font units.
+    /// The shared stack scales the shaped advances by this formula, bit for
+    /// bit, including a run long enough to overflow an f32 sum of font units.
     #[test]
-    fn measure_text_matches_rustybuzz() {
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
+    fn measure_text_matches_the_shaped_advances() {
         let long = "a".repeat(32_767);
-        for text in TEXTS.iter().copied().chain(std::iter::once(long.as_str())) {
-            for size in SIZES {
-                assert_eq!(
-                    measure_text(text, size).to_bits(),
-                    rustybuzz_width(&face, text, size).to_bits(),
-                    "{text:?} at {size}pt"
-                );
+        with_embedded(|face| {
+            for text in TEXTS.iter().copied().chain(std::iter::once(long.as_str())) {
+                let total = total_advance(&shape(face, text));
+                for size in SIZES {
+                    let expected = total as f32 * (size * PX_PER_PT / face.units_per_em() as f32);
+                    assert_eq!(
+                        measure_text(text, size).to_bits(),
+                        expected.to_bits(),
+                        "{text:?} at {size}pt"
+                    );
+                }
             }
+        });
+    }
+
+    /// The metrics taken at registration are the bundled Carlito's own:
+    /// 2048 upem, hhea 1950/-550, post underline -103/194, OS/2 strikeout
+    /// 512/134.
+    #[test]
+    fn face_info_matches_the_font() {
+        with_embedded(|font| {
+            assert_eq!(font.units_per_em(), 2048);
+            assert_eq!(font.ascender(), 1950);
+            assert_eq!(font.descender(), -550);
+            assert_eq!(font.underline_metrics(), Some((-103, 194)));
+            assert_eq!(font.strikeout_metrics(), Some((512, 134)));
+        });
+    }
+
+    /// `FONT_BYTES` with one 16-bit field of a table replaced.
+    fn patched(edits: &[(&[u8; 4], usize, u16)]) -> Vec<u8> {
+        let mut bytes = FONT_BYTES.to_vec();
+        for &(tag, at, value) in edits {
+            let entry = (12..bytes.len())
+                .step_by(16)
+                .find(|&entry| &bytes[entry..entry + 4] == tag)
+                .unwrap();
+            let start = u32::from_be_bytes(bytes[entry + 8..entry + 12].try_into().unwrap());
+            let at = start as usize + at;
+            bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn fonts_without_a_usable_em_or_glyph_count_are_refused() {
+        for edit in [
+            (b"head", 18, 0),
+            (b"head", 18, 16_385),
+            (b"head", 50, 2),
+            (b"maxp", 2, 1),
+            (b"maxp", 4, 0),
+        ] {
+            assert!(FaceInfo::read(&patched(&[edit])).is_none());
         }
     }
 
-    /// The metrics taken at registration are the font's own.
+    /// `hhea` holds the ascender at 4 and the descender at 6; `OS/2` holds its
+    /// version at 0, `fsSelection` at 62, the typographic pair at 68 and 70 and
+    /// the Windows pair at 74 and 76.
     #[test]
-    fn face_info_matches_the_font() {
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
+    fn line_metrics_keep_their_sign_and_fall_back_one_by_one() {
+        let line = |edits: &[(&[u8; 4], usize, u16)]| {
+            let info = FaceInfo::read(&patched(edits)).unwrap();
+            (info.ascender, info.descender)
+        };
+        let typo = [(b"OS/2", 68, 1500), (b"OS/2", 70, -400i16 as u16)];
+        let windows = [(b"OS/2", 74, 1700), (b"OS/2", 76, 600)];
+        let tables: Vec<_> = typo.iter().chain(&windows).copied().collect();
+        let with = |more: &[(&'static [u8; 4], usize, u16)]| line(&[&tables[..], more].concat());
+        assert_eq!(with(&[]), (1950, -550));
+        assert_eq!(with(&[(b"hhea", 6, 0)]), (1950, -400));
+        assert_eq!(with(&[(b"hhea", 6, 0), (b"OS/2", 70, 0)]), (1950, -600));
+        assert_eq!(with(&[(b"hhea", 6, 200)]), (1950, 200));
+        let flag = (b"OS/2", 62, 1 << 7);
+        assert_eq!(with(&[flag, (b"OS/2", 0, 4)]), (1500, -400));
+        assert_eq!(with(&[flag, (b"OS/2", 0, 3)]), (1950, -550));
+        assert_eq!(with(&[(b"hhea", 6, 0), (b"OS/2", 0, 6)]), (1950, 0));
+    }
+
+    #[test]
+    fn a_letter_that_cannot_be_widened_is_painted_a_second_time_aside() {
         with_embedded(|font| {
-            assert_eq!(font.units_per_em(), face.units_per_em());
-            assert_eq!(font.ascender(), face.ascender());
-            assert_eq!(font.descender(), face.descender());
-            assert_eq!(
-                font.underline_metrics(),
-                face.underline_metrics().map(|m| (m.position, m.thickness))
-            );
-            assert_eq!(
-                font.strikeout_metrics(),
-                face.strikeout_metrics().map(|m| (m.position, m.thickness))
-            );
+            let glyph = shape(font, "a")[0].glyph_id;
+            let built = std::cell::Cell::new(0);
+            let cached = |cache: &mut GlyphCache, refuses: bool| {
+                built.set(0);
+                let build = |cmds: &[ooxml_text::PathCmd]| {
+                    built.set(built.get() + 1);
+                    match refuses && built.get() == 2 {
+                        true => Err("too large".to_owned()),
+                        false => Ok(ooxml_raster::outline_path(cmds)),
+                    }
+                };
+                let cached =
+                    cache.lookup_emboldened(font.store, font.id, glyph, || Ok(glyph as u16), build);
+                let cached = cached.unwrap();
+                let (path, aside) = ink(cached, true).unwrap();
+                (Some(path) == cached.path.as_ref(), aside)
+            };
+            let widened = cached(&mut GlyphCache::default(), false);
+            assert_eq!(widened, (false, 0.0));
+            let refused = cached(&mut GlyphCache::default(), true);
+            assert_eq!(refused, (true, BOLD_ASIDE_PX));
         });
     }
 
@@ -1114,23 +1296,24 @@ mod tests {
         with_embedded(|font| {
             let glyphs = shape(font, "aa");
             let mut cache = font.cache.borrow_mut();
-            let first = glyph_path(font, &mut cache, glyphs[0].glyph_id).cloned();
-            let again = glyph_path(font, &mut cache, glyphs[1].glyph_id).cloned();
+            let first = glyph_path(font, &mut cache, glyphs[0].glyph_id, false)
+                .map(|(path, _)| path.clone());
+            let again = glyph_path(font, &mut cache, glyphs[1].glyph_id, false)
+                .map(|(path, _)| path.clone());
             assert!(first.is_some());
             assert_eq!(first, again);
         });
     }
 
-    /// Through a registered face, the bundled-font path measures what
-    /// rustybuzz did on the same bytes.
+    /// Through a registered face, the bundled-font path measures the same
+    /// advances the embedded face does on the same bytes.
     #[cfg(feature = "fonts")]
     #[test]
-    fn measure_with_registered_faces_matches_rustybuzz() {
+    fn measure_with_registered_faces_matches_the_embedded_font() {
         let mut fonts = crate::RasterFonts::default();
         fonts
             .register_font("Carlito", false, false, FONT_BYTES.to_vec(), false, false)
             .unwrap();
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
         let (faces, stack) = fonts.chain_with_stack("Carlito", false, false);
         for text in [
             "Hello, world!",
@@ -1138,12 +1321,10 @@ mod tests {
             "e\u{301} A\u{30a}",
             "1,234.50 $ (12%)",
         ] {
-            let mut buffer = rustybuzz::UnicodeBuffer::new();
-            buffer.push_str(text);
-            let glyphs = rustybuzz::shape(&face, &[], buffer);
-            let total: i32 = glyphs.glyph_positions().iter().map(|p| p.x_advance).sum();
+            let mut total = 0;
+            with_embedded(|face| total = total_advance(&shape(face, text)));
             for size in SIZES {
-                let expected = total as f32 * size * PX_PER_PT / face.units_per_em() as f32;
+                let expected = total as f32 * size * PX_PER_PT / 2048.0;
                 assert_eq!(
                     measure_text_with_fonts(faces, stack, text, size).to_bits(),
                     expected.to_bits(),
@@ -1160,6 +1341,6 @@ mod native;
 #[cfg(feature = "fonts")]
 pub use native::FontStack;
 #[cfg(feature = "fonts")]
-pub(crate) use native::{FontFace, measure_text_with_fonts};
+pub(crate) use native::{FontFace, InLine, measure_piece, measure_text_with_fonts, paint_piece};
 #[cfg(feature = "fonts")]
 pub use native::{TextRun, paint_rotated_text, paint_stacked_text, paint_text};

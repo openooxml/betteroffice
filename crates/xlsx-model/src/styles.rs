@@ -899,6 +899,17 @@ pub struct Stylesheet {
     text_languages: std::sync::Arc<TextLanguages>,
 }
 
+crate::old_text_record!(Stylesheet {
+    fonts "fonts", fills "fills", borders "borders", cell_xfs "cell_xfs", num_fmts "num_fmts",
+    theme "theme", indexed_colors "indexed_colors" omit, dxfs "dxfs" omit,
+    format_sources "format_sources" omit, exact_style_indices "exact_style_indices" omit,
+    released_xfs "released_xfs" omit,
+} without {
+    dxf_fills_differ, saved_plain, bound_plain, xfs_with_extra_xml, builtin_number_formats,
+    derived_memo, font_memo, fill_memo, border_memo, xf_memo, fmt_memo, currency_memo,
+    text_languages,
+});
+
 /// the languages besides English that text in formulas is read in. every copy
 /// of a stylesheet shares them.
 #[derive(Debug, Default)]
@@ -936,6 +947,13 @@ impl Stylesheet {
     #[doc(hidden)]
     pub fn note_dxf_fill_colors_differ(&mut self, index: u32) {
         self.dxf_fills_differ.insert(index);
+    }
+
+    /// Take what is noted of the source's `dxfs`, whose indexes a workbook keeps.
+    #[doc(hidden)]
+    pub fn inherit_dxf_fill_notes(&mut self, source: &Self) {
+        self.dxf_fills_differ
+            .extend(source.dxf_fills_differ.iter().copied());
     }
 }
 

@@ -585,6 +585,64 @@ fn reads_a_table_part_through_the_worksheet_relationships() {
 }
 
 #[test]
+fn a_table_is_filtered_once_a_value_is_chosen() {
+    let part = |filter: &str| {
+        format!(
+            r#"<table id="1" displayName="Sales" ref="B2:D12"><autoFilter ref="B2:D12">{filter}</autoFilter><tableColumns count="1"><tableColumn id="1" name="Region"/></tableColumns></table>"#
+        )
+    };
+    for (filter, filtered) in [
+        ("", false),
+        (r#"<filterColumn colId="0" hiddenButton="1"/>"#, false),
+        (
+            r#"<sortState ref="B3:D12"><sortCondition ref="B3:B12" customList="top10"/></sortState>"#,
+            false,
+        ),
+        (
+            r#"<filterColumn colId="0"><filters><filter val="North"/></filters></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><filters blank="1"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><customFilters><customFilter operator="greaterThan" val="5"/></customFilters></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="1"><top10 val="3"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><dynamicFilter type="today"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><colorFilter dxfId="0"/></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><iconFilter iconSet="3Arrows" iconId="0"/></filterColumn>"#,
+            true,
+        ),
+        // as newer kinds of filters may stand there
+        (
+            r#"<filterColumn colId="0"><extLst><ext uri="{0}"><x14:iconFilter xmlns:x14="urn:14" iconSet="3Stars" iconId="0"/></ext></extLst></filterColumn>"#,
+            true,
+        ),
+        (
+            r#"<filterColumn colId="0"><mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="x14"><x14:iconFilter xmlns:x14="urn:14" iconSet="3Stars" iconId="0"/></mc:Choice></mc:AlternateContent></filterColumn>"#,
+            true,
+        ),
+    ] {
+        let wb = parse_workbook(&package_with_table(&part(filter))).unwrap();
+        assert_eq!(wb.tables[0].filtered, filtered, "{filter}");
+        assert_eq!(wb.tables[0].columns, ["Region"], "{filter}");
+    }
+}
+
+#[test]
 fn a_table_part_without_a_usable_ref_or_name_is_skipped() {
     for table in [
         r#"<table id="1" displayName="Sales"><tableColumns/></table>"#,
@@ -3780,6 +3838,7 @@ fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
             totals_rows: 0,
             columns: vec!["A & B".into()],
             style: Vec::new(),
+            filtered: false,
             created: Some(xlsx_model::CreatedTable::default()),
         });
         let saved =
@@ -6760,7 +6819,8 @@ fn follows_a_drawing_named_with_extra_leading_slashes_once() {
     );
     let sheet = "xl/worksheets/sheet1.xml";
     let drawings = crate::chart::sheet_drawings(&source, sheet).unwrap().len();
-    let anchors = crate::drawing_anchors::sheet_drawing_anchors(&source, sheet).len();
+    let anchors =
+        crate::drawing_anchors::sheet_drawing_anchors(&source, sheet, &Default::default()).len();
     let parsed = parse_workbook_with_package(&source).unwrap();
     let charts = parsed.workbook.sheets[0].charts.len();
     let mut objects = 0;
@@ -9292,9 +9352,9 @@ fn an_interior_hole_of_the_file_keeps_the_stored_points() {
     );
 }
 
-/// A series that stores no points and has a hole in the file is left out until it is edited.
+/// A series that stores no points is drawn from its cells, with a hole of the file or of an edit.
 #[test]
-fn an_edited_interior_hole_is_drawn_where_no_points_are_stored() {
+fn an_interior_hole_is_drawn_where_no_points_are_stored() {
     let mut chart = String::from_utf8(three_point_chart()).unwrap();
     for cache in ["strCache", "numCache"] {
         let from = chart.find(&format!("<c:{cache}>")).unwrap();
@@ -9303,49 +9363,62 @@ fn an_edited_interior_hole_is_drawn_where_no_points_are_stored() {
         chart.replace_range(from..to, "");
     }
     let holed = holed_source(CellValue::Empty);
-    let opened = edited_series(chart.as_bytes(), &holed, &holed);
-    assert!(opened.values.is_empty());
+    let whole = holed_source(CellValue::Number { value: 7.0 });
+    for before in [&holed, &whole] {
+        let series = edited_series(chart.as_bytes(), &holed, before);
+        assert_eq!(series.values.len(), 3);
+        assert!(series.values[1].is_nan());
+        assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+        assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+    }
+}
+
+/// A word among the numbers of a series counts as zero and an error is told from a blank, in an
+/// edited chart and in one whose file stores no point for such a cell. Any stored point stays.
+#[test]
+fn a_word_and_an_error_among_the_numbers_are_no_hole() {
+    let part = three_point_chart();
+    let point = r#"<c:pt idx="1"><c:v>7</c:v></c:pt>"#;
+    let without = String::from_utf8(part.clone()).unwrap().replace(point, "");
+    assert!(without.len() < part.len());
     let before = holed_source(CellValue::Number { value: 7.0 });
-    let series = edited_series(chart.as_bytes(), &holed, &before);
-    assert_eq!(series.values.len(), 3);
-    assert!(series.values[1].is_nan());
-    assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
-    assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+    let word = CellValue::Text {
+        value: "n/a".to_owned(),
+    };
+    let error = |value| CellValue::Error { value };
+    for (cell, point, value, [not_available, errors]) in [
+        (word, "0", Some(0.0), [&[][..], &[]]),
+        (error(ErrorValue::NA), "#N/A", None, [&[1], &[]]),
+        (error(ErrorValue::Div0), "#DIV/0!", None, [&[], &[1]]),
+    ] {
+        let workbook = holed_source(cell);
+        for series in [
+            edited_series(&part, &workbook, &before),
+            edited_series(without.as_bytes(), &workbook, &workbook),
+        ] {
+            assert_eq!(series.values.len(), 3, "{point}");
+            let middle = series.values[1];
+            assert_eq!(middle.is_finite().then_some(middle), value, "{point}");
+            assert_eq!([series.values[0], series.values[2]], [12.0, 9.0], "{point}");
+            assert_eq!(series.not_available_indices, not_available, "{point}");
+            assert_eq!(series.error_indices, errors, "{point}");
+        }
+        let kept = edited_series(&part, &workbook, &workbook);
+        assert_eq!(kept.values, [12.0, 7.0, 9.0], "{point}");
+    }
 }
 
 /// The value after a hole keeps its slot, under its own category label.
 #[test]
 fn an_interior_hole_projects_as_a_gap() {
     let before = holed_source(CellValue::Number { value: 7.0 });
-    for (middle, reason) in [
-        (CellValue::Empty, "a cleared cell"),
-        (
-            CellValue::Text {
-                value: "n/a".to_owned(),
-            },
-            "text where a number was",
-        ),
-        (
-            CellValue::Error {
-                value: ErrorValue::NA,
-            },
-            "an =NA() result",
-        ),
-    ] {
-        let series = edited_series(&three_point_chart(), &holed_source(middle), &before);
-        assert_eq!(series.values.len(), 3, "{reason}");
-        assert!(series.values[1].is_nan(), "{reason}");
-        assert_eq!(
-            [series.values[0], series.values[2]],
-            [12.0, 9.0],
-            "{reason}"
-        );
-        assert_eq!(
-            series.categories,
-            vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
-            "{reason}"
-        );
-    }
+    let holed = holed_source(CellValue::Empty);
+    let series = edited_series(&three_point_chart(), &holed, &before);
+    assert_eq!(series.values.len(), 3);
+    assert!(series.values[1].is_nan());
+    assert!(series.not_available_indices.is_empty() && series.error_indices.is_empty());
+    assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+    assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
 }
 
 #[test]

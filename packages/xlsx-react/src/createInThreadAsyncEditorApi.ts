@@ -1,6 +1,6 @@
 import type { CalculationStatus, SaveResult } from '@betteroffice/xlsx';
 import { XlsxSaveRefusedError } from './XlsxSaveRefusedError';
-import { editorExportFaces } from './useDefaultFonts';
+import { inThreadExportFaces, type InThreadFonts } from './useInThreadFonts';
 import type { XlsxEditorApi } from './XlsxEditor.types';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
@@ -16,6 +16,7 @@ export function createInThreadAsyncEditorApi(
   saveWithWarnings?: () => SaveResult,
   afterInput?: <T>(operation: () => T) => Promise<T>,
   recalculate?: () => Promise<CalculationStatus>,
+  openedFonts: () => InThreadFonts | undefined = () => undefined,
 ): XlsxAsyncEditorApi {
   async function read<T>(operation: () => T): Promise<T> {
     await api.flushPendingInput();
@@ -166,13 +167,13 @@ export function createInThreadAsyncEditorApi(
     } : null,
     focus: api.focus,
     async renderPng(target, options = {}) {
-      const { signal, ...rest } = options;
+      const { signal, onDiagnostic, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
       const defaults = defaultFonts();
       return await read(async () => {
-        const fonts = wire.fonts ?? await editorExportFaces(handle.renderPngFonts(captured, wire), null, defaults, captured);
-        return handle.renderPng(captured, { ...wire, fonts, signal });
+        const fonts = wire.fonts ?? await inThreadExportFaces(openedFonts(), handle.renderPngFonts(captured, wire), defaults, captured);
+        return handle.renderPng(captured, { ...wire, fonts, signal, ...onDiagnostic && { onDiagnostic } });
       });
     },
     exportStructured(options) {

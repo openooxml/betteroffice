@@ -60,6 +60,7 @@ pub(crate) struct EvaluationBudget {
     pub(crate) criteria_index_reads: Cell<u64>,
     criteria_cache: Rc<RefCell<CriteriaCache>>,
     hidden_rows: RefCell<HashMap<SheetId, (RangeInclusive<u32>, RowSpans)>>,
+    filtered: RefCell<HashMap<SheetId, bool>>,
 }
 
 /// rows as inclusive spans in order.
@@ -113,6 +114,7 @@ impl EvaluationBudget {
             criteria_index_reads: Cell::new(0),
             criteria_cache: Rc::new(RefCell::new(CriteriaCache::default())),
             hidden_rows: RefCell::default(),
+            filtered: RefCell::default(),
         }
     }
 
@@ -313,6 +315,25 @@ impl<'a> EvalContext<'a> {
 
     pub(crate) fn parse_number(&self, raw: &str) -> Option<f64> {
         parse_num(raw).or_else(|| self.currency_coercion.currency_number(raw))
+    }
+
+    /// whether a filter of `sheet` has a value chosen, its own or that of a table. Excel then
+    /// leaves out every hidden row there, hidden by hand or outside the filter too.
+    pub(crate) fn is_filtered(&self, sheet: SheetId) -> bool {
+        let read = || {
+            self.provider.workbook().is_some_and(|book| {
+                let own = book.sheet(sheet).and_then(|it| it.auto_filter.as_ref());
+                let mut tables = book.tables.iter();
+                own.is_some_and(crate::functions::stats::chooses)
+                    || tables.any(|table| table.filtered && table.sheet == sheet)
+            })
+        };
+        match &self.shared_budget {
+            Some(budget) => *(budget.filtered.borrow_mut())
+                .entry(sheet)
+                .or_insert_with(read),
+            None => read(),
+        }
     }
 
     /// the hidden rows of `sheet`, all of those in `rows`. the first total of a
@@ -1005,17 +1026,19 @@ pub(crate) fn evaluate_cell_formula(
     })
 }
 
+/// whether `expr` is a number, one cell, or an operation on these.
+pub(crate) fn single(expr: &Expr) -> bool {
+    match expr {
+        Expr::Number(_) | Expr::Ref { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
+        Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
+        _ => false,
+    }
+}
+
 /// MMULT, SERIESSUM and INDEX read a written array constant whole when the call
 /// is all the cell holds. `None` leaves every other shape to [`evaluate`].
 fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
-    fn single(expr: &Expr) -> bool {
-        match expr {
-            Expr::Number(_) | Expr::Ref { .. } => true,
-            Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
-            Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
-            _ => false,
-        }
-    }
     fn written(expr: &Expr) -> bool {
         match expr {
             Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,

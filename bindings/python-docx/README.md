@@ -254,7 +254,7 @@ is the gap this fills.
 | `document.layout(input)` | paginate a measured envelope |
 | `document.read_pages(start=0, limit=None)` | read text, tables, pictures and chart values by page |
 | `document.register_font` / `register_image` | raster resources |
-| `document.render_png(target, *, scale=1.0)` | lay out and rasterize a zero-based page |
+| `document.render_png(target, *, scale=1.0)` | rasterize a zero-based page; from the second picture on, the layout is kept |
 | `document.render_display_list_png(display_list, page=0)` | rasterize an existing layout |
 | `document.save()` / `save_path(path)` | serialize to DOCX |
 

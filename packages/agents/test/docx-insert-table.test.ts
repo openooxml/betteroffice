@@ -43,6 +43,29 @@ async function refusal(promise: Promise<unknown>): Promise<DocumentToolError> {
   throw new Error('Expected the edit to be refused.');
 }
 
+test('rows and cells of a table in a locked content control are refused by the name of the lock', async () => {
+  const row = (...texts: string[]) => `<w:tr>${texts.map(text => tableCell(text)).join('')}</w:tr>`;
+  const held = (lock: string) => bodyFixture('<w:p><w:r><w:t>Before</w:t></w:r></w:p>' +
+    `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
+    `${row('A', 'B')}${row('C', 'D')}</w:tbl></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>`);
+  for (const lock of ['contentLocked', 'sdtContentLocked', 'sdtLocked']) {
+    for (const op of ['insert_table_row', 'delete_table_row', 'merge_cells'] as const) {
+      const doc = await open(await held(lock));
+      const [first, second] = ['A', 'B'].map(text => item(doc, text).ref);
+      const change = doc.edit({ version: doc.list().version, edits: [
+        op === 'insert_table_row' ? { op, row: first, position: 'after', cells: ['x', 'y'] }
+          : op === 'delete_table_row' ? { op, row: first } : { op, from: first, to: second },
+      ] });
+      if (lock === 'sdtLocked') await change;
+      else expect(await refusal(change)).toMatchObject({ code: 'PROTECTED_CONTENT', message: 'This table is in a content control whose content is locked. No batch edits were applied.' });
+      const [saved] = tables(await documentXml(await doc.export()));
+      const [text, cells] = lock !== 'sdtLocked' ? ['A|B|C|D', 4]
+        : op === 'insert_table_row' ? ['A|B|x|y|C|D', 6] : op === 'delete_table_row' ? ['C|D', 2] : ['A|B|C|D', 3];
+      expect([lock, op, textOf(saved!), saved!.match(/<w:tc[ >]/g)!.length]).toEqual([lock, op, text, cells]);
+    }
+  }
+});
+
 test('insert_table adds a bordered full-width table after a paragraph and returns its cell refs', async () => {
   const doc = await open(await editFixture());
   const receipt = await doc.edit({

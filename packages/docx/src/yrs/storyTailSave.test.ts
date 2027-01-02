@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { saveEditorDocument } from './editorSave';
+import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, yrsToDocument, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -100,3 +101,70 @@ for (const [saveName, save] of Object.entries(SAVES)) {
     expect(saved).toContain('Targe');
   });
 }
+
+const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const code = (text: string) => `<w:r><w:delInstrText xml:space="preserve"> ${text} </w:delInstrText></w:r>`;
+const shown = '<w:r><w:delText>7</w:delText></w:r>';
+const FIELDS: Record<string, string> = {
+  'a field in a field': `${mark('begin')}${code('ADDIN EN.CITE')}${mark('begin')}${code('ADDIN EN.CITE.DATA')}${mark('end')}${mark('separate')}${shown}${mark('end')}`,
+  'a linked page reference': `<w:hyperlink w:anchor="a">${mark('begin')}${code('PAGEREF a')}${mark('separate')}${shown}${mark('end')}</w:hyperlink>`,
+};
+const UNTOUCHED = '<w:p><w:r><w:t xml:space="preserve">Cited </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QUFB</w:fldData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(1)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>Place</w:t></w:r></w:smartTag></w:p>';
+const LAST = '<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>after</w:t></w:r></w:p>';
+describe.skipIf(!readFieldsInChanges)('deciding a struck field in a body whose last line holds a page break', () => {
+  for (const [fieldName, field] of Object.entries(FIELDS)) {
+    for (const how of ['acceptChange', 'rejectChange'] as const) {
+      test(`${how} of ${fieldName} keeps the other lines as they are`, async () => {
+        const struck = `<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:del w:id="9" w:author="Ada" w:date="2026-01-01T00:00:00Z">${field}</w:del><w:r><w:t>.</w:t></w:r></w:p>`;
+        readFieldsInChanges!(true);
+        try {
+          const session = await createYrsSession();
+          open.push(session);
+          openedAsSet(session).openDocx(makeDocx(documentOf(`${struck}${UNTOUCHED}${LAST}`)), true);
+          for (let [next] = session.listRevisions(); next; [next] = session.listRevisions()) session[how]({ revisionId: next.revisionId });
+          const saved = partOf((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+          expect(saved).toContain(UNTOUCHED);
+          expect(saved).toContain(LAST);
+          expect(saved).not.toContain('<w:del ');
+          expect(saved.match(/"begin"/g)).toHaveLength(how === 'acceptChange' ? 1 : 1 + field.split('"begin"').length - 1);
+        } finally {
+          readFieldsInChanges!(false);
+        }
+      });
+    }
+  }
+
+  const own = `<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:del w:id="9" w:author="Ada" w:date="2026-01-01T00:00:00Z">${FIELDS['a linked page reference']}</w:del></w:p>`;
+  const alone = async (body: string, edit: (session: YrsSession, paraIds: string[]) => void): Promise<string> => {
+    readFieldsInChanges!(true);
+    try {
+      const session = await createYrsSession();
+      open.push(session);
+      openedAsSet(session).openDocx(makeDocx(documentOf(body)), true);
+      edit(session, session.paragraphs('body').map(({ paraId }) => paraId));
+      return partOf((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+    } finally {
+      readFieldsInChanges!(false);
+    }
+  };
+
+  test('bold set in another line in the same save is written', async () => {
+    const other = '<w:p><w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>Paris</w:t></w:r></w:smartTag><w:ins w:id="11" w:author="Ben" w:date="2026-01-02T00:00:00Z"><w:r><w:t xml:space="preserve"> too</w:t></w:r></w:ins></w:p>';
+    const saved = await alone(`${own}${other}${LAST}`, (session, paraIds) => {
+      const change = session.listRevisions().find(({ revisionId }) => revisionId === '9')!;
+      session.acceptChange({ revisionId: change.revisionId });
+      session.formatRange({ story: 'body', start: { paraId: paraIds[1]!, offset: 0 }, end: { paraId: paraIds[1]!, offset: 5 } }, { bold: true });
+    });
+    expect(saved).toMatch(/<w:b\/>(?:(?!<w:t).)*<w:t[^>]*>Paris/);
+  });
+
+  test('another style for a line with a linked field keeps every page break once', async () => {
+    const link = '<w:p><w:hyperlink w:anchor="a"><w:r><w:t>one</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>two</w:t></w:r></w:hyperlink><w:r><w:br w:type="page"/></w:r></w:p>';
+    const field = FIELDS['a linked page reference']!.replaceAll('w:delInstrText', 'w:instrText').replaceAll('w:delText', 'w:t');
+    const saved = await alone(`${link}<w:p>${field}</w:p>${LAST}`, (session, paraIds) => {
+      session.applyParagraphStyle({ story: 'body', start: { paraId: paraIds[1]!, offset: 0 }, end: { paraId: paraIds[1]!, offset: 1 } }, 'Heading1');
+    });
+    expect(saved).toContain('<w:pStyle w:val="Heading1"/>');
+    expect(saved.match(/<w:br w:type="page"\/>/g)).toHaveLength(2);
+  });
+});

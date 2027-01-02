@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, bail};
-use rustybuzz::{Face, GlyphBuffer, UnicodeBuffer};
-use vello::kurbo::{Affine, BezPath, Line, Rect, Stroke};
+use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
+use vello::kurbo::{Affine, BezPath, Join, Line, Rect, Stroke};
 use vello::peniko::{
     Blob, Color, Extend, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
     ImageQuality,
@@ -18,13 +20,35 @@ use crate::scene_shared::{
     PageScene, SkipStats, draw_placeholder, strict_color, with_clip_layers, with_dashes,
 };
 
-const BOLD_OFFSET_PX: f32 = 0.35;
 const ITALIC_SHEAR: f64 = 0.21;
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const FONT_BYTES: &[u8] = include_bytes!("../../../crates/xlsx-raster/assets/Carlito-Regular.ttf");
 
-static FACE: LazyLock<Face<'static>> =
-    LazyLock::new(|| Face::from_slice(FONT_BYTES, 0).expect("embedded Carlito is a valid font"));
+static FACE: LazyLock<Font> =
+    LazyLock::new(|| Font::new(FONT_BYTES, 0).expect("embedded Carlito is a valid font"));
+
+/// The embedded Carlito's style metrics, in font units.
+struct FaceMetrics {
+    ascender: f32,
+    descender: f32,
+    underline: Option<(f32, f32)>,
+    strikeout: Option<(f32, f32)>,
+}
+
+static FACE_METRICS: LazyLock<FaceMetrics> = LazyLock::new(|| {
+    let font = FontRef::new(FONT_BYTES).expect("embedded Carlito is a valid font");
+    let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+    FaceMetrics {
+        ascender: metrics.ascent,
+        descender: metrics.descent,
+        underline: metrics
+            .underline
+            .map(|decoration| (decoration.offset, decoration.thickness)),
+        strikeout: metrics
+            .strikeout
+            .map(|decoration| (decoration.offset, decoration.thickness)),
+    }
+});
 
 pub fn translate_sheet(display_list: &DisplayList) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
@@ -233,6 +257,9 @@ fn translate_command(
             rotation_box: _,
             rotation_valign: _,
             stacked,
+            rtl: _,
+            reading_order: _,
+            explicit_align: _,
             wrap,
             runs: text_runs,
         } => {
@@ -334,15 +361,16 @@ fn prepare_pieces(
         .map(|piece| measure_text(&text[piece.range.clone()], piece.font_size))
         .collect();
     let total: f32 = widths.iter().sum();
-    let mut pen = match align {
+    let left = match align {
         Align::Left => x,
         Align::Center => x - total / 2.0,
         Align::Right => x - total,
     };
+    let places = xlsx_render::piece_places(pieces, &widths, left);
     let mut prepared = Vec::with_capacity(pieces.len());
-    for (piece, width) in pieces.iter().zip(widths) {
+    for (piece, x) in pieces.iter().zip(places) {
         prepared.push(PreparedText::new(
-            pen,
+            x,
             y,
             &text[piece.range.clone()],
             piece.font_size,
@@ -356,7 +384,6 @@ fn prepare_pieces(
             None,
             false,
         )?);
-        pen += width;
     }
     Ok(prepared)
 }
@@ -605,9 +632,6 @@ impl PreparedText {
     fn paint(&self, scene: &mut Scene, font: &FontData) {
         self.paint_highlight(scene);
         self.paint_glyphs(scene, font, self.pen);
-        if self.bold {
-            self.paint_glyphs(scene, font, self.pen + BOLD_OFFSET_PX);
-        }
         self.paint_decorations(scene);
     }
 
@@ -615,8 +639,8 @@ impl PreparedText {
         let Some(color) = self.highlight else {
             return;
         };
-        let ascent = FACE.ascender() as f32 * self.scale;
-        let descent = -FACE.descender() as f32 * self.scale;
+        let ascent = FACE_METRICS.ascender * self.scale;
+        let descent = -FACE_METRICS.descender * self.scale;
         let rect = Rect::new(
             f64::from(self.pen - 2.0),
             f64::from(self.baseline - ascent - 1.0),
@@ -628,16 +652,25 @@ impl PreparedText {
 
     fn paint_glyphs(&self, scene: &mut Scene, font: &FontData, pen: f32) {
         let glyph_transform = self.italic.then_some(Affine::skew(ITALIC_SHEAR, 0.0));
+        let transform = Affine::translate((f64::from(pen), f64::from(self.baseline)));
         scene
             .draw_glyphs(font)
             .font_size(self.font_size_px)
             .brush(self.color)
             .glyph_transform(glyph_transform)
-            .transform(Affine::translate((
-                f64::from(pen),
-                f64::from(self.baseline),
-            )))
+            .transform(transform)
             .draw(Fill::NonZero, self.glyphs.iter().copied());
+        if self.bold {
+            let mut stroke = Stroke::new(f64::from(self.font_size_px) / 32.0);
+            stroke.join = Join::Round;
+            scene
+                .draw_glyphs(font)
+                .font_size(self.font_size_px)
+                .brush(self.color)
+                .glyph_transform(glyph_transform)
+                .transform(transform)
+                .draw(&stroke, self.glyphs.iter().copied());
+        }
     }
 
     fn paint_decorations(&self, scene: &mut Scene) {
@@ -646,13 +679,9 @@ impl PreparedText {
         }
         let em = FACE.units_per_em() as f32;
         if self.underline {
-            let metrics = FACE.underline_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(-0.1 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.underline;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(-0.1 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             self.paint_bar(scene, position, thickness);
             if self.double_underline {
                 let line = (thickness * self.scale).max(0.5);
@@ -661,23 +690,15 @@ impl PreparedText {
             }
         }
         if self.strike {
-            let metrics = FACE.strikeout_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(0.26 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.strikeout;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(0.26 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             self.paint_bar(scene, position, thickness);
         }
         if self.dashed_underline {
-            let metrics = FACE.underline_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(-0.1 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.underline;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(-0.1 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             let height = (thickness * self.scale).max(0.5);
             let y = self.baseline - position * self.scale - height / 2.0;
             let dash = 3.0_f32.max(height * 2.0);
@@ -720,10 +741,14 @@ fn measure_text(text: &str, font_size_pt: f32) -> f32 {
     advance as f32 * font_size_pt * PX_PER_PT / FACE.units_per_em() as f32
 }
 
-fn shape(text: &str) -> GlyphBuffer {
-    let mut buffer = UnicodeBuffer::new();
+fn shape(text: &str) -> Buffer {
+    let shaper = ShaperFont::new(&FACE);
+    let mut buffer = Buffer::new();
     buffer.push_str(text);
-    rustybuzz::shape(&FACE, &[], buffer)
+    buffer.guess_segment_properties();
+    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
+        .expect("the embedded Carlito font shapes");
+    buffer
 }
 
 fn build_path(commands: &[GeometryPathCommand]) -> Result<BezPath, String> {
@@ -848,9 +873,16 @@ fn command_kind(command: &DrawCmd) -> &'static str {
 
 fn command_bounds(command: &DrawCmd) -> Option<Rect> {
     match command {
-        DrawCmd::FillRect { x, y, w, h, .. }
-        | DrawCmd::PatternFill { x, y, w, h, .. }
-        | DrawCmd::Image { x, y, w, h, .. } => loose_rectangle(*x, *y, *w, *h),
+        DrawCmd::FillRect { x, y, w, h, .. } | DrawCmd::PatternFill { x, y, w, h, .. } => {
+            loose_rectangle(*x, *y, *w, *h)
+        }
+        DrawCmd::Image {
+            x, y, w, h, turn, ..
+        } => {
+            let (x, y, w, h) = (*x, *y, *w, *h);
+            let around = turn.bounds(xlsx_render::Rect { x, y, w, h });
+            loose_rectangle(around.x, around.y, around.w, around.h)
+        }
         DrawCmd::Line { x1, y1, x2, y2, .. } => loose_extents(*x1, *y1, *x2, *y2),
         DrawCmd::Path { commands, .. } => path_bounds(commands),
         DrawCmd::Text { clip, .. } => loose_rectangle(clip.x, clip.y, clip.w, clip.h),
@@ -935,6 +967,7 @@ mod tests {
             grid: GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
             truncated: false,
         }
     }
@@ -1033,6 +1066,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         });
@@ -1069,6 +1105,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         }
@@ -1273,7 +1312,7 @@ mod tests {
         let rich = painted(with_runs(text("ABCD"), vec![red_bold(0, 2), larger]));
         let ab = measure_text("AB", 11.0);
         assert_eq!(rich.colors, vec![RED, RED, BLACK]);
-        assert_eq!(rich.pens, vec![4.0, 4.0 + BOLD_OFFSET_PX, 4.0 + ab]);
+        assert_eq!(rich.pens, vec![4.0, 4.0, 4.0 + ab]);
         assert_eq!(
             rich.sizes,
             vec![11.0 * PX_PER_PT, 11.0 * PX_PER_PT, 14.0 * PX_PER_PT]
@@ -1321,7 +1360,7 @@ mod tests {
         };
         let rich = painted(with_runs(wrapped, vec![red_bold(0, 2), larger]));
         assert_eq!(rich.colors, vec![RED, RED, BLACK, BLACK]);
-        assert_eq!(rich.pens, vec![4.0, 4.0 + BOLD_OFFSET_PX, 4.0, 4.0]);
+        assert_eq!(rich.pens, vec![4.0, 4.0, 4.0, 4.0]);
         assert_eq!(rich.baselines, vec![20.0, 20.0, 36.0, 52.0]);
         let (small, large) = (11.0 * PX_PER_PT, 14.0 * PX_PER_PT);
         assert_eq!(rich.sizes, vec![small, small, large, large]);
@@ -1347,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn right_to_left_text_paints_as_without_runs() {
+    fn right_to_left_text_without_levels_paints_as_without_runs() {
         for whole in ["שלום עולם", "abc אבג 123", "مرحبا"] {
             assert_eq!(
                 painted(with_runs(text(whole), vec![red_bold(0, 2)])),

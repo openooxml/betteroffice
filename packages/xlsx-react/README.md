@@ -9,6 +9,8 @@ The engine runs in a Web Worker by default, with promise-returning host operatio
 bun add @betteroffice/xlsx-react react react-dom
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 `react` and `react-dom` 18 or 19 are peer dependencies; the XLSX core is included as a dependency.
 
 ## Usage

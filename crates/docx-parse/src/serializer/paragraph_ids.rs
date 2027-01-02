@@ -45,6 +45,11 @@ pub struct S13ParagraphIds {
     /// the file of an earlier one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
+    /// The parts that the [`super::FieldOrigins`] of the paragraphs name, as they were opened, for a
+    /// save over the file of an earlier one. Without its text a part is the one of the source.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_fields: Vec<(String, Option<String>)>,
 }
 
 /// Which units of a source paragraph the story still holds, and where they stand now.
@@ -62,6 +67,31 @@ pub struct S13StayedUnits {
     /// Whether the paragraph that stood behind it goes on in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+    /// Whether this is known for the markers beside passages alone: nothing is put back by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markers_only: bool,
+    /// Whether one person has the document open, and all changes the paragraph showed are decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decided: bool,
+}
+
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
+
+    /// The paragraphs its units stand in, and the one that is its own.
+    pub(crate) fn paragraphs(&self) -> impl Iterator<Item = S13WrittenParagraph> {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        self.runs.iter().map(|run| run.paragraph).chain([own])
+    }
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save
@@ -102,6 +132,17 @@ pub struct S13TouchedPart {
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<S13EditedLines>,
+    /// The part as it was opened, whose paragraphs `unedited` and `lines` name, for a save over the
+    /// file of an earlier one.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<String>,
+    /// What `unedited` and `lines` call the paragraphs written without an ID, in the order they are
+    /// written, under the note they stand in; `None` is one with an ID, and those in text boxes
+    /// are left out.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<(Option<String>, Vec<Option<String>>)>,
 }
 
 /// The units left of edited paragraphs, in a part written without a plan for each paragraph.
@@ -165,19 +206,45 @@ pub struct S13SplicedPart {
     /// when its written XML would drop structure the source holds.
     #[serde(default)]
     pub format_only: Vec<u32>,
-    /// The changed and removed paragraphs that hold a tracked change, where the shared document
-    /// says which of their units are left.
+    /// The changed and removed paragraphs that hold a tracked change, or all of a part with a
+    /// passage only some may edit, where the shared document says which of their units are left.
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<S13StayedUnits>,
+    /// Where the document says whose each page and column break is.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<S13ToldBreaks>,
 }
 
+/// What a document says of the page and column breaks of a part.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct S13ToldBreaks {
+    /// For a paragraph kept as its source the numbers of its own that are gone, and whether each
+    /// that now belongs in front of it is a page break.
+    pub lines: Vec<(u32, Vec<u32>, Vec<bool>)>,
+    /// The paragraphs of tables and controls of whose breaks nothing is told, where one of them holds
+    /// a break or held one. Those are counted.
+    pub counted: Vec<u32>,
+}
+
+/// A table of a spliced part whose rows, cells or properties changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13TablePatch {
+    /// A source paragraph in one of its own cells, not in a table nested in them.
     pub ordinal: u32,
     pub before: Value,
+    /// Null when the table was deleted.
     pub after: Value,
+    /// Whether the part may be written whole where this table cannot be written alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// Whether whole rows that came or went are all that changed in the part's tables, so that it
+    /// keeps its marks when it is written whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row_plan: bool,
 }
 
 /// Where a spliced part takes a paragraph its source lacks: right before or right after the

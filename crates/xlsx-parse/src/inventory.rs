@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 
 use quick_xml::events::Event;
-use xlsx_model::ChartAnchor;
+use xlsx_model::{ChartAnchor, PictureTurn};
 
 use crate::MAX_DEPTH;
 use crate::chart::{
@@ -77,6 +77,8 @@ pub struct DrawingObject {
     pub hidden: bool,
     /// `None` when the anchor's geometry does not read.
     pub anchor: Option<ChartAnchor>,
+    /// How a picture is turned in its anchor.
+    pub turn: PictureTurn,
     /// The chart or image part its relationship names, resolved.
     pub target: Option<String>,
 }
@@ -402,6 +404,10 @@ fn drawing_object(
             .and_then(|properties| properties.attribute_local("hidden"))
             .is_some_and(|hidden| matches!(hidden, "1" | "true")),
         anchor: anchor_geometry(anchor).ok(),
+        turn: content
+            .filter(|_| kind == DrawingObjectKind::Picture)
+            .map(crate::pictures::turn)
+            .unwrap_or_default(),
         target,
     }
 }

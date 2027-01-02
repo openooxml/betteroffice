@@ -15,6 +15,8 @@ use yrs::{
     Any, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
     TextPrelim, TextRef, Transact, TransactionMut, WriteTxn,
 };
+#[cfg(feature = "engine")]
+use yrs::{ClientID, ID, StateVector};
 
 use crate::links::{self, Link};
 use crate::model::validate_xml_text;
@@ -129,6 +131,57 @@ fn validate_insertion(text: &str, style: &TextStyle) -> EditResult<()> {
         style.baseline_pct,
         style.kern_pt,
     )
+}
+
+/// Reads a paragraph's new bullet, a start other than 1 opening its own list.
+pub(crate) fn checked_bullet(bullet: &pptx_parse::Bullet) -> EditResult<pptx_parse::Bullet> {
+    use pptx_parse::Bullet;
+    let mut bullet = bullet.clone();
+    match &mut bullet {
+        Bullet::None => {}
+        Bullet::Character { value } => {
+            if value.trim().is_empty() || value.chars().count() > 8 {
+                return Err(EditError::InvalidText(
+                    "a bullet needs 1 to 8 characters".to_owned(),
+                ));
+            }
+            crate::model::validate_xml_text(value)?;
+        }
+        Bullet::AutoNumber {
+            scheme,
+            start_at,
+            restart,
+        } => {
+            if !NUMBER_SCHEMES.contains(&scheme.as_str()) {
+                return Err(EditError::InvalidText(format!(
+                    "unrecognized numbering scheme {scheme:?}"
+                )));
+            }
+            if !(1..=32_767).contains(start_at) {
+                return Err(EditError::InvalidText(format!(
+                    "a list cannot start at {start_at}"
+                )));
+            }
+            *restart |= *start_at != 1;
+        }
+    }
+    Ok(bullet)
+}
+
+fn set_margins(marker: &MapRef, txn: &mut TransactionMut<'_>, margins: Option<(i64, i64)>) {
+    for (key, value) in [
+        ("marginLeft", margins.map(|(left, _)| left)),
+        ("indent", margins.map(|(_, indent)| indent)),
+    ] {
+        match value {
+            Some(value) => {
+                marker.insert(txn, key, value as f64);
+            }
+            None => {
+                marker.remove(txn, key);
+            }
+        }
+    }
 }
 
 pub(crate) fn validate_alignment(alignment: Option<&str>) -> EditResult<()> {
@@ -328,7 +381,33 @@ pub(crate) fn import_source_numbering_restarts(
 }
 
 /// A paragraph's own properties, kept on the pilcrow that ends it.
-const PARAGRAPH_PROPERTY_KEYS: [&str; 4] = ["alignment", "level", "bulletJson", "preservedXml"];
+const PARAGRAPH_PROPERTY_KEYS: [&str; 6] = [
+    "alignment",
+    "level",
+    "bulletJson",
+    "marginLeft",
+    "indent",
+    "preservedXml",
+];
+const NUMBER_SCHEMES: [&str; 16] = [
+    "alphaLcParenBoth",
+    "alphaUcParenBoth",
+    "alphaLcParenR",
+    "alphaUcParenR",
+    "alphaLcPeriod",
+    "alphaUcPeriod",
+    "arabicParenBoth",
+    "arabicParenR",
+    "arabicPeriod",
+    "arabicPlain",
+    "romanLcParenBoth",
+    "romanUcParenBoth",
+    "romanLcParenR",
+    "romanUcParenR",
+    "romanLcPeriod",
+    "romanUcPeriod",
+];
+const EMU_PER_POINT: f64 = 12_700.0;
 
 fn append_pilcrow(
     story: &TextRef,
@@ -401,6 +480,7 @@ struct StorySource {
 
 /// What a paragraph break at one place writes.
 struct ParagraphBreak {
+    index: u32,
     has_fields: bool,
     properties: MapRef,
     own_xml: Option<String>,
@@ -527,6 +607,128 @@ impl DeckSession {
             story_id: story_id.to_owned(),
             position,
         })
+    }
+
+    /// The units of a story from `from` on by their ids, in runs of client, clock and length.
+    /// `None` for a story that is too long to be read at every change.
+    #[cfg(feature = "engine")]
+    pub(crate) fn unit_runs(
+        &self,
+        story_id: &str,
+        from: u32,
+    ) -> EditResult<Option<Vec<(u64, u32, u32)>>> {
+        const LONGEST: u32 = 5_000;
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id)?;
+        let length = final_pilcrow_index(&story, &txn)?;
+        if length.saturating_sub(from) > LONGEST {
+            return Ok(None);
+        }
+        let mut runs: Vec<(u64, u32, u32)> = Vec::new();
+        for index in from..=length {
+            let unit = story.sticky_index(&txn, index, Assoc::After);
+            let id = *unit
+                .as_ref()
+                .and_then(StickyIndex::id)
+                .ok_or(EditError::OutOfBounds { index, length })?;
+            match runs.last_mut() {
+                Some((client, clock, run))
+                    if *client == id.client.get() && *clock + *run == id.clock =>
+                {
+                    *run += 1;
+                }
+                _ => runs.push((id.client.get(), id.clock, 1)),
+            }
+        }
+        Ok(Some(runs))
+    }
+
+    /// Where the unit `index` of `runs` stands now, and `None` once it is gone.
+    #[cfg(feature = "engine")]
+    pub(crate) fn unit_place(
+        &self,
+        story_id: &str,
+        runs: &[(u64, u32, u32)],
+        mut index: u32,
+    ) -> Option<u32> {
+        let id = runs.iter().find_map(|&(client, clock, run)| {
+            if index < run {
+                return Some(ID::new(ClientID::new(client), clock + index));
+            }
+            index -= run;
+            None
+        })?;
+        let place = self.resolve_caret_anchor(&CaretAnchor {
+            story_id: story_id.to_owned(),
+            position: StickyIndex::from_id(id, Assoc::After),
+        })?;
+        let txn = self.doc.transact();
+        let unit = story_ref(&txn, story_id)
+            .ok()?
+            .sticky_index(&txn, place, Assoc::After)?;
+        (unit.id() == Some(&id)).then_some(place)
+    }
+
+    /// The first and the last unit of `from..to`, each as a place that stays with it.
+    #[cfg(feature = "engine")]
+    pub(crate) fn range_ends(
+        &self,
+        story_id: &str,
+        from: u32,
+        to: u32,
+    ) -> EditResult<[StickyIndex; 2]> {
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id)?;
+        let length = final_pilcrow_index(&story, &txn)?;
+        let index = from.max(to);
+        let end = |at, assoc| {
+            story
+                .sticky_index(&txn, at, assoc)
+                .filter(|_| from < to && to <= length)
+                .ok_or(EditError::OutOfBounds { index, length })
+        };
+        Ok([end(from, Assoc::After)?, end(to, Assoc::Before)?])
+    }
+
+    /// What stands of a range that had these `ends` when the document was at `seen`. Where the
+    /// first or the last unit is gone, what others have put in its place since is not part of it.
+    /// What this session has put right beside it is, as far as `within` reaches.
+    #[cfg(feature = "engine")]
+    pub(crate) fn standing_range(
+        &self,
+        story_id: &str,
+        ends: [StickyIndex; 2],
+        seen: &StateVector,
+        within: (u32, u32),
+    ) -> Option<(u32, u32)> {
+        let [from, to] = ends.map(|position| {
+            self.resolve_caret_anchor(&CaretAnchor {
+                story_id: story_id.to_owned(),
+                position,
+            })
+        });
+        let (mut from, mut to) = (from?, to?);
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id).ok()?;
+        let put_since = |index, own| {
+            let unit = story.sticky_index(&txn, index, Assoc::After);
+            unit.as_ref().and_then(StickyIndex::id).is_some_and(|id| {
+                (id.client.get() == self.client_id) == own && id.clock >= seen.get(&id.client)
+            })
+        };
+        while from < to && put_since(from, false) {
+            from += 1;
+        }
+        while from < to && put_since(to - 1, false) {
+            to -= 1;
+        }
+        while from > within.0 && put_since(from - 1, true) {
+            from -= 1;
+        }
+        while to < within.1 && put_since(to, true) {
+            to += 1;
+        }
+        Some((from, to))
     }
 
     pub fn resolve_caret_anchor(&self, anchor: &CaretAnchor) -> Option<u32> {
@@ -879,6 +1081,9 @@ impl DeckSession {
                 {
                     let mut properties = current.paragraphs[index].clone();
                     properties.bullet_json = Some(bullet.clone());
+                    if paragraph.bullet == Some(false) {
+                        (properties.margin_left, properties.indent) = (None, None);
+                    }
                     self.set_replacement_properties(context, story_id, starts[index], &properties)?;
                 }
             }
@@ -914,6 +1119,11 @@ impl DeckSession {
                 }
             }
         }
+        set_margins(
+            &marker,
+            &mut txn,
+            properties.margin_left.zip(properties.indent),
+        );
         if properties.source_paragraphs.is_empty() {
             marker.remove(&mut txn, "sourceParagraphs");
         }
@@ -977,14 +1187,14 @@ impl DeckSession {
             let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
-            let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
+            // A shape that no file holds has no path, also when its slide was copied.
+            let path = shape.id.rsplit_once(":shape:").and_then(|(_, path)| {
+                let steps = path.split('.').map(|step| step.parse().ok());
+                steps.collect::<Option<Vec<usize>>>()
+            });
+            let Some(path) = path else {
                 return Ok(Vec::new());
             };
-            let path = path
-                .split('.')
-                .map(str::parse)
-                .collect::<Result<Vec<usize>, _>>()
-                .map_err(|error| EditError::Write(error.to_string()))?;
             let target = match crate::table::source_cell(shape, story_id) {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,
@@ -1058,11 +1268,12 @@ impl DeckSession {
         if start == end && text == "\n" {
             return self.insert_paragraph_break(context, story_id, start);
         }
-        let (link, joins, linked) = {
+        let (start, end, link, joins, linked) = {
             let txn = self.doc.transact();
             let story = story_ref(&txn, story_id)?;
             check_text_bounds(&story, &txn, start, end)?;
             let diffs = story.diff(&txn, YChange::identity);
+            let (start, end) = whole_characters(&diffs, start, end);
             let joins = markers_in(&diffs)
                 .iter()
                 .any(|(at, _)| (start..end).contains(at));
@@ -1078,7 +1289,7 @@ impl DeckSession {
                     mark
                 }
             });
-            (link, joins, link_beside(&diffs, start, end))
+            (start, end, link, joins, link_beside(&diffs, start, end))
         };
         if !joins && !text.contains('\n') {
             let mode = TextInsertion::Input(link, end);
@@ -1169,6 +1380,7 @@ impl DeckSession {
         let (family, link) = if !text.is_empty() {
             let txn = self.doc.transact();
             let diffs = story_ref(&txn, story_id)?.diff(&txn, YChange::identity);
+            let (start, end) = whole_characters(&diffs, start, end);
             let family = font_at(&diffs, start)
                 .filter(|_| start < end)
                 .filter(|(latin, _)| *latin == style.font_family.as_deref())
@@ -1181,7 +1393,7 @@ impl DeckSession {
         } else {
             (None, None)
         };
-        self.delete_text(context, story_id, start, end)?;
+        let start = self.delete_text(context, story_id, start, end)?.start;
         if !text.is_empty() {
             let mode = TextInsertion::WithEastAsian {
                 family: family.as_deref(),
@@ -1197,7 +1409,7 @@ impl DeckSession {
         &self,
         context: &crate::EditCtx,
         story_id: &str,
-        index: u32,
+        mut index: u32,
         text: &str,
         insertion: (&TextStyle, TextInsertion<'_>),
     ) -> EditResult<TextReceipt> {
@@ -1228,6 +1440,7 @@ impl DeckSession {
         if !text.is_empty() {
             let mut style = style.clone();
             let diffs = story.diff(&txn, YChange::identity);
+            (index, _) = whole_characters(&diffs, index, index);
             let clear_strike = style.strike.as_deref() == Some("noStrike") && {
                 let paragraph = markers_in(&diffs)
                     .iter()
@@ -1296,8 +1509,14 @@ impl DeckSession {
     ) -> EditResult<TextReceipt> {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
-        check_text_range(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        check_text_bounds(&story, &txn, start, end)?;
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let mut markers = markers_in(&diffs).into_iter();
+        if markers.any(|(index, _)| start <= index && index < end) {
+            return Err(EditError::ParagraphBoundary { start, end });
+        }
+        let text = text_in_range(&diffs, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
             if context.origin == crate::EditOrigin::Local {
@@ -1332,7 +1551,9 @@ impl DeckSession {
         if start <= final_index && final_index < end {
             return Err(EditError::ParagraphBoundary { start, end });
         }
-        let markers = paragraph_markers(&story, &txn);
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let markers = markers_in(&diffs);
         let first = markers
             .iter()
             .position(|(index, _)| *index >= start)
@@ -1404,7 +1625,7 @@ impl DeckSession {
             record.insert(&mut txn, "joinSupersedes", Any::Array(supersedes));
             record.insert(&mut txn, "sourceParagraphs", source_json);
         }
-        let text = text_in_range(&story, &txn, start, end);
+        let text = text_in_range(&diffs, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
             if context.origin == crate::EditOrigin::Local {
@@ -1445,7 +1666,9 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let text = text_in_range(&diffs, start, end);
         if let Some(color) = patch.color.as_deref() {
             let ranges = link_color_changes(&story, &txn, start, end, color);
             links::apply_links(&story, &mut txn, ranges);
@@ -1468,7 +1691,8 @@ impl DeckSession {
                 }
             }
             if let Some(family) = patch.font_family.as_deref() {
-                let segment_text = text_in_range(&story, &txn, segment_start, segment_end);
+                let diffs = story.diff(&txn, YChange::identity);
+                let segment_text = text_in_range(&diffs, segment_start, segment_end);
                 if uses_east_asian_slot(&segment_text) {
                     let attrs =
                         Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), Any::from(family))]);
@@ -1498,7 +1722,8 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        let diffs = story.diff(&txn, YChange::identity);
+        let text = text_in_range(&diffs, start, end);
         let pilcrows = selected_pilcrows(&story, &txn, story_id, start, end);
         for pilcrow in pilcrows {
             match alignment {
@@ -1518,6 +1743,134 @@ impl DeckSession {
         })
     }
 
+    /// Gives every paragraph the range touches a numbered or character bullet, with room for the
+    /// marker where the paragraph has none, or none at all. `None` restores the inherited bullet.
+    pub fn set_paragraph_bullet(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+    ) -> EditResult<TextReceipt> {
+        self.mark_paragraphs(context, story_id, start, end, bullet, true)
+    }
+
+    /// [`Self::set_paragraph_bullet`]; without `keep_fields` the caller looks after the fields.
+    pub(crate) fn mark_paragraphs(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+        keep_fields: bool,
+    ) -> EditResult<TextReceipt> {
+        // Peers on the previous release save the marker without its indent and font.
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let bullet = bullet.map(checked_bullet).transpose()?;
+        let json = bullet
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        let (slide_id, shape_id) =
+            crate::proposal_diff::story_owner(&self.doc.transact(), story_id)?
+                .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))?;
+        let lines = self.story(story_id)?;
+        let margins = self.with_story_cascade(&slide_id, &shape_id, story_id, |cascade, _| {
+            let mut owns = crate::paragraph::OwnParagraphs::default();
+            lines
+                .paragraphs
+                .iter()
+                .enumerate()
+                .map(|(index, paragraph)| {
+                    let own = owns.of(&lines.id, paragraph);
+                    let inherited = cascade.story_properties(index, paragraph.level, None, &own);
+                    let left = inherited.margin_left.unwrap_or_default();
+                    let indent = inherited.indent.unwrap_or_default();
+                    match (&bullet, indent < 0) {
+                        (None, _) => None,
+                        (Some(pptx_parse::Bullet::None), true) => Some(((left + indent).max(0), 0)),
+                        (Some(pptx_parse::Bullet::None), false) | (Some(_), true) => None,
+                        (Some(_), false) => {
+                            let size = paragraph
+                                .runs
+                                .iter()
+                                .find_map(|run| run.style.font_size_pt)
+                                .or_else(|| inherited.default_run?.font_size_pt)
+                                .unwrap_or(18.0);
+                            let room = (size * 1.5 * EMU_PER_POINT).round() as i64;
+                            Some((left + room, -room))
+                        }
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+        let source = self.story_source(story_id)?;
+        let (text, changes) = {
+            let txn = self.doc.transact();
+            let story = story_ref(&txn, story_id)?;
+            check_text_bounds(&story, &txn, start, end)?;
+            let selected = selected_pilcrows(&story, &txn, story_id, start, end);
+            let first = paragraph_projections(&story, &txn, story_id)
+                .iter()
+                .position(|(_, pilcrow, _)| selected.first() == Some(pilcrow))
+                .unwrap_or_default();
+            let mut changes = Vec::new();
+            let wanted = lines.paragraphs.iter().zip(margins).skip(first);
+            for (pilcrow, (line, margins)) in selected.into_iter().zip(wanted) {
+                if line.bullet_json == json && line.margin_left.zip(line.indent) == margins {
+                    continue;
+                }
+                if keep_fields
+                    && map_string(&pilcrow, &txn, PARA_ID)
+                        .is_some_and(|id| source.fields.contains(&id))
+                    && !crate::target::keeps_fields(
+                        &self.package,
+                        &source.slide,
+                        story_id,
+                        &line.id,
+                    )
+                {
+                    return Err(EditError::InvalidText(
+                        "saving the marker would lose a field of its paragraph".to_owned(),
+                    ));
+                }
+                changes.push((pilcrow, margins));
+            }
+            let diffs = story.diff(&txn, YChange::identity);
+            (text_in_range(&diffs, start, end), changes)
+        };
+        if !changes.is_empty() {
+            if bullet.is_some() {
+                self.raise_version()?;
+            }
+            let mut txn = self.transact_for(context);
+            for (pilcrow, margins) in changes {
+                match &json {
+                    Some(json) => {
+                        pilcrow.insert(&mut txn, "bulletJson", json.as_str());
+                    }
+                    None => {
+                        pilcrow.remove(&mut txn, "bulletJson");
+                    }
+                }
+                set_margins(&pilcrow, &mut txn, margins);
+            }
+            drop(txn);
+            self.drop_history_when_shared();
+        }
+        Ok(TextReceipt {
+            story_id: story_id.to_owned(),
+            start,
+            end,
+            text,
+        })
+    }
+
     pub fn insert_paragraph_break(
         &self,
         context: &crate::EditCtx,
@@ -1525,7 +1878,9 @@ impl DeckSession {
         index: u32,
     ) -> EditResult<TextReceipt> {
         let source = self.story_source(story_id)?;
-        self.insert_paragraph_break_from(context, &source, story_id, (index, None))?;
+        let paragraph =
+            self.insert_paragraph_break_from(context, &source, story_id, (index, None))?;
+        let index = paragraph.index;
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start: index,
@@ -1590,10 +1945,13 @@ impl DeckSession {
                         .cloned()
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
-            let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index, None)
+            let diffs = story.diff(&txn, YChange::identity);
+            let (index, _) = whole_characters(&diffs, index, index);
+            let attrs = link_in_range(&diffs, index, index, None)
                 .map(|mark| Attrs::from([("link".into(), mark)]))
                 .unwrap_or_default();
             let paragraph = ParagraphBreak {
+                index,
                 has_fields,
                 properties,
                 own_xml,
@@ -1607,7 +1965,7 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let pilcrow = story.insert_embed_with_attributes(
             &mut txn,
-            index,
+            paragraph.index,
             MapPrelim::default(),
             paragraph.attrs.clone(),
         );
@@ -1828,6 +2186,8 @@ pub fn baseline_story(
             alignment: None,
             level: 0,
             bullet_json: None,
+            margin_left: None,
+            indent: None,
             runs: Vec::new(),
         });
     } else {
@@ -1871,6 +2231,8 @@ pub fn baseline_story(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet_json,
+                margin_left: None,
+                indent: None,
                 runs,
             });
         }
@@ -1970,6 +2332,8 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
                     alignment: map_string(map, txn, "alignment"),
                     level: map_number(map, txn, "level").unwrap_or_default() as u32,
                     bullet_json: map_string(map, txn, "bulletJson"),
+                    margin_left: map_number(map, txn, "marginLeft").map(|value| value as i64),
+                    indent: map_number(map, txn, "indent").map(|value| value as i64),
                     runs: std::mem::take(&mut runs),
                 });
             }
@@ -2009,14 +2373,30 @@ fn final_pilcrow_index<T: ReadTxn>(story: &TextRef, txn: &T) -> EditResult<u32> 
     Ok(story.len(txn) - 1)
 }
 
-fn check_text_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> EditResult<()> {
-    check_text_bounds(story, txn, start, end)?;
-    for (index, _) in paragraph_markers(story, txn) {
-        if start <= index && index < end {
-            return Err(EditError::ParagraphBoundary { start, end });
-        }
+/// `start..end` widened to whole characters; a place inside one moves to its front. yrs inserts
+/// and cuts between the two UTF-16 units of a character, and numbers what follows wrongly.
+fn whole_characters(diffs: &[Diff<YChange>], start: u32, end: u32) -> (u32, u32) {
+    let inside = |index: u32| {
+        let mut offset = 0;
+        diffs.iter().any(|diff| {
+            let from = offset;
+            offset += out_len(&diff.insert);
+            let Out::Any(Any::String(text)) = &diff.insert else {
+                return false;
+            };
+            (from..offset).contains(&index)
+                && text
+                    .encode_utf16()
+                    .nth((index - from) as usize)
+                    .is_some_and(|unit| (0xDC00..0xE000).contains(&unit))
+        })
+    };
+    let first = start - u32::from(inside(start));
+    if start == end {
+        (first, first)
+    } else {
+        (first, end + u32::from(inside(end)))
     }
-    Ok(())
 }
 
 /// Whether a link stands in `start..end`, or right in front of it or behind it.
@@ -2280,10 +2660,10 @@ fn paragraph_text_segments<T: ReadTxn>(
     segments
 }
 
-fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> String {
+fn text_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> String {
     let mut output = String::new();
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for (at, diff) in diffs.iter().enumerate() {
         let length = out_len(&diff.insert);
         if let Out::Any(Any::String(ref text)) = diff.insert {
             let overlap_start = start.saturating_sub(offset).min(length);
@@ -2297,7 +2677,7 @@ fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> 
         } else if matches!(diff.insert, Out::YMap(_))
             && start <= offset
             && offset < end
-            && offset < story.len(txn) - 1
+            && at + 1 < diffs.len()
         {
             output.push('\n');
         }

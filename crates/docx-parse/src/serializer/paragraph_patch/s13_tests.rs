@@ -872,11 +872,11 @@ fn paragraph_patch_s13_a_comment_naming_an_element_is_not_structure() {
         .spliced_parts
         .clear();
     let (_, warnings) = saved_document(&source, request);
-    assert!(
-        !warnings
-            .iter()
-            .any(|warning| warning.starts_with("DOCX_STRUCTURE_DROPPED"))
-    );
+    let dropped = warnings
+        .iter()
+        .find(|warning| warning.starts_with("DOCX_STRUCTURE_DROPPED"))
+        .unwrap();
+    assert!(dropped.contains(r##""dropped":["#comment"]"##), "{dropped}");
 }
 
 #[test]
@@ -1154,6 +1154,21 @@ fn paragraph_patch_s13_report_types_the_structure_its_warnings_say_dropped() {
     assert_eq!(report.structure_dropped.len(), 1);
     assert_eq!(report.structure_dropped[0].part, "word/document.xml");
     assert_eq!(report.structure_dropped[0].dropped, ["w:hyperlink"]);
+}
+
+#[test]
+fn reports_only_paragraphs_written_from_the_patch() {
+    let (source, mut request) = mixed_request("<w:p><w:r><w:t>field</w:t></w:r></w:p>");
+    let part = &mut request.paragraph_ids.as_mut().unwrap().spliced_parts[0];
+    part.paragraph_patches[0].seed.unit_sha256 = "0".repeat(64);
+    let original = base_package(&source);
+    let parts = ooxml_opc::unzip_parts(&original).unwrap();
+    let (saved, _, used) =
+        write_docx_s13_parts_with_used_patches(request, &parts, Some(&original)).unwrap();
+    assert_eq!(used["word/document.xml"], BTreeSet::from([3]));
+    let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+    assert_eq!(xml.matches("<w:t>new</w:t>").count(), 2);
+    assert_eq!(xml.matches("<w:noProof/>").count(), 1);
 }
 
 #[test]

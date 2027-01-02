@@ -564,14 +564,22 @@ fn text_box_docx() -> Vec<u8> {
 
 #[test]
 fn a_full_write_keeps_shape_text_box_bodies_and_character_unit_indents() {
-    let mut document = Document::open(&text_box_docx()).unwrap();
+    let source = text_box_docx();
+    let original = saved_part(
+        &ooxml_opc::unzip_parts(&source).unwrap(),
+        "word/document.xml",
+    );
+    let mut document = Document::open(&source).unwrap();
     take_the_full_write(&mut document);
     let saved = document.save().unwrap();
     let parts = ooxml_opc::unzip_parts(&saved).unwrap();
     let xml = saved_part(&parts, "word/document.xml");
 
-    assert_eq!(xml.matches("<w:txbxContent>").count(), 2);
+    for texts in [&original, &xml] {
+        assert_eq!(texts.matches("<w:txbxContent>").count(), 3);
+    }
     assert!(xml.contains("Choice callout"));
+    assert!(xml.contains("Fallback callout"));
     assert!(xml.contains("Inline callout"));
     assert_eq!(xml.matches(r#"<wps:cNvSpPr txBox="1"/>"#).count(), 2);
 

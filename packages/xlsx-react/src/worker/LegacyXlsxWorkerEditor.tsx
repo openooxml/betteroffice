@@ -3,6 +3,7 @@ import {
   anchorSelection, clearedCells, copiedRange, createSelectionDataNavigation, mergeAnchorCell, reachesSheetEdge,
   selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges, workbookSelectionMerges,
 } from '../selectionData';
+import { holdsPicture } from '../clipboard';
 import {
   buildA11yGrid, cellAtPoint, cellRect, chartRegionAtPoint, extendTo, fromTsv, hyperlinkAtCell, isProposalsAvailable,
   moveFocus, normalizeRange, paintDisplayList, parseHyperlinkLocation, rangeRect, safeExternalHyperlink, selectionAt,
@@ -24,6 +25,7 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, SetStateAction, Syntheti
 import { flushSync } from 'react-dom';
 import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { createXlsxCommandController, XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import { commandReason, type XlsxCommandEnvironment } from '../commands/evaluate';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from '../commands/refusalCause';
@@ -60,6 +62,7 @@ import { useXlsxPluginHost } from '../plugins/useXlsxPluginHost';
 import { ProposalsPanel } from '../proposals/ProposalsPanel';
 import { cellInViewport, coversWholeTrack, deriveLimits, expandRangeToMergedCells, extendScrollExtent, laidOutCellRect, nearestCellScroll, positionAtPoint, scaledRect } from '../viewer/sessionGeometry';
 import { cellEditorColors } from '../viewer/cellEditorColors';
+import { paintedText, readsRightToLeft } from '../viewer/cellReadingOrder';
 import { ACTIVE_CELL_WIDTH, marqueeBox, marqueeFills, MARQUEE_COLOR, MARQUEE_WIDTH, SELECTION_FILL } from '../selectionOutline';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 
@@ -755,7 +758,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     for (const waiter of paintWaiters.current.splice(0)) waiter.resolve(false);
   }, []);
 
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setRefusal(null);
     setPainted(null); setPreviewDraft(null); setSelection(null); setView(null); setEditing(null);
     setFormulaDraft(null); setSelectedChart(null); setChartPreview(null); setFocusedCell(null);
@@ -1131,12 +1134,21 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
     let mutation: Extract<WorkbookReplayOp, { method: 'editCells' }> | undefined;
     let discardPreview: (() => Promise<void>) | undefined;
     let clipboardRefusal: unknown;
+    let refused = false;
     void clipboardWrite?.done.catch((error) => {
+      if (refused) return;
       clipboardRefusal = error;
       if (kind === 'cut' && discardPreview) void discardPreview().catch(reportInputError);
       reportInputError(error);
     });
+    const copiedCells = () => owner.peer!.rangeCells(sheet, rangeA1(copiedRange(range, usedRange)));
+    const keepPictures = () => {
+      if (kind === 'cut' && holdsPicture(copiedCells())) {
+        throw new WorkerInputRefusal(t('commands.reasons.editUnsupportedCellPicture'), true, 'edit-unsupported');
+      }
+    };
     const prepareMutation = async (text: string, queued = false) => {
+      if (owner.peer) keepPictures();
       if (kind === 'cut' && reachesSheetEdge(range) && !queued) return;
       if (kind !== 'copy' && !mutation) {
         const data = kind === 'cut' && reachesSheetEdge(range) ?
@@ -1154,9 +1166,10 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
       if (clipboardRefusal) { await discardPreview?.(); throw clipboardRefusal; }
     };
     void coordinator.clipboard(captureClipboard, async (text, _, markApplied) => {
+      keepPictures();
       if (kind !== 'copy' && !mutation) await prepareMutation(text, true);
       if (kind !== 'paste') {
-        const copied = toTsv(owner.peer!.rangeCells(sheet, rangeA1(copiedRange(range, usedRange))));
+        const copied = toTsv(copiedCells());
         let written: boolean;
         if (clipboardWrite) {
           clipboardWrite.resolve(new Blob([copied], { type: 'text/plain' }));
@@ -1185,6 +1198,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
         } });
       }
     }, { sheet, target: JSON.stringify(range) }, kind !== 'copy' ? prepareMutation : undefined, kind !== 'copy').catch(async (error) => {
+      refused = true;
       clipboardWrite?.reject(error);
       if (inputRefusal(error)) await discardPreview?.();
       reportInputError(error);
@@ -2245,6 +2259,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
                       onStart={(handle, event) => { flushNudgeRef.current(); startChartResize(handle, event); }}
                       onNudge={nudgeChartResize} />}
                     {editing && editRect && <input ref={attachCellInput} data-testid="xlsx-cell-editor"
+                      dir={readsRightToLeft(editing.value, paintedText(editing.sheet === painted?.request.sheet ? painted?.displayList : null, editRect)) ? 'rtl' : 'ltr'}
                       value={(composition.current?.source === 'cell' ? editorInputRef.current?.value : undefined) ?? editing.value}
                       disabled={Boolean(error) || props.readOnly}
                       onChange={(event) => {

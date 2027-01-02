@@ -1,4 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 import type { DocxCommandPageIdentity } from '@betteroffice/docx/worker';
 import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
@@ -25,6 +26,7 @@ import type { PeerlessPropertyIntent } from './inputEvents';
 import { CanvasPageMirror } from '../CanvasPageMirror';
 import { createPageChromeHold, type PageChromeHold } from '../usePageChrome';
 import { CanvasA11yLiveRegion } from '../CanvasA11yLiveRegion';
+import { caretBar } from '../overlays/caretBar';
 import { DEFAULT_BLINK_INTERVAL } from '../overlays/SelectionOverlay';
 import { createPresentedPageQueries } from './presentedPageQueries';
 import { peerlessCaretPaint } from './caretColor';
@@ -78,7 +80,7 @@ function textHitAtPoint(page: PageGeometry, x: number, y: number, cache: ReturnT
     if (hit.pos === null) return null;
     const rect = queries.caretRect(hit.pos);
     return { body: true, caret: rect && rect.pageIndex === 0 && rect.height > 0
-      ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, width: 1, height: rect.height } : null };
+      ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, ...caretBar(rect, 1) } : null };
   } finally {}
 }
 
@@ -271,7 +273,7 @@ function PeerlessCaretLayer({ viewStore, geometryCaret, matches, composition, co
   return <PeerlessCaret caret={caret} input={input} pages={pages} />;
 }
 
-function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, inputRef, onRecoverableText, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror, readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables, queryEngineReady }: {
+function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, inputRef, onRecoverableText, displayWindow, onDisplayWindowChange, onClipboard, clipboardReady, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror, readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables, queryEngineReady }: {
   binding: PeerlessEditSessionBinding;
   canvasForPage(page: DocxCommandPageIdentity): HTMLCanvasElement | null;
   zoom: number;
@@ -282,6 +284,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   displayWindow: readonly [number, number];
   onDisplayWindowChange(start: number, end: number): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
+  clipboardReady?: PeerlessInputProps['clipboardReady'];
   onPasteFragment?: PeerlessInputProps['onPasteFragment'];
   onPasteRefused?: PeerlessInputProps['onPasteRefused'];
   pasteOptions?: boolean;
@@ -927,7 +930,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     <CanvasA11yLiveRegion active getSelectionContext={getSelectionContext} notifyRef={notify} />
     <div ref={column} data-docx-caret-host style={{ position: 'relative', width: width * zoom, height: height * zoom, marginLeft: 'auto', marginRight: 'auto' }}>
       <PeerlessInput admission={binding.admission} viewStore={binding.viewStore} textareaRef={input} autoFocus={autoFocus}
-        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
+        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} clipboardReady={clipboardReady} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
         pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder}
         onPasteOptionsLiveChange={binding.setPasteOptionsLive}
         caretHostRef={column} zoom={zoom} onNavigateCell={onNavigateCell} />
@@ -1058,7 +1061,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {picturePreview && <div className="paged-editor__picture-drag-preview" aria-hidden style={{ position: 'absolute', left: picturePreview.x, top: picturePreview.y,
           width: picturePreview.width, height: picturePreview.height, outline: '1px dashed rgb(59, 130, 246)', background: 'rgba(59, 130, 246, 0.12)', pointerEvents: 'none', cursor: 'move' }} />}
         {pictureDropCaret && <div className="paged-editor__picture-drop-caret" aria-hidden style={{ position: 'absolute', left: pictureDropCaret.x, top: pictureDropCaret.y,
-          width: 1, height: pictureDropCaret.height, background: '#2563eb', pointerEvents: 'none', zIndex: 16 }} />}
+          width: pictureDropCaret.width, height: pictureDropCaret.height, background: '#2563eb', pointerEvents: 'none', zIndex: 16 }} />}
         {selected && selectedPage && <div className="canvas-image-selection-overlay" aria-hidden style={{ position: 'absolute',
           left: selectedPage.bounds.x + selected.rect.x, top: selectedPage.bounds.y + selected.rect.y,
           width: selected.rect.width, height: selected.rect.height, outline: '2px solid #2563eb', pointerEvents: 'none', zIndex: 15 }}>
@@ -1114,6 +1117,7 @@ export interface PeerlessPagedEditorProps {
   displayWindow?: readonly [number, number];
   onDisplayWindowChange?(window: readonly [number, number]): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
+  clipboardReady?: PeerlessInputProps['clipboardReady'];
   onPasteFragment?: PeerlessInputProps['onPasteFragment'];
   onPasteRefused?: PeerlessInputProps['onPasteRefused'];
   pasteOptions?: boolean;
@@ -1151,7 +1155,7 @@ export interface PeerlessPictureMoves {
 }
 
 /** @internal */
-export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, className, autoFocus, inputRef, onReady, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror = 'text', readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables }: PeerlessPagedEditorProps): ReactElement | null {
+export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, className, autoFocus, inputRef, onReady, displayWindow, onDisplayWindowChange, onClipboard, clipboardReady, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror = 'text', readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables }: PeerlessPagedEditorProps): ReactElement | null {
   const { t } = useTranslation();
   const [queryEngineReady, setQueryEngineReady] = useState(() => !!loadedRustDisplayListQueryEngine());
   useEffect(() => {
@@ -1233,8 +1237,9 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
     }
     return geometry;
   }, [options.prepareGeometry, canvasForPage]);
-  const session = usePeerlessEditSession(useMemo(() => ({ ...options, rasterScale, canvasForPage: residentCanvasForPage, prepareGeometry }), [
-    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError,
+  const session = usePeerlessEditSession(useMemo(() => ({ ...options, rasterScale, canvasForPage: residentCanvasForPage, prepareGeometry,
+    onLeftOut: (typed, more) => { if (typed) retainText(typed); if (more) options.onLeftOut?.(typed, more); } }), [
+    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError, options.onLeftOut, options.onOutcome, retainText,
     residentCanvasForPage, rasterScale,
   ]));
   useLayoutEffect(() => {
@@ -1265,7 +1270,7 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
     const geometry = session.binding.viewStore.getSnapshot().geometry;
     if (geometry) evictCanvases(geometry);
   }, [session, pageWindow, evictCanvases]);
-  useLayoutEffect(() => () => {
+  useDocumentLayoutEffect(() => () => {
     for (const canvas of canvases.current.values()) {
       canvas.remove();
       canvas.width = 0;
@@ -1275,7 +1280,7 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
   }, [sessionOptions.source, session.status === 'failed']);
   return <div className={className} data-docx-worker-editor="true" aria-busy={session.status === 'opening'}>
     {session.status === 'ready' && <PeerlessReady binding={session.binding} canvasForPage={canvasForPage} zoom={pageZoom} fitToWidth={fitToWidth} autoFocus={autoFocus} inputRef={inputRef}
-      onRecoverableText={retainText} displayWindow={pageWindow} onDisplayWindowChange={changeWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
+      onRecoverableText={retainText} displayWindow={pageWindow} onDisplayWindowChange={changeWindow} onClipboard={onClipboard} clipboardReady={clipboardReady} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
       pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={highlights} onNavigateCell={onNavigateCell} onPartPoint={onPartPoint} onDragSelectionChange={onDragSelectionChange} pageOverlays={pageOverlays} pageMirror={pageMirror} unbuiltPageMirror={unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={scrollToPage} overlay={overlay} pictures={pictures} tables={tables} queryEngineReady={queryEngineReady} />}
     {session.status === 'failed' && <div role="alert">{t(session.recoveryFailed ? 'errors.recoveryFailedDescription' : 'errors.failedToLoad')}</div>}
     {recoverableText.map((text, index) => <div key={index} role="status">

@@ -3,11 +3,12 @@ use std::ops::Range;
 use std::sync::{MutexGuard, PoisonError};
 
 use betteroffice_pptx::{
-    EditFailureCode, EditRefusal, GraphicFrameData, PptxAnchor, PptxExportOptions, Presentation,
-    ReadRequest, ReadResponse, ShapeSnapshot, ShapeTarget, SlideSnapshot, TextRange,
+    GraphicFrameData, PptxAnchor, PptxExportOptions, Presentation, ReadRequest, ReadResponse,
+    ShapeSnapshot, ShapeTarget, SlideSnapshot, TextRange,
 };
 use serde::{Deserialize, Serialize};
 
+use super::proposals::{Found, ProposalChange};
 use super::{Anchor, PptxAgentPresentation};
 use crate::reading::{Search, bounded, invalid, json_length, portion, window};
 use crate::{
@@ -26,7 +27,7 @@ pub struct OutlineOptions {
 #[serde(rename_all = "camelCase")]
 pub struct Outline {
     pub version: String,
-    pub items: Vec<SlideSummary>,
+    pub slides: Vec<SlideSummary>,
     pub total: usize,
     pub next_offset: Option<usize>,
 }
@@ -48,6 +49,9 @@ pub struct SlideSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepMatch {
+    /// For an edit of `propose`, until the presentation changes.
+    #[serde(rename = "match")]
+    pub found: String,
     #[serde(rename = "ref")]
     pub reference: String,
     pub slide: usize,
@@ -73,15 +77,6 @@ pub struct ReadResult {
     pub editable: bool,
     #[serde(flatten)]
     pub window: TextWindow,
-}
-
-fn refused(error: EditRefusal) -> DocumentToolError {
-    let code = match error.failure.code {
-        EditFailureCode::LimitExceeded => "LIMIT_EXCEEDED",
-        EditFailureCode::Unsupported => "UNSUPPORTED",
-        _ => "ENGINE_ERROR",
-    };
-    DocumentToolError::new(code, error.failure.message)
 }
 
 fn unknown_shape() -> DocumentToolError {
@@ -170,15 +165,11 @@ fn summary(deck: &Presentation, slide: &SlideSnapshot, index: usize) -> SlideSum
 }
 
 impl PptxAgentPresentation {
-    fn selected(&self, ids: &[String]) -> Result<ReadResponse> {
+    pub(super) fn selected(&self, ids: &[String]) -> Result<ReadResponse> {
         let request = ReadRequest {
             slide_ids: Some(ids.to_vec()),
         };
-        Ok(self
-            .presentation
-            .read_command_content(&request)?
-            .map_err(refused)?
-            .read)
+        Ok(self.presentation.read_command_content(&request)??.read)
     }
 
     pub fn outline(&self, options: &OutlineOptions) -> Result<Outline> {
@@ -190,20 +181,20 @@ impl PptxAgentPresentation {
             return Err(invalid(format!("offset must be from 0 to {total}.")));
         }
         let read = self.selected(&ids[offset..total.min(offset + limit)])?;
-        let mut items = Vec::new();
+        let mut slides = Vec::new();
         let mut size = 0;
         for slide in &read.slides {
-            let item = summary(&self.presentation, slide, offset + items.len() + 1);
+            let item = summary(&self.presentation, slide, offset + slides.len() + 1);
             size += json_length(&item)?;
-            if size > 24_000 && !items.is_empty() {
+            if size > 24_000 && !slides.is_empty() {
                 break;
             }
-            items.push(item);
+            slides.push(item);
         }
-        let next = offset + items.len();
+        let next = offset + slides.len();
         Ok(Outline {
             version: read.version.to_string(),
-            items,
+            slides,
             total,
             next_offset: (next < total).then_some(next),
         })
@@ -225,7 +216,7 @@ impl PptxAgentPresentation {
         }))
     }
 
-    fn indexed(&self) -> Result<MutexGuard<'_, Cache>> {
+    pub(super) fn indexed(&self) -> Result<MutexGuard<'_, Cache>> {
         let mut cache = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         let version = self.presentation.version();
         if cache
@@ -234,13 +225,23 @@ impl PptxAgentPresentation {
             .is_none_or(|i| i.version != version.as_str())
         {
             cache.index = None;
-            let read = self
-                .presentation
-                .read_content(&ReadRequest::default())?
-                .map_err(refused)?;
+            let read = self.presentation.read_content(&ReadRequest::default())??;
             cache.index = Some(cache.build(read)?);
         }
         Ok(cache)
+    }
+
+    /// The text of a story in UTF-16 units, as the ranges of the engine count them.
+    pub(super) fn units(&self, story: &str) -> Result<Vec<u16>> {
+        let cache = self.indexed()?;
+        let index = cache.index.as_ref().unwrap();
+        let place = index.stories.get(story).ok_or_else(unknown_story)?;
+        let mut units = Vec::new();
+        for p in &index.paragraphs[place.clone()] {
+            units.resize(p.range.start as usize, u16::from(b'\n'));
+            units.extend(p.text.encode_utf16());
+        }
+        Ok(units)
     }
 
     pub fn grep(&self, options: &GrepOptions) -> Result<GrepResult<GrepMatch>> {
@@ -248,8 +249,8 @@ impl PptxAgentPresentation {
         let cache = self.indexed()?;
         let index = cache.index.as_ref().unwrap();
         let paragraphs = match &options.story {
-            Some(id) => &index.paragraphs[index.stories.get(id).ok_or_else(unknown_story)?.clone()],
-            None => &index.paragraphs[..],
+            Some(id) => cache.story(id)?,
+            None => cache.paragraphs(),
         };
         let units = paragraphs
             .iter()
@@ -264,8 +265,26 @@ impl PptxAgentPresentation {
                 let mut range = p.range.clone();
                 range.end = range.start + hit.end as u32;
                 range.start += hit.start as u32;
+                let reference = format!("p{}", p.number);
+                let found = self.matches.hold(Found {
+                    version: index.version.clone(),
+                    range: range.clone(),
+                    change: ProposalChange {
+                        reference: reference.clone(),
+                        slide: p.slide,
+                        story: range.story_id.clone(),
+                        start: hit.start,
+                        old_text: hit.text.clone(),
+                        new_text: String::new(),
+                        kind: None,
+                        slide_id: range.slide_id.clone(),
+                        before_index: None,
+                        after_index: None,
+                    },
+                });
                 Ok(GrepMatch {
-                    reference: format!("p{}", p.number),
+                    found,
+                    reference,
                     slide: p.slide,
                     slide_id: range.slide_id.clone(),
                     shape_id: range.shape_id.clone(),
@@ -368,12 +387,12 @@ struct Slide {
 }
 
 /// One unit of reading. On a slide without text its first shape is one, without a story.
-struct Paragraph {
-    number: usize,
-    slide: usize,
-    range: TextRange,
-    editable: bool,
-    text: String,
+pub(super) struct Paragraph {
+    pub number: usize,
+    pub slide: usize,
+    pub range: TextRange,
+    pub editable: bool,
+    pub text: String,
     separator: &'static str,
     in_table: bool,
 }
@@ -398,6 +417,17 @@ struct Output {
 }
 
 impl Cache {
+    /// All units of the index that [`PptxAgentPresentation::indexed`] holds.
+    pub(super) fn paragraphs(&self) -> &[Paragraph] {
+        self.index.as_ref().map_or(&[], |index| &index.paragraphs)
+    }
+
+    pub(super) fn story(&self, id: &str) -> Result<&[Paragraph]> {
+        let index = self.index.as_ref();
+        let span = index.and_then(|index| index.stories.get(id));
+        Ok(&self.paragraphs()[span.ok_or_else(unknown_story)?.clone()])
+    }
+
     fn build(&mut self, read: ReadResponse) -> Result<Index> {
         let mut index = Index {
             version: read.version.to_string(),

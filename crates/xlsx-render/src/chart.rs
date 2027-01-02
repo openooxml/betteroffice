@@ -539,6 +539,7 @@ fn visible_charts<'a>(
                 clip,
                 movable: !matches!(chart.anchor, ChartAnchor::Absolute { .. }),
                 resizable: matches!(chart.anchor, ChartAnchor::TwoCell { .. }),
+                order: None,
             },
         });
     }
@@ -1280,6 +1281,9 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
                 rotation_box: None,
                 rotation_valign: None,
                 stacked: false,
+                rtl: false,
+                reading_order: None,
+                explicit_align: false,
                 wrap: None,
                 runs: Vec::new(),
             }))
@@ -1382,6 +1386,9 @@ fn turned_text(
         rotation_box: Some(rotation_box),
         rotation_valign: Some(TextValign::Center),
         stacked: false,
+        rtl: false,
+        reading_order: None,
+        explicit_align: false,
         wrap: None,
         runs: Vec::new(),
     }))

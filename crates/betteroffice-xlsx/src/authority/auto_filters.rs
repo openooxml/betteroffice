@@ -13,8 +13,9 @@ pub(super) fn stored_auto_filter<T: ReadTxn>(
     fallback: Option<&AutoFilter>,
 ) -> Result<Option<AutoFilter>, String> {
     match sheet.get(txn, AUTO_FILTER) {
-        Some(Out::Any(Any::String(json))) => serde_json::from_str(&json)
-            .map_err(|error| format!("sheet auto filter is invalid: {error}")),
+        Some(Out::Any(Any::String(json))) => {
+            from_text(&json).map_err(|error| format!("sheet auto filter is invalid: {error}"))
+        }
         Some(_) => Err("sheet auto filter is not a string".to_string()),
         None => Ok(fallback.cloned()),
     }
@@ -36,7 +37,7 @@ pub(super) fn sync_auto_filter(
         filter
     });
     if stored_auto_filter(sheet_map, txn, fallback)? != filter {
-        let json = serde_json::to_string(&filter)
+        let json = to_checked_text(&filter)
             .map_err(|error| format!("cannot encode sheet auto filter: {error}"))?;
         sheet_map.try_update(txn, AUTO_FILTER, json);
     }

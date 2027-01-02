@@ -44,6 +44,8 @@ export interface DocxReviewSnapshot {
   proposalHighlights: Record<string, DisplayListRect[]>;
 }
 
+const LINE_CHANGES: ReadonlySet<YrsRevisionInfo['kind']> = new Set<YrsRevisionInfo['kind']>(['pPrIns', 'pPrDel', 'pPrChange']);
+
 function rangeHighlightGeometry(
   index: DisplayPositionIndex, queries: DisplayListQueries, ranges: readonly YrsStoryRange[], anchorCollapsed = false
 ): DisplayListRect[][] {
@@ -138,6 +140,16 @@ export async function readResidentReviewSnapshot(
   const revisionGeometry: Record<string, DisplayListRect[]> = {};
   for (const revision of revisions) {
     (revisionGeometry[revision.revisionId] ??= []).push(...rangeHighlightGeometry(index, queries, [revision.range], true).flat());
+  }
+  // What is suggested for a line is on its end, which shows no letter: it stands at the last thing ahead of it, on the
+  // first page that has the line. A break shows nothing either, so the thing ahead of that counts.
+  for (const { revisionId, kind, range: { story, start: { paraId, offset } } } of revisions) {
+    const rects = revisionGeometry[revisionId]!;
+    if (!LINE_CHANGES.has(kind)) continue;
+    for (let at = offset - 1; rects.length === 0 && at >= Math.max(0, offset - 2); at -= 1) {
+      const [last] = rangeHighlightGeometry(index, queries, [{ story, start: { paraId, offset: at }, end: { paraId, offset: at + 1 } }]);
+      rects.push(...last!.slice(0, 1));
+    }
   }
   const proposalGeometry = computeProposalGeometryMirror(engine.geometryReader, proposals);
   const proposalHighlights = Object.fromEntries(Object.entries(proposalGeometry.targets).map(([id, target]) => [

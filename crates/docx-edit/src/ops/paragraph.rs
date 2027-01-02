@@ -128,7 +128,8 @@ pub enum ParaSelector {
     One(ParagraphId),
     /// Resolved in the order given; an unknown id in the list is an error.
     Many(Vec<ParagraphId>),
-    /// Every paragraph whose content or mark intersects the range.
+    /// Every paragraph whose content or mark intersects the range, those in the table cells and
+    /// content controls that it covers too.
     Range(StoryRange),
 }
 
@@ -383,6 +384,45 @@ fn caret_run_formatting<T: ReadTxn>(
 }
 
 impl EditingDoc {
+    /// The paragraphs of `selector` for a change: those that no content control locks, and a
+    /// refusal when it locks them all.
+    fn paragraphs_to_change<T: ReadTxn>(
+        &self,
+        txn: &T,
+        selector: &ParaSelector,
+    ) -> OpResult<Vec<TargetPara>> {
+        let mut targets = resolve_selector(txn, selector)?;
+        if let ParaSelector::Range(range) = selector {
+            let locked = self.contents_locked_in(txn, &range.story);
+            if locked {
+                targets.clear();
+            }
+            for (story, locked) in crate::format::stories_in(txn, range, locked) {
+                if !locked {
+                    targets.extend(story_targets(txn, &story));
+                }
+            }
+            return if targets.is_empty() {
+                Err(OpError::LockedSdt)
+            } else {
+                Ok(targets)
+            };
+        }
+        let stories: BTreeSet<&str> = targets.iter().map(|target| &*target.story_id).collect();
+        let locked: BTreeSet<String> = stories
+            .into_iter()
+            .filter(|story| self.refuse_locked(txn, story).is_err())
+            .map(str::to_owned)
+            .collect();
+        if !locked.is_empty() {
+            targets.retain(|target| !locked.contains(&*target.story_id));
+            if targets.is_empty() {
+                return Err(OpError::LockedSdt);
+            }
+        }
+        Ok(targets)
+    }
+
     /// Splits a paragraph by inserting exactly ONE pilcrow at `at`.
     ///
     /// The new pilcrow terminates the FIRST half, carrying the source
@@ -411,6 +451,7 @@ impl EditingDoc {
         at: Position,
         next_style: Option<&ResolvedStyleProjection>,
     ) -> OpResult<SplitReceipt> {
+        self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
         self.split_paragraph_in_transaction(ctx, &mut txn, at, next_style, None)
     }
@@ -451,12 +492,14 @@ impl EditingDoc {
         let (first_para_id, mut props) = capture_pilcrow(&orig_map, txn);
         self.mark_provenance_key(txn, &first_para_id);
         self.mark_provenance_key(txn, &second_para_id);
-        // A mark kept before a pending block carries that block's revision; the new mark does not.
+        // A mark kept before a pending block carries that block's revision; the new mark does not,
+        // and a suggested one carries no change but its own. What it does not take, the mark keeps.
         let block_revisions = snapshot_range(&story, txn, orig_index + 1, orig_index + 2)
             .first()
             .and_then(|chunk| chunk.block_revisions(txn))
             .unwrap_or_default();
         props.retain(|(key, value)| match key.as_str() {
+            PPR_INS | PPR_DEL if ctx.is_suggesting() => false,
             PPR_INS => block_revisions[0].as_ref() != Some(value),
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,
@@ -573,6 +616,7 @@ impl EditingDoc {
             }
         };
         let boundary = &targets[boundary_index];
+        self.refuse_locked(&txn, &boundary.story_id)?;
         let survivor = &targets[boundary_index + 1];
         let story = boundary.story.clone();
         let pilcrow_index = boundary.bounds.pilcrow;
@@ -769,7 +813,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         let mut snapshots = HashMap::new();
         if restyle.is_some() || ctx.is_suggesting() {
             let mut ranges: HashMap<&str, (&TextRef, Vec<(u32, u32)>)> = HashMap::new();
@@ -800,6 +844,8 @@ impl EditingDoc {
         });
         let mut changed = false;
         let mut inherited = RestyleInheritanceCache::new();
+        let source = self.source_metadata();
+        let mut story_styles = HashMap::new();
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             if !ctx.is_suggesting()
@@ -818,7 +864,7 @@ impl EditingDoc {
                 && !delta.other.contains_key("pStyle")
                 && let Some(num_pr) = numbering_off(previous.get("numPr"))
                 && let Some(Any::String(style)) = previous.get("pStyle")
-                && let Some(source) = self.source_metadata()
+                && let Some(source) = source.as_deref()
             {
                 let original = previous.get("_originalFormatting");
                 let styles = source.story_styles(&target.story_id);
@@ -842,6 +888,20 @@ impl EditingDoc {
                     if restore && before[key] != restored {
                         set_or_remove(&mut txn, &target.map, key, restored);
                     }
+                }
+            }
+            // What is set beside the style goes over what that gives.
+            if let Some(chosen) = delta.other.get("pStyle") {
+                let story = target.story_id.as_str();
+                let styles = match source.as_deref() {
+                    Some(source) => {
+                        let styles = story_styles.entry(story);
+                        Some(&**styles.or_insert_with(|| self.styles_in(source, story)))
+                    }
+                    None => restyle.map(|(_, styles)| styles),
+                };
+                if let Some(styles) = styles {
+                    follow_style(&mut txn, &target.map, &previous, chosen.as_ref(), styles);
                 }
             }
             apply_para_delta(&mut txn, &target.map, delta);
@@ -881,7 +941,7 @@ impl EditingDoc {
         stop: &TabStop,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
@@ -906,7 +966,7 @@ impl EditingDoc {
         pos: f64,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
@@ -984,7 +1044,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             target
@@ -1007,7 +1067,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             let next = (current - step).max(0.0);
@@ -1035,7 +1095,7 @@ impl EditingDoc {
         formatting: Option<&BTreeMap<String, Any>>,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             match formatting {
                 Some(map) if !map.is_empty() => {
@@ -1078,7 +1138,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             target
                 .map
@@ -1163,6 +1223,36 @@ fn present(value: Option<&Any>) -> Option<&Any> {
 fn numbering_off(num_pr: Option<&Any>) -> Option<serde_json::Value> {
     let value = serde_json::to_value(num_pr?).ok()?;
     crate::list_definitions::is_numbering_off(&value).then_some(value)
+}
+
+/// Gives the line that ends in `map`, which looked like `previous`, all that the reader of a file
+/// takes from the style `chosen`, in place of what it had from its style before. A save writes what a
+/// line shows other than its style gives. What the line has of its own stays. The indents are not
+/// among it: a list has its own say in them.
+pub(crate) fn follow_style(
+    txn: &mut TransactionMut<'_>,
+    map: &MapRef,
+    previous: &HashMap<String, Any>,
+    chosen: Option<&Any>,
+    styles: &crate::seed::StyleResolver,
+) {
+    let name = |style: Option<&Any>| match style {
+        Some(Any::String(style)) => Some(style.to_string()),
+        _ => None,
+    };
+    let (was, now) = (name(previous.get("pStyle")), name(chosen));
+    let own = match previous.get("_originalFormatting") {
+        Some(Any::Map(own)) => Some(own),
+        _ => None,
+    };
+    let keys = crate::seed::STYLE_FALLBACK_KEYS.into_iter();
+    for key in keys.filter(|key| *key != "indentRight") {
+        let [before, after] = [&was, &now].map(|style| styles.given(style.as_deref(), key));
+        let noted = own.is_some_and(|own| own.contains_key(key));
+        if !noted && previous.get(key) == before.as_ref() && before != after {
+            set_or_remove(txn, map, key, after);
+        }
+    }
 }
 
 fn inherited_indents(
@@ -2612,6 +2702,23 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
     for (key, value) in &delta.other {
         set_or_remove(txn, map, key, value.clone());
     }
+    let set = delta.other.keys().map(String::as_str);
+    let set: Vec<&str> = set.filter(|key| WRITTEN_PARA_ATTRS.contains(key)).collect();
+    if !set.is_empty() {
+        sync_original_formatting(txn, map, &set, &[]);
+    }
+    // An editor says by `other` whether the first line hangs.
+    if matches!(delta.indent_first_line, Patch::Set(_))
+        || delta.hanging_indent != Patch::Keep
+        || delta.other.contains_key("hangingIndent")
+    {
+        sync_original_formatting(
+            txn,
+            map,
+            &["indentFirstLine", "hangingIndent"],
+            &["indentFirstLineChars", "hangingIndentChars"],
+        );
+    }
     let moved = before
         .is_some_and(|before| !crate::list_definitions::same_list(&before, &list_keys(txn, map)));
     if moved {
@@ -2629,6 +2736,21 @@ fn list_keys(txn: &TransactionMut<'_>, map: &MapRef) -> BTreeMap<String, Any> {
         })
         .collect()
 }
+
+/// The properties without a field of their own in [`ParaAttrDelta`] that a save takes from the direct
+/// formatting of a line alone. The others it compares with how the line looks.
+const WRITTEN_PARA_ATTRS: [&str; 10] = [
+    "keepNext",
+    "keepLines",
+    "contextualSpacing",
+    "outlineLevel",
+    "borders",
+    "shading",
+    "snapToGrid",
+    "suppressLineNumbers",
+    "suppressAutoHyphens",
+    "frame",
+];
 
 /// Mirrors the current values of `keys` into the pilcrow's `_originalFormatting`, the direct
 /// formatting a save writes, and drops `dropped` from it.
@@ -2658,7 +2780,7 @@ pub(super) fn sync_original_formatting(
     map.insert(txn, "_originalFormatting", Any::Map(Arc::new(original)));
 }
 
-fn paragraph_formatting<T: ReadTxn>(map: &MapRef, txn: &T) -> HashMap<String, Any> {
+pub(crate) fn paragraph_formatting<T: ReadTxn>(map: &MapRef, txn: &T) -> HashMap<String, Any> {
     map.iter(txn)
         .filter_map(|(key, value)| {
             if crate::is_identity_key(key) || matches!(key.as_ref(), PPR_INS | PPR_DEL | PPR_CHANGE)

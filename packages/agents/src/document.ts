@@ -313,6 +313,8 @@ export class DocxAgentDocument {
   private readonly cursors = new Map<string, { epoch: number; signature: string; paragraph: number; offset: number }>();
   private readonly unsubscribe: () => void;
   private readonly unsubscribeProposals: () => void;
+  private readonly prefix = crypto.randomUUID().slice(0, 8);
+  /** For the ids that are stored in the document, which others may hold too. */
   private readonly proposalPrefix = crypto.randomUUID();
   private nextRef = 1;
   private nextProposal = 1;
@@ -453,7 +455,7 @@ export class DocxAgentDocument {
         const end = start + match[0].length;
         if (p.runs.some(run => run.protected && run.start < end && run.end > start)) continue;
         if (matches.length === limit || (matches.length > 0 && size + match[0].length + 160 > MAX_TEXT)) {
-          const nextCursor = `c${this.nextCursor++}`;
+          const nextCursor = `${this.prefix}:cursor${this.nextCursor++}`;
           if (this.cursors.size >= 64) this.cursors.delete(this.cursors.keys().next().value!);
           this.cursors.set(nextCursor, { epoch: this.epoch, signature, paragraph: i, offset: start });
           return { matches, nextCursor, version: this.epoch };
@@ -461,7 +463,7 @@ export class DocxAgentDocument {
         const contextStart = Math.max(0, start - 80);
         const context = p.text.slice(contextStart, end + 80);
         size += context.length;
-        const id = `m${this.nextMatch++}`;
+        const id = `${this.prefix}:match${this.nextMatch++}`;
         if (this.matches.size >= 1024) this.matches.delete(this.matches.keys().next().value!);
         this.matches.set(id, { ref: p.ref, revision: p.revision, oldText: match[0], start });
         matches.push({ ...this.reference(p), match: id, start, end, text: match[0], context, contextStart });
@@ -589,7 +591,7 @@ export class DocxAgentDocument {
       } else {
         const match = (inputEdit as { match?: unknown }).match;
         const target = typeof match === 'string' ? this.matches.get(match) : undefined;
-        if (!target) throw unknownMatchError(match as string, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
+        if (!target) throw unknownMatchError(match as string, `${this.prefix}:match1`, /^(?:[^:\s]+:match|m)\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
         edit = { ...target, newText: (inputEdit as { newText: string }).newText };
       }
       const p = this.get(edit.ref);
@@ -631,7 +633,7 @@ export class DocxAgentDocument {
       targets.set(p.ref, { story: p.story, paraId: p.paraId, fingerprint: p.fingerprint });
     }
     if (fills) validateFills(this.session, fills, plainSourceParagraphs(this.session));
-    const value: Proposal = { id: `proposal${this.nextProposal++}`, author: input.author, note: input.note ?? '', status: 'pending', changes, staleRefs: [] };
+    const value: Proposal = { id: `${this.prefix}:proposal${this.nextProposal++}`, author: input.author, note: input.note ?? '', status: 'pending', changes, staleRefs: [] };
     const split = changes.map(spliceChange);
     const trimmed = changes.map(change => trimChange(change));
     const records = split.slice();
@@ -1018,7 +1020,7 @@ export class DocxAgentDocument {
       const paragraphs = reopened.overview().paragraphs;
       const source = this.session.materializeDocx()?.originalBuffer;
       if (!structure || !source || !after) return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(structure ? [] : ['structure'])], structureDropped: dropped, keptUnchanged: kept };
-      const original = new Uint8Array(source);
+      const original = await this.underUsualPartNames(new Uint8Array(source));
       this.sourceCounts ??= await sourceModelCounts(original, engine.module);
       const report = await compareDocxStructure(original, bytes, this.sourceCounts, after);
       return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen', 'structure'], structure: report, unchecked: ['visual fidelity', 'semantic correctness'], structureDropped: dropped, keptUnchanged: kept };
@@ -1780,9 +1782,12 @@ export class DocxAgentDocument {
         return outcomes;
       } catch (error) { throw release.failed(error); } finally { release.run(); }
     } catch (error) {
+      const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
       const failure = error instanceof DocumentToolError ? error
-        : error instanceof Error && (error as Error & { code?: unknown }).code === 'table-unavailable'
+        : error instanceof Error && code === 'table-unavailable'
           ? new DocumentToolError('TABLE_UNAVAILABLE', error.message)
+        : error instanceof Error && code === 'locked-target'
+          ? new DocumentToolError('PROTECTED_CONTENT', error.message)
           : new DocumentToolError('INVALID_EDIT', error instanceof Error ? error.message : String(error));
       throw new DocumentToolError(failure.code, `${failure.message} No batch edits were applied.`, { ...failure.details, ...(failed === undefined ? {} : { failedIndex: failed }) });
     }
@@ -1898,7 +1903,7 @@ export class DocxAgentDocument {
     }
     if (edit.op === 'format_text' || edit.op === 'add_comment' || edit.op === 'set_language') {
       const held = this.matches.get(edit.match!);
-      if (!held) throw unknownMatchError(edit.match!, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
+      if (!held) throw unknownMatchError(edit.match!, `${this.prefix}:match1`, /^(?:[^:\s]+:match|m)\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
       const p = this.get(held.ref);
       if (p.revision !== held.revision) throw new DocumentToolError('STALE_TARGET', 'The matched paragraph changed. Grep again and use a fresh match ID.', { refs: [p.ref] });
       const start = held.start ?? 0;
@@ -2040,16 +2045,25 @@ export class DocxAgentDocument {
     }
   }
 
+  /** `bytes` with the part names a save gives, which a source may not have. */
+  private async underUsualPartNames(bytes: Uint8Array): Promise<Uint8Array> {
+    const { module } = await engineFor(this.session, 'docx');
+    return module.yrs.withUsualPartNames(bytes);
+  }
+
   private async checkCommentPart(allowLegacy = false): Promise<CommentSource | undefined> {
     const source = this.session.materializeDocx()?.originalBuffer;
     if (!source) return;
-    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) this.commentPartCheck = { source, allowLegacy, check: readCommentPart(source, allowLegacy) };
+    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) {
+      const check = this.underUsualPartNames(new Uint8Array(source)).then(bytes => readCommentPart(new Uint8Array(bytes).buffer, allowLegacy));
+      this.commentPartCheck = { source, allowLegacy, check };
+    }
     return this.commentPartCheck.check;
   }
 
   private commentBaselineBytes(version: number, deletion = false): Promise<Uint8Array> {
     if (this.commentPackageBaseline?.version !== version || this.commentPackageBaseline.deletion !== deletion) {
-      this.commentPackageBaseline = { version, deletion, bytes: deletion ? this.exportBytes(undefined, false) : this.export() };
+      this.commentPackageBaseline = { version, deletion, bytes: (deletion ? this.exportBytes(undefined, false) : this.export()).then(bytes => this.underUsualPartNames(bytes)) };
     }
     return this.commentPackageBaseline.bytes;
   }

@@ -1,10 +1,11 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use ooxml_drawingml::{
-    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, Theme,
+    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, TableStyleList, Theme,
     preset_geometry_default_adjustments, preset_geometry_to_path, resolve_color_value_to_hex,
     resolve_color_value_to_hex_with_theme,
 };
@@ -19,8 +20,9 @@ use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef, Out,
-    ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
+    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef,
+    Observable, Out, ReadTxn, StateVector, Subscription, Text, TextRef, Transact, TransactionMut,
+    Update, WriteTxn,
 };
 
 use crate::comments::{
@@ -37,12 +39,15 @@ use crate::{
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
-    SlideSnapshot, TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
+    SlideSize, SlideSizeReceipt, SlideSnapshot, SlideTransition, SlideTransitionReceipt,
+    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt, TransitionEffect,
+    TransitionSpeed,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
-/// Of a deck in which shapes were grouped or ungrouped or a slide was hidden or shown, so that
-/// releases which would save that incompletely do not open it.
+/// Of a deck in which shapes were grouped or ungrouped, a slide was hidden or shown, a table was
+/// added, a paragraph was numbered or bulleted or the slide size or a transition was changed, so
+/// that releases which would save that incompletely do not open it.
 const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
@@ -79,14 +84,6 @@ pub(crate) struct SlideMetadata {
 #[cfg(any(feature = "engine", test))]
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DeckSize {
-    width: i64,
-    height: i64,
-}
-
-#[cfg(any(feature = "engine", test))]
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct LayoutMetadata {
     part_path: String,
     name: Option<String>,
@@ -99,7 +96,7 @@ pub(crate) struct LayoutMetadata {
 pub(crate) struct DeckMetadata {
     slides: Vec<SlideMetadata>,
     layouts: Vec<LayoutMetadata>,
-    size: DeckSize,
+    size: SlideSize,
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
@@ -209,6 +206,19 @@ fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
             _ => {}
         }
     }
+}
+
+/// Whether both lists are stored alike: the background of a style is read from the file instead.
+fn stored_alike(one: &TableStyleList, other: &TableStyleList) -> bool {
+    let stored = |styles: &TableStyleList| {
+        let mut styles = styles.clone();
+        styles
+            .styles
+            .iter_mut()
+            .for_each(|style| style.table_bg = None);
+        styles
+    };
+    stored(one) == stored(other)
 }
 
 fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
@@ -491,7 +501,7 @@ impl DeckSession {
         let slide_ids = live_slide_ids(&txn)?;
         let mut last_picture = published.last_picture;
         let mut changed = Vec::new();
-        let mut lines = change_json(&snapshot_with_slides(&txn, Vec::new())?)?;
+        let mut lines = change_json(&snapshot_with_slides(&txn, &self.package, Vec::new())?)?;
         for id in &slide_ids {
             let held = published.slides.get(id);
             if held.is_some() && unpublished.as_ref().is_some_and(|ids| !ids.contains(id)) {
@@ -558,7 +568,6 @@ impl DeckSession {
     #[cfg(any(feature = "engine", test))]
     pub(crate) fn session_metadata(&self) -> EditResult<DeckMetadata> {
         let txn = self.doc.transact();
-        let meta = required_map(&txn, META)?;
         let slides = required_map(&txn, SLIDES)?;
         let declared = self.package.slides.iter();
         let hidden_parts: HashSet<&str> = declared
@@ -597,10 +606,7 @@ impl DeckSession {
         Ok(DeckMetadata {
             slides: summaries,
             layouts,
-            size: DeckSize {
-                width: required_i64(&meta, &txn, "widthEmu")?,
-                height: required_i64(&meta, &txn, "heightEmu")?,
-            },
+            size: slide_size(&txn, &self.package)?,
         })
     }
 
@@ -674,7 +680,8 @@ impl DeckSession {
             None => None,
         };
         let placeholders = if instantiate_placeholders {
-            layout_placeholder_specs(&self.package, layout)?
+            let size = self.slide_size()?;
+            layout_placeholder_specs(&self.package, layout, size)?
         } else {
             Vec::new()
         };
@@ -841,6 +848,7 @@ impl DeckSession {
         slide_id: &str,
         index: u32,
     ) -> EditResult<SlideReceipt> {
+        let mut new_tables = Vec::new();
         let (new_id, order, position, slides, shapes, stories, mut slide, copies) = {
             let txn = self.doc.transact();
             let order = required_order(&txn)?;
@@ -872,6 +880,12 @@ impl DeckSession {
                 let source_shape = shape_ref(&txn, &id)?;
                 let mut shape = source_shape.as_prelim(&txn);
                 let new_shape_id = rename(&id);
+                if crate::table::is_new(&source_shape, &txn) {
+                    if self.collaborative.get() {
+                        return Err(EditError::CollaborativeStructureOperation);
+                    }
+                    new_tables.push(new_shape_id.clone());
+                }
                 shape.insert("id".into(), new_shape_id.clone().into());
                 if let Some(group) =
                     map_string(&source_shape, &txn, GROUP_ID).filter(|group| !group.is_empty())
@@ -931,6 +945,7 @@ impl DeckSession {
             )
         };
         slide.insert("id".into(), new_id.clone().into());
+        let start = self.written();
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         for (story, id, value) in copies {
@@ -964,10 +979,52 @@ impl DeckSession {
         order.insert(&mut txn, position, new_id.as_str());
         drop(txn);
         self.automatic_undo_barrier();
+        for shape_id in &new_tables {
+            self.track_table_since(shape_id, start);
+            self.drop_history_when_shared();
+        }
         Ok(SlideReceipt {
             slide_id: new_id,
             from_index: None,
             to_index: Some(index),
+        })
+    }
+
+    pub fn slide_size(&self) -> EditResult<SlideSize> {
+        slide_size(&self.doc.transact(), &self.package)
+    }
+
+    /// Changes the size of every slide; shapes keep their position and size.
+    pub fn set_slide_size(
+        &self,
+        context: &EditCtx,
+        size: SlideSize,
+    ) -> EditResult<SlideSizeReceipt> {
+        // Peers on the previous release save a deck in the size of its file.
+        if self.collaborative.get() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        if !size.is_valid() {
+            return Err(EditError::InvalidSlideSize {
+                width: size.width,
+                height: size.height,
+            });
+        }
+        let before = self.slide_size()?;
+        if before != size {
+            let meta = required_map(&self.doc.transact(), META)?;
+            self.automatic_undo_barrier();
+            self.raise_version()?;
+            let mut txn = self.transact_for(context);
+            meta.insert(&mut txn, "widthEmu", size.width as f64);
+            meta.insert(&mut txn, "heightEmu", size.height as f64);
+            drop(txn);
+            self.automatic_undo_barrier();
+            self.drop_history_when_shared();
+        }
+        Ok(SlideSizeReceipt {
+            before,
+            after: size,
         })
     }
 
@@ -1053,6 +1110,62 @@ impl DeckSession {
             slide_id: slide_id.to_owned(),
             before,
             after: hidden,
+        })
+    }
+
+    /// Gives every listed slide the same transition, as one undo step; `None` removes it.
+    pub fn set_slide_transition<S: AsRef<str>>(
+        &self,
+        context: &EditCtx,
+        slide_ids: &[S],
+        transition: Option<&SlideTransition>,
+    ) -> EditResult<SlideTransitionReceipt> {
+        // Peers on the previous release save a slide with the transition of its file.
+        if self.collaborative.get() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let after = transition.map(normalized_transition);
+        let same = |other: Option<&SlideTransition>| other == transition || other == after.as_ref();
+        let mut changes = Vec::new();
+        let mut changed_slides = Vec::new();
+        {
+            let read = self.doc.transact();
+            let mut seen = HashSet::new();
+            for id in slide_ids.iter().map(AsRef::as_ref) {
+                let slide = slide_ref(&read, id)?;
+                let restores = same(declared_transition(&slide, &read, &self.package));
+                if !restores {
+                    validate_transition(transition)?;
+                }
+                if !seen.insert(id)
+                    || same(slide_transition(&slide, &read, &self.package).as_deref())
+                {
+                    continue;
+                }
+                changes.push((slide, restores));
+                changed_slides.push(id.to_owned());
+            }
+        }
+        if !changes.is_empty() {
+            let json = serde_json::to_string(&after)
+                .map_err(|error| EditError::Json(error.to_string()))?;
+            self.automatic_undo_barrier();
+            self.raise_version()?;
+            let mut txn = self.transact_for(context);
+            for (slide, restores) in changes {
+                if restores {
+                    slide.remove(&mut txn, "transitionJson");
+                } else {
+                    slide.insert(&mut txn, "transitionJson", json.as_str());
+                }
+            }
+            drop(txn);
+            self.automatic_undo_barrier();
+            self.drop_history_when_shared();
+        }
+        Ok(SlideTransitionReceipt {
+            changed_slides,
+            after,
         })
     }
 
@@ -1913,9 +2026,29 @@ struct PlaceholderSpec {
     transform: pptx_parse::ShapeTransform,
 }
 
+/// The size of the deck's slides. A deck that lost it, to an undo in an editor that puts nothing
+/// back, has that of its file.
+fn slide_size<T: ReadTxn>(txn: &T, package: &PptxPackage) -> EditResult<SlideSize> {
+    let meta = &required_map(txn, META)?;
+    if !["widthEmu", "heightEmu"]
+        .iter()
+        .all(|key| meta.contains_key(txn, key))
+    {
+        return Ok(SlideSize {
+            width: package.presentation.width_emu,
+            height: package.presentation.height_emu,
+        });
+    }
+    Ok(SlideSize {
+        width: required_i64(meta, txn, "widthEmu")?,
+        height: required_i64(meta, txn, "heightEmu")?,
+    })
+}
+
 fn layout_placeholder_specs(
     package: &PptxPackage,
     layout: Option<&SlideLayout>,
+    size: SlideSize,
 ) -> EditResult<Vec<PlaceholderSpec>> {
     let Some(layout) = layout else {
         return Ok(Vec::new());
@@ -1941,11 +2074,7 @@ fn layout_placeholder_specs(
         {
             inherited.clone()
         } else {
-            default_placeholder_transform(
-                raw_type.unwrap_or(normalized),
-                package.presentation.width_emu,
-                package.presentation.height_emu,
-            )
+            default_placeholder_transform(raw_type.unwrap_or(normalized), size.width, size.height)
         };
         let geometry_source = if shape.has_preset_geometry || shape.geometry == "custom" {
             shape
@@ -2076,6 +2205,17 @@ fn validate_doc_impl(
             "slide dimensions must be positive".to_owned(),
         ));
     }
+    let size = SlideSize {
+        width: snapshot.width_emu,
+        height: snapshot.height_emu,
+    };
+    let source = &package.presentation;
+    if (size.width, size.height) != (source.width_emu, source.height_emu) && !size.is_valid() {
+        return Err(EditError::InvalidSlideSize {
+            width: size.width,
+            height: size.height,
+        });
+    }
     for slide in &snapshot.slides {
         if let Some(path) = &slide.layout_part_path
             && !package
@@ -2155,10 +2295,15 @@ impl<'a> SourceImport<'a> {
         Ok(self.source_json.clone().unwrap())
     }
 
-    /// Writes the accumulated package back iff an import changed it.
-    pub(crate) fn sync_package_json(self, doc: &Doc, baseline: &PptxPackage) -> EditResult<()> {
+    /// Stores the imported package if it differs from `baseline`, and returns what the document
+    /// then reads, if it can.
+    pub(crate) fn sync_package_json(
+        self,
+        doc: &Doc,
+        baseline: &PptxPackage,
+    ) -> EditResult<Option<PptxPackage>> {
         if &self.package == baseline {
-            return Ok(());
+            return Ok(None);
         }
         let package = package_for_seed(&self.package);
         let bytes = serde_json::to_vec(package.as_ref())
@@ -2166,7 +2311,7 @@ impl<'a> SourceImport<'a> {
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
         meta.insert(&mut txn, "packageJson", Any::Buffer(Arc::from(bytes)));
-        Ok(())
+        Ok(package_from_meta(&meta, &txn).ok())
     }
 }
 
@@ -2303,7 +2448,7 @@ pub(crate) fn import_source_render_data(
             changed = true;
         }
     }
-    if package.table_styles != source.table_styles {
+    if !stored_alike(&package.table_styles, &source.table_styles) {
         package.table_styles.clone_from(&source.table_styles);
         changed = true;
     }
@@ -3075,7 +3220,66 @@ pub(crate) fn reread_package(package: serde_json::Value) -> EditResult<PptxPacka
         .map_err(|error| EditError::Json(crate::model::message_without_place(&error)))
 }
 
+/// The package a document stores, read, for as long as no transaction writes or removes it.
+pub(crate) struct StoredPackage {
+    package: Arc<PptxPackage>,
+    current: Arc<AtomicBool>,
+    _subscription: Subscription,
+}
+
+impl StoredPackage {
+    /// Watches `doc`, which stores `package` now.
+    pub(crate) fn new(doc: &Doc, package: Arc<PptxPackage>) -> Self {
+        let current = Arc::new(AtomicBool::new(true));
+        let state = Arc::clone(&current);
+        let subscription = doc.get_or_insert_map(META).observe(move |txn, event| {
+            if event.keys(txn).contains_key("packageJson") {
+                state.store(false, Ordering::Relaxed);
+            }
+        });
+        Self {
+            package,
+            current,
+            _subscription: subscription,
+        }
+    }
+
+    /// `None` once the document stores something else.
+    pub(crate) fn get(&self) -> Option<&Arc<PptxPackage>> {
+        self.current
+            .load(Ordering::Relaxed)
+            .then_some(&self.package)
+    }
+
+    /// Takes over from `other`, whose document this one's is a copy of.
+    pub(crate) fn copy(&mut self, other: &Self) {
+        self.package = Arc::clone(&other.package);
+        let current = other.get().is_some();
+        self.current.store(current, Ordering::Relaxed);
+    }
+
+    /// The document was given `package` to store.
+    pub(crate) fn set(&mut self, package: Arc<PptxPackage>) {
+        self.package = package;
+        self.current.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets go of the media, which no check of a document reads, where nobody else holds them.
+    pub(crate) fn drop_media(&mut self) {
+        if let Some(package) = Arc::get_mut(&mut self.package) {
+            package.media = Vec::new();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.current.store(false, Ordering::Relaxed);
+    }
+}
+
 fn package_from_meta<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<PptxPackage> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_package_read();
     let Some(Out::Any(Any::Buffer(bytes))) = meta.get(txn, "packageJson") else {
         return Err(EditError::InvalidState("missing package data".to_owned()));
     };
@@ -3206,6 +3410,7 @@ fn snapshot_slide<T: ReadTxn>(
     let slide = slide_ref(txn, slide_id)?;
     snapshot.notes = slide_notes(&slide, txn, package);
     (snapshot.background, snapshot.background_edited) = slide_background(&slide, txn, package);
+    snapshot.transition = slide_transition(&slide, txn, package);
     let context = SlideContext::new(
         package,
         snapshot.source_part_path.as_deref(),
@@ -3271,6 +3476,7 @@ pub(crate) fn slide_parts<T: ReadTxn>(
             notes: String::new(),
             background: None,
             background_edited: false,
+            transition: None,
             shapes: Vec::new(),
         },
         theme,
@@ -3344,7 +3550,6 @@ pub(crate) fn slide_scope(
     slide_index: usize,
 ) -> EditResult<SlideScope> {
     let txn = doc.transact();
-    let meta = required_map(&txn, META)?;
     let slides = required_map(&txn, SLIDES)?;
     let shapes = required_map(&txn, SHAPES)?;
     let stories = required_map(&txn, STORIES)?;
@@ -3370,12 +3575,13 @@ pub(crate) fn slide_scope(
     } else {
         Vec::new()
     };
+    let size = slide_size(&txn, package)?;
     Ok(SlideScope {
         index: slide_index,
         slide_part_paths,
         slide,
-        width_emu: required_i64(&meta, &txn, "widthEmu")?,
-        height_emu: required_i64(&meta, &txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
     })
 }
 
@@ -3400,17 +3606,18 @@ fn snapshot_with_media(
             &slides, &shapes, &stories, package, &txn, &slide_id, walk,
         )?);
     }
-    snapshot_with_slides(&txn, slide_snapshots)
+    snapshot_with_slides(&txn, package, slide_snapshots)
 }
 
 fn snapshot_with_slides<T: ReadTxn>(
     txn: &T,
+    package: &PptxPackage,
     slides: Vec<SlideSnapshot>,
 ) -> EditResult<DeckSnapshot> {
-    let meta = required_map(txn, META)?;
+    let size = slide_size(txn, package)?;
     Ok(DeckSnapshot {
-        width_emu: required_i64(&meta, txn, "widthEmu")?,
-        height_emu: required_i64(&meta, txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
         slides,
         comment_flavor: snapshot_flavor(txn)?,
         comments: snapshot_comments(txn)?,
@@ -3424,7 +3631,6 @@ pub(crate) fn snapshot_selected_slides(
     walk: &mut ShapeWalk<'_>,
 ) -> EditResult<DeckSnapshot> {
     let txn = doc.transact();
-    let meta = required_map(&txn, META)?;
     let slides = required_map(&txn, SLIDES)?;
     let shapes = required_map(&txn, SHAPES)?;
     let stories = required_map(&txn, STORIES)?;
@@ -3437,9 +3643,10 @@ pub(crate) fn snapshot_selected_slides(
             )?);
         }
     }
+    let size = slide_size(&txn, package)?;
     Ok(DeckSnapshot {
-        width_emu: required_i64(&meta, &txn, "widthEmu")?,
-        height_emu: required_i64(&meta, &txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
         slides: selected,
         comment_flavor: snapshot_flavor(&txn)?,
         comments: Vec::new(),
@@ -3487,6 +3694,54 @@ pub(crate) fn slide_background<T: ReadTxn>(
         return (None, declares);
     }
     (declared, false)
+}
+
+fn declared_transition<'a, T: ReadTxn>(
+    slide: &MapRef,
+    txn: &T,
+    package: &'a PptxPackage,
+) -> Option<&'a SlideTransition> {
+    let source = map_string(slide, txn, "sourcePartPath");
+    source_slide(package, source.as_deref())?
+        .transition
+        .as_deref()
+}
+
+fn slide_transition<T: ReadTxn>(
+    slide: &MapRef,
+    txn: &T,
+    package: &PptxPackage,
+) -> Option<Box<SlideTransition>> {
+    map_string(slide, txn, "transitionJson")
+        .and_then(|json| serde_json::from_str::<Option<Box<SlideTransition>>>(&json).ok())
+        .filter(|stored| validate_transition(stored.as_deref()).is_ok())
+        .unwrap_or_else(|| {
+            declared_transition(slide, txn, package)
+                .cloned()
+                .map(Box::new)
+        })
+}
+
+pub(crate) fn validate_transition(transition: Option<&SlideTransition>) -> EditResult<()> {
+    match transition.map(|transition| &transition.effect) {
+        Some(TransitionEffect::Other { name }) => Err(EditError::InvalidTransition(format!(
+            "the {name:?} effect can only be kept, not written"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `transition` with the speed older versions show for its duration.
+pub(crate) fn normalized_transition(transition: &SlideTransition) -> SlideTransition {
+    let mut transition = transition.clone();
+    if transition.speed.is_none() {
+        transition.speed = transition.duration_ms.map(|duration| match duration {
+            0..=500 => TransitionSpeed::Fast,
+            501..=750 => TransitionSpeed::Medium,
+            _ => TransitionSpeed::Slow,
+        });
+    }
+    transition
 }
 
 pub(crate) fn source_slide<'a>(
@@ -3951,7 +4206,7 @@ pub(crate) fn snapshots_to_save<T: ReadTxn>(
             None => snapshot_slide(&slides, &shapes, &stories, package, txn, &id, &mut walk)?,
         });
     }
-    let now = snapshot_with_slides(txn, now)?;
+    let now = snapshot_with_slides(txn, package, now)?;
     Ok((now, before))
 }
 
@@ -3969,6 +4224,7 @@ fn unread_slide(slide: &Slide, id: String) -> SlideSnapshot {
         notes: String::new(),
         background: None,
         background_edited: false,
+        transition: None,
         shapes: Vec::new(),
     }
 }
@@ -4064,6 +4320,7 @@ fn baseline_slide(
         notes: slide.notes.clone(),
         background: source_fill(&slide.background).cloned(),
         background_edited: false,
+        transition: slide.transition.clone(),
         shapes,
     })
 }
@@ -5010,6 +5267,15 @@ mod tests {
     use std::sync::atomic::Ordering;
     use yrs::Text;
     use yrs::types::text::YChange;
+
+    #[test]
+    fn a_table_background_is_no_reason_to_copy_the_package() {
+        let deck =
+            include_bytes!("../../betteroffice-pptx/tests/fixtures/table-background-fill.pptx");
+        let package = pptx_parse::parse_pptx(deck).unwrap();
+        assert!(package.table_styles.styles[0].table_bg.is_some());
+        assert!(matches!(package_for_seed(&package), Cow::Borrowed(_)));
+    }
 
     fn deterministic_deck_bytes() -> Vec<u8> {
         let shapes = (2..=3)
@@ -7339,7 +7605,11 @@ mod tests {
             text: None,
         }));
 
-        let specs = layout_placeholder_specs(&package, Some(&package.layouts[0])).unwrap();
+        let size = SlideSize {
+            width: 12_192_000,
+            height: 6_858_000,
+        };
+        let specs = layout_placeholder_specs(&package, Some(&package.layouts[0]), size).unwrap();
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].geometry, "roundRect");
         assert!(specs[0].adjust_values_json.is_some());

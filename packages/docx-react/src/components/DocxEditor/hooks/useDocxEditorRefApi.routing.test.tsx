@@ -90,6 +90,7 @@ function apiFor(viewer = false, pendingReplica = false, settledDisplayList?: Par
   const session = {
     version: () => state.version,
     storyIds: () => ['body'],
+    contentLocked: () => false,
     paragraphs: () => state.viewer ? [] : [{ paraId: 'p', text: 'hello', properties: {} }],
     paragraphIdentities: mock(() => ({ sessionId: 'shell', packageSha256: null, paragraphs: [] })),
     locateParagraph: () => ({ start: 0, end: 5 }),
@@ -503,6 +504,21 @@ test('viewer content-control reads answer from the worker without loading the re
   expect(host.session.listContentControls).not.toHaveBeenCalled();
   expect(host.session.findContentControls).not.toHaveBeenCalled();
   expectNoReplica(host);
+});
+
+test('a viewer reads a shape from the worker and an editor from its session', async () => {
+  const shape = { id: '4', preset: 'rect' };
+  const readWorkerDocument = mock(async () => ({ version: 'worker-v', value: shape }));
+  const viewer = apiFor(true, true, undefined, false, false, readWorkerDocument as never);
+  expect(await viewer.api.readShape({ id: '4' })).toEqual({ version: 'worker-v', shape } as never);
+  await viewer.api.readShape();
+  const at = { story: 'body', paraId: 'p' };
+  expect(readWorkerDocument.mock.calls as unknown).toEqual([[{ kind: 'shape', id: '4' }],
+    [{ kind: 'shape', selection: { anchor: { ...at, offset: 0 }, focus: { ...at, offset: 5 } } }]]);
+  const { api, session } = apiFor();
+  (session as { shapeProperties: unknown }).shapeProperties = mock(() => shape);
+  expect(await api.readShape({ id: '4' })).toEqual({ version: 'v', shape } as never);
+  expect(await api.readShape()).toEqual({ version: 'v', shape: null });
 });
 
 test('editor content-control reads still flush and read the main session', async () => {

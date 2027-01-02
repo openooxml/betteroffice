@@ -60,10 +60,19 @@ export interface TableContextInfo {
   selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
+  tableIndent?: number;
+  tableCaption?: string;
+  tableDescription?: string;
+  headerRow?: boolean;
+  cells?: { anchor: { row: number }; head: { row: number } };
   rowHeight?: DocxTableValue['rowHeight'];
   rowCantSplit?: boolean;
   columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  cellMargins?: DocxTableValue['cellMargins'];
+  cellNoWrap?: boolean;
+  cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
+  cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
 }

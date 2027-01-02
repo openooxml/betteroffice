@@ -900,14 +900,14 @@ const CROSSINGS: Crossing[] = [
   },
   {
     name: 'a comment into a table cell whose reference sits in a field result, made bold where it starts',
-    outcome: 'keeps the end in the cell beside the new one where the cell paragraph keeps its source bytes, as before',
+    outcome: 'has one start, one end and one reference',
     bytes: IN_FIELD,
     edit: async (opened) => {
       const { paraId } = opened.session.paragraphs('body')[0]!;
       opened.session.toggleMark({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 5 } }, { type: 'bold' });
       return opened.save((list) => list);
     },
-    check: (saved, route) => [counted(documentBody(saved), 1).ends, KEEPS_BYTES(route) ? 2 : 1],
+    check: (saved) => [counted(documentBody(saved), 1), { starts: 1, ends: 1, references: 1 }],
   },
 ];
 

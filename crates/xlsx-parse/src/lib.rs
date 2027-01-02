@@ -17,7 +17,9 @@ mod header_footer;
 mod header_footer_tests;
 mod inventory;
 mod iso_date;
+mod marks;
 mod merges;
+mod ordinary_rows;
 mod package;
 mod package_facts;
 mod page_setup;
@@ -94,6 +96,8 @@ pub use save_oracle::with_legacy_save_path;
 pub use styles::legacy_style_reads;
 #[doc(hidden)]
 pub use styles::source_style_xml_markers;
+#[doc(hidden)]
+pub use write::cell_links::names_cells;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,

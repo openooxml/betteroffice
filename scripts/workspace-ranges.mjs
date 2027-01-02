@@ -29,12 +29,13 @@ function explicitWorkspaceRange(value, semver) {
   return range;
 }
 
-function workspacePackages(root) {
+/** Every package the root manifest names: `<path>` is one package, `<path>/*` every package in a folder. */
+export function workspacePackages(root) {
   const { workspaces } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   if (!Array.isArray(workspaces)) throw new Error('Expected a workspaces array in package.json.');
 
   const manifests = workspaces.flatMap((pattern) => {
-    if (typeof pattern !== 'string' || !/^[\w-]+(?:\/\*)?$/.test(pattern)) {
+    if (typeof pattern !== 'string' || !/^[\w-]+(?:\/[\w-]+)*(?:\/\*)?$/.test(pattern)) {
       throw new Error(`Unsupported workspace pattern: ${JSON.stringify(pattern)}.`);
     }
     if (!pattern.endsWith('/*')) return [`${pattern}/package.json`];

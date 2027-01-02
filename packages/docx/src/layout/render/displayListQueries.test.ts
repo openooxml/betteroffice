@@ -9,7 +9,7 @@ import {
   type DisplayListRegionHit,
   type ResidentDisplayListQueryEngine,
 } from './displayListQueries';
-import type { DisplayPage } from './displayList';
+import type { DisplayList, DisplayPage } from './displayList';
 import type { RustDisplayListQueryEngine } from './rustDisplayList';
 
 const facades: WeakRef<DisplayListQueries>[] = [];
@@ -89,6 +89,28 @@ describe('createDisplayListQueries handle lifecycle', () => {
     queries.rangeRects(0, 1);
     expect(calls.open).toBe(1);
     expect(calls.rangeByHandle).toBe(1);
+  });
+
+  test('hands data to a function that takes it and JSON text to one put in its place', () => {
+    const { engine } = fakeEngine();
+    const list = { pages: [page(0)] };
+    const rect = { pageIndex: 0, x: 1, y: 2, width: 3, height: 4 };
+    const seen: unknown[] = [];
+    const opened = Object.assign((json: string) => (seen.push(json), 7), {
+      data: (sizes: DisplayList) => (seen.push(sizes), 7),
+    });
+    const updated = Object.assign((_handle: number, json: string) => void seen.push(json), {
+      data: (_handle: number, update: unknown) => void seen.push(update),
+    });
+    const ranges = Object.assign(() => JSON.stringify([rect]), { data: () => [rect] });
+    Object.assign(engine, { openDisplayList: opened, updateDisplayList: updated, rangeRectsByHandle: ranges });
+    expect(createDisplayListQueries(list, engine).rangeRects(0, 1)).toEqual([rect]);
+    expect(seen).toEqual([{ pages: [page(0)] }]);
+
+    seen.length = 0;
+    Object.assign(engine, { openDisplayList: (json: string) => opened(json), rangeRectsByHandle: () => ranges() });
+    expect(createDisplayListQueries(list, engine).rangeRects(0, 1)).toEqual([rect]);
+    expect(seen).toEqual([JSON.stringify({ pages: [page(0)] })]);
   });
 
   test('prime() acquires the handle without a query', () => {
@@ -1033,6 +1055,33 @@ describe('createDisplayListQueries page load failures', () => {
   });
 });
 
+describe('createDisplayListQueries carets beside turned text', () => {
+  // The box of position 7, as the engine answers it.
+  function caretsOf(rotationDeg?: number) {
+    const { engine } = fakeEngine();
+    const box = { pageIndex: 0, x: 40, y: 60, width: 20, height: 8, ...(rotationDeg && { rotationDeg }) };
+    const rects = (from: number, to: number) => JSON.stringify(from <= 7 && to > 7 ? [box] : []);
+    engine.rangeRectsJson = (_, from, to) => rects(from, to);
+    engine.rangeRectsByHandle = (_, from, to) => rects(from, to);
+    const queries = createDisplayListQueries({ pages: [page(0)] }, engine);
+    return [queries.caretRect(7), queries.caretRect(8)];
+  }
+
+  test('an upright caret stands at the left and the right edge', () => {
+    expect(caretsOf()).toEqual([
+      { pageIndex: 0, x: 40, y: 60, width: 0, height: 8 },
+      { pageIndex: 0, x: 60, y: 60, width: 0, height: 8 },
+    ]);
+  });
+
+  test('a caret in turned text lies at the edge its line starts and ends at', () => {
+    const top = { pageIndex: 0, x: 40, y: 60, width: 20, height: 10 };
+    const bottom = { ...top, y: 68 };
+    expect(caretsOf(90)).toEqual([top, bottom]);
+    expect(caretsOf(-90)).toEqual([bottom, top]);
+  });
+});
+
 describe('createDisplayListQueries unbuilt pages', () => {
   test('a position on an unbuilt page anchors to its content box', () => {
     const { engine } = fakeEngine();
@@ -1113,6 +1162,70 @@ describe('visual lines', () => {
     docStart,
     docEnd: docStart + 1,
     ...identity,
+  });
+
+  test('runs of one turned line are one line, with the box they are painted in', () => {
+    // Both runs turn about x = 50, at y = 100 and y = 110; the next line turns about x = 30.
+    const lines = (rotationDeg: number, first: number, second: number) => {
+      const run = (x: number, y: number, docStart: number) => ({
+        ...text(x - 5, y + 2, docStart, { paraId: 'a' }),
+        rotationDeg,
+      });
+      const primitives = [run(50, first, 1), run(50, second, 2), run(30, 100, 3)];
+      const queries = createDisplayListQueries(
+        { pages: [{ pageIndex: 0, width: 600, height: 800, primitives }] },
+        fakeEngine().engine
+      );
+      expect(queries.visualLineExtent(0)).toEqual({ top: 95, bottom: 115 });
+      return queries.visualLinesOnPage(0);
+    };
+    const line = { pageIndex: 0, x: 44, y: 95, width: 12, height: 20, from: 1, to: 3, paraId: 'a' };
+    const next = { ...line, x: 24, height: 10, from: 3, to: 4 };
+    expect(lines(90, 100, 110)).toMatchObject([
+      { ...line, baseline: 48 },
+      { ...next, baseline: 28 },
+    ]);
+    expect(lines(-90, 110, 100)).toMatchObject([
+      { ...line, baseline: 52 },
+      { ...next, baseline: 32 },
+    ]);
+  });
+
+  test('a rotation of zero is upright text, on one line with the runs beside it', () => {
+    const run = (x: number, docStart: number, rotation: object) => ({
+      ...text(x, 100, docStart, { paraId: 'a' }), ...rotation, lineIndex: 0,
+    });
+    const primitives = [run(10, 1, {}), run(20, 2, { rotationDeg: 0 }), run(30, 3, {})];
+    const queries = createDisplayListQueries(
+      { pages: [{ pageIndex: 0, width: 600, height: 800, primitives }] },
+      fakeEngine().engine
+    );
+    expect(queries.visualLinesOnPage(0).map(({ from, to }) => [from, to])).toEqual([[1, 4]]);
+  });
+
+  test('turned text of another table, cell, line or turn is another line, also with the same paragraph id', () => {
+    // Every run has its baseline at x = 48.
+    const run = (docStart: number, tableId: string, row: number, lineIndex: number, rotationDeg: number) => ({
+      ...text(rotationDeg === 90 ? 45 : 41, 102, docStart, { paraId: 'a' }),
+      rotationDeg,
+      lineIndex,
+      table: { tableId },
+      cell: { row, col: 0, rowSpan: 1, colSpan: 1 },
+    });
+    const primitives = [
+      run(1, 't', 0, 0, 90),
+      run(2, 't', 0, 0, 90),
+      run(3, 't', 1, 0, 90),
+      run(4, 't', 1, 1, 90),
+      run(5, 't', 1, 1, -90),
+      run(6, 'u', 1, 1, -90),
+    ];
+    const queries = createDisplayListQueries(
+      { pages: [{ pageIndex: 0, width: 600, height: 800, primitives }] },
+      fakeEngine().engine
+    );
+    const lines = queries.visualLinesOnPage(0).map(({ from, to }) => [from, to]);
+    expect(lines).toEqual([[1, 3], [3, 4], [4, 5], [5, 6], [6, 7]]);
   });
 
   test('group each page on its own, the way the whole list does', () => {

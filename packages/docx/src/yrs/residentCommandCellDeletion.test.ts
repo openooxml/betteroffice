@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm } from '../wasm/opc';
+import { createYrsSession } from './index';
 import { projectDocxEditState } from './residentCommandEditState';
 import {
   closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT,
@@ -63,11 +64,6 @@ function markedDeleted(arm: CommandArm, index: number): string {
   const story = anchors(arm)[index]!.story;
   return arm.engine.storySegments(story)
     .flatMap((segment) => segment.kind === 'text' && segment.attributes.del != null ? [segment.text] : []).join('');
-}
-
-function segmentsContain(arm: CommandArm, text: string): boolean {
-  return arm.engine.geometryReader.storyIds()
-    .some((story) => JSON.stringify(arm.engine.storySegments(story)).includes(text));
 }
 
 function controlTableBody(lock: string): string {
@@ -197,51 +193,50 @@ test('deleting_a_rectangle_of_empty_cells_is_a_noop_without_an_undo_step', async
   expect(arm.version).toBe(0);
 }, TIMEOUT);
 
-test('multi_cell_delete_keeps_a_locked_control_and_empties_the_plain_cell', async () => {
-  const control = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent><w:r><w:t>Locked</w:t></w:r></w:sdtContent></w:sdt>`;
-  const locked = cell(`<w:p><w:r><w:t>Left</w:t></w:r>${control}<w:r><w:t>Right</w:t></w:r></w:p>`);
-  const bodyXml = bodyOf([[textCell('Plain'), locked], [textCell('CA'), textCell('CB')]], 2);
-  const arm = await openCommandEngine([], { bodyXml });
-  caretInText(arm, 'Plain', 1);
-  const lockedStory = anchors(arm)[1]!.story;
-  selectRect(arm, [0, 0], [0, 1]);
-  expect(execute(arm, command(arm, 'deleteBackward', {})).status).toBe('applied');
-  expect(arm.engine.paragraphs(anchors(arm)[0]!.story).map((entry) => entry.text)).toEqual(['']);
-  expect(arm.engine.paragraphs(lockedStory)).toHaveLength(1);
-  const lockedSegments = JSON.stringify(arm.engine.storySegments(lockedStory));
-  expect(lockedSegments).toContain('Locked');
-  expect(lockedSegments).not.toContain('Left');
-  expect(lockedSegments).not.toContain('Right');
-  expect(cellTexts(arm).slice(2)).toEqual(['CA', 'CB']);
+test('a suggestion strikes selected cells around a control that another person has struck already', async () => {
+  const struck = '<w:del w:id="5" w:author="Bob" w:date="2026-01-01T00:00:00Z"><w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent><w:r><w:delText>gone</w:delText></w:r></w:sdtContent></w:sdt></w:del>';
+  const ada = { name: 'Ada', date: '2026-01-02T00:00:00Z' }, own = `<w:ins w:id="6" w:author="Ada" w:date="2026-01-01T00:00:00Z">${struck}</w:ins>`;
+  for (const [suggesting, held, goes] of [[ada, struck, true], [undefined, struck, false], [ada, own, false]] as const) {
+    const arm = await openCommandEngine([], { bodyXml: bodyOf([[textCell('Plain'), cell(`<w:p><w:r><w:t>Left</w:t></w:r>${held}</w:p>`)]], 2) });
+    caretInText(arm, 'Plain', 1);
+    selectRect(arm, [0, 0], [0, 1]);
+    const marks = () => anchors(arm).flatMap(({ story }) => arm.engine.storySegments(story)).filter(({ kind }) => kind !== 'pilcrow')
+      .map((segment) => [segment.kind === 'text' ? segment.text : segment.kind, (segment.attributes.del as { author?: string } | undefined)?.author ?? null]);
+    expect(marks()).toEqual([['Plain', null], ['Left', null], ['embed', 'Bob']]);
+    const result = execute(arm, command(arm, 'deleteBackward', suggesting ? { suggesting } : {}));
+    expect([result.status, result.reason]).toEqual(goes ? ['applied', undefined] : ['refused', 'locked-target']);
+    expect(marks()).toEqual(goes ? [['Plain', 'Ada'], ['Left', 'Ada'], ['embed', 'Bob']] : [['Plain', null], ['Left', null], ['embed', 'Bob']]);
+    closeCommandEngines();
+  }
 }, TIMEOUT);
 
-test('a_nested_table_holding_a_locked_control_keeps_the_whole_covered_cell', async () => {
-  const locked = `<w:p><w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent><w:r><w:t>NestedLocked</w:t></w:r></w:sdtContent></w:sdt></w:p>`;
-  const host = cell(paragraph('Host') + tableOf([[cell(locked)]], 1) + paragraph(''));
-  const arm = await openCommandEngine([], { bodyXml: bodyOf([[host, textCell('Plain')]], 2) });
-  const hostStory = caretInText(arm, 'Host', 1);
-  selectRect(arm, [0, 0], [0, 1]);
-  expect(execute(arm, command(arm, 'deleteBackward', {})).status).toBe('applied');
-  expect(arm.engine.paragraphs(hostStory).map((entry) => entry.text)).toEqual(['Host', '']);
-  expect(arm.engine.tablePayload(hostStory, 0)).not.toBeNull();
-  expect(segmentsContain(arm, 'NestedLocked')).toBe(true);
-  expect(cellTexts(arm)[1]).toBe('');
-}, TIMEOUT);
-
-test('an_unlocked_block_control_holding_a_locked_control_keeps_the_whole_covered_cell', async () => {
-  const held = `<w:p><w:sdt><w:sdtPr><w:id w:val="10"/><w:lock w:val="sdtLocked"/></w:sdtPr><w:sdtContent><w:r><w:t>Held</w:t></w:r></w:sdtContent></w:sdt></w:p>`;
-  const block = `<w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent>${held}</w:sdtContent></w:sdt>`;
-  const host = cell(paragraph('Keep') + block + paragraph(''));
-  const arm = await openCommandEngine([], { bodyXml: bodyOf([[host, textCell('Plain')]], 2) });
-  const plainStory = caretInText(arm, 'Plain', 1);
-  const hostStory = anchors(arm)[0]!.story;
-  selectRect(arm, [0, 0], [0, 1]);
-  expect(execute(arm, command(arm, 'deleteBackward', {})).status).toBe('applied');
-  expect(arm.engine.paragraphs(plainStory).map((entry) => entry.text)).toEqual(['']);
-  expect(segmentsContain(arm, 'Held')).toBe(true);
-  expect(arm.engine.paragraphs(hostStory).map((entry) => entry.text)).toEqual(['Keep', '']);
-  expect(cellTexts(arm)[1]).toBe('');
-}, TIMEOUT);
+test('a_cell_holding_a_control_locked_against_deletion_keeps_every_selected_cell', async () => {
+  const lockedText = (lock: string) => `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:r><w:t>Locked</w:t></w:r></w:sdtContent></w:sdt>`;
+  const places: Record<string, (control: string) => string> = {
+    line: (control) => `<w:p><w:r><w:t>Left</w:t></w:r>${control}<w:r><w:t>Right</w:t></w:r></w:p>`,
+    'nested table': (control) => paragraph('Host') + tableOf([[cell(`<w:p>${control}</w:p>`)]], 1) + paragraph(''),
+    'block without a line behind it': (control) => `${paragraph('Keep')}<w:sdt><w:sdtPr><w:id w:val="10"/></w:sdtPr><w:sdtContent><w:p>${control}</w:p></w:sdtContent></w:sdt>`,
+    'unlocked block': (control) => `${paragraph('Keep')}<w:sdt><w:sdtPr><w:id w:val="10"/></w:sdtPr><w:sdtContent><w:p>${control}</w:p></w:sdtContent></w:sdt>${paragraph('')}`,
+  };
+  for (const lock of ['sdtLocked', 'sdtContentLocked', 'contentLocked']) for (const [place, holding] of Object.entries(places)) {
+    for (const kind of ['deleteBackward', 'deleteForward'] as const) {
+      const arm = await openCommandEngine([], { bodyXml: bodyOf([[textCell('Plain'), cell(holding(lockedText(lock)))], [textCell('CA'), textCell('CB')]], 2) });
+      caretInText(arm, 'Plain', 1);
+      selectRect(arm, [0, 0], [0, 1]);
+      const before = JSON.stringify([arm.engine.proposalEngine.version(), arm.engine.cellSelection()]);
+      const result = execute(arm, command(arm, kind, {}));
+      if (lock === 'contentLocked') {
+        expect([place, lock, result.status, cellTexts(arm)[0]]).toEqual([place, lock, 'applied', '']);
+      } else {
+        expect([place, lock, result.status, result.reason]).toEqual([place, lock, 'refused', 'locked-target']);
+        expect(JSON.stringify([arm.engine.proposalEngine.version(), arm.engine.cellSelection()])).toBe(before);
+        expect(cellTexts(arm)[0]).toBe('Plain');
+        expect(arm.engine.canUndo()).toBe(false);
+      }
+      closeCommandEngines();
+    }
+  }
+}, TIMEOUT * 2);
 
 test('a_nested_table_without_a_lock_is_deleted_leaving_one_empty_paragraph', async () => {
   const host = cell(paragraph('Host') + tableOf([[textCell('Inner')]], 1) + paragraph(''));
@@ -256,15 +251,15 @@ test('a_nested_table_without_a_lock_is_deleted_leaving_one_empty_paragraph', asy
   expect(result.selection?.focus).toMatchObject({ story: hostStory, offset: 0 });
 }, TIMEOUT);
 
-test('deleting_a_table_inside_a_content_locked_block_control_is_a_noop', async () => {
+test('deleting_a_table_inside_a_content_locked_block_control_is_refused', async () => {
   for (const lock of ['sdtContentLocked', 'contentLocked']) {
     const { arm, stories } = await inControlledTable(lock);
-    expect(execute(arm, command(arm, 'deleteBackward', {}))).toMatchObject({ status: 'noop' });
+    expect(execute(arm, command(arm, 'deleteBackward', {}))).toMatchObject({ status: 'refused', reason: 'locked-target' });
     expect(stories.map((story) => arm.engine.paragraphs(story).map((entry) => entry.text).join('')))
       .toEqual(['A', 'B', 'C', 'D']);
     expect(arm.engine.canUndo()).toBe(false);
     expect(arm.version).toBe(0);
-    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 0 } });
+    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 1 } });
   }
 }, TIMEOUT);
 
@@ -370,6 +365,50 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
     expect(cellTexts(arm, story)).toEqual(['C', 'DEF']);
     expect(backward.selection?.focus).toMatchObject({ story: caret, offset: 0 });
   }
+}, TIMEOUT);
+
+test('the edges of a header, a footer or a note that ends with a table, or holds only one, are in its cells', async () => {
+  const table = tableOf([[textCell('One'), textCell('Two')]], 2);
+  const marks = '<w:sdt><w:sdtPr><w:id w:val="10"/></w:sdtPr><w:sdtContent><w:bookmarkStart w:id="1" w:name="mark"/><w:bookmarkEnd w:id="1"/></w:sdtContent></w:sdt>';
+  for (const [content, first, last] of [[table, 'One', 'Two'], [table + marks, 'One', 'Two'], [marks + table, 'One', 'Two'], [paragraph('Top') + table, 'Top', 'Two'], [table + paragraph('Foot'), 'Foot', 'Foot']] as const) {
+    const arm = await openCommandEngine([], { bytes: await partTablesBytes(content) });
+    for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) for (const direction of ['backward', 'forward'] as const) {
+      caretStory(arm, 0, 1, story);
+      execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction, extend: false }));
+      const { anchor, focus } = arm.state.selection!;
+      const text = arm.engine.paragraphs(focus.story).find(({ paraId }) => paraId === focus.paraId)!.text;
+      expect([content, story, direction, text]).toEqual([content, story, direction, direction === 'backward' ? first : last]);
+      expect(anchor).toMatchObject({ story: focus.story, paraId: focus.paraId, offset: focus.offset });
+      expect(focus.offset === 0).toBe(direction === 'backward');
+    }
+    closeCommandEngines();
+  }
+}, TIMEOUT);
+
+test('the end of a header whose last cell has lost its text is in the cell in front of it', async () => {
+  const bytes = await partTablesBytes(tableOf([[textCell('One'), textCell('Two')]], 2)), story = 'hf:rIdHeader';
+  const a = await createYrsSession({ clientId: 9301 }), b = await createYrsSession({ clientId: 9302 });
+  const sync = () => { a.applyUpdate(b.encodeStateAsUpdate(a.encodeStateVector())); b.applyUpdate(a.encodeStateAsUpdate(b.encodeStateVector())); };
+  try {
+    a.openDocx(bytes, true);
+    a.beginUndoCapture();
+    b.openDocx(bytes, false);
+    b.loadState(a.encodeState());
+    b.beginUndoCapture();
+    a.splitCell({ story, tableIndex: 0, row: 0, column: 1 }, 1, 2);
+    sync();
+    b.insertRow({ story, tableIndex: 0, row: 0, column: 0 }, 'above');
+    sync();
+    expect(a.undo()).toBe(true);
+    sync();
+    const arm = await openCommandEngine([], { bytes, checkpoint: b.encodeState(), clientId: 9305 });
+    const { engine } = arm, cells = anchors(arm, story);
+    expect(engine.geometryReader.storyIds()).not.toContain(cells.at(-1)!.story);
+    caretStory(arm, cells.findIndex((cell) => engine.paragraphs(cell.story)[0]?.text === 'One'), 1, story);
+    execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction: 'forward', extend: false }));
+    expect(execute(arm, command(arm, 'insertText', { text: 'x' })).status).toBe('applied');
+    expect(engine.geometryReader.storyIds().flatMap((id) => engine.paragraphs(id)).map(({ text }) => text)).toContain('Twox');
+  } finally { a.destroy(); b.destroy(); }
 }, TIMEOUT);
 
 async function partTablesFrame(partTable?: string) {

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::args::attrs_value;
+use super::args::{attrs_value, writable_story};
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::{EditCtx, ListKind};
 
@@ -84,9 +84,9 @@ impl EditSessionCore {
             "numbered" => ListKind::Numbered,
             _ => return Err(EngineError::message(format!("unknown list kind {kind:?}"))),
         };
-        let attrs = self
-            .engine
-            .doc()
+        let doc = self.engine.doc();
+        writable_story(doc, story)?;
+        let attrs = doc
             .ensure_list_definition_after(&EditCtx::local("", ""), story, para_id, kind, lead)
             .map_err(EngineError::from)?;
         Ok(attrs_value(&attrs)?.to_string())

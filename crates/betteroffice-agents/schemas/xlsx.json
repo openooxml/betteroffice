@@ -1,0 +1,2362 @@
+{
+ "requests": {
+  "check": {
+   "examples": [
+    {},
+    {
+     "anchors": [
+      {
+       "range": "A1:B4",
+       "sheet": "Budget"
+      }
+     ],
+     "options": {
+      "boundsTolerancePt": 1,
+      "minFontPt": 8,
+      "titleOverlapPt": 2
+     }
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "anchors": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "range": {
+         "type": "string"
+        },
+        "sheet": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "sheet",
+        "range"
+       ],
+       "type": "object"
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "options": {
+      "additionalProperties": false,
+      "properties": {
+       "boundsTolerancePt": {
+        "type": "number"
+       },
+       "minFontPt": {
+        "type": "number"
+       },
+       "titleOverlapPt": {
+        "type": "number"
+       }
+      },
+      "required": [],
+      "type": "object"
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "anchors": {
+      "$ref": "#/$defs/anchors"
+     },
+     "options": {
+      "$ref": "#/$defs/options"
+     },
+     "since": {
+      "additionalProperties": false,
+      "properties": {
+       "anchors": {
+        "$ref": "#/$defs/anchors"
+       },
+       "complete": {
+        "type": "boolean"
+       },
+       "options": {
+        "$ref": "#/$defs/options"
+       },
+       "pages": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "seen": {
+        "additionalProperties": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "object"
+       }
+      },
+      "required": [
+       "options",
+       "complete",
+       "seen"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "comments": {
+   "examples": [
+    {},
+    {
+     "author": "Ann Lee",
+     "limit": 50,
+     "offset": 0,
+     "resolved": false
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "resolved": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "compare": {
+   "examples": [
+    {
+     "author": "Ann Lee"
+    },
+    {
+     "author": "Ann Lee",
+     "note": "What the version of Friday changes"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": "string"
+     },
+     "note": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "author"
+    ],
+    "type": "object"
+   }
+  },
+  "dryRun": {
+   "examples": [
+    {
+     "edits": [
+      {
+       "inputs": [
+        [
+         "1450"
+        ]
+       ],
+       "op": "setCellInputs",
+       "target": {
+        "range": {
+         "a1": "B2",
+         "kind": "a1"
+        },
+        "sheetId": "sheet:0"
+       }
+      }
+     ]
+    },
+    {
+     "edits": [
+      {
+       "inputs": [
+        [
+         "Average",
+         "=AVERAGE(B2:B3)"
+        ]
+       ],
+       "op": "setCellInputs",
+       "target": {
+        "range": {
+         "a1": "A5:B5",
+         "kind": "a1"
+        },
+        "sheetId": "sheet:0"
+       }
+      },
+      {
+       "op": "patchStyle",
+       "patch": {
+        "bold": true
+       },
+       "target": {
+        "range": {
+         "a1": "A5:B5",
+         "kind": "a1"
+        },
+        "sheetId": "sheet:0"
+       }
+      }
+     ]
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "copyFrom": {
+      "additionalProperties": false,
+      "properties": {
+       "a1": {
+        "type": "string"
+       },
+       "col": {
+        "type": "integer"
+       },
+       "row": {
+        "type": "integer"
+       },
+       "sheetId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheetId",
+       "row",
+       "col",
+       "a1"
+      ],
+      "type": "object"
+     },
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "col": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "row": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "row",
+       "col"
+      ],
+      "type": "object"
+     },
+     "expect": {
+      "additionalProperties": false,
+      "properties": {
+       "cells": {
+        "items": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "displayText": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "formula": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "value": {
+            "anyOf": [
+             {
+              "$ref": "#/$defs/value"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           }
+          },
+          "required": [],
+          "type": "object"
+         },
+         "type": "array"
+        },
+        "type": "array"
+       },
+       "sourceInputs": {
+        "items": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "array"
+       }
+      },
+      "required": [],
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "target": {
+      "additionalProperties": false,
+      "properties": {
+       "range": {
+        "oneOf": [
+         {
+          "additionalProperties": false,
+          "properties": {
+           "a1": {
+            "type": "string"
+           },
+           "kind": {
+            "const": "a1"
+           }
+          },
+          "required": [
+           "kind",
+           "a1"
+          ],
+          "type": "object"
+         },
+         {
+          "additionalProperties": false,
+          "properties": {
+           "end": {
+            "$ref": "#/$defs/end"
+           },
+           "kind": {
+            "const": "rowCol"
+           },
+           "start": {
+            "$ref": "#/$defs/end"
+           }
+          },
+          "required": [
+           "kind",
+           "start",
+           "end"
+          ],
+          "type": "object"
+         }
+        ]
+       },
+       "sheetId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheetId",
+       "range"
+      ],
+      "type": "object"
+     },
+     "value": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "empty"
+         }
+        },
+        "required": [
+         "kind"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "number"
+         },
+         "value": {
+          "type": "number"
+         }
+        },
+        "required": [
+         "kind",
+         "value"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "text"
+         },
+         "value": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "value"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "bool"
+         },
+         "value": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "kind",
+         "value"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "error"
+         },
+         "value": {
+          "enum": [
+           "#DIV/0!",
+           "#N/A",
+           "#NAME?",
+           "#NULL!",
+           "#NUM!",
+           "#REF!",
+           "#VALUE!",
+           "#SPILL!",
+           "#CALC!"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "value"
+        ],
+        "type": "object"
+       }
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "edits": {
+      "items": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "properties": {
+          "copyFrom": {
+           "$ref": "#/$defs/copyFrom"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "inputs": {
+           "items": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           },
+           "type": "array"
+          },
+          "op": {
+           "const": "setCellInputs"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "inputs"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "setCellValues"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          },
+          "values": {
+           "items": {
+            "items": {
+             "$ref": "#/$defs/value"
+            },
+            "type": "array"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "values"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "copyFrom": {
+           "$ref": "#/$defs/copyFrom"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "formulas": {
+           "items": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           },
+           "type": "array"
+          },
+          "op": {
+           "const": "setFormulas"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "formulas"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "format": {
+           "anyOf": [
+            {
+             "enum": [
+              "automatic",
+              "plainText",
+              "number",
+              "percent",
+              "scientific",
+              "currency",
+              "date",
+              "time",
+              "increaseDecimal",
+              "decreaseDecimal"
+             ],
+             "type": "string"
+            },
+            {
+             "oneOf": [
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "automatic"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "plainText"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "number"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "percent"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "scientific"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "currency"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "date"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "time"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "pattern": {
+                 "type": "string"
+                },
+                "type": {
+                 "const": "custom"
+                }
+               },
+               "required": [
+                "type",
+                "pattern"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "increaseDecimal"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              },
+              {
+               "additionalProperties": false,
+               "properties": {
+                "type": {
+                 "const": "decreaseDecimal"
+                }
+               },
+               "required": [
+                "type"
+               ],
+               "type": "object"
+              }
+             ]
+            }
+           ]
+          },
+          "op": {
+           "const": "setNumberFormat"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "format"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "patchStyle"
+          },
+          "patch": {
+           "additionalProperties": false,
+           "properties": {
+            "bold": {
+             "type": [
+              "boolean",
+              "null"
+             ]
+            },
+            "border": {
+             "additionalProperties": false,
+             "properties": {
+              "color": {
+               "type": [
+                "string",
+                "null"
+               ]
+              },
+              "preset": {
+               "anyOf": [
+                {
+                 "enum": [
+                  "all",
+                  "inner",
+                  "horizontal",
+                  "vertical",
+                  "outer",
+                  "left",
+                  "top",
+                  "right",
+                  "bottom",
+                  "none"
+                 ],
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "style": {
+               "anyOf": [
+                {
+                 "enum": [
+                  "solid",
+                  "dashed",
+                  "dotted",
+                  "double"
+                 ],
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [],
+             "type": [
+              "object",
+              "null"
+             ]
+            },
+            "clear": {
+             "items": {
+              "enum": [
+               "bold",
+               "italic",
+               "underline",
+               "strikethrough",
+               "fontFamily",
+               "fontSize",
+               "textColor",
+               "fillColor",
+               "borders",
+               "horizontalAlignment",
+               "verticalAlignment",
+               "textWrapping"
+              ],
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "fillColor": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "fontFamily": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "fontSize": {
+             "type": [
+              "number",
+              "null"
+             ]
+            },
+            "horizontalAlignment": {
+             "anyOf": [
+              {
+               "enum": [
+                "left",
+                "center",
+                "right"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "italic": {
+             "type": [
+              "boolean",
+              "null"
+             ]
+            },
+            "strikethrough": {
+             "type": [
+              "boolean",
+              "null"
+             ]
+            },
+            "textColor": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "textWrapping": {
+             "anyOf": [
+              {
+               "enum": [
+                "overflow",
+                "wrap",
+                "clip"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "underline": {
+             "type": [
+              "boolean",
+              "null"
+             ]
+            },
+            "verticalAlignment": {
+             "anyOf": [
+              {
+               "enum": [
+                "top",
+                "middle",
+                "bottom"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            }
+           },
+           "required": [],
+           "type": "object"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "patch"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "applyFormat"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "source"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "fillRange"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "source",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "moveRange"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "source",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "copyRange"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "source",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "setColumnWidth"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          },
+          "width": {
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "width"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "height": {
+           "type": [
+            "number",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setRowHeight"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "height"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "hidden": {
+           "type": "boolean"
+          },
+          "op": {
+           "const": "setColumnsHidden"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "hidden"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "hidden": {
+           "type": "boolean"
+          },
+          "op": {
+           "const": "setRowsHidden"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "hidden"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "columns": {
+           "type": "number"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "setFreezePanes"
+          },
+          "rows": {
+           "type": "number"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "rows",
+          "columns"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "across": {
+           "type": "boolean"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "mergeCells"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "unmergeCells"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "setAutoFilter"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "enabled"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "headerRow": {
+           "type": "boolean"
+          },
+          "name": {
+           "type": "string"
+          },
+          "op": {
+           "const": "addTable"
+          },
+          "style": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          },
+          "totalsRow": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "name"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "addConditionalFormat"
+          },
+          "rule": {
+           "additionalProperties": false,
+           "properties": {
+            "format": {
+             "additionalProperties": false,
+             "properties": {
+              "bold": {
+               "type": [
+                "boolean",
+                "null"
+               ]
+              },
+              "fill": {
+               "type": [
+                "string",
+                "null"
+               ]
+              },
+              "fontColor": {
+               "type": [
+                "string",
+                "null"
+               ]
+              },
+              "italic": {
+               "type": [
+                "boolean",
+                "null"
+               ]
+              }
+             },
+             "required": [],
+             "type": "object"
+            },
+            "formulas": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            },
+            "operator": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "type": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "type",
+            "formulas",
+            "format"
+           ],
+           "type": "object"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "rule"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "removeConditionalFormat"
+          },
+          "ruleId": {
+           "type": "string"
+          },
+          "sheetId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "sheetId",
+          "ruleId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "addDataValidation"
+          },
+          "rule": {
+           "additionalProperties": false,
+           "properties": {
+            "allowBlank": {
+             "type": "boolean"
+            },
+            "error": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "errorStyle": {
+             "enum": [
+              "stop",
+              "warning",
+              "information"
+             ],
+             "type": "string"
+            },
+            "errorTitle": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "formula1": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "formula2": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "inCellDropdown": {
+             "type": "boolean"
+            },
+            "operator": {
+             "anyOf": [
+              {
+               "enum": [
+                "between",
+                "notBetween",
+                "equal",
+                "notEqual",
+                "greaterThan",
+                "lessThan",
+                "greaterThanOrEqual",
+                "lessThanOrEqual"
+               ],
+               "type": "string"
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "prompt": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "promptTitle": {
+             "type": [
+              "string",
+              "null"
+             ]
+            },
+            "showErrorMessage": {
+             "type": "boolean"
+            },
+            "showInputMessage": {
+             "type": "boolean"
+            },
+            "type": {
+             "enum": [
+              "any",
+              "whole",
+              "decimal",
+              "list",
+              "date",
+              "time",
+              "textLength",
+              "custom"
+             ],
+             "type": "string"
+            },
+            "values": {
+             "items": {
+              "type": "string"
+             },
+             "type": "array"
+            }
+           },
+           "required": [
+            "type"
+           ],
+           "type": "object"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "rule"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "removeDataValidation"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "hidden": {
+           "type": [
+            "boolean",
+            "null"
+           ]
+          },
+          "name": {
+           "type": "string"
+          },
+          "op": {
+           "const": "setDefinedName"
+          },
+          "refersTo": {
+           "type": "string"
+          },
+          "scope": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "name",
+          "refersTo"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "name": {
+           "type": "string"
+          },
+          "op": {
+           "const": "deleteDefinedName"
+          },
+          "scope": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "name"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "entireCell": {
+           "type": "boolean"
+          },
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "lookIn": {
+           "enum": [
+            "values",
+            "formulas"
+           ],
+           "type": "string"
+          },
+          "matchCase": {
+           "type": "boolean"
+          },
+          "op": {
+           "const": "replaceText"
+          },
+          "query": {
+           "type": "string"
+          },
+          "replacement": {
+           "type": "string"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          },
+          "within": {
+           "enum": [
+            "sheet",
+            "workbook"
+           ],
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "query",
+          "replacement"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "insertRows"
+          },
+          "position": {
+           "type": "string"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "position"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "insertColumns"
+          },
+          "position": {
+           "type": "string"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "position"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "deleteRows"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "deleteColumns"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "index": {
+           "minimum": 0,
+           "type": "integer"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "addSheet"
+          }
+         },
+         "required": [
+          "op"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "removeSheet"
+          },
+          "sheetId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "sheetId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "index": {
+           "minimum": 0,
+           "type": "integer"
+          },
+          "op": {
+           "const": "moveSheet"
+          },
+          "sheetId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "sheetId",
+          "index"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "name": {
+           "type": "string"
+          },
+          "op": {
+           "const": "renameSheet"
+          },
+          "sheetId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "sheetId",
+          "name"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "edits"
+    ],
+    "type": "object"
+   }
+  },
+  "grep": {
+   "examples": [
+    {
+     "query": "Rent"
+    },
+    {
+     "caseSensitive": true,
+     "limit": 10,
+     "query": "Total",
+     "wholeWord": true
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "caseSensitive": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "cursor": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "query": {
+      "type": "string"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "wholeWord": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "list": {
+   "examples": [
+    {},
+    {
+     "limit": 50,
+     "offset": 0,
+     "story": "Budget"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "outline": {
+   "examples": [
+    {},
+    {
+     "limit": 50,
+     "offset": 0,
+     "sheet": "Budget"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "sheet": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "proposeCells": {
+   "examples": [
+    {
+     "author": "Ann Lee",
+     "edits": [
+      {
+       "cell": "B2",
+       "input": "1450",
+       "sheet": "Budget"
+      }
+     ]
+    },
+    {
+     "author": "Ann Lee",
+     "edits": [
+      {
+       "cell": "B2",
+       "input": "1450",
+       "sheet": "Budget"
+      },
+      {
+       "cell": "A5",
+       "input": "Average",
+       "sheet": "Budget"
+      },
+      {
+       "cell": "B5",
+       "input": "=AVERAGE(B2:B3)",
+       "sheet": "Budget"
+      }
+     ],
+     "note": "Rent goes up in March"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": "string"
+     },
+     "edits": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "cell": {
+         "type": "string"
+        },
+        "input": {
+         "type": "string"
+        },
+        "sheet": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "cell",
+        "input"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "note": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "author",
+     "edits"
+    ],
+    "type": "object"
+   }
+  },
+  "read": {
+   "examples": [
+    {},
+    {
+     "field": "formula",
+     "length": 200,
+     "start": 0
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "field": {
+      "enum": [
+       "displayText",
+       "formula",
+       "value"
+      ],
+      "type": "string"
+     },
+     "length": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "start": {
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "readFrom": {
+   "examples": [
+    {
+     "maxChars": 2000
+    },
+    {
+     "from": {
+      "range": "A2",
+      "sheet": "Budget"
+     },
+     "maxChars": 2000,
+     "to": {
+      "range": "B4",
+      "sheet": "Budget"
+     }
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "from": {
+      "additionalProperties": false,
+      "properties": {
+       "range": {
+        "type": "string"
+       },
+       "sheet": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheet",
+       "range"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "maxChars": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "to": {
+      "additionalProperties": false,
+      "properties": {
+       "range": {
+        "type": "string"
+       },
+       "sheet": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheet",
+       "range"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "renderAround": {
+   "examples": [
+    {
+     "anchor": {
+      "range": "B2",
+      "sheet": "Budget"
+     }
+    },
+    {
+     "anchor": {
+      "range": "A1:B4",
+      "sheet": "Budget"
+     },
+     "margin": {
+      "cols": 1,
+      "rows": 2
+     },
+     "maxWidth": 1200,
+     "scale": 2
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "anchor": {
+      "additionalProperties": false,
+      "properties": {
+       "range": {
+        "type": "string"
+       },
+       "sheet": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheet",
+       "range"
+      ],
+      "type": "object"
+     },
+     "margin": {
+      "additionalProperties": false,
+      "properties": {
+       "cols": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "rows": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [],
+      "type": "object"
+     },
+     "maxHeight": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "maxWidth": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "scale": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "anchor"
+    ],
+    "type": "object"
+   }
+  },
+  "renderChange": {
+   "examples": [
+    {
+     "around": {
+      "anchor": {
+       "range": "B2",
+       "sheet": "Budget"
+      }
+     },
+     "proposal": "8c3e51f0:proposal1"
+    },
+    {
+     "around": {
+      "anchor": {
+       "range": "A1:B4",
+       "sheet": "Budget"
+      },
+      "margin": {
+       "cols": 1,
+       "rows": 2
+      },
+      "scale": 2
+     },
+     "proposal": "8c3e51f0:proposal1",
+     "view": "stacked"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "around": {
+      "additionalProperties": false,
+      "properties": {
+       "anchor": {
+        "additionalProperties": false,
+        "properties": {
+         "range": {
+          "type": "string"
+         },
+         "sheet": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "sheet",
+         "range"
+        ],
+        "type": "object"
+       },
+       "margin": {
+        "additionalProperties": false,
+        "properties": {
+         "cols": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         },
+         "rows": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+         }
+        },
+        "required": [],
+        "type": "object"
+       },
+       "maxHeight": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "maxWidth": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "scale": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "anchor"
+      ],
+      "type": "object"
+     },
+     "proposal": {
+      "type": "string"
+     },
+     "view": {
+      "enum": [
+       "sideBySide",
+       "stacked",
+       "highlight"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "proposal",
+     "around"
+    ],
+    "type": "object"
+   }
+  },
+  "renderLabeled": {
+   "examples": [
+    {
+     "anchor": {
+      "range": "A1:B4",
+      "sheet": "Budget"
+     }
+    },
+    {
+     "anchor": {
+      "range": "A1:B4",
+      "sheet": "Budget"
+     },
+     "scale": 2,
+     "style": "tag"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "anchor": {
+      "additionalProperties": false,
+      "properties": {
+       "range": {
+        "type": "string"
+       },
+       "sheet": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "sheet",
+       "range"
+      ],
+      "type": "object"
+     },
+     "scale": {
+      "type": "number"
+     },
+     "style": {
+      "enum": [
+       "both",
+       "tag",
+       "outline",
+       "none"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "anchor"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ "version": "a0c592df8608f004"
+}

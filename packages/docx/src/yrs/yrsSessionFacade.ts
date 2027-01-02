@@ -65,6 +65,7 @@ import type {
 import { decodeS9Envelope, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
 import { decodeEncodedSelection } from './encodedSelection';
 import type { CollaborationTextInsertion, CollaborationUpdateOrigin } from '../collaboration/types';
+import { shapeJson, type DocxShapeProperties } from './shapeDraft';
 import type { DocxListStoriesResult } from './stories';
 import type {
   DocxEditRefusal,
@@ -441,6 +442,13 @@ export function wrapSession(
 
   const markDirty = (stories: 'all' | string | Iterable<string>): void => {
     noteYrsStoriesDirty(facade, stories);
+  };
+
+  /** Called after a change, marks the cells and controls that it reached. A place holds none, so that nothing is looked up. */
+  const storiesReached = ({ start, end }: YrsStoryRange): (() => void) => {
+    if (start.paraId === end.paraId && start.offset === end.offset) return () => {};
+    const since = facade.storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+    return () => markDirty(facade.storiesChangedSince(since).stories);
   };
 
   const markReceiptStories = <T extends YrsTableReceipt>(receipt: T): T => {
@@ -1161,10 +1169,15 @@ export function wrapSession(
         () => markReceiptStories(JSON.parse(session.delete_column(JSON.stringify(range))) as YrsTableReceipt)
       );
     },
-    deleteTable: (table) => {
+    deleteTable: (table, suggesting) => {
       ensureUndo(table.story);
       return mutate(
-        () => markReceiptStories(JSON.parse(session.delete_table(JSON.stringify(table))) as YrsTableReceipt)
+        () =>
+          markReceiptStories(
+            JSON.parse(
+              session.delete_table(JSON.stringify(table), suggesting?.name, suggesting?.date)
+            ) as YrsTableReceipt
+          )
       );
     },
     mergeCells: (range) => {
@@ -1249,6 +1262,10 @@ export function wrapSession(
       );
     },
     setTableProperties: (table, patch) => {
+      for (const [key, value] of Object.entries(patch)) {
+        // JSON has no such number and would write null, which removes the property.
+        if (typeof value === 'number' && !Number.isFinite(value)) throw new RangeError(`invalid table property ${key}`);
+      }
       ensureUndo(table.story);
       return mutate(
         () =>
@@ -1277,6 +1294,21 @@ export function wrapSession(
       ensureUndo(at.story);
       return mutate(() => JSON.parse(session.insert_line_break(
         at.story, at.paraId, at.offset, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
+    insertShape: (range, shape, suggesting) => {
+      const json = shapeJson(shape);
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_shape(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        json, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
+    insertEquation: (range, omml, suggesting) => {
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_equation(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        omml, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
     deleteRange: (range, suggesting) => {
@@ -1408,6 +1440,7 @@ export function wrapSession(
     },
     applyParagraphStyle: (range, styleId, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.apply_paragraph_style(
           range.story,
@@ -1420,9 +1453,11 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     setParagraphAttrs: (range, attrs, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.set_paragraph_attrs(
           range.story,
@@ -1435,6 +1470,7 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     insertImage: (at, image, suggesting) => {
       ensureUndo(at.story);
@@ -1480,6 +1516,23 @@ export function wrapSession(
         session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(geometry))
       );
     },
+    setShape: (target, change) => {
+      const json = shapeJson(change);
+      if ('id' in target) {
+        ensureUndo();
+        markDirty('all');
+        mutate(() => session.set_shape(target.id, json));
+        return;
+      }
+      ensureUndo(target.story);
+      mutate(() => session.set_shape_at(target.story, target.paraId, target.offset, json));
+    },
+    shapeProperties: (target) =>
+      JSON.parse(
+        'id' in target
+          ? session.shape_properties(target.id)
+          : session.shape_properties_at(target.story, target.paraId, target.offset)
+      ) as DocxShapeProperties,
     insertPageBreak: (at) => {
       ensureUndo(at.story);
       return mutate(() => {
@@ -1612,6 +1665,10 @@ export function wrapSession(
     resolveRawMarks: () => JSON.parse(session.resolve_raw_marks()) as YrsRawMark[],
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
+    contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    paragraphParts: ({ story, start, end }) => JSON.parse(session.paragraph_parts(story, start.paraId, start.offset, end.paraId, end.offset)),
+    openParts: ({ story, start, end }) =>
+      JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),
     storyChecksum: (story) => BigInt(session.story_checksum(story)),
     yrsBlocksForStory: (story, env = {}) => {
@@ -1849,7 +1906,7 @@ export function wrapSession(
       ) as YrsSelectionText,
 
     exportPdf: async (displayListJson, optionsJson) =>
-      (session as unknown as { exportPdf(list: string, options: string): { bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> } })
+      (session as unknown as { exportPdf(list: string, options: string): { bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'alt_text_missing' | 'other'; name: string | null }> } })
         .exportPdf(displayListJson, optionsJson),
     renderPngTarget: (displayListJson, targetJson, optionsJson) =>
       (session as unknown as { renderPngTarget(list: string, target: string, options: string): Uint8Array })

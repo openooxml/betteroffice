@@ -522,7 +522,11 @@ fn defined_name() -> S<DefinedName> {
     })
 }
 
-fn table(style: std::ops::Range<usize>, created: S<Option<CreatedTable>>) -> S<Table> {
+fn table(
+    style: std::ops::Range<usize>,
+    created: S<Option<CreatedTable>>,
+    filtered: S<bool>,
+) -> S<Table> {
     record!(Table {
         name: text(),
         sheet: sheet(),
@@ -543,7 +547,8 @@ fn table(style: std::ops::Range<usize>, created: S<Option<CreatedTable>>) -> S<T
             }),
             style
         ),
-        created: created
+        created: created,
+        filtered: filtered
     })
 }
 
@@ -739,7 +744,10 @@ fn op(tag: u8) -> S<Op> {
             formulas: prop::collection::vec((sheet(), at(), cell()), 0..4)
         }),
         37 => operation!(SetTables {
-            tables: prop::collection::vec(table(0..1, Just(None).boxed()), 0..3)
+            tables: prop::collection::vec(
+                table(0..1, Just(None).boxed(), Just(false).boxed()),
+                0..3
+            )
         }),
         38 => operation!(MoveCols {
             sheet: sheet(),
@@ -765,8 +773,21 @@ fn op(tag: u8) -> S<Op> {
             count: any::<u32>(),
             hidden: any::<bool>()
         }),
+        42 => operation!(RestoreArrayFormula {
+            sheet: sheet(),
+            anchor: at(),
+            spill: range()
+        }),
+        43 => operation!(ClipArrayFormula {
+            sheet: sheet(),
+            anchor: at(),
+            spill: range()
+        }),
         44 => operation!(SetTables {
-            tables: prop::collection::vec(table(1..3, Just(None).boxed()), 1..3)
+            tables: prop::collection::vec(
+                table(1..3, Just(None).boxed(), Just(false).boxed()),
+                1..3
+            )
         }),
         45 => operation!(AddTable {
             sheet: sheet(),
@@ -778,7 +799,11 @@ fn op(tag: u8) -> S<Op> {
         }),
         46 => operation!(SetTables {
             tables: prop::collection::vec(
-                table(0..3, opt(record!(CreatedTable { style: opt(text()) }))),
+                table(
+                    0..3,
+                    opt(record!(CreatedTable { style: opt(text()) })),
+                    any::<bool>().boxed()
+                ),
                 1..3
             )
         }),
@@ -787,7 +812,8 @@ fn op(tag: u8) -> S<Op> {
             index: any::<usize>(),
             table: opt(table(
                 0..3,
-                opt(record!(CreatedTable { style: opt(text()) }))
+                opt(record!(CreatedTable { style: opt(text()) })),
+                any::<bool>().boxed()
             ))
         }),
         48 => operation!(AddDataValidation {
@@ -810,27 +836,57 @@ fn op(tag: u8) -> S<Op> {
                     ]),
                     rule: opt(validation(Just("Yes".to_owned()).boxed())),
                     source: opt(select(vec![0, 7])),
+                })
+                .prop_map(|mut edit| {
+                    if edit.only_holds() {
+                        edit.range = CellRange::parse_a1("A1").unwrap();
+                    }
+                    edit
                 }),
                 0..4
             )
+        }),
+        51 => operation!(AddPicture {
+            sheet: sheet(),
+            picture: text(),
+            anchor: anchor(),
+            content_type: text(),
+            data: prop::collection::vec(any::<u8>(), 0..64).prop_map(Arc::<[u8]>::from),
+            alt_text: opt(text()),
+            index: opt(any::<usize>())
+        }),
+        52 => operation!(SetPictureAnchor {
+            sheet: sheet(),
+            picture: text(),
+            part: text(),
+            from: anchor(),
+            to: anchor()
+        }),
+        53 => operation!(RemovePicture {
+            sheet: sheet(),
+            picture: text(),
+            part: text(),
+            from: anchor()
         }),
         _ => unreachable!(),
     }
 }
 
 fn all_ops() -> S<Vec<Op>> {
-    (0..42).fold(Just(Vec::new()).boxed(), |ops, tag| {
-        (ops, op(tag))
-            .prop_map(|(mut ops, op)| {
-                ops.push(op);
-                ops
-            })
-            .boxed()
-    })
+    (0..=44)
+        .chain(48..=53)
+        .fold(Just(Vec::new()).boxed(), |ops, tag| {
+            (ops, op(tag))
+                .prop_map(|(mut ops, op)| {
+                    ops.push(op);
+                    ops
+                })
+                .boxed()
+        })
 }
 
 fn any_op() -> S<Op> {
-    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47), 1 => op(48), 1 => op(49), 1 => op(50)].boxed()
+    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47), 1 => op(48), 1 => op(49), 1 => op(50), 1 => op(51), 1 => op(52), 1 => op(53)].boxed()
 }
 
 fn history() -> S<Vec<Vec<Op>>> {
@@ -859,6 +915,7 @@ fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
             active_sheet: None,
             closed: index % 2 == 1,
             refused_before: index % 3 == 1,
+            written: vec![(0, index as u32, 1); index % 3],
         })
         .collect()
 }
@@ -868,9 +925,10 @@ proptest! {
 
     #[test]
     fn every_generated_op_round_trips(ops in all_ops()) {
-        for (tag, op) in ops.into_iter().enumerate() {
+        prop_assert_eq!(ops.len(), 51);
+        for (tag, op) in (0u8..=44).chain(48..=53).zip(ops) {
             let bytes = encoded(&op);
-            prop_assert_eq!(bytes[0], tag as u8);
+            prop_assert_eq!(bytes[0], tag);
             let mut reader = Reader::new(&bytes);
             if cfg!(not(feature = "unstable-track-visibility")) && matches!(tag, 40 | 41) {
                 prop_assert!(Op::read(&mut reader).is_err());

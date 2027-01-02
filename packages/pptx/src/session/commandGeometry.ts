@@ -1,5 +1,6 @@
 import { connectorHit, containsConnector } from '../../../../shared/bentConnectorHit';
 import { lineBreakOffsets, offsetPastLine } from '../../../../shared/pptxLineBreaks';
+import { caretAfterLetter, letterPosition, letterSpans, letterUnder, mixedLetters, type LineLetter } from '../../../../shared/pptxLineLetters';
 import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
@@ -33,6 +34,7 @@ const displayLists = new WeakMap<PresentationCommandFrame, SlideDisplayList>();
 const connectorHits = new WeakMap<CommandHitGeometryIndex['hits'][number], NonNullable<ReturnType<typeof connectorHit>>>();
 const spillHits = new WeakMap<CommandHitGeometryIndex['hits'][number], GeometryBounds>();
 const markerHits = new WeakMap<CaretLine, { left: number; right: number }>();
+const mixedLines = new WeakMap<CaretLine, LineLetter[]>();
 
 export function decodeCommandDisplayList(frame: PresentationCommandFrame): SlideDisplayList {
   let list = displayLists.get(frame);
@@ -44,6 +46,14 @@ export function decodeCommandDisplayList(frame: PresentationCommandFrame): Slide
 }
 
 function targetKey(shapeId: string, storyId?: string): string { return JSON.stringify([shapeId, storyId]); }
+
+/** Keeps the letters of each line that mixes writing directions, for lines that come without their runs. */
+function cacheLineLetters(lines: readonly CaretLine[], box: TextBoxPrimitive): void {
+  box.lines.forEach((line, at) => {
+    const letters = mixedLetters(line);
+    if (letters) mixedLines.set(lines[at]!, letters);
+  });
+}
 
 function hasTextColumns(lines?: readonly CaretLine[]): boolean {
   return Boolean(lines?.some((line, index) => index > 0 && (line.columnOffset ?? 0) !== (lines[index - 1]!.columnOffset ?? 0)));
@@ -103,6 +113,7 @@ export function indexGeometry(list: SlideDisplayList): CommandGeometryIndex {
         const lines = index.lines.get(key) ?? [];
         for (const line of primitive.lines) lines.push({ box: primitive, line, transforms });
         cacheMarkerHits(primitive.lines, primitive);
+        cacheLineLetters(primitive.lines, primitive);
         index.lines.set(key, lines);
       } else if (primitive.kind === 'chart' || primitive.kind === 'table') {
         visit(primitive.primitives, transforms, [...clips, primitive]);
@@ -137,6 +148,7 @@ export function indexHitGeometry(list: SlideDisplayList): CommandHitGeometryInde
         const lines = index.lines.get(key) ?? [];
         for (const line of primitive.lines) lines.push({ line });
         cacheMarkerHits(primitive.lines, source);
+        cacheLineLetters(primitive.lines, source);
         index.lines.set(key, lines);
       } else if (source.kind === 'chart' || source.kind === 'table') {
         visit(source.primitives, transforms, [...clips, primitive]);
@@ -192,13 +204,18 @@ function stopX(line: CaretLine, position: number): number {
     Math.abs(stop.position - position) < Math.abs(best.position - position) ? stop : best, first).x;
 }
 
+/** Where the caret of a selection is drawn. */
+function caretX(line: CaretLine, { focus, affinity }: Pick<PresentationCommandSelected, 'focus' | 'affinity'>): number {
+  return caretAfterLetter(mixedLines.get(line), focus, affinity) ?? stopX(line, focus);
+}
+
 export function selectionGeometry(index: CommandGeometryIndex, selection: PresentationCommandSelected | null): {
   caret: CommandRect | null; selectionRects: CommandRect[];
 } {
   const entry = findLine(index, selection);
   if (!entry || !selection) return { caret: null, selectionRects: [] };
   const caret = transformedRect(entry.transforms, {
-    x: stopX(entry.line, selection.focus), y: entry.line.y, width: 1, height: entry.line.height,
+    x: caretX(entry.line, selection), y: entry.line.y, width: 1, height: entry.line.height,
   });
   const selectionRects: CommandRect[] = [];
   const start = Math.min(selection.anchor, selection.focus);
@@ -207,11 +224,14 @@ export function selectionGeometry(index: CommandGeometryIndex, selection: Presen
   const breaks = lineBreakOffsets(entry.box.paragraphs);
   for (const [at, item] of lines.entries()) {
     if (end <= item.line.start || start >= offsetPastLine(item.line, lines[at + 1]?.line, breaks)) continue;
+    const letters = mixedLines.get(item.line);
     const a = stopX(item.line, Math.max(start, item.line.start));
     const b = stopX(item.line, Math.min(end, item.line.end));
-    selectionRects.push(transformedRect(item.transforms, {
-      x: Math.min(a, b), y: item.line.y, width: Math.abs(b - a), height: item.line.height,
-    }));
+    for (const { left, right } of letters ? letterSpans(letters, start, end) : [{ left: Math.min(a, b), right: Math.max(a, b) }]) {
+      selectionRects.push(transformedRect(item.transforms, {
+        x: left, y: item.line.y, width: right - left, height: item.line.height,
+      }));
+    }
   }
   return { caret, selectionRects };
 }
@@ -274,10 +294,13 @@ export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point:
       }, undefined);
       const first = line?.caretStops[0];
       if (line && first) {
-        const stop = line.caretStops.reduce((best, candidate) =>
+        const on = letterPosition(mixedLines.get(line) ?? [], local.x);
+        const { position } = on ?? line.caretStops.reduce((best, candidate) =>
           Math.abs(candidate.x - local.x) < Math.abs(best.x - local.x) ? candidate : best, first);
-        return { kind: 'text', shapeId: primitive.shapeId, storyId: primitive.storyId, position: stop.position,
-          affinity: stop.position === line.end ? 'upstream' : 'downstream' };
+        const hit = { kind: 'text', shapeId: primitive.shapeId, storyId: primitive.storyId, position,
+          affinity: position === line.end || on?.behind ? 'upstream' : 'downstream' } as const;
+        if (on) letterUnder.set(hit, on.letter);
+        return hit;
       }
     }
     return { kind: 'shape', shapeId: primitive.shapeId };
@@ -332,6 +355,7 @@ export function navigateGeometry(
   let position = selection.focus;
   let destination = entry;
   let goalX: number | undefined;
+  let behind = false;
   if (!extend && selection.anchor !== selection.focus && (motion === 'left' || motion === 'right')) {
     position = motion === 'left' ? Math.min(selection.anchor, selection.focus) : Math.max(selection.anchor, selection.focus);
   } else if (motion === 'wordLeft' || motion === 'wordRight') {
@@ -355,18 +379,21 @@ export function navigateGeometry(
     if (candidates.length) position = motion === 'left' ? Math.max(...candidates) : Math.min(...candidates);
   } else if (motion === 'up' || motion === 'down') {
     const caretLines = lines.map(({ line }) => line);
-    goalX = selection.goalX ?? stopX(entry.line, position) - caretColumnOffset(caretLines, lines.indexOf(entry));
+    goalX = selection.goalX ?? caretX(entry.line, selection) - caretColumnOffset(caretLines, lines.indexOf(entry));
     const moved = verticalCaretMove(caretLines,
       { position, lineIndex: lines.indexOf(entry) }, motion, goalX);
     destination = lines[moved.lineIndex]!;
-    position = moved.position;
+    const on = destination === entry ? null
+      : letterPosition(mixedLines.get(destination.line) ?? [], goalX + caretColumnOffset(caretLines, moved.lineIndex));
+    position = on?.position ?? moved.position;
+    behind = on ? on.behind : destination === entry && mixedLines.has(entry.line) && selection.affinity === 'upstream';
   }
   if (motion === 'left' || motion === 'right' || motion === 'wordLeft' || motion === 'wordRight') {
     destination = findLine(index, { ...selection, focus: position,
       affinity: motion === 'left' || motion === 'wordLeft' ? 'upstream' : 'downstream' }) ?? entry;
   }
   const result = { ...selection, anchor: extend ? selection.anchor : position, focus: position,
-    affinity: position === destination.line.end ? 'upstream' as const : 'downstream' as const };
+    affinity: position === destination.line.end || behind ? 'upstream' as const : 'downstream' as const };
   if (goalX === undefined) delete result.goalX;
   else result.goalX = goalX;
   return result;

@@ -35,7 +35,11 @@ pub(crate) struct FontRegistry {
     /// application faces and the face the font manager resolves it to.
     #[cfg(feature = "fonts")]
     own: HashSet<(String, ooxml_text::FontId)>,
-    registrations: usize,
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
+    alternate_faces: HashMap<String, (ooxml_text::FontId, String)>,
+    pub(crate) registrations: usize,
+    /// How often a face a family could be drawn with did not load.
+    pub(crate) unloaded: usize,
 }
 
 /// The stand-in a chain key draws instead of the family it names.
@@ -48,7 +52,7 @@ pub(crate) struct Substituted {
 }
 
 #[cfg(any(feature = "raster", feature = "pdf"))]
-pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
+pub(crate) type BackstopFonts = HashMap<String, (Vec<ooxml_text::FontId>, Substituted)>;
 
 impl FontRegistry {
     fn register(
@@ -226,6 +230,17 @@ impl FontRegistry {
             });
     }
 
+    /// The first face under `key` when it is the family's own.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn own_face(&self, key: &str) -> Option<ooxml_text::FontId> {
+        let head = *self.chains.get(key)?.first()?;
+        #[cfg(feature = "fonts")]
+        if !self.own.contains(&(key.to_owned(), head)) {
+            return None;
+        }
+        Some(head)
+    }
+
     #[cfg(feature = "raster")]
     pub(crate) fn backstop(
         &self,
@@ -251,7 +266,7 @@ impl FontRegistry {
             }
             aliases.entry(key).or_insert_with(|| {
                 (
-                    ooxml_text::FontId::base_latin(need.bold, need.italic),
+                    vec![ooxml_text::FontId::base_latin(need.bold, need.italic)],
                     Substituted {
                         requested: family.trim().to_owned(),
                         used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),
@@ -440,6 +455,128 @@ impl Document {
         Ok(())
     }
 
+    /// The own face of `family`, with the name it is reported under, when it may draw `need`.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn alternate_face(
+        &self,
+        fonts: &mut FontRegistry,
+        need: &FontRequirement,
+        family: &str,
+    ) -> Option<(ooxml_text::FontId, String)> {
+        let key = chain_key(family, need.bold, need.italic);
+        let supplied = fonts.embedded.contains_key(&key) || fonts.application.contains_key(&key);
+        if need.exact_alternates && !supplied {
+            return None;
+        }
+        if let Some(id) = fonts.own_face(&key) {
+            let used = fonts
+                .substituted
+                .get(&key)
+                .filter(|_| !supplied)
+                .map_or(family, |stand_in| stand_in.used.as_str());
+            return Some((id, used.to_owned()));
+        }
+        if need.exact_alternates {
+            return None;
+        }
+        #[cfg(not(feature = "fonts"))]
+        {
+            None
+        }
+        #[cfg(feature = "fonts")]
+        {
+            if let Some(face) = fonts.alternate_faces.get(&key) {
+                return Some(face.clone());
+            }
+            let manager = &self.font_manager;
+            if !manager.resolves_family_face(family, need.bold, need.italic) {
+                return None;
+            }
+            let face = manager
+                .resolve(family, need.bold, need.italic, &[], LastResortOffice::Word)
+                .into_iter()
+                .next()?;
+            let loaded = face.load().ok();
+            let Some(base) = loaded.and_then(|bytes| fonts.register_bytes(&bytes).ok()) else {
+                fonts.unloaded += 1;
+                return None;
+            };
+            let id = fonts.measured_as(base, face.measure_as.as_deref().unwrap_or(family));
+            fonts.registrations += 1;
+            let used = if family.eq_ignore_ascii_case(&face.family) {
+                family.to_owned()
+            } else {
+                face.family
+            };
+            fonts.alternate_faces.insert(key, (id, used.clone()));
+            Some((id, used))
+        }
+    }
+
+    /// Whether more than a general fallback draws `family`: a face of it in some style, or the
+    /// one its name leads to. Behind an exact alternate only a face of the style itself counts.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn draws_family(&self, fonts: &FontRegistry, need: &FontRequirement, family: &str) -> bool {
+        let (bold, italic) = (need.bold, need.italic);
+        #[cfg(feature = "fonts")]
+        if !need.exact_alternates
+            && self
+                .font_manager
+                .draws_family(family, bold, italic, LastResortOffice::Word)
+        {
+            return true;
+        }
+        let supplied = |(bold, italic)| {
+            let key = chain_key(family, bold, italic);
+            fonts.embedded.contains_key(&key) || fonts.application.contains_key(&key)
+        };
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        fonts.own_face(&chain_key(family, bold, italic)).is_some()
+            || !need.exact_alternates && styles.into_iter().any(supplied)
+    }
+
+    /// Puts the face of the first available alternate in front of the chain of every family
+    /// without a face of its own. An alternate that fails to load counts as missing.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    pub(crate) fn resolve_alternates(
+        &self,
+        fonts: &mut FontRegistry,
+        needs: &[FontRequirement],
+        aliases: &mut BackstopFonts,
+    ) {
+        for need in needs {
+            let key = chain_key(&need.family, need.bold, need.italic);
+            let painted = docx_layout::measure_blocks::css_primary_family(&need.family);
+            if need.alternates.is_empty()
+                || [need.family.as_str(), painted]
+                    .into_iter()
+                    .any(|family| self.draws_family(fonts, need, family))
+            {
+                continue;
+            }
+            let alternate = need
+                .alternates
+                .iter()
+                .find_map(|family| self.alternate_face(fonts, need, family));
+            let Some((id, used)) = alternate else {
+                continue;
+            };
+            let mut ids = aliases.remove(&key).map(|(ids, _)| ids).unwrap_or_default();
+            ids.insert(0, id);
+            aliases.insert(
+                key,
+                (
+                    ids,
+                    Substituted {
+                        requested: need.family.trim().to_owned(),
+                        used,
+                        reason: SubstitutionReason::Fallback,
+                    },
+                ),
+            );
+        }
+    }
+
     /// Resolves, or backstops, the fonts `page` draws. With `count_runs`, returns the
     /// stand-ins of the page's own text runs, read under the same lock.
     #[cfg(any(feature = "raster", feature = "pdf"))]
@@ -527,6 +664,8 @@ fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option
         scripts: text_scripts(run),
         characters: Default::default(),
         runs: 0,
+        alternates: Vec::new(),
+        exact_alternates: false,
     })
 }
 
@@ -570,6 +709,8 @@ mod tests {
             scripts: Vec::new(),
             characters: Default::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         };
         let mut empty = FontRegistry::default();
         empty.resolve(&manager, &[requirement("")]).unwrap();
@@ -611,6 +752,8 @@ mod tests {
                     scripts: scripts.clone(),
                     characters: Default::default(),
                     runs: 0,
+                    alternates: Vec::new(),
+                    exact_alternates: false,
                 }],
             )
             .unwrap();

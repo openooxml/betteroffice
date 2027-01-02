@@ -20,7 +20,9 @@ import {
   clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
+  isLockedContentRefusal,
   sameYrsSelection,
+  storyEdge,
   tableBoundaryDeleteTarget,
   withYrsSelectionCause,
   yrsSelectionCause,
@@ -324,11 +326,12 @@ function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRan
   };
 }
 
-/** Runs `operation`; the engine's refusal of a write into a table cell with no story is dropped when nothing was written. */
+/** Runs `operation`; the engine's refusal of a table in a locked control or of a cell with no story is dropped when nothing was written. */
 function declineCellRefusal(session: YrsSession | null, operation: () => void | Promise<void>): void | Promise<void> {
   const version = readSessionVersion(session);
   const decline = (error: unknown): void => {
-    if (version === null || !isCellHasNoStoryRefusal(error) || readSessionVersion(session) !== version) throw error;
+    const refused = isCellHasNoStoryRefusal(error) || isLockedContentRefusal(error);
+    if (version === null || !refused || readSessionVersion(session) !== version) throw error;
   };
   try {
     const result = operation();
@@ -1328,7 +1331,13 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const entry = map.paragraphs[index];
         const text = unitText(session, activeStory, entry.paraId);
         let next = head;
-        if (direction === 'home') {
+        // Out of a table cell or a control too, but a selection keeps both of its ends in one of them.
+        const edge = wholeDocument && !extend ? storyEdge({ storyIds: () => session.storyIds(), storySegments: (id) => session.storySegments(id),
+          spans: (id) => inputPositionMap(id)?.paragraphs ?? [] }, story, direction === 'home') : null;
+        if (edge) {
+          next = edge;
+          if (session.cellSelection()) session.clearCellSelection();
+        } else if (direction === 'home') {
           const target = wholeDocument ? map.paragraphs[0] : entry;
           next = { story: activeStory, paraId: target.paraId, offset: 0 };
         } else if (direction === 'end') {
@@ -1372,6 +1381,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       resolveDisplayTarget,
       session,
       setSelection,
+      story,
     ]
   );
 
@@ -1412,7 +1422,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }
       };
       if (queued) enqueueInputOperation(apply, 'mutation');
-      else apply();
+      else void declineCellRefusal(session, apply);
     },
     [
       advanceInteractionEpoch,

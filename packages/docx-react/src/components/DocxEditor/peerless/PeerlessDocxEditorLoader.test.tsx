@@ -136,6 +136,15 @@ test('a failed chunk reports once, contains throwing callbacks, and retries on r
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+test('a browser too old for the engine is named as the reason, with no reload', async () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  spyOn(docxPeerlessEditorLoader, 'load').mockRejectedValue(new TypeError('Load failed'));
+  spyOn(console, 'error').mockImplementation(() => {});
+  const view = render(<LazyPeerlessDocxEditor documentName="Old browser" onError={() => {}} />);
+  await waitFor(() => expect(view.getByText('This browser is too old for the editor.')).toBeTruthy());
+  expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+});
+
 test('a failed chunk offers a page reload, since the browser keeps failing the same chunk URL', async () => {
   const specifier = './PeerlessDocxEditor.js';
   const failedFetches = new Set<string>();

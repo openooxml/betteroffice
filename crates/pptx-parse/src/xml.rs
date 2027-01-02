@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -8,6 +9,10 @@ use crate::PptxError;
 pub(crate) const DRAWINGML_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub(crate) const PRESENTATIONML_NS: &str =
     "http://schemas.openxmlformats.org/presentationml/2006/main";
+pub(crate) const OFFICE_RELATIONSHIPS_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STRICT_OFFICE_RELATIONSHIPS_NS: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships";
 pub(crate) const STRICT_DRAWINGML_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 pub(crate) const STRICT_PRESENTATIONML_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
 
@@ -392,6 +397,52 @@ fn escape_into(value: &str, attribute: bool, output: &mut String) {
             _ => output.push(character),
         }
     }
+}
+
+/// The events of a part, each with its place in the bytes of the part. Whoever cuts a part at an
+/// event reads it with this: the reader itself skips a byte order mark and counts from behind it.
+pub(crate) struct PlacedEvents<'a> {
+    reader: Reader<&'a [u8]>,
+    mark: usize,
+}
+
+impl<'a> PlacedEvents<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        Self {
+            reader: Reader::from_reader(text),
+            mark: bytes.len() - text.len(),
+        }
+    }
+
+    pub fn read(&mut self) -> Result<(Event<'a>, Range<usize>), quick_xml::Error> {
+        let start = self.place();
+        let event = self.reader.read_event()?;
+        Ok((event, start..self.place()))
+    }
+
+    fn place(&self) -> usize {
+        self.mark + self.reader.buffer_position() as usize
+    }
+}
+
+/// The value of the attribute `local` in the namespace of relationships, whatever its prefix is
+/// called. `around` are the elements around this one, the innermost first.
+pub(crate) fn relationship_attribute<'a>(
+    element: &'a XmlElement,
+    around: &[&XmlElement],
+    local: &str,
+) -> Option<&'a str> {
+    let named = element.attributes.iter().find_map(|(name, value)| {
+        let (prefix, name) = name.split_once(':')?;
+        let declared = format!("xmlns:{prefix}");
+        let namespace = std::iter::once(&element)
+            .chain(around)
+            .find_map(|scope| scope.attribute(&declared))?;
+        let ours = [OFFICE_RELATIONSHIPS_NS, STRICT_OFFICE_RELATIONSHIPS_NS].contains(&namespace);
+        (name == local && ours).then_some(value.as_str())
+    });
+    named.or_else(|| element.attribute(&format!("r:{local}")))
 }
 
 pub(crate) fn parse_xml(

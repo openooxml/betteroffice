@@ -136,6 +136,26 @@ impl RasterFonts {
         font::measure_text_with_fonts(self.chain(family, bold, italic), &self.stack, text, size)
     }
 
+    /// The width in pixels at which the painter draws `piece` on its `line` of `text`, which may
+    /// be more of the line than `piece` is a part of.
+    ///
+    /// For betteroffice-xlsx, no promise.
+    #[doc(hidden)]
+    pub fn measure_in_line(
+        &self,
+        text: &str,
+        line: &[xlsx_render::TextPiece],
+        piece: &xlsx_render::TextPiece,
+    ) -> f32 {
+        font::measure_piece(
+            piece_faces(self, piece),
+            &self.stack,
+            &text[piece.range.clone()],
+            piece.font_size,
+            in_line(text, line, piece),
+        )
+    }
+
     fn chain(&self, family: &str, bold: bool, italic: bool) -> &[font::FontFace] {
         self.faces
             .get(&(family.trim().to_lowercase(), bold, italic))
@@ -161,6 +181,15 @@ pub fn render_png_with_fonts_and_images(
     fonts: &RasterFonts,
     images: &ImageMap<'_>,
 ) -> Result<Vec<u8>, String> {
+    render_png_report(dl, fonts, images).map(|sheet| sheet.bytes)
+}
+
+/// [`render_png_with_fonts_and_images`], naming the pictures it leaves out.
+pub fn render_png_report(
+    dl: &DisplayList,
+    fonts: &RasterFonts,
+    images: &ImageMap<'_>,
+) -> Result<RenderedSheet, String> {
     let w = (dl.width.ceil() as u32).max(1);
     let h = (dl.height.ceil() as u32).max(1);
     let mut pixmap = Pixmap::new(w, h).ok_or_else(|| "invalid pixmap size".to_string())?;
@@ -352,7 +381,10 @@ pub fn render_png_with_fonts_and_images(
         }
     }
 
-    ooxml_raster::encode_png(pixmap, w, h)
+    Ok(RenderedSheet {
+        bytes: ooxml_raster::encode_png(pixmap, w, h)?,
+        skipped_pictures: pictures.into_skipped(),
+    })
 }
 
 pub(crate) fn paint_label(
@@ -385,6 +417,9 @@ pub(crate) fn paint_label(
         rotation_box,
         rotation_valign,
         stacked,
+        rtl,
+        reading_order: _,
+        explicit_align: _,
         wrap,
         runs,
     } = cmd
@@ -440,6 +475,7 @@ pub(crate) fn paint_label(
         strike: *strike,
         highlight: highlight.as_deref().map(parse_color).transpose()?,
         dashed_underline: *dashed_underline,
+        rtl: *rtl,
         faces: fonts.chain(font_family.as_deref().unwrap_or("Calibri"), *bold, *italic),
         stack: &fonts.stack,
     };
@@ -468,7 +504,7 @@ pub(crate) fn paint_label(
             *align,
             pixmap.numbers_use_padding().then_some((clip.x, clip.w)),
             pixmap.fill_limit(),
-            |literal| font::measure_text_with_fonts(run.faces, run.stack, literal, *font_size),
+            |literal| run.measure(literal),
             |literal, x| {
                 font::paint_text(
                     pixmap,
@@ -485,9 +521,7 @@ pub(crate) fn paint_label(
             pixmap.fill_limit_exceeded();
         }
     } else if let Some(wrap) = wrap {
-        let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| {
-            font::measure_text_with_fonts(run.faces, run.stack, line, *font_size)
-        });
+        let lines = xlsx_render::wrap::wrap_lines(text, wrap.width, |line| run.measure(line));
         let count = xlsx_render::wrap::wrapped_lines_kept(lines.len(), wrap);
         for (index, line) in lines.iter().take(count).enumerate() {
             font::paint_text(
@@ -505,15 +539,10 @@ pub(crate) fn paint_label(
     Ok(())
 }
 
-/// What part of a piece's text measures in the piece's faces.
-fn piece_measure(fonts: &RasterFonts) -> impl FnMut(&xlsx_render::TextPiece, &str) -> f32 {
-    move |piece: &xlsx_render::TextPiece, part: &str| {
-        font::measure_text_with_fonts(
-            piece_faces(fonts, piece),
-            &fonts.stack,
-            part,
-            piece.font_size,
-        )
+/// What a piece of a line measures in its faces, as it is painted there.
+fn piece_measure(fonts: &RasterFonts) -> impl MeasurePiece {
+    move |text: &str, line: &[xlsx_render::TextPiece], piece: &xlsx_render::TextPiece| {
+        fonts.measure_in_line(text, line, piece)
     }
 }
 
@@ -521,7 +550,7 @@ fn piece_measure(fonts: &RasterFonts) -> impl FnMut(&xlsx_render::TextPiece, &st
 fn paint_pieces(
     pixmap: &mut impl font::TextTarget,
     fonts: &RasterFonts,
-    measured: &mut PieceWidths<impl FnMut(&xlsx_render::TextPiece, &str) -> f32>,
+    measured: &mut PieceWidths<impl MeasurePiece>,
     (x, y): (f32, f32),
     align: Align,
     clip: &DlRect,
@@ -530,16 +559,17 @@ fn paint_pieces(
 ) -> Result<(), String> {
     let widths: Vec<f32> = pieces
         .iter()
-        .map(|piece| measured.width(piece, &text[piece.range.clone()]))
+        .map(|piece| measured.width(text, pieces, piece))
         .collect();
-    let mut pen = aligned_left(x, align, widths.iter().sum());
-    for (piece, width) in pieces.iter().zip(widths) {
-        font::paint_text(
+    let left = aligned_left(x, align, widths.iter().sum());
+    let places = xlsx_render::piece_places(pieces, &widths, left);
+    for (piece, x) in pieces.iter().zip(places) {
+        font::paint_piece(
             pixmap,
             &font::TextRun {
                 faces: piece_faces(fonts, piece),
                 stack: &fonts.stack,
-                x: pen,
+                x,
                 y,
                 text: &text[piece.range.clone()],
                 font_size_pt: piece.font_size,
@@ -553,11 +583,45 @@ fn paint_pieces(
                 strike: piece.strike,
                 highlight: None,
                 dashed_underline: false,
+                rtl: false,
             },
+            in_line(text, pieces, piece),
         );
-        pen += width;
     }
     Ok(())
+}
+
+/// How `piece` stands in the `line` of `text` it is part of. Shaping looks no further than five
+/// letters to either side.
+fn in_line<'t>(
+    text: &'t str,
+    line: &[xlsx_render::TextPiece],
+    piece: &xlsx_render::TextPiece,
+) -> font::InLine<'t> {
+    let direction = if piece.is_rtl() {
+        ooxml_text::shape::ShapeDirection::Rtl
+    } else {
+        ooxml_text::shape::ShapeDirection::Ltr
+    };
+    let (Some(first), Some(last), true) = (line.first(), line.last(), piece.is_rtl()) else {
+        return font::InLine {
+            direction: Some(direction),
+            ..Default::default()
+        };
+    };
+    let before = &text[first.range.start..piece.range.start];
+    let after = &text[piece.range.end..last.range.end];
+    let from = before.char_indices().rev().nth(4).map_or(0, |(at, _)| at);
+    let to = after.char_indices().nth(5);
+    let around = ooxml_text::shape::ShapeContext {
+        before: &before[from..],
+        after: &after[..to.map_or(after.len(), |(at, _)| at)],
+    };
+    font::InLine {
+        direction: Some(direction),
+        around,
+        ..Default::default()
+    }
 }
 
 fn piece_faces<'f>(fonts: &'f RasterFonts, piece: &xlsx_render::TextPiece) -> &'f [font::FontFace] {

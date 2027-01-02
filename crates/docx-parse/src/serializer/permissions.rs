@@ -8,8 +8,15 @@ use std::ops::Range;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::S13SplicedPart;
-use super::splice::{POSITIONED, paragraph_span};
+use super::paragraph_ids::{S13SplicedPart, S13StayedUnits, S13WrittenParagraph};
+use super::splice::{POSITIONED, holds_whole_permissions, paragraph_span};
+
+mod by_letter;
+mod joint;
+mod reach;
+
+pub(crate) use joint::marks_at_joints;
+pub(crate) use reach::{beside_lines, for_columns, opened, outside, without};
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
 
@@ -32,6 +39,15 @@ enum Slot {
     Inserted(usize),
 }
 
+impl Slot {
+    fn paragraph(self) -> S13WrittenParagraph {
+        match self {
+            Self::Written(ordinal) => S13WrittenParagraph::Source(ordinal),
+            Self::Inserted(index) => S13WrittenParagraph::Inserted(index as u32),
+        }
+    }
+}
+
 pub(crate) fn token_prefix(source: &str) -> String {
     let mut prefix = "<!--bo-paragraph ".to_owned();
     while source.contains(&prefix) {
@@ -47,17 +63,19 @@ pub(crate) fn token(prefix: &str, position: usize) -> String {
 
 /// Carries the permission markers of the paragraphs of `source` into those `recorded` holds
 /// for `part` (see [`placements`]), and into `serialized`, which holds each right after its
-/// [`token`] when `source` holds a marker, and drops the tokens.
+/// [`token`] when `source` holds a marker, and drops the tokens. A paragraph of `patched` keeps its
+/// own, or has them where [`by_letter`] tells their place.
 pub(crate) fn keep(
     source: &str,
     part: &S13SplicedPart,
     recorded: &mut RecordedParagraphs,
     serialized: &mut String,
+    patched: &mut BTreeMap<u32, String>,
 ) {
     let Some(prefix) = recorded.token_prefix.as_deref() else {
         return;
     };
-    let replacements = placements(source, part, recorded).unwrap_or_default();
+    let replacements = placements(source, part, recorded, patched).unwrap_or_default();
     let mut output = String::with_capacity(serialized.len() + 256);
     let mut cursor = 0;
     let mut inserted = 0;
@@ -104,11 +122,14 @@ pub(crate) fn keep(
 /// source paragraph takes, as one text, that paragraph and the removed ones whose nearest
 /// written paragraph it is (the one before them, else after), and places their markers in
 /// itself and the paragraphs written without a source paragraph that follow it, before the
-/// next one written from one. Paragraphs of groups without markers are not read.
+/// next one written from one. Paragraphs of groups without markers are not read. A range that
+/// lies whole in the removed cells of one table goes with them, and a deleted table leaves the
+/// other markers in its place.
 fn placements(
     source: &str,
     part: &S13SplicedPart,
     recorded: &RecordedParagraphs,
+    patched: &mut BTreeMap<u32, String>,
 ) -> Option<BTreeMap<usize, String>> {
     let occurrences = paragraph_occurrences(source)?;
     let xml = |ordinal: u32| {
@@ -120,7 +141,26 @@ fn placements(
     };
     let written: BTreeSet<u32> = recorded.written.keys().copied().collect();
     let mut taken: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let tables = super::table_splice::patched_paragraphs(source, &part.table_patches)?;
+    let gone: Vec<_> = tables
+        .into_iter()
+        .filter(|(table, deleted)| {
+            let removed = part
+                .removed
+                .iter()
+                .filter(|ordinal| table.contains(ordinal));
+            *deleted
+                || holds_whole_permissions(
+                    &removed
+                        .filter_map(|&ordinal| xml(ordinal))
+                        .collect::<String>(),
+                )
+        })
+        .collect();
     for &ordinal in &part.removed {
+        if gone.iter().any(|(table, _)| table.contains(&ordinal)) {
+            continue;
+        }
         let taker = written
             .range(..ordinal)
             .next_back()
@@ -178,6 +218,9 @@ fn placements(
         Slot::Written(ordinal) => recorded.written.get(&ordinal).map(String::as_str),
         Slot::Inserted(index) => recorded.inserted.get(index).map(String::as_str),
     };
+    let stayed: HashMap<u32, &S13StayedUnits> = (part.stayed.iter())
+        .map(|stayed| (stayed.ordinal, stayed))
+        .collect();
     let mut replacements: BTreeMap<usize, String> = BTreeMap::new();
     for (ordinal, positions) in &groups {
         let Some(written) = positions
@@ -187,7 +230,23 @@ fn placements(
         else {
             continue;
         };
-        for (position, carried) in positions.iter().zip(carry(&sources[ordinal], &written)) {
+        let mut carried = carry(&sources[ordinal], &written);
+        if let ([source], [Some(carried)], Some(stayed)) =
+            (&sources[ordinal][..], &mut carried[..], stayed.get(ordinal))
+        {
+            let patch = patched.get(ordinal).map(String::as_str);
+            if let Some(marked) = by_letter::marked(source, carried, patch, stayed) {
+                if let Some(written) = marked.written {
+                    *carried = written;
+                }
+                patched.extend(marked.patch.map(|xml| (*ordinal, xml)));
+            }
+        } else if let ([source], Some(stayed)) = (&sources[ordinal][..], stayed.get(ordinal)) {
+            let lines = positions.iter().map(|&at| slots[at].paragraph());
+            let lines: Vec<_> = lines.zip(written).collect();
+            carried = by_letter::split(source, &lines, &carried, stayed).unwrap_or(carried);
+        }
+        for (position, carried) in positions.iter().zip(carried) {
             if let Some(carried) = carried {
                 replacements.insert(*position, carried);
             }

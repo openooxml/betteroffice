@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -5,6 +6,7 @@ use serde_json::json;
 
 use crate::paragraph_identity::{W14_NAMESPACE, tags};
 use crate::paragraph_patch::{Attrs, PatchErrorCode, UnitV1};
+use crate::serializer::xml_writer::escape_xml;
 use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::{Failure, PatchContext};
@@ -13,7 +15,7 @@ pub(super) const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingm
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 #[derive(Clone)]
-pub(super) struct Attribute {
+pub(in crate::serializer) struct Attribute {
     pub name: String,
     pub identifier: bool,
     pub run_revision: bool,
@@ -22,7 +24,7 @@ pub(super) struct Attribute {
 }
 
 #[derive(Clone)]
-pub(super) struct Node {
+pub(in crate::serializer) struct Node {
     pub name: String,
     pub namespace: String,
     pub local: String,
@@ -61,7 +63,7 @@ impl Node {
     }
 }
 
-pub(super) struct Xml {
+pub(in crate::serializer) struct Xml {
     pub nodes: Vec<Node>,
     pub root_namespaces: BTreeMap<String, String>,
 }
@@ -239,15 +241,23 @@ pub(super) fn lower(
     if !xml.nodes[0].word("p") {
         return Err(Failure::structure("paragraph is not an editable w:p"));
     }
-    let mut drawing_end = 0;
+    let passage = |node: &Node| node.word("permStart") || node.word("permEnd");
+    let passage = xml.nodes.iter().any(passage);
+    let mut passed = 0;
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
+        if node.span.start < passed || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
-        if drawing(node) || (language_only && node.word("rPrChange")) || unread_change(&xml, node) {
-            drawing_end = node.span.end;
+        // A simple field is kept as it stands or refused below, whatever it holds. Beside a passage
+        // only some may edit it is not looked past.
+        if drawing(node)
+            || (!passage && node.word("fldSimple"))
+            || (language_only && node.word("rPrChange"))
+            || unread_change(&xml, node)
+        {
+            passed = node.span.end;
             continue;
         }
         let unsupported_word = node.namespace == WORD
@@ -302,6 +312,16 @@ pub(super) fn lower(
         return Err(Failure::structure("field: unclosed complex field"));
     }
     Ok(result)
+}
+
+/// Whether `node` is markup of another application, which has no place in the text.
+fn foreign(xml: &Xml, node: &Node) -> bool {
+    crate::inline::is_foreign_name(&node.name)
+        && !xml.nodes.iter().any(|inner| {
+            inner.namespace == WORD
+                && node.span.start < inner.span.start
+                && inner.span.end < node.span.end
+        })
 }
 
 /// Whether `node` is a change inside a link, which a document that others can have open leaves out
@@ -369,6 +389,8 @@ fn visit(
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
             result.markers.push(result.len);
+        } else if foreign(&result.xml, node) {
+            continue;
         } else if unread_change(&result.xml, node) {
             result.fences.push(result.len);
         } else {
@@ -581,6 +603,9 @@ fn lower_run(
             result.len += 1;
             continue;
         }
+        if foreign(&result.xml, node) {
+            continue;
+        }
         if node.namespace != WORD {
             return Err(Failure::structure(format!(
                 "unsupported run child {}",
@@ -737,16 +762,70 @@ pub(super) fn decode(text: &str) -> Result<String, Failure> {
         .map_err(|_| Failure::structure("invalid XML entity"))
 }
 
+/// The length of the comment or processing instruction `xml` starts with.
+fn aside(xml: &str) -> Option<usize> {
+    let terminator = if xml.starts_with("<!--") {
+        "-->"
+    } else if xml.starts_with("<?") {
+        "?>"
+    } else {
+        return None;
+    };
+    Some(xml.find(terminator)? + terminator.len())
+}
+
+/// The comments and processing instructions of `xml`, one after another.
+pub(super) fn asides(xml: &str) -> String {
+    let mut found = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let end = aside(rest);
+        found.push_str(&rest[..end.unwrap_or(0)]);
+        rest = &rest[end.unwrap_or(1)..];
+    }
+    found
+}
+
+/// `source` with the text of its CDATA sections escaped instead.
+pub(super) fn cdata_as_text(source: &str) -> Cow<'_, str> {
+    let mut output = String::new();
+    let mut rest = source;
+    while let Some((before, section)) = rest.split_once("<![CDATA[")
+        && let Some((text, after)) = section.split_once("]]>")
+    {
+        output.push_str(before);
+        output.push_str(&escape_xml(text));
+        rest = after;
+    }
+    if output.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    output.push_str(rest);
+    Cow::Owned(output)
+}
+
+/// The scalars of a text element's content with their source; a comment or processing instruction
+/// goes with the scalar in front of it, or with the first one.
 pub(super) fn decoded_scalars(
     source: &str,
     span: Range<usize>,
 ) -> Result<Vec<(String, Range<usize>)>, Failure> {
     let mut result: Vec<(String, Range<usize>)> = Vec::new();
     let mut cursor = span.start;
+    let mut leading = None;
     let mut carriage_return = false;
     while cursor < span.end {
         #[cfg(test)]
         super::work::add(1);
+        if let Some(length) = aside(&source[cursor..span.end]) {
+            match result.last_mut() {
+                Some((_, raw)) => raw.end = cursor + length,
+                None => leading = leading.or(Some(cursor)),
+            }
+            cursor += length;
+            continue;
+        }
         let end = if source.as_bytes()[cursor] == b'&' {
             cursor
                 + source[cursor..span.end]
@@ -770,7 +849,7 @@ pub(super) fn decoded_scalars(
             } else {
                 value
             };
-            result.push((normalized, cursor..end));
+            result.push((normalized, leading.take().unwrap_or(cursor)..end));
         }
         cursor = end;
     }
