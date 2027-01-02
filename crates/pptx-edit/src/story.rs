@@ -5,8 +5,6 @@ use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 #[cfg(feature = "engine")]
 use yrs::In;
-#[cfg(feature = "engine")]
-use yrs::StateVector;
 use yrs::branch::{Branch, BranchPtr};
 use yrs::types::Attrs;
 #[cfg(feature = "engine")]
@@ -17,6 +15,8 @@ use yrs::{
     Any, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
     TextPrelim, TextRef, Transact, TransactionMut, WriteTxn,
 };
+#[cfg(feature = "engine")]
+use yrs::{ClientID, ID, StateVector};
 
 use crate::links::{self, Link};
 use crate::model::validate_xml_text;
@@ -607,6 +607,66 @@ impl DeckSession {
             story_id: story_id.to_owned(),
             position,
         })
+    }
+
+    /// The units of a story from `from` on by their ids, in runs of client, clock and length.
+    /// `None` for a story that is too long to be read at every change.
+    #[cfg(feature = "engine")]
+    pub(crate) fn unit_runs(
+        &self,
+        story_id: &str,
+        from: u32,
+    ) -> EditResult<Option<Vec<(u64, u32, u32)>>> {
+        const LONGEST: u32 = 5_000;
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id)?;
+        let length = final_pilcrow_index(&story, &txn)?;
+        if length.saturating_sub(from) > LONGEST {
+            return Ok(None);
+        }
+        let mut runs: Vec<(u64, u32, u32)> = Vec::new();
+        for index in from..=length {
+            let unit = story.sticky_index(&txn, index, Assoc::After);
+            let id = *unit
+                .as_ref()
+                .and_then(StickyIndex::id)
+                .ok_or(EditError::OutOfBounds { index, length })?;
+            match runs.last_mut() {
+                Some((client, clock, run))
+                    if *client == id.client.get() && *clock + *run == id.clock =>
+                {
+                    *run += 1;
+                }
+                _ => runs.push((id.client.get(), id.clock, 1)),
+            }
+        }
+        Ok(Some(runs))
+    }
+
+    /// Where the unit `index` of `runs` stands now, and `None` once it is gone.
+    #[cfg(feature = "engine")]
+    pub(crate) fn unit_place(
+        &self,
+        story_id: &str,
+        runs: &[(u64, u32, u32)],
+        mut index: u32,
+    ) -> Option<u32> {
+        let id = runs.iter().find_map(|&(client, clock, run)| {
+            if index < run {
+                return Some(ID::new(ClientID::new(client), clock + index));
+            }
+            index -= run;
+            None
+        })?;
+        let place = self.resolve_caret_anchor(&CaretAnchor {
+            story_id: story_id.to_owned(),
+            position: StickyIndex::from_id(id, Assoc::After),
+        })?;
+        let txn = self.doc.transact();
+        let unit = story_ref(&txn, story_id)
+            .ok()?
+            .sticky_index(&txn, place, Assoc::After)?;
+        (unit.id() == Some(&id)).then_some(place)
     }
 
     /// The first and the last unit of `from..to`, each as a place that stays with it.

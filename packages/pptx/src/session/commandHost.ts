@@ -82,6 +82,8 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
+/** How many of the last pictures of a changed slide are kept: a press may still mean one of them. */
+const SEEN_FRAMES = 16;
 const MAX_FONT_BYTES = 64 * 1024 * 1024;
 /** The renderer draws no text with more paragraphs, and finds out only after an edit was written. */
 const MAX_TEXT_PARAGRAPHS = 20_000;
@@ -180,6 +182,9 @@ export function registerPresentationCommandHandlers(
       text: string; style?: TextStyle };
   type Mutation = { seq: number; story: string; start: number; deleted: number; inserted: number;
     version: string; beforeText: string };
+  type StoryUnits = { storyId: string; units: [client: number, clock: number, length: number][] };
+  /** The letters of a text by their ids, and the person's own changes up to then: a press on an older picture finds its place by them. */
+  type LeftText = { units: StoryUnits; mutations: Pick<Mutation, 'seq' | 'start' | 'deleted' | 'inserted'>[] };
   type FormattingProjection = { formatting: TextStyleSnapshot; alignment: ParagraphAlignment | null };
   type CachedStory = { text: PptxStoryText; snapshot: StorySnapshot; echoRanges: { start: number; end: number }[];
     canResize: boolean;
@@ -385,7 +390,10 @@ export function registerPresentationCommandHandlers(
 
   const frames = new Map<string, {
     tag: PresentationCommandFrameTag; geometry: CommandHitGeometryIndex; version: string;
+    /** Once others, an undo or a program have changed the slide since this picture. */
+    left?: ReadonlyMap<string, LeftText>;
   }>();
+  const storyUnits = new WeakMap<PptxStoryText, StoryUnits | null>();
 
   const layouts = new Map<string, { slideIndex: number; revision: number;
     list: SlideDisplayList; geometry: CommandHitGeometryIndex }>();
@@ -561,6 +569,42 @@ export function registerPresentationCommandHandlers(
     }
   }
 
+  /** What `shownTexts` read right before the step at hand, for the pictures of that state. */
+  let leaving: { slideId: string; texts: ReadonlyMap<string, LeftText> } | undefined;
+
+  /** The texts of the slide that is shown, to be read before a change by others, an undo or a program. */
+  function shownTexts(): typeof leaving {
+    const context = presentationContexts.get(presentation()), slideId = activeSlideId, texts = new Map<string, LeftText>();
+    if (!context || slideId === null || ![...frames.values()].some(({ left, tag }) => !left && tag.slideId === slideId)) return undefined;
+    for (const key of slideStoryKeys.get(slideId) ?? []) {
+      const text = stories.get(key)?.text;
+      if (!text) continue;
+      let units = storyUnits.get(text);
+      if (units === undefined) {
+        units = context.jsonWasmCall(() => context.doc.anchorCaretJson(JSON.stringify({ storyId: text.storyId, index: 0, units: true }))) as StoryUnits | null;
+        storyUnits.set(text, units);
+      }
+      if (units) texts.set(key, { units,
+        mutations: [...storyMutations.get(key)?.values() ?? []].map(({ seq, start, deleted, inserted }) => ({ seq, start, deleted, inserted })) });
+    }
+    return { slideId, texts };
+  }
+
+  /** Where the two letters beside a place of an older picture stand now, and null for one that is gone. */
+  function besidePlace({ units, mutations }: LeftText, place: number, seenSeq: number): [before: number | null, behind: number | null] {
+    // A letter that the person took out themselves since is not among them: an undo brings it back as a new one.
+    const letter = (index: number): number | null => {
+      for (const { seq, start, deleted, inserted } of mutations) {
+        if (seq <= seenSeq || index < start) continue;
+        if (index < start + deleted) return null;
+        index += inserted - deleted;
+      }
+      return index;
+    };
+    const context = presentationContexts.get(presentation()), places = [place > 0 ? letter(place - 1) : null, letter(place)];
+    return context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...units, places }))) : [null, null];
+  }
+
   function refreshHistory(seq: number, receipt: PresentationHistoryReceipt, selectAppeared = false): string[] {
     const opened = presentation();
     const dirty = new Set(receipt.changedSlideIds);
@@ -598,8 +642,12 @@ export function registerPresentationCommandHandlers(
     mutations.clear();
     storyMutations.clear();
     selections.clear();
-    for (const [key, frame] of frames) {
+    for (const [key, frame] of [...frames].slice(0, -SEEN_FRAMES)) {
       if (dirty.has(frame.tag.slideId)) frames.delete(key);
+    }
+    // Only to the pictures of that state: one of another slide, or from before an earlier change, showed other letters.
+    for (const frame of frames.values()) {
+      if (leaving && frame.tag.slideId === leaving.slideId && frame.tag.coversThroughSeq >= historyThroughSeq) frame.left ??= leaving.texts;
     }
     historyThroughSeq = seq;
     objectTokens.clear();
@@ -1191,7 +1239,7 @@ export function registerPresentationCommandHandlers(
       ? retainedBasis.seq : versions.get(command.basis.version);
     const predecessorRelative = reference?.source === 'afterSeq' &&
       (command.kind !== 'setSelection' || command.payload.selection === null);
-    const basisSeq = retainedSeq ?? (predecessorRelative ? throughSeq : undefined);
+    const basisSeq = retainedSeq ?? (predecessorRelative || command.kind === 'selectAtPoint' ? throughSeq : undefined);
     if (basisSeq === undefined) return 'stale-basis';
     if (command.kind === 'activateSlide') {
       refreshMetadata();
@@ -1363,25 +1411,43 @@ export function registerPresentationCommandHandlers(
     let point: PresentationCommandSelection | undefined;
     // How far behind the start of the letter it is on the point's position lies.
     let intoLetter = 0;
+    // Whether the point lies in a picture from before a change by others, an undo or a program.
+    let ontoOlder = false;
     if (command.kind === 'selectAtPoint') {
       if (!reference && command.payload.extend) return 'invalid-payload';
       const { frame: tag, x, y } = command.payload;
       if (tag.slideId !== activeSlideId || tag.incarnation !== identity!.incarnation ||
         tag.documentEpoch !== documentEpoch || !revisions.has(tag.slideId) ||
-        tag.slideRevision > revisions.get(tag.slideId)! || tag.coversThroughSeq > throughSeq ||
-        tag.coversThroughSeq < historyThroughSeq) return 'stale-basis';
-      const retained = frames.get(frameKey(tag));
+        tag.slideRevision > revisions.get(tag.slideId)! || tag.coversThroughSeq > throughSeq) return 'stale-basis';
+      const retained = frames.get(frameKey(tag)), left = tag.coversThroughSeq < historyThroughSeq ? retained?.left : undefined;
+      if (tag.coversThroughSeq < historyThroughSeq && !left) return 'stale-basis';
       const geometry = retained?.geometry ?? authoritativeGeometry(tag.slideId);
       if (!geometry) return 'stale-basis';
       const previous = reference?.source === 'afterSeq' ? selections.get(reference.seq) : undefined;
       const dragTarget = command.payload.drag ? reference?.source === 'confirmed' ? reference.selection
         : previous ? resolve(previous) : null : undefined;
+      // The other end of a longer selection has to be carried as well, or it would take letters that nobody chose.
+      if ((command.payload.extend || command.payload.drag) && (reference?.source === 'confirmed' ? retainedSeq === undefined
+        : command.payload.drag ? !dragTarget : left && previous && !resolve(previous))) return 'stale-basis';
       const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, dragTarget));
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
       intoLetter = hit.position - (letterUnder.get(hit) ?? hit.position);
-      pointBasis = retained ? tag.coversThroughSeq : throughSeq;
+      pointBasis = retained && !left ? tag.coversThroughSeq : throughSeq;
+      if (left) {
+        const seen = left.get(storyKey(point));
+        const [before, behind] = seen && stories.has(storyKey(point)) ? besidePlace(seen, hit.position, tag.coversThroughSeq) : [null, null];
+        if (before === null && behind === null) return 'stale-basis';
+        point.anchor = point.focus = behind ?? before! + 1;
+        if ((command.payload.granularity ?? 'character') !== 'character') {
+          // Which letter was under the pointer is known in lines of both directions only; otherwise the two have to be neighbours still.
+          const under = letterUnder.has(hit) ? intoLetter > 0 ? before : behind : behind === (before ?? -1) + 1 ? behind : null;
+          if (under === null) return 'stale-basis';
+          intoLetter = point.focus - under + (intoLetter > 0 ? intoLetter - 1 : 0);
+        }
+        ontoOlder = true;
+      }
     }
     if (command.kind === 'setReadOnly') {
       return typeof command.payload.readOnly === 'boolean'
@@ -1457,6 +1523,7 @@ export function registerPresentationCommandHandlers(
     if (command.kind === 'selectAtPoint') {
       const boundaries = [...graphemeBoundaries(story.text)];
       const focus = at.focus;
+      if (ontoOlder && !boundaries.includes(focus)) return 'stale-basis';
       at.focus = boundaries.reduce((best, offset) =>
         Math.abs(offset - focus) < Math.abs(best - focus) ? offset : best, 0);
       at.anchor = at.focus;
@@ -1680,7 +1747,7 @@ export function registerPresentationCommandHandlers(
       if (position === dependencySeq) continue;
       selections.delete(position);
     }
-    const mutationFloor = Math.min(seq, ...[...frames.values()].map((entry) => entry.tag.coversThroughSeq));
+    const mutationFloor = Math.min(seq, ...[...frames.values()].filter(({ left }) => !left).map((entry) => entry.tag.coversThroughSeq));
     for (const [position, mutation] of mutations) {
       if (position > mutationFloor) break;
       mutations.delete(position);
@@ -1710,6 +1777,7 @@ export function registerPresentationCommandHandlers(
     const opened = presentation();
     recovering &&= admitted.kind === 'remote' && admitted.journal === true;
     if (admitted.kind === 'noop') return false;
+    leaving = admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'batch' || admitted.kind === 'invoke' ? shownTexts() : undefined;
     if (admitted.kind === 'remote') {
       const selected = kept = selection && keep(selection, kept);
       const composed = composition && keep(composition.selection, composition.kept);
