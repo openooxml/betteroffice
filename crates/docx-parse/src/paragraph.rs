@@ -797,7 +797,8 @@ fn parse_paragraph_contents(
                 }
             }
             "ins" | "del" | "moveFrom" | "moveTo" => {
-                let is_deletion = matches!(child.local_name(), "del" | "moveFrom");
+                let is_deletion = tracked_context == TrackedContext::Deletion
+                    || matches!(child.local_name(), "del" | "moveFrom");
                 let content = parse_paragraph_contents(
                     child,
                     relationships,
@@ -825,12 +826,16 @@ fn parse_paragraph_contents(
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
                             ParagraphContent::Inline(
-                                node @ (InlineNode::SimpleField(_) | InlineNode::ComplexField(_)),
+                                node @ (InlineNode::SimpleField(_)
+                                | InlineNode::ComplexField(_)
+                                | InlineNode::Math(_)),
                             ) => (budget.reads_fields_in_changes() && fields.is_empty())
                                 .then_some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));
-                                node.has_tracked_control(false, true).then_some(node)
+                                (budget.reads_fields_in_changes() && fields.is_empty()
+                                    || node.has_tracked_control(false, true))
+                                .then_some(node)
                             }
                             _ => None,
                         })

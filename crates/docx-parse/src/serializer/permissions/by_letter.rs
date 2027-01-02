@@ -41,10 +41,14 @@ pub(super) fn marked(
 ) -> Option<Marked> {
     stayed.alone().then_some(())?;
     let source_tags = tags(source)?;
-    let (opened, left_out) = opened_line(source, &source_tags)?;
+    let (opened, _) = opened_line(source, &source_tags)?;
     (opened.width == stayed.width).then_some(())?;
     let stood = markers(source, &source_tags, &opened)?;
-    let opened = (!left_out.is_empty()).then_some(&opened);
+    // One person alone sees parts that a document others can have open leaves out.
+    let parts = Paragraph::new(source, &source_tags)?.left_out_spans(false);
+    let opened = parts
+        .is_none_or(|parts| !parts.is_empty())
+        .then_some(&opened);
     let carried = expanded(carried);
     let carried_tags = tags(&carried)?;
     let line = Line::new(&carried, &carried_tags, &[])?;
@@ -63,7 +67,7 @@ pub(super) fn marked(
 
 /// `xml`, the paragraph `line` with markers, with each of them between the characters left of those it
 /// `stood` between, or nothing when they are there. `opened` is the paragraph as the file has it, where
-/// the model leaves something out of it. `None` where that cannot be told.
+/// a model can leave something out of it. `None` where that cannot be told.
 fn put_right(
     xml: &str,
     line: &Line<'_, '_>,
@@ -95,13 +99,15 @@ fn put_right(
             starts.insert(&marker.id, (wanted.len(), between));
         } else {
             ended.insert(&marker.id);
-            // Nothing of the range is left: it stays where it is, unless that is somewhere else.
+            // Nothing of the range is left: it stays where it is, unless that is somewhere else or what
+            // it held was brought back, which alone puts letters into an empty range.
             if let Some((start, _)) = starts
                 .get(marker.id.as_str())
                 .filter(|(_, at)| *at == between)
             {
+                let back = range.is_empty() && unit > wanted[*start].unit;
                 let inside = between.contains(&range.start) && between.contains(&range.end);
-                if inside || unit < wanted[*start].unit {
+                if inside && !back || unit < wanted[*start].unit {
                     wanted[*start].unit = range.start.clamp(*between.start(), *between.end());
                     unit = range.end.clamp(*between.start(), *between.end());
                 }
@@ -340,7 +346,7 @@ fn place(
     let same = |opened: &Line<'_, '_>| opened.shown(left..right).eq(line.shown(low..high));
     let back = || opened.is_some_and(same);
     let place = match (left < unit, unit < right) {
-        _ if !between && left < right && back() => low + unit - left,
+        _ if (!between || range.is_empty()) && left < right && back() => low + unit - left,
         _ if own == outer || between && !held.is_empty() => own,
         (true, true) if held.is_empty() => outer,
         (true, true) => inner,

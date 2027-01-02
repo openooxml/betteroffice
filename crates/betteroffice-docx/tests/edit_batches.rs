@@ -822,7 +822,7 @@ fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
 }
 
 #[test]
-fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
+fn text_box_replacement_keeps_tracked_mark_formatting() {
     let outside = marked_paragraph();
     let other = other_text_box(MARK);
     let control = format!(
@@ -839,22 +839,16 @@ fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
         ),
     ] {
         let mut document = Document::open(&source).unwrap();
-        let version = document.version();
-        let result = document.replace_paragraph_text("1A000050", "Edited");
-        assert!(document_xml(&document.save().unwrap()).contains("w:rPrChange"));
-        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
-        assert_eq!(document.version(), version);
-        assert_eq!(document.save().unwrap(), source);
-
-        document.replace_paragraph_text_at(1, "Other").unwrap();
-        let before = document.save().unwrap();
-        let version = document.version();
-        let result = document.replace_paragraph_text("1A000050", "Boxed");
-        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
-        assert_eq!(document.version(), version);
-        let after = document.save().unwrap();
-        assert_eq!(after, before);
-        assert_eq!(document_xml(&after).matches("<w:rPrChange").count(), 1);
+        for (ordinal, text) in [(None, "Edited"), (Some(1), "Other"), (None, "Again")] {
+            match ordinal {
+                Some(ordinal) => document.replace_paragraph_text_at(ordinal, text),
+                None => document.replace_paragraph_text("1A000050", text),
+            }
+            .unwrap();
+            let xml = document_xml(&document.save().unwrap());
+            assert!(xml.contains(&format!("<w:t>{text}</w:t>")), "{xml}");
+            assert_eq!(xml.matches("<w:rPrChange").count(), 1, "{xml}");
+        }
     }
 }
 
@@ -939,7 +933,7 @@ fn text_box_replacement_with_mark_repeated_in_fallback_keeps_the_choice_mark() {
 }
 
 #[test]
-fn known_limit_a_second_text_box_edit_after_an_accepted_one_drops_the_tracked_mark() {
+fn a_second_text_box_edit_after_an_accepted_one_keeps_the_tracked_mark() {
     let source = text_box_package("", &marked_paragraph());
     let mut document = Document::open(&source).unwrap();
     document
@@ -951,7 +945,7 @@ fn known_limit_a_second_text_box_edit_after_an_accepted_one_drops_the_tracked_ma
         .unwrap();
     let xml = document_xml(&document.save().unwrap());
     assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
-    assert_eq!(xml.matches("<w:rPrChange").count(), 0, "{xml}");
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1, "{xml}");
 }
 
 #[test]
@@ -2428,19 +2422,19 @@ fn text_box_replacement_with_raised_limits_keeps_tracked_mark() {
 }
 
 #[test]
-fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
+fn text_box_replacement_with_raised_limits_keeps_a_plain_tracked_mark() {
     let source = raised_limits_text_box_package(&marked_paragraph());
     let limits = ParseLimits {
         max_attributes_per_element: 2048,
         ..ParseLimits::default()
     };
     let mut document = Document::open_with_limits(&source, &limits).unwrap();
-    let result = document.replace_paragraph_text("1A000050", "Edited");
-    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
     let xml = document_xml(&document.save().unwrap());
     assert_eq!(xml.matches("<w:rPrChange").count(), 1);
-    assert!(xml.contains("<w:t>Boxed</w:t>"));
-    assert!(!xml.contains("<w:t>Edited</w:t>"));
+    assert!(xml.contains("<w:t>Edited</w:t>"));
 }
 
 fn checkbox(id: u32, checked: bool) -> String {

@@ -249,14 +249,14 @@ for (const alone of [true, false]) {
         for (let time = 0; time < 2; time++) session.splitParagraph({ ...at(0, place), paraId: '00000040' });
         session.insertText(at(0, place), 'X');
         // An edited line of a short text does not get back what the shared document does not hold.
-        expect(await saved(session, place)).toBe('Xabc[d][e][f]ghi');
+        expect(await saved(session, place)).toBe(alone ? `X${expected(line)}` : 'Xabc[d][e][f]ghi');
       }, TIMEOUT);
       if (place !== 'the text') test(`Enter taken back and a letter typed in ${line}, the only line of ${place}: a passage beside an equation holds the letters it held`, async () => {
         const session = await opened(docx(line, place, '', 0), alone);
         session.splitParagraph(at(5, place));
         session.undo();
         session.insertText(at(0, place), 'X');
-        expect(await saved(session, place)).toBe('Xabc[d][e][f]ghi');
+        expect(await saved(session, place)).toBe(alone ? `X${expected(line)}` : 'Xabc[d][e][f]ghi');
       }, TIMEOUT);
     }
     const EDITS: [string, (session: YrsSession) => unknown, string][] = [

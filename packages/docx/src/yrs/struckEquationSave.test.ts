@@ -61,23 +61,30 @@ async function saved(session: YrsSession) {
   const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
   const line = xml.match(/<w:p[ >].*?<\/w:p>/s)![0];
   const shown = line
-    .replace(/<m:oMath.*?<\/m:oMath>/gs, '=')
+    .replace(/<m:oMath.*?<\/m:oMath>/gs, (equation) => /<w:del [^>]*>/.test(equation) ? `${/<w:del [^>]*>/.exec(equation)![0]}#</w:del>` : '=')
     .replace(/<w:del [^>]*w:author="(\w+)"[^>]*>/g, '[$1: ')
-    .replaceAll('</w:del>', ']');
-  return { bytes, line: shown.replace(/<[^>]+>/g, ''), around: around(line), words: around(line, 'words'), equations: xml.match(/<m:oMath[ >]/g)?.length ?? 0 };
+    .replaceAll('</w:del>', ']')
+    .replace(/<[^>]+>/g, '')
+    // A deletion ends ahead of an equation it is written in, and goes on behind it.
+    .replace(/\[(\w+): ([^[\]]*)\]\[\1: #\]/g, '[$1: $2#]')
+    .replace(/\[(\w+): ([^[\]]*#)\]\[\1: /g, '[$1: $2')
+    .replaceAll('#', '=');
+  return { bytes, line: shown, around: around(line), words: around(line, 'words'), equations: xml.match(/<m:oMath[ >]/g)?.length ?? 0 };
 }
 
 const WAYS = [['alone', true], ['in a shared document', false]] as const;
-describe('an equation nobody is shown goes with the words around it', () => {
+/** The width of the equation: one person alone is shown it, and its deletion is written inside it. */
+const widthOf = (alone: boolean) => (alone ? 1 : 0);
+describe('an equation in a change goes with the words around it', () => {
   for (const [way, alone] of WAYS) for (const [name, line, decision] of LINES) for (const author of ['Bob', 'Ada'])
     (alone && !readFieldsInChanges ? test.skip : test)(`in ${name} that was decided and is struck by ${author}, ${way}`, async () => {
       const session = await opened(makeDocx(`<w:p>${text('ab ')}${line}${text(' cd')}</w:p><w:p>${text('Last')}</w:p>`), alone);
       decide(session, decision);
       expect((await saved(session)).line).toBe('ab in = on cd');
-      strike(session, 0, 'ab in  on cd'.length, author);
+      strike(session, 0, 'ab in  on cd'.length + widthOf(alone), author);
       const { bytes, line: written, around } = await saved(session);
       expect(written).toBe(`[${author}: ab in = on cd]`);
-      expect(around).toEqual([[`del ${author}`]]);
+      expect(around).toEqual([alone ? [] : [`del ${author}`]]);
       for (const [last, left] of [['rejectChange', 'ab in = on cd'], ['acceptChange', '']] as const) {
         const again = await opened(bytes, alone);
         decide(again, last);
@@ -92,7 +99,8 @@ describe('an equation nobody is shown goes with the words around it', () => {
     (alone && !readFieldsInChanges ? test.skip : test)(`and stays where only the words ${side} it are struck, ${way}`, async () => {
       const session = await opened(makeDocx(`<w:p>${text('ab ')}${LINES[0]![1]}${text(' cd')}</w:p><w:p>${text('Last')}</w:p>`), alone);
       decide(session, 'rejectChange');
-      strike(session, from, to, 'Bob');
+      const ahead = side === 'behind' ? widthOf(alone) : 0;
+      strike(session, from + ahead, to + ahead, 'Bob');
       const { bytes, line } = await saved(session);
       expect(line).toBe(expected);
       const again = await opened(bytes, alone);
@@ -108,72 +116,76 @@ describe('an equation nobody is shown goes with the words around it', () => {
   ] as const)
     (alone && !readFieldsInChanges ? test.skip : test)(`once, in all that holds the words beside it: ${place}, ${way}`, async () => {
       const session = await opened(makeDocx(`<w:p>${text('ab ')}${line}${text(' cd')}</w:p><w:p>${text('Last')}</w:p>`), alone);
-      strike(session, 0, session.paragraphs('body')[0]!.text.length, 'Bob');
-      const { around, words } = await saved(session);
+      // An equation in a link is shown to nobody.
+      const shown = alone && holder !== 'hyperlink';
+      strike(session, 0, session.paragraphs('body')[0]!.text.length + widthOf(shown), 'Bob');
+      const { around, words, line: written } = await saved(session);
       expect(words).toHaveLength(1);
       expect(words[0]).toContain(holder);
-      expect(around).toEqual(words);
+      if (shown) expect([around, written]).toEqual([[holder === 'del Ada' ? [] : [holder]], holder === 'del Ada' ? '[Bob: ab ][Ada: in = on][Bob:  cd]' : '[Bob: ab ][Bob: in = on][Bob:  cd]']);
+      else expect(around).toEqual(words);
     });
 
   const old = `<w:del w:id="6" w:author="Bob" w:date="2026-01-01T00:00:00Z">${struck('old')}</w:del>`;
-  /** What stands in the line, what is done to it once its insertions are accepted or as it is, the line then, the line with everything rejected and accepted, and accepted for one person alone where that differs: without a letter in its line an equation inside a change goes. */
-  const EDGES: [name: string, line: string, accept: boolean, run: (session: YrsSession) => unknown, now: string, rejected: string, accepted: string, alone?: string][] = [
+  /** What stands in the line, what is done to it once its insertions are accepted or as it is, the line then, the line with everything rejected and accepted, and all three for one person alone where they differ. `own` is the width of the equation. */
+  const EDGES: [name: string, line: string, accept: boolean, run: (session: YrsSession, own: number) => unknown, now: string, rejected: string, accepted: string, alone?: [now: string, rejected: string, accepted: string]][] = [
     ['the letter behind it deleted, a deletion ahead of its insertion', text('ab ') + old + change('ins', `${EQUATION}${text(' new')}`) + text(' cd'), false,
-      (session) => remove(session, 6, 7), 'ab [Bob: old]=new cd', 'ab old cd', 'ab =new cd'],
+      (session, own) => remove(session, 6 + own, 7 + own), 'ab [Bob: old]=new cd', 'ab old cd', 'ab =new cd'],
     ['the letter ahead of it deleted, a deletion behind its insertion', text('ab ') + change('ins', `${text('new ')}${EQUATION}`) + old + text(' cd'), false,
       (session) => remove(session, 6, 7), 'ab new=[Bob: old] cd', 'ab old cd', 'ab new= cd'],
     ['last in its line, the word ahead of it struck', text('ab ') + change('ins', `${text('we see that ')}${EQUATION}`), true,
       (session) => strike(session, 10, 15, 'Bob'), 'ab we see [Bob: that ]=', 'ab we see that =', 'ab we see ='],
     ['first in its line, the word behind it struck', change('ins', `${EQUATION}${text(' is known')}`) + text(' here'), true,
-      (session) => strike(session, 0, 3, 'Bob'), '=[Bob:  is] known here', '= is known here', '= known here'],
+      (session, own) => strike(session, own, 3 + own, 'Bob'), '=[Bob:  is] known here', '= is known here', '= known here'],
     ['last in its line, the whole line struck', text('ab ') + change('ins', `${text('we see that ')}${EQUATION}`), true,
-      (session) => strike(session, 0, 15, 'Bob'), '[Bob: ab we see that =]', 'ab we see that =', ''],
+      (session, own) => strike(session, 0, 15 + own, 'Bob'), '[Bob: ab we see that =]', 'ab we see that =', ''],
     ['first in its line, the whole line struck', change('ins', `${EQUATION}${text(' is known')}`) + text(' here'), true,
-      (session) => strike(session, 0, 14, 'Bob'), '[Bob: = is known here]', '= is known here', ''],
+      (session, own) => strike(session, 0, 14 + own, 'Bob'), '[Bob: = is known here]', '= is known here', ''],
     ['the letter behind it gone for good, the word ahead of it struck', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [remove(session, 6, 7), strike(session, 3, 6, 'Bob')], 'ab [Bob: in ]=on cd', 'ab in =on cd', 'ab =on cd'],
+      (session, own) => [remove(session, 6 + own, 7 + own), strike(session, 3, 6, 'Bob')], 'ab [Bob: in ]=on cd', 'ab in =on cd', 'ab =on cd'],
     ['a letter typed where it stands, struck with the words ahead of it', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [session.insertText(here(session, 6), 'Z'), strike(session, 0, 7, 'Bob')], '[Bob: ab in ]=[Bob: Z] on cd', 'ab in =Z on cd', '= on cd'],
+      (session, own) => [session.insertText(here(session, 6 + own), 'Z'), strike(session, 0, 7 + own, 'Bob')], '[Bob: ab in ]=[Bob: Z] on cd', 'ab in =Z on cd', '= on cd', ['[Bob: ab in =Z] on cd', 'ab in =Z on cd', ' on cd']],
     ['a letter typed where it stands, the whole line struck', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [session.insertText(here(session, 6), 'Z'), strike(session, 0, 13, 'Bob')], '[Bob: ab in =Z on cd]', 'ab in =Z on cd', ''],
+      (session, own) => [session.insertText(here(session, 6 + own), 'Z'), strike(session, 0, 13 + own, 'Bob')], '[Bob: ab in =Z on cd]', 'ab in =Z on cd', ''],
     ['a letter typed where it stands, struck with the words behind it', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [session.insertText(here(session, 6), 'Z'), strike(session, 6, 13, 'Bob')], 'ab in =[Bob: Z on cd]', 'ab in =Z on cd', 'ab in ='],
+      (session, own) => [session.insertText(here(session, 6 + own), 'Z'), strike(session, 6 + own, 13 + own, 'Bob')], 'ab in =[Bob: Z on cd]', 'ab in =Z on cd', 'ab in ='],
     ['the words ahead of it struck, then its line split where it stands', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [strike(session, 0, 6, 'Bob'), session.splitParagraph(here(session, 6))], '[Bob: ab in ]=', 'ab in =', '='],
+      (session, own) => [strike(session, 0, 6, 'Bob'), session.splitParagraph(here(session, 6 + own))], '[Bob: ab in ]=', 'ab in =', '='],
     ['the words behind it struck, then its line split where it stands', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [strike(session, 6, 12, 'Bob'), session.splitParagraph(here(session, 6))], 'ab in =', 'ab in =', 'ab in ='],
+      (session, own) => [strike(session, 6 + own, 12 + own, 'Bob'), session.splitParagraph(here(session, 6 + own))], 'ab in =', 'ab in =', 'ab in ='],
     ['the whole line struck, then split where it stands', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [strike(session, 0, 12, 'Bob'), session.splitParagraph(here(session, 6))], '[Bob: ab in =]', 'ab in =', ''],
+      (session, own) => [strike(session, 0, 12 + own, 'Bob'), session.splitParagraph(here(session, 6 + own))], '[Bob: ab in =]', 'ab in =', ''],
     ['its line split where it stands, the first half struck', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [session.splitParagraph(here(session, 6)), strike(session, 0, 6, 'Bob')], '[Bob: ab in ]=', 'ab in =', '='],
+      (session, own) => [session.splitParagraph(here(session, 6 + own)), strike(session, 0, 6, 'Bob')], '[Bob: ab in ]=', 'ab in =', '='],
     ['the next line joined behind it, its own words struck', text('ab ') + change('ins', `${text('we see that ')}${EQUATION}`), true,
-      (session) => [join(session), strike(session, 0, 15, 'Bob')], '[Bob: ab we see that ]=Last', 'ab we see that =Last', '=Last'],
+      (session, own) => [join(session, own), strike(session, 0, 15, 'Bob')], '[Bob: ab we see that ]=Last', 'ab we see that =Last', '=Last'],
     ['the next line joined behind it, both struck', text('ab ') + change('ins', `${text('we see that ')}${EQUATION}`), true,
-      (session) => [join(session), strike(session, 0, 19, 'Bob')], '[Bob: ab we see that =Last]', 'ab we see that =Last', ''],
+      (session, own) => [join(session, own), strike(session, 0, 19 + own, 'Bob')], '[Bob: ab we see that =Last]', 'ab we see that =Last', ''],
     ['the letter behind it gone for good, the whole line struck', text('ab ') + LINES[1]![1] + text(' cd'), true,
-      (session) => [remove(session, 6, 7), strike(session, 0, 11, 'Bob')], '[Bob: ab in ]=[Bob: on cd]', 'ab in =on cd', '=', ''],
+      (session, own) => [remove(session, 6 + own, 7 + own), strike(session, 0, 11 + own, 'Bob')], '[Bob: ab in ]=[Bob: on cd]', 'ab in =on cd', '=', ['[Bob: ab in =on cd]', 'ab in =on cd', '']],
   ];
-  const join = (session: YrsSession) => {
+  const join = (session: YrsSession, own: number) => {
     const [first, second] = session.paragraphs('body');
-    session.deleteRange({ story: 'body', start: { paraId: first!.paraId, offset: first!.text.length }, end: { paraId: second!.paraId, offset: 0 } });
+    session.deleteRange({ story: 'body', start: { paraId: first!.paraId, offset: first!.text.length + own }, end: { paraId: second!.paraId, offset: 0 } });
   };
   const here = (session: YrsSession, offset: number) => ({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset });
   const remove = (session: YrsSession, from: number, to: number) => {
     const { paraId } = session.paragraphs('body')[0]!;
     session.deleteRange({ story: 'body', start: { paraId, offset: from }, end: { paraId, offset: to } });
   };
-  for (const [way, alone] of WAYS) for (const [name, line, accept, run, now, rejected, shared, own = shared] of EDGES)
+  for (const [way, alone] of WAYS) for (const [name, line, accept, run, now, rejected, accepted, own] of EDGES)
     (alone && !readFieldsInChanges ? test.skip : test)(`with ${name}, ${way}`, async () => {
       const session = await opened(makeDocx(`<w:p>${line}</w:p><w:p>${text('Last')}</w:p>`), alone);
       if (accept) session.acceptChange({ revisionId: '5' });
-      run(session);
+      run(session, widthOf(alone));
+      const [struck, kept, left] = alone && own ? own : [now, rejected, accepted];
       const { bytes, line: written, equations } = await saved(session);
-      expect([written, equations]).toEqual([now, 1]);
-      for (const [last, left] of [['rejectChange', rejected], ['acceptChange', alone ? own : shared]] as const) {
+      expect([written, equations]).toEqual([struck, 1]);
+      for (const [last, expected] of [['rejectChange', kept], ['acceptChange', left]] as const) {
         const again = await opened(bytes, alone);
         decide(again, last);
         const { line, equations } = await saved(again);
-        expect([line, equations]).toEqual([left, left.includes('=') ? 1 : 0]);
+        expect([line, equations]).toEqual([expected, expected.includes('=') ? 1 : 0]);
       }
     });
 

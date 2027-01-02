@@ -158,6 +158,9 @@ pub(crate) struct InlineRecord {
     /// carries no stamp there.
     #[serde(skip)]
     pub follows: Option<Revision>,
+    /// The change around the one a break is in.
+    #[serde(skip)]
+    pub within: Option<Revision>,
 }
 
 /// How a source cell takes part in a vertical merge.

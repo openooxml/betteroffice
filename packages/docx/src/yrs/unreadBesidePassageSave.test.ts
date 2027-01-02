@@ -18,7 +18,7 @@ const change = (name: string, inner: string, id: number) => `<w:${name} w:id="${
 const equation = (id: number) => `<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>part${id}</m:t></m:r></m:oMath>`;
 const mark = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
 
-/** What the model leaves out of a line: of a shared document all of them, for one person alone the first two. */
+/** What the model leaves out of a line in a shared document. One person alone sees the first two. */
 const PARTS: Record<string, (id: number) => string> = {
   'an equation in an insertion': (id) => change('ins', equation(id), id),
   'a deletion in an insertion': (id) => change('ins', change('del', run(`<w:delText>part${id}</w:delText>`), id + 1), id),
@@ -63,8 +63,28 @@ function docx(xml: string): Uint8Array {
   ])));
 }
 
-type Edit = (session: YrsSession, letters: number) => void;
-const at = (offset: number) => ({ story: 'body', paraId: '00000030', offset });
+/** Where the letters of a line stand: in front of and behind letter `offset`, and the range of those from `from` to `to`. */
+interface Places {
+  letters: number;
+  at: (offset: number) => { story: string; paraId: string; offset: number };
+  behind: (offset: number) => ReturnType<Places['at']>;
+  range: (from: number, to: number) => { story: string; start: ReturnType<Places['at']>; end: ReturnType<Places['at']> };
+}
+type Edit = (session: YrsSession, places: Places) => void;
+
+/** The places in `line`, whose parts take `width` units each. */
+function placesOf(line: string, width: number): Places {
+  const units: number[] = [];
+  let unit = 0;
+  for (const piece of line.replace(/[[\]{}]/g, '')) {
+    if (piece === '@') unit += width;
+    else units.push(unit++);
+  }
+  const place = (offset: number) => ({ story: 'body', paraId: '00000030', offset });
+  const at = (offset: number) => place(units[offset] ?? unit);
+  const behind = (offset: number) => place((units[offset] ?? -1) + 1);
+  return { letters: units.length, at, behind, range: (from, to) => ({ story: 'body', start: at(from), end: behind(to - 1) }) };
+}
 
 /** The saved lines as `LINES` takes them, each paragraph end as "|". */
 async function saved(line: string, part: (id: number) => string, look: string, alone: boolean, edit: Edit): Promise<string> {
@@ -77,7 +97,8 @@ async function saved(line: string, part: (id: number) => string, look: string, a
     readingFieldsInChanges(() => session.openDocx(source, true));
     fieldsInChangesSessions.add(session);
   } else session.openDocx(source, true);
-  edit(session, line.replace(/[[\]@{}]/g, '').length);
+  const width = !alone ? 0 : part === PARTS['a deletion in an insertion'] ? 'part50'.length : 1;
+  edit(session, placesOf(line, width));
   const written = new TextDecoder().decode(unzipContainer(new Uint8Array((await saveYrsDocx(session)).bytes))['word/document.xml']);
   const shown = parts.reduce((rest, each) => rest.replace(each, '<@>'), written);
   return [...shown.matchAll(/<@>|<w:permStart|<w:permEnd|<w:br\/>|<\/w:p>|<w:(?:t|delText)(?: [^>]*)?>([^<]*)</g)]
@@ -86,15 +107,15 @@ async function saved(line: string, part: (id: number) => string, look: string, a
 }
 
 const EDITS: [name: string, edit: (offset: number) => Edit, expected: (line: string, offset: number) => string][] = [
-  ['a line break', (offset) => (session) => session.insertLineBreak(at(offset)), (line, offset) => edited(line, offset, offset, '/')],
-  ['a letter typed', (offset) => (session) => session.insertText(at(offset), 'x'), (line, offset) => edited(line, offset, offset, 'x')],
-  ['a letter deleted', (offset) => (session) => session.deleteRange({ story: 'body', start: at(offset), end: at(offset + 1) }), (line, offset) => edited(line, offset, offset + 1, '')],
-  ['bold letters', () => (session, letters) => session.formatRange({ story: 'body', start: at(0), end: at(letters) }, { bold: true }), (line) => line],
+  ['a line break', (offset) => (session, { at }) => session.insertLineBreak(at(offset)), (line, offset) => edited(line, offset, offset, '/')],
+  ['a letter typed', (offset) => (session, { at }) => session.insertText(at(offset), 'x'), (line, offset) => edited(line, offset, offset, 'x')],
+  ['a letter deleted', (offset) => (session, { range }) => session.deleteRange(range(offset, offset + 1)), (line, offset) => edited(line, offset, offset + 1, '')],
+  ['bold letters', () => (session, { letters, range }) => session.formatRange(range(0, letters), { bold: true }), (line) => line],
 ];
 
 for (const alone of [true, false]) {
   // Of these only letters and marks are compared: what one person alone saves, and a part with marks in it.
-  const compared = (line: string, source: string) => line.replace(/[{}]/g, '').replace(alone || source === 'Name {[@]} here' ? /@/g : /$^/, '');
+  const compared = (line: string, source: string) => line.replace(/[{}]/g, '').replace(alone || source === 'Name {[@]} here' ? /@|part\d+/g : /$^/, '');
   describe(alone ? 'one person alone' : 'a shared document', () => {
     for (const [name, part] of [...Object.entries(PARTS).slice(0, alone ? 2 : undefined), ['an equation', equation] as const]) {
       for (const look of ['', UNDERLINED]) for (const line of name === 'an equation' ? INSIDE : LINES) {
@@ -111,9 +132,9 @@ for (const alone of [true, false]) {
       test(`any letters replaced${look && ', underlined'}, ${line}: what is left of the line keeps its place`, async () => {
         const [letters, ahead] = [line.replace(/[[\]@]/g, '').length, line.split('@')[0]!.replace(/[[\]]/g, '').length];
         for (let from = 0; from < letters; from++) for (let to = from + 1; to <= letters; to++) {
-          const written = (await saved(line, PARTS['an equation in an insertion']!, look, alone, (session) => {
-            session.deleteRange({ story: 'body', start: at(from), end: at(to) });
-            session.insertText(at(from), 'x');
+          const written = (await saved(line, PARTS['an equation in an insertion']!, look, alone, (session, { behind, range }) => {
+            session.deleteRange(range(from, to));
+            session.insertText(behind(from - 1), 'x');
           })).split('|')[0]!;
           // A part goes with the letters on both sides of it.
           const left = edited(from < ahead && ahead < to ? line.replace('@', '') : line, from, to, '');
@@ -126,8 +147,8 @@ for (const alone of [true, false]) {
       test(`letters over the edge of a passage${look && ', underlined'}, deleted and brought back, keep their side of it`, async () => {
         const line = 'Name [Ada]@ here';
         for (const [from, to] of [[6, 10], [7, 9], [3, 7], [4, 6], [3, 10]] as const) {
-          const written = await saved(line, PARTS['an equation in an insertion']!, look, alone, (session) => {
-            session.deleteRange({ story: 'body', start: at(from), end: at(to) });
+          const written = await saved(line, PARTS['an equation in an insertion']!, look, alone, (session, { at, range }) => {
+            session.deleteRange(range(from, to));
             session.undo();
             session.insertLineBreak(at(1));
           });
@@ -136,7 +157,7 @@ for (const alone of [true, false]) {
       }, TIMEOUT);
       test(`Enter in a passage${look && ', underlined'} behind a part leaves the words ahead of both locked`, async () => {
         for (const offset of [6, 7]) {
-          const written = await saved('Name @[Ada] here', PARTS['an equation in an insertion']!, look, alone, (session) => session.splitParagraph(at(offset)));
+          const written = await saved('Name @[Ada] here', PARTS['an equation in an insertion']!, look, alone, (session, { at }) => session.splitParagraph(at(offset)));
           expect(written.replace('@', '').slice(0, 5)).toBe('Name ');
         }
       }, TIMEOUT);
@@ -146,7 +167,7 @@ for (const alone of [true, false]) {
       test(`Enter at any letter${look && ', underlined'} leaves a part between its letters, ${line}`, async () => {
         const letters = line.replace(/[[\]]/g, '');
         for (let offset = 1; offset <= letters.replaceAll('@', '').length; offset++) {
-          const written = await saved(line, PARTS['an equation in an insertion']!, look, alone, (session) => session.splitParagraph(at(offset)));
+          const written = await saved(line, PARTS['an equation in an insertion']!, look, alone, (session, { at }) => session.splitParagraph(at(offset)));
           expect(`${offset}: ${written.split('|Next')[0]!.replace(/[[\]|]/g, '')}`).toBe(`${offset}: ${letters}`);
         }
       }, TIMEOUT);

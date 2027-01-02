@@ -89,8 +89,13 @@ afterEach(() => {
   readFieldsInChanges?.(false);
 });
 
-const ownLine = (bytes: ArrayBuffer, place: Place) => {
-  const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))[PARTS[place]]);
+/** One person alone is shown an equation in a change, which then is written inside it: puts the change back around it. */
+const around = (xml: string) => xml
+  .replace(/<m:oMath><m:r>(<w:ins [^>]*>)(.*?)<\/w:ins><\/m:r><\/m:oMath>/g, '$1<m:oMath><m:r>$2</m:r></m:oMath></w:ins>')
+  .replace(/(<w:ins [^>]*>)((?:(?!<\/w:ins>).)*)<\/w:ins>(?=\1)/g, '$1$2\n').replace(/\n<w:ins [^>]*>/g, '');
+const ownLine = (bytes: ArrayBuffer, place: Place, alone = false) => {
+  const saved = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))[PARTS[place]]);
+  const xml = alone ? around(saved) : saved;
   const lines = [...xml.matchAll(/<w:p(?: [^>]*)?>(.*?)<\/w:p>/gs)].map(([, inner]) => inner!);
   return lines.find(inner => inner.includes('abc<'))?.replaceAll(' xml:space="preserve"', '').replaceAll(t(''), '');
 };
@@ -108,7 +113,7 @@ describe('what nobody is shown in a line stays in every file the editor saves', 
         for (const [save, step] of steps.entries()) {
           document = yrsToDocument(session, step(session, document) ?? document);
           document.originalBuffer = await saveEditorDocument(session, document, [], record);
-          expect(ownLine(document.originalBuffer, place), `save ${save + 1}`).toBe(t('abc') + hidden + t('def'));
+          expect(ownLine(document.originalBuffer, place, alone), `save ${save + 1}`).toBe(t('abc') + hidden + t('def'));
           expect(record.structureDropped ?? []).toEqual([]);
         }
       });
@@ -166,7 +171,7 @@ describe('a document whose notes are in parts of other names is saved twice as o
           for (const step of steps) {
             document = yrsToDocument(session, step(session, document) ?? document);
             document.originalBuffer = await saveEditorDocument(session, document, [], record);
-            lines.push(ownLine(document.originalBuffer, place));
+            lines.push(ownLine(document.originalBuffer, place, alone));
           }
           return { lines, dropped: record.structureDropped ?? [] };
         };
@@ -306,8 +311,8 @@ describe('in a document without IDs what nobody is shown stays in its own line',
         document.originalBuffer = await saveEditorDocument(session, document, [], record);
         expect(record.full).toBe(true);
         const saved = drawn(document.originalBuffer);
-        // Which line is which cannot be told beside a text box in such a block.
-        const own = name.includes('text box') ? 'abcdef' : 'abc\\[~x~\\]def';
+        // Which line is which cannot be told beside a text box in such a block; one person alone is shown the equation.
+        const own = alone ? 'abc(?:\\[~x~\\]|~\\[x\\]~)def' : name.includes('text box') ? 'abcdef' : 'abc\\[~x~\\]def';
         expect(saved.replace(/kept(?:box\/\/|\/as XML\/)/, ''), `save ${save + 1}`).toMatch(new RegExp(`/${own}/abcdef/+Last/$`));
         expect(saved).toContain(save === 2 ? '/SQtays/' : '/Stays/');
       }

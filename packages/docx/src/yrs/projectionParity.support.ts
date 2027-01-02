@@ -597,10 +597,6 @@ const MARKER_KINDS: Readonly<Record<string, string>> = {
   deletion: 'del',
 };
 
-const trackedMoveAllowance = projectionAllowlist.find(({ family, kind, path }) =>
-  family === 'markers' && kind === 'trackedMoves' && path === 'deferred'
-);
-
 function trackedMoveNativeKind(value: unknown): string | undefined {
   switch (typeOf(value)) {
     case 'moveFrom': return 'del';
@@ -767,18 +763,13 @@ class Comparison {
     private readonly used?: AllowanceUsage
   ) {}
 
-  checkDeferrals(stories: ReadonlyMap<string, Story>): void {
+  checkDeferrals(): void {
     for (const { family, kind, storyId, paragraph } of this.deferred) {
       const match = projectionAllowlist.find((entry) =>
         entry.family === family && entry.kind === kind && entry.path === 'deferred'
       );
-      const move = family === 'markers' && (kind === 'revisions' ||
-        (paragraph !== null && (kind === 'ins' || kind === 'del' || kind === 'rawInline') &&
-          stories.get(storyId)?.content.filter((block) => block.type === 'paragraph')[paragraph]?.content
-            .some((node) => trackedMoveNativeKind(node) === kind)));
-      if (move && trackedMoveAllowance) this.recordAllowance(trackedMoveAllowance);
       if (match) this.recordAllowance(match);
-      else if (!move || !trackedMoveAllowance) {
+      else {
         this.differences.push(`story ${storyId}, paragraph ${paragraph ?? '-'}, deferred: ${family}/${kind}`);
       }
     }
@@ -804,7 +795,6 @@ class Comparison {
       deferral.storyId === site.storyId && (deferral.paragraph === paragraph ||
         (nativeKind === 'revisions' && deferral.paragraph === site.paragraph))
     );
-    if (kind === 'trackedMoves') return reported && shape === 'blocks[].content[]' ? trackedMoveAllowance : undefined;
     return reported ? projectionAllowlist.find((entry) =>
       entry.family === family && entry.path === shape && entry.kind === kind
     ) : undefined;
@@ -1168,7 +1158,7 @@ export function check(
 ): string[] {
   const comparison = new Comparison(native.deferred, false, used);
   const expected = canonicalStories(session, ts);
-  comparison.checkDeferrals(expected);
+  comparison.checkDeferrals();
   const actual = canonicalStories(session, native.document);
   compareStories(comparison, expected, actual, source);
   const roots = projectionRootOrder([...expected.keys()].filter((id) => dirtyProjectionStory(id) === id));
@@ -1207,7 +1197,7 @@ export function checkStory(
 ): string[] {
   const { storyId, blocks, deferred, paragraphSessionKeys } = native;
   const comparison = new Comparison(deferred, false, used);
-  comparison.checkDeferrals(expected);
+  comparison.checkDeferrals();
   const actual = new Map<string, Story>();
   collectStory(actual, storyId, blocks);
   compareStories(comparison, expected, actual, source, new Set([storyId]));

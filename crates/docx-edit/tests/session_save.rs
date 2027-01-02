@@ -5321,3 +5321,28 @@ fn inserting_beside_a_nested_or_locked_control_does_not_replace_it() {
         ));
     }
 }
+
+#[test]
+fn accepting_nested_deleted_page_break_rewrites_the_paragraph_that_holds_it() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000051"><w:r><w:t>A</w:t></w:r>"#,
+        r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">"#,
+        r#"<w:r><w:delText>gone</w:delText><w:br w:type="page"/></w:r></w:del></w:ins></w:p>"#,
+        r#"<w:p w14:paraId="1A000052"><w:r><w:t>B</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000053"><w:r><w:t>C</w:t></w:r></w:p>"#,
+    ));
+    let session = open(&source);
+    session.accept_change(r#"{"revisionId":"13"}"#).unwrap();
+    let plan: Value = serde_json::from_str(&session.paragraph_save_plan().unwrap()).unwrap();
+    let part = plan["splicedParts"]
+        .as_array()
+        .and_then(|parts| {
+            parts
+                .iter()
+                .find(|entry| entry["part"] == "word/document.xml")
+        })
+        .unwrap_or_else(|| panic!("no splice: {plan}"));
+    assert_eq!(part["changed"], serde_json::json!([0]));
+    assert_eq!(part["legacyParagraphs"][0]["ordinal"], 0);
+}

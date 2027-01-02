@@ -474,7 +474,8 @@ enum Record {
     },
     Break {
         kind: BreakType,
-        revision: Option<Revision>,
+        /// Its changes, the outer one first.
+        revisions: Vec<Revision>,
         in_control: bool,
         /// Its UTF-16 offsets into the content control's content and each nested control's,
         /// when inside one.
@@ -507,12 +508,12 @@ impl Record {
         match self {
             Self::Break {
                 kind,
-                revision,
+                revisions,
                 in_control,
                 control_offset: Some(path),
             } => Self::Break {
                 kind,
-                revision,
+                revisions,
                 in_control,
                 control_offset: Some(path[1..].to_vec()),
             },
@@ -2073,7 +2074,7 @@ impl<'a> Exporter<'a> {
                     }
                     Record::Break {
                         kind: *kind,
-                        revision: revision.clone(),
+                        revisions: record.within.iter().chain(revision).cloned().collect(),
                         in_control: record.in_control,
                         control_offset: record.control_offset.clone(),
                     }
@@ -3344,12 +3345,17 @@ impl<'a> Exporter<'a> {
     fn record_inline(&mut self, anchor: &Anchor, record: Record) -> Option<Inline> {
         let inline = match record {
             Record::Omitted { element, .. } => self.omitted_inline(anchor, element),
-            Record::Break { kind, revision, .. } => {
-                let (ins, del) = match revision.as_ref().map(|revision| revision.kind) {
-                    Some(RevisionKind::Insertion | RevisionKind::MoveTo) => (true, false),
-                    Some(RevisionKind::Deletion | RevisionKind::MoveFrom) => (false, true),
-                    None => (false, false),
+            Record::Break {
+                kind, revisions, ..
+            } => {
+                let inserts = |revision: &Revision| {
+                    matches!(
+                        revision.kind,
+                        RevisionKind::Insertion | RevisionKind::MoveTo
+                    )
                 };
+                let ins = revisions.iter().any(inserts);
+                let del = revisions.iter().any(|revision| !inserts(revision));
                 if self.hides(ins, del) {
                     return None;
                 }
@@ -3359,7 +3365,7 @@ impl<'a> Exporter<'a> {
                     marks: self.options.include_formatting.then(Vec::new),
                     link: None,
                     revisions: match self.view() {
-                        RevisionView::Markup => revision.into_iter().collect(),
+                        RevisionView::Markup => revisions,
                         _ => Vec::new(),
                     },
                     content: InlineKind::Break { break_type: kind },

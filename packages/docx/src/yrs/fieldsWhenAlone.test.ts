@@ -471,7 +471,7 @@ for (const shared of [false, true]) for (const cell of [false, true]) for (const
 });
 
 const pending = (xml: string) => /<w:del [^>]*>(?:(?!<\/w:del>).)*kept/.test(xml);
-for (const decision of ['accept', 'reject'] as const) for (const reach of ['the whole text', 'its line', 'itself'] as const) alone(`a deletion in an insertion goes when ${reach} is ${decision}ed, and is back once that is undone`, async () => {
+for (const [decision, reach] of [['accept', 'the whole text'], ['accept', 'its line'], ['reject', 'the whole text'], ['reject', 'its line'], ['reject', 'itself']] as const) alone(`a deletion in an insertion goes when ${reach === 'itself' ? 'the insertion' : reach} is ${decision}ed, and is back once that is undone`, async () => {
   const line = `${run('See ')}${changed('ins', `${run('new ')}${STRUCK}${run('words')}`)}${run(' and ')}${changed('ins', run('more'), 9)}`;
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
   const end = session.paragraphs('body')[0]!.text.length;
@@ -483,6 +483,17 @@ for (const decision of ['accept', 'reject'] as const) for (const reach of ['the 
   expect(xml.replace(/<[^>]+>/g, '')).toBe(decision === 'accept' ? `See new words and ${more}Last` : `See  and ${more}Last`);
   session.undo();
   expect(pending(await body())).toBe(true);
+});
+
+alone('a deletion in an insertion is left to decide when the insertion alone is accepted', async () => {
+  const line = `${run('See ')}${changed('ins', `${run('new ')}${STRUCK}${run('words')}`)}`;
+  const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
+  session.acceptChange({ revisionId: '7' });
+  const xml = await body();
+  expect(pending(xml)).toBe(true);
+  expect(xml).not.toContain('<w:ins ');
+  session.acceptChange({ revisionId: '8' });
+  expect((await body()).replace(/<[^>]+>/g, '')).toBe('See new wordsLast');
 });
 
 alone('a deletion in a simple field stays while its line is edited, and goes once what the line showed is decided', async () => {
@@ -506,9 +517,9 @@ for (const [tag, decision, stays] of [['ins', 'accept', true], ['ins', 'reject',
 });
 
 const ADDED = changed('ins', EQUATION, 9), BOBS = changed('ins', EQUATION, 9, 'Bob');
-const HIDDEN: [name: string, content: string, decided: string][] = [
-  ['an insertion', ADDED, 'open'],
-  ['an insertion of somebody else', BOBS, 'open'],
+const BESIDE: [name: string, content: string, accepted: string][] = [
+  ['an insertion', ADDED, 'plain'],
+  ['an insertion of somebody else', BOBS, 'plain'],
   ['a deletion', changed('del', EQUATION, 9, 'Bob'), 'gone'],
   ['a deletion in an insertion', changed('ins', STRUCK, 9), 'gone'],
   ['a deletion in an insertion of somebody else', changed('ins', STRUCK, 9, 'Bob'), 'gone'],
@@ -518,17 +529,19 @@ const is = (expected: string, xml: string) => {
   const around = /<w:(ins|del|moveFrom|moveTo) [^>]*[^/]>(?:(?!<\/w:\1>).)*kept/.exec(xml);
   expect(around !== null).toBe(expected === 'open');
 };
-for (const [name, content, decided] of HIDDEN) {
-  for (const decisions of [['accept', 'accept'], ['reject', 'reject'], ['accept', 'reject'], ['reject', 'accept']] as const) alone(`${name} nobody was shown is ${decided} after ${decisions.join(' and ')} of the changes in its line`, async () => {
+for (const [name, content, accepted] of BESIDE) {
+  for (const decisions of [['accept', 'accept'], ['reject', 'reject'], ['accept', 'reject'], ['reject', 'accept']] as const) alone(`${name} is left to decide after ${decisions.join(' and ')} of the other changes in its line`, async () => {
     const line = `${run('See ')}${changed('ins', run('new'))}${content}${run(' and ')}${changed('ins', run('more'), 10)}`;
     const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
     for (const [at, revisionId] of ['7', '10'].entries()) {
       is('open', (await body()).replaceAll(/<w:ins [^>]*w:id="(?:7|10)"[^>]*>/g, ''));
       session[`${decisions[at]!}Change`]({ revisionId });
     }
-    is(decided, await body());
+    is('open', await body());
     session.undo();
     expect(await body()).toContain(content.slice(0, content.indexOf('>')));
+    session.acceptChange(everything(session));
+    is(accepted, await body());
   });
 
   const control = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
@@ -538,18 +551,20 @@ for (const [name, content, decided] of HIDDEN) {
     ['of the look of a word', '', `<w:r><w:rPr><w:b/><w:rPrChange ${author}><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`],
     ['of the look of its line', `<w:pPr><w:jc w:val="center"/><w:pPrChange ${author}><w:pPr/></w:pPrChange></w:pPr>`, ''],
     ['of its end', `<w:pPr><w:rPr><w:ins ${author}/></w:rPr></w:pPr>`, ''],
-  ] as const) alone(`${name} nobody was shown stays until the change ${place} is decided, then it is ${decided}`, async () => {
+  ] as const) alone(`${name} is left to decide after the change ${place}`, async () => {
     const { session, paragraph, body } = await opened(ALONE, makeDocx(`<w:p>${properties}${run('See ')}${inner}${run(' and ')}${content}${run(' end')}</w:p><w:p>${run('Last')}</w:p>`));
     session.insertText(paragraph(0), 'X');
     is('open', await body());
     session.acceptChange(everything(session));
-    is(decided, await body());
+    is(accepted, await body());
 
     const other = await opened(ALONE, makeDocx(`<w:p>${properties}${run('See ')}${inner}${changed('ins', run('more'), 10)}${content}${run(' end')}</w:p><w:p>${run('Last')}</w:p>`));
     other.session.rejectChange({ revisionId: '10' });
     is('open', await other.body());
     other.session.acceptChange({ revisionId: '7' });
-    is(decided, await other.body());
+    is('open', await other.body());
+    other.session.acceptChange(everything(other.session));
+    is(accepted, await other.body());
   });
 }
 
@@ -567,17 +582,19 @@ alone('a deletion in an insertion stays gone when words are deleted or struck af
   expect(await body()).not.toContain('kept');
 });
 
-for (const [name, content, decided] of HIDDEN) alone(`${name} nobody was shown is ${decided} once a deletion beside it is rejected and the look of a word accepted`, async () => {
+for (const [name, content, accepted] of BESIDE) alone(`${name} is left to decide once a deletion beside it is rejected and the look of a word accepted`, async () => {
   const look = '<w:r><w:rPr><w:b/><w:rPrChange w:id="10" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>';
   const line = `${run('See ')}${changed('del', '<w:r><w:delText>old</w:delText></w:r>')}${content}${look}`;
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
   session.rejectChange({ revisionId: '7' });
   is('open', await body());
   session.acceptChange({ revisionId: '10' });
-  is(decided, await body());
+  is('open', await body());
+  session.acceptChange(everything(session));
+  is(accepted, await body());
 });
 
-for (const [tag, first, rest, expected] of [['ins', 'accept', 'reject', 'open'], ['ins', 'accept', 'accept', 'plain'], ['del', 'reject', 'accept', 'gone'], ['del', 'reject', 'reject', 'plain']] as const) alone(`an equation between words of w:${tag} is ${expected} after ${first} of those in front of it and ${rest} of the others`, async () => {
+for (const [tag, first, rest, expected] of [['ins', 'accept', 'reject', 'gone'], ['ins', 'accept', 'accept', 'plain'], ['del', 'reject', 'accept', 'gone'], ['del', 'reject', 'reject', 'plain']] as const) alone(`an equation between words of w:${tag} is ${expected} after ${first} of those in front of it and ${rest} of the others`, async () => {
   const word = (text: string) => tag === 'del' ? run(text).replaceAll('w:t', 'w:delText') : run(text);
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${changed(tag, `${word('new')}${EQUATION}${word('words')}`)}</w:p><w:p>${run('Last')}</w:p>`));
   session[`${first}Change`](within(session, [0, 4], [0, 7]));
@@ -589,7 +606,7 @@ for (const [tag, first, rest, expected] of [['ins', 'accept', 'reject', 'open'],
 for (const front of [true, false]) alone(`a deletion in an insertion stays while the words ${front ? 'behind' : 'in front of'} it are not decided`, async () => {
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${run('See ')}${changed('ins', `${run('new')}${STRUCK}${run('words')}`)}</w:p><w:p>${run('Last')}</w:p>`));
   for (const decision of ['accept', 'reject'] as const) {
-    session[`${decision}Change`](within(session, [0, front ? 4 : 7], [0, front ? 7 : 12]));
+    session[`${decision}Change`](within(session, [0, front ? 4 : 11], [0, front ? 7 : 16]));
     const xml = await body();
     expect(pending(xml)).toBe(true);
     expect(xml.match(/<w:ins [^>]*>(?:(?!<\/w:ins>).)*kept/)).not.toBeNull();
@@ -599,10 +616,10 @@ for (const front of [true, false]) alone(`a deletion in an insertion stays while
   expect(await body()).not.toContain('kept');
 });
 
-alone('an insertion nobody was shown never becomes text because rejected words beside it are deleted', async () => {
+alone('an insertion never becomes text because rejected words beside it are deleted', async () => {
   const line = `${run('See ')}${changed('del', '<w:r><w:delText>old</w:delText></w:r>')}${BOBS}${run(' end')}`;
   const { session, paragraph, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
-  session.rejectChange(everything(session));
+  session.rejectChange({ revisionId: '7' });
   session.deleteRange({ story: 'body', start: { ...paragraph(0), offset: 4 }, end: { ...paragraph(0), offset: 7 } });
   const xml = await body();
   expect(xml).not.toContain('old');
@@ -626,7 +643,12 @@ alone('an insertion inside a deletion somebody rejects stays an insertion', asyn
   const word = (text: string) => run(text).replaceAll('w:t', 'w:delText');
   const line = `${run('See ')}${changed('del', `${word('old ')}${changed('ins', word('kept'), 9, 'Bob')}`)}${run(' words')}`;
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
-  session.rejectChange(everything(session));
+  session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'X');
+  const typed = await body();
+  expect(typed.match(/kept/g)).toHaveLength(1);
+  expect(typed).toMatch(/<w:del [^>]*w:author="Ada"[^>]*>(?:(?!<\/w:del>).)*kept/);
+  session.undo();
+  session.rejectChange({ revisionId: '7' });
   expect(await body()).toMatch(/<w:ins [^>]*w:author="Bob"[^>]*><w:r><w:t[^>]*>kept/);
 });
 
@@ -644,7 +666,7 @@ for (const shared of [false, true]) (shared ? test : alone)(`an equation in an i
   expect(await body()).toMatch(/<w:ins [^>]*>(?:(?!<\/w:ins>).)*kept/);
 });
 
-alone('a deletion nobody was shown stays while a letter of the changes beside it is left', async () => {
+alone('a deletion in an insertion stays when the inserted words beside it are removed', async () => {
   const line = `${run('See ')}${changed('ins', run('new'))}${changed('ins', STRUCK, 9)}${run(' words')}`;
   const { session, paragraph, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
   const remove = (from: number, to: number) => session.deleteRange({ story: 'body', start: { ...paragraph(0), offset: from }, end: { ...paragraph(0), offset: to } });
@@ -654,6 +676,8 @@ alone('a deletion nobody was shown stays while a letter of the changes beside it
   expect(session.paragraphs('body')).toHaveLength(1);
   expect(pending(await body())).toBe(true);
   remove(4, 5);
+  expect(pending(await body())).toBe(true);
+  session.acceptChange(everything(session));
   expect(await body()).not.toContain('kept');
   session.undo();
   expect(pending(await body())).toBe(true);
@@ -670,11 +694,11 @@ const editable = (xml: string) => {
 };
 const PASSAGE = (words: string) => `<w:permStart w:id="5" w:edGrp="everyone"/>${words}<w:permEnd w:id="5"/>`;
 
-alone('a line with a tracked change is written from what it shows where another line holds a passage only some may edit', async () => {
+alone('a line with a tracked change keeps its equation where another line holds a passage only some may edit', async () => {
   const line = `${run('See ')}${changed('ins', `${run('new ')}${EQUATION}${run(' words')}`)}`;
   const { session, paragraph, body } = await opened(ALONE, makeDocx(`<w:p>${run('Locked ')}${PASSAGE(run('mine'))}</w:p><w:p>${run('Middle')}</w:p><w:p>${line}</w:p>`));
   session.insertText({ ...paragraph(2), offset: 0 }, 'X');
-  expect((await body()).match(/<w:perm(?:Start|End)|mine|XSee |new | words|kept/g)).toEqual(['<w:permStart', 'mine', '<w:permEnd', 'XSee ', 'new ', ' words']);
+  expect((await body()).match(/<w:perm(?:Start|End)|mine|XSee |new | words|kept/g)).toEqual(['<w:permStart', 'mine', '<w:permEnd', 'XSee ', 'new ', 'kept', ' words']);
 });
 
 for (const way of ['alone', 'shared', 'in the library'] as const) for (const full of way === 'in the library' ? [false] : [false, true]) (way === 'alone' ? alone : test)(`a comment that ends in a link with an equation has one reference after Enter behind it, beside a passage only some may edit, ${way}${full ? ', written whole' : ''}`, async () => {

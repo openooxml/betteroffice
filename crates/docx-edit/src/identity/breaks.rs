@@ -318,6 +318,47 @@ impl<'a> LinePlaces<'a> {
     }
 }
 
+/// The letters of the control that stands at a place among the units of a line, as [`unit_of`]
+/// counts them.
+fn letters_of_control(line: &[crate::StorySegment], at: u32) -> Option<Vec<u16>> {
+    let mut left = at;
+    for segment in line.iter().filter(|segment| !is_break(segment)) {
+        match &segment.content {
+            crate::SegmentContent::OtherEmbed { kind, .. }
+                if matches!(kind.as_str(), "table" | "blockSdt") => {}
+            crate::SegmentContent::OtherEmbed { kind, payload } if left == 0 => {
+                let content = payload.get("content").filter(|_| kind == "sdt")?;
+                let mut letters = Vec::new();
+                crate::inline_content::visit(content, &mut |child| {
+                    if child.get("kind") == Some(&Any::from("text"))
+                        && let Some(Any::String(text)) = child.get("text")
+                    {
+                        letters.extend(text.encode_utf16());
+                    }
+                });
+                return Some(letters);
+            }
+            _ => left = left.checked_sub(units_width(std::slice::from_ref(segment)))?,
+        }
+    }
+    None
+}
+
+/// Whether nothing is left of the letters `from` to `to` of `was` where they stood in `now`.
+fn letters_gone(was: &[u16], now: &[u16], [from, to]: [usize; 2]) -> bool {
+    let (Some(ahead), Some(gone), Some(behind)) =
+        (was.get(..from), was.get(from..to), was.get(to..))
+    else {
+        return false;
+    };
+    let same = |(a, b): &(&u16, &u16)| a == b;
+    let first = ahead.iter().zip(now).take_while(same).count();
+    let now = &now[first..];
+    let last = behind.iter().rev().zip(now.iter().rev());
+    let now = &now[..now.len() - last.take_while(same).count()];
+    !gone.is_empty() && !now.iter().any(|letter| gone.contains(letter))
+}
+
 /// What stands at a place among the units of a line, the blocks and breaks aside: a letter or an
 /// embed, and whether it is struck.
 fn unit_of(line: &[crate::StorySegment], at: u32) -> Option<(Option<u16>, &str, bool)> {
@@ -362,6 +403,8 @@ struct SourceBreak<'a> {
     beside: Option<[u32; 2]>,
     /// The units of the line that are in one tracked change with it.
     change: Option<[u32; 2]>,
+    /// The letters in one tracked change with it in a control, and how many that one has.
+    letters: Option<[u32; 3]>,
 }
 
 /// Where the words beside a break of the source are now.
@@ -415,6 +458,7 @@ fn source_breaks<'a>(
                 leads,
                 beside: units.and_then(|units| Some([of.at, units.checked_sub(of.at)?])),
                 change: of.change.filter(|_| units.is_some()),
+                letters: of.letters.filter(|_| units.is_some()),
             };
             (named, of.page)
         });
@@ -705,6 +749,18 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
         {
             return Some(BreakHome::Gone);
         }
+        if let Some([from, to, all]) = of.letters
+            && let Some((line, units, _)) = found(at, &asks())
+            && let Some(was) = letters_of_control(self.segments(source)?, at - start)
+            && was.len() == all as usize
+            && let Some(now) = self.lines.get(line).and_then(|at| {
+                let (line, _) = self.now.lines.get(*at)?;
+                letters_of_control(self.segments(line)?, units)
+            })
+            && letters_gone(&was, &now, [from as usize, to as usize])
+        {
+            return Some(BreakHome::Gone);
+        }
         let found_line = left.or(right).map(|(_, (line, ..))| line);
         if found_line.is_none() && mark().is_none() {
             return None;
@@ -794,6 +850,7 @@ mod tests {
                 closes: *at == 2,
                 at: *at,
                 change: None,
+                letters: None,
             });
             Some((breaks.collect(), Some(2)))
         };
@@ -824,6 +881,20 @@ mod tests {
     }
 
     #[test]
+    fn a_change_in_a_control_is_gone_when_none_of_its_letters_is_left() {
+        let letters = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let gone = |now: &str| letters_gone(&letters("In12end"), &letters(now), [2, 4]);
+        for now in ["Inend", "IXnend", "InXend", "Inen", "end", ""] {
+            assert!(gone(now), "{now}");
+        }
+        for now in ["In12end", "In2end", "X1end", "nX12e"] {
+            assert!(!gone(now), "{now}");
+        }
+        assert!(!letters_gone(&letters("In"), &letters("In"), [2, 2]));
+        assert!(!letters_gone(&letters("In"), &letters("In"), [2, 4]));
+    }
+
+    #[test]
     fn a_line_keeps_its_own_breaks_and_gets_the_new_ones_in_front() {
         let of = |line, number, at| SourceBreak {
             line,
@@ -832,6 +903,7 @@ mod tests {
             leads: at == 0,
             beside: Some([at, 2 - at]),
             change: None,
+            letters: None,
         };
         let opened = [of("a", 0, 1), of("a", 1, 2), of("b", 0, 0)];
         let home = |of: &SourceBreak<'static>| Some(BreakHome::Line(of.line, [of.beside?[0]; 3]));

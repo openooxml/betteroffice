@@ -779,7 +779,7 @@ describe('a w:subDoc before a right-to-left scope', () => {
   }
 });
 
-describe('a leading page break without a kept element saves as on main', () => {
+describe('a leading page break without a kept element is saved once', () => {
   const countPages = (xml: string) => xml.split('<w:br w:type="page"/>').length - 1;
 
   for (const [loader, load] of LOADERS) {
@@ -791,16 +791,13 @@ describe('a leading page break without a kept element saves as on main', () => {
       expect(texts(saved[1]!)).toBe('After');
     });
 
-    it(`${loader}: typing after a hyperlink that opens with a page break saves the break as main does`, async () => {
+    it(`${loader}: typing after a hyperlink that opens with a page break saves the break in it`, async () => {
       const { session, base } = await load(docx(`<w:hyperlink w:anchor="target">${PAGE_BREAK}${SOURCE.t('link')}</w:hyperlink>${SOURCE.t(' After')}`));
       typeAt(session.paragraphSpans('body')[0]!.length)(session, session.paragraphs('body')[0]!.paraId);
       const [first] = paragraphsOf(await savedAsTheEditorSaves(session, base));
       expect(texts(first!)).toBe('link AfterX');
-      if (loader === 'the Rust loader') {
-        expect(first).toMatch(/<w:hyperlink\b[^>]*><w:r><w:br w:type="page"\/><\/w:r>/);
-      } else {
-        expect(countPages(first!)).toBe(0);
-      }
+      expect(first).toMatch(/<w:hyperlink\b[^>]*><w:r>(?:<w:lastRenderedPageBreak\/>)?<w:br w:type="page"\/><\/w:r>/);
+      expect(countPages(first!)).toBe(1);
     });
   }
 });
