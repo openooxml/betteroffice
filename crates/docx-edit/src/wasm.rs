@@ -2759,6 +2759,15 @@ impl EditSession {
         self.core.apply_edits_json(request).map_err(JsValue::from)
     }
 
+    /// Replaces many places as one step, all or none:
+    /// `{"expectVersion","targets","text","suggest"?}` ->
+    /// `{"ok":true,"version","applied","replaced","kept","changedStories"}`.
+    pub fn replace_places_json(&self, request: &str) -> Result<String, JsValue> {
+        self.core
+            .replace_places_json(request)
+            .map_err(JsValue::from)
+    }
+
     /// Structured export of the committed document state:
     /// `{"revisionView","stories"?,"includeFormatting"?,"maxBlocks"?,"maxBytes"?}` ->
     /// `{"ok":true,"version","content"}` or `{"ok":false,"version","failure"}`. Anchors are scoped

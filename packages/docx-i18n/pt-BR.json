@@ -187,6 +187,7 @@
       "findNextTitle": "Localizar próximo (Enter)",
       "matchCount": "{current} de {total} ocorrências",
       "noResults": "Nenhum resultado encontrado",
+      "notChanged": "Ocorrências que não puderam ser alteradas: {count}",
       "replaceLabel": "Substituir:",
       "replacePlaceholder": "Digite o texto de substituição...",
       "replaceAriaLabel": "Substituir texto",

@@ -1,6 +1,7 @@
 // @betteroffice/docx declaration yrs/residentEngineSession.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsCellLoc, YrsInlineFormatDelta, YrsTableLoc, YrsTableReceipt } from './index';
+import type { DocxEditRefusal, DocxTextRange } from './edits';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 import type { DocxSidebarReader } from './sidebarReads';
 import type { ProposalGeometryReader, ProposalGeometryRevision } from './proposalGeometry';
@@ -178,7 +179,25 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     };
     isInContents(story: string, paragraphId: string): boolean;
     /** @internal */
-    proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
+    proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'> & {
+        /** Replaces many places as one step, all or none; `kept` counts those that cannot be changed. */
+        replacePlaces(request: {
+            expectVersion: string;
+            targets: DocxTextRange[];
+            text: string;
+            suggest?: {
+                author: string;
+                date: string;
+            };
+        }): {
+            ok: true;
+            version: string;
+            applied: boolean;
+            replaced: number;
+            kept: number;
+            changedStories: string[];
+        } | DocxEditRefusal;
+    };
     /** @internal */
     pageTextsJson(pages: Uint32Array): string;
     /** @internal */
