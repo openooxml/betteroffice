@@ -323,7 +323,9 @@ pub struct SlideScope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSnapshot {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width_emu: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height_emu: i64,
     pub slides: Vec<SlideSnapshot>,
     #[serde(default, skip_serializing_if = "legacy_comment_flavor")]
@@ -393,7 +395,9 @@ pub struct ShapeZOrderReceipt {
 )]
 #[serde(deny_unknown_fields)]
 pub struct SlideSize {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
 }
 
