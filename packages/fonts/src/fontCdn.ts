@@ -1,16 +1,16 @@
 import { version as latinVersion } from '../../fonts-latin/package.json';
 import { version as intlVersion } from '../../fonts-intl/package.json';
 import { version as cjkVersion } from '../../fonts-cjk/package.json';
-import type { FontCdnDiagnostic } from '../../../shared/fontCdnDiagnostics';
+import type { FontCdnDiagnostic } from '@betteroffice/shared/fontCdnDiagnostics';
 import { acquire } from './asset-cache';
 import { HttpFontError } from './bytes';
 import type { RemoteFontProvider } from './remote';
 import {
   getFontCdnConfiguration, implicitFontCdnBases, JSDELIVR, setFontCdnConfiguration, setPageRemoteFontProvider, STALL_MS,
   type FontCdnConfiguration, type ImplicitFontCdnBase,
-} from '../../../shared/office-session/fontCdnRuntime';
+} from '@betteroffice/shared/office-session/fontCdnRuntime';
 
-export { fontCdnCacheKey, isBrowserFontPage, workerFontCdnConfiguration, type FontCdnConfiguration } from '../../../shared/office-session/fontCdnRuntime';
+export { fontCdnCacheKey, isBrowserFontPage, workerFontCdnConfiguration, type FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdnRuntime';
 
 type Pack = FontCdnDiagnostic['pack'];
 

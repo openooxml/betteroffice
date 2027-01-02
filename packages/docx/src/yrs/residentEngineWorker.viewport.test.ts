@@ -4,7 +4,7 @@ import { caretAtEdge } from '../layout/render/caretEdge';
 import type { DisplayPage } from '../layout/render/displayList';
 import { createDisplayListQueries } from '../layout/render/displayListQueries';
 import { loadRustDisplayListQueryEngine, type RustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
-import { GlyphCache } from '../../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import type { DocxCommandEnvelope, DocxCommandFrame, DocxCommandIntent, DocxFrameReservations,
   DocxCommandHooks, DocxCommandInitRequest } from './residentCommandProtocol';
 import { registerCommandFonts } from './residentCommandFonts';

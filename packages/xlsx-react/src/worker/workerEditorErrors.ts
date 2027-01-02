@@ -1,4 +1,4 @@
-import { withEngineLoadReason } from '../../../../shared/office-session/engineLoad';
+import { withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
 import { WorkerInputNotReadyError } from '../commands/workerInputErrors';
 import { LEGACY_SYNC_API } from '../runtimeOptions';
 import { asError } from './asError';

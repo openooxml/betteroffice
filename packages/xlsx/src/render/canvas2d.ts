@@ -7,8 +7,8 @@
  * no allocation of app state and no reads back from the canvas.
  */
 
-import { drawStored, quarterTurnOf } from '../../../../shared/cameraTag';
-import type { CellScriptFamilies, ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
+import { drawStored, quarterTurnOf } from '@betteroffice/shared/cameraTag';
+import type { CellScriptFamilies, ScriptFontDisplayList } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import type {
   DisplayList,
   DrawCmd,

@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useMemo, useState } from 'react';
-import { editorFile } from '../../../shared/editorFile';
-import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
+import { editorFile } from '@betteroffice/shared/editorFile';
+import { missingWorkerRenderCapabilities } from '@betteroffice/shared/office-session/render/workerCapabilities';
 import type {
   WorkerSessionProps, XlsxAsyncEditorProps, XlsxAsyncSessionProps, XlsxEditorProps, XlsxLegacyEditorProps,
   XlsxWorkerEditorProps, XlsxWorkerViewerProps,

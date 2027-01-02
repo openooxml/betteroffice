@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { engineKind } from '../wasm/engine';
 import { openWorkbookSession, type OpenWorkbookSessionOptions, type WorkbookSession } from './client';
 import { workbookRecoveryBackend } from './clientRecovery';

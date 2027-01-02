@@ -10,8 +10,8 @@
  * for an inline control and merge like concurrent typing for a block control.
  */
 
-import type { OperationRefusal } from '../../../../shared/host-contracts/edits';
-import type { ExportDiagnostic } from '../../../../shared/host-contracts/exports';
+import type { OperationRefusal } from '@betteroffice/shared/host-contracts/edits';
+import type { ExportDiagnostic } from '@betteroffice/shared/host-contracts/exports';
 import type { DocxAnchor, DocxControlMetadata, DocxStorySelection } from './readTypes';
 import type { DocxExportDiagnosticCode, DocxExportFailure } from './structuredExport';
 

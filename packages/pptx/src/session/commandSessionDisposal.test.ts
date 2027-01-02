@@ -1,10 +1,10 @@
 import { configureFontCdn } from '@betteroffice/fonts';
-import { expect, mock, spyOn, test } from 'bun:test';
-import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
-import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { FontPackReply } from '../../../../shared/office-session/optionalFontPacks';
-import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
+import { expect, mock, test, spyOn } from 'bun:test';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { FontPackReply } from '@betteroffice/shared/office-session/optionalFontPacks';
+import { isClientMessage, type ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { OFFICE_SESSION_SILENCE_MS } from '@betteroffice/shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { createPptxWorkerSession } from './commandSession';
 import type { PresentationCommandOpenOptions, PresentationCommandOpenResult } from './commandProtocol';
 import { createPresentationCommandProjection } from './commandSharedAdapter';
@@ -199,3 +199,4 @@ test('worker open omits font CDN configuration when none was configured', async 
     setFontCdnConfiguration(previous);
   }
 });
+

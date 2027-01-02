@@ -1,5 +1,5 @@
 import '../worker';
-import type { HostMessage } from '../../../../../shared/office-session/protocol';
+import type { HostMessage } from '@betteroffice/shared/office-session/protocol';
 
 const fetchAsset = globalThis.fetch;
 globalThis.fetch = ((input, init) => {

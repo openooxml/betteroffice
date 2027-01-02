@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { roomFullError } from '../../../../shared/collaboration-errors';
+import { roomFullError } from '@betteroffice/shared/collaboration-errors';
 import {
   MAX_AWARENESS_CURSOR_BYTES,
   MAX_AWARENESS_ENTRIES_PER_UPDATE,

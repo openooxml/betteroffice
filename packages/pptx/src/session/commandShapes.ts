@@ -3,7 +3,7 @@ import {
   type ShapeResizeDelta,
   type ShapeResizeHandle,
   type ShapeResizeRect,
-} from '../../../../shared/office-session/shapeResize';
+} from '@betteroffice/shared/office-session/shapeResize';
 import type { ShapeRect, ShapeSnapshot, SlideSnapshot } from '../types';
 
 export const MIN_SHAPE_SIZE_EMU = 76_200;

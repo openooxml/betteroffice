@@ -23,7 +23,7 @@ import { Z_INDEX } from '../styles/zIndex';
 import { useTranslation } from '../i18n';
 import { MaterialSymbol } from './ui/Icons';
 import type { TextContextAction } from './TextContextMenu';
-import { happenedIn } from '../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 type ImageAttrsCssFloat = 'left' | 'right' | 'none' | null;
 

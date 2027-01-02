@@ -18,8 +18,8 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
-import { drawStored, quarterTurnOf } from '../../../../../shared/cameraTag';
-import type { GlyphCache } from '../../../../../shared/glyphCache';
+import { drawStored, quarterTurnOf } from '@betteroffice/shared/cameraTag';
+import type { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
 /**

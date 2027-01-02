@@ -2,11 +2,11 @@ import { expect, test } from 'bun:test';
 import type {
   DocxCommandFrame, DocxCommandFramePayload, DocxCommandPayload, DocxCommandSelection, DocxEditState,
 } from '@betteroffice/docx/worker';
-import { createOutbox } from '../../../../../../shared/office-session/commands/outbox';
-import { createWorkerEditSession } from '../../../../../../shared/office-session/commands/session';
+import { createOutbox } from '@betteroffice/shared/office-session/commands/outbox';
+import { createWorkerEditSession } from '@betteroffice/shared/office-session/commands/session';
 import type {
   CommandAck, CommandConnection, CommandEnvelope, CommandTicket,
-} from '../../../../../../shared/office-session/commands/types';
+} from '@betteroffice/shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import { admitIntent, createInputAdmission, submitFormattingIntent } from './inputAdmission';
 import { coalesceInputDrafts, holdInputForCoalescing, type PeerlessCommandDraft } from './inputCoalescing';

@@ -1,4 +1,4 @@
-import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { RequestedFontFace } from '@betteroffice/shared/pptxDefaultFonts';
 import type { PresentationHandle } from './loader';
 import { presentationContexts } from './presentationContext';
 

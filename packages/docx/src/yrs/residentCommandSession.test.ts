@@ -7,9 +7,9 @@ import {
   type Checkpoint,
   type CommandConnection,
   type EchoHooks,
-} from '../../../../shared/office-session/commands/types';
-import { isTransferResult, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
-import { SessionFailure } from '../../../../shared/office-session/types';
+} from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult, transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import {
   applyFrameDeltaOwned,

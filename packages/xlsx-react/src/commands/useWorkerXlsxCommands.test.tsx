@@ -10,7 +10,7 @@ import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { selectionHidden } from '../selectionData';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
 import type { InputDraft } from './inputCoordinator';
 import { PLAIN_FORMATTING } from './testing';

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prefersMarkdown } from "../../shared/accept";
+import { prefersMarkdown } from "@betteroffice/shared/accept";
 
 export const config = { matcher: ["/", "/docs/:path*"] };
 

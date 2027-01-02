@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import * as Y from 'yjs';
-import { MAX_AWARENESS_PAYLOAD_BYTES, ROOM_FULL_REASON } from '../../../shared/collaboration-limits';
+import { MAX_AWARENESS_PAYLOAD_BYTES, ROOM_FULL_REASON } from '@betteroffice/shared/collaboration-limits';
 import { decodeMessages, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from '../../../packages/docx/src/collaboration/protocol';
 import { documentFrame, rehydrate } from './fixtures';
 import { updateKey } from '../src/persistence';

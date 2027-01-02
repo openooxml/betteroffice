@@ -3,11 +3,11 @@ import { createPresentationSession } from '../../../pptx/src/session/client';
 import { initWasm as initPptx, openPresentation } from '../../../pptx/src/wasm/loader';
 import { createWorkbookSession } from './client';
 import { BASE_LATIN_FONTS } from '@betteroffice/fonts';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { createSessionWorker } from '../../../../shared/office-session/nodeSessionWorker';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
-import { withinTestBudget } from '../../../../shared/office-session/testing/loadBudget';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { createSessionWorker } from '@betteroffice/shared/office-session/nodeSessionWorker';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 
 const engine = (globalThis as Record<symbol, unknown>)[Symbol.for('betteroffice.testEngine')];
 

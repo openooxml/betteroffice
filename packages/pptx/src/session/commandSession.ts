@@ -1,22 +1,22 @@
-import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { shouldSlicePresentationFonts } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { attachPptxWorkerRender, pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
+import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { shouldSlicePresentationFonts } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import { attachPptxWorkerRender, pptxWorkerRenderClients } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import { presentationCollaborationPipes } from './commandCollaboration';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
-import { SessionFailure } from '../../../../shared/office-session/types';
-import { isWorkerEngineTrap } from '../../../../shared/office-session/trap';
-import { isEngineLoadError, markEngineLoadError } from '../../../../shared/office-session/engineLoad';
-import { requestWasmCompile, supplyWasmFetch } from '../../../../shared/office-session/client';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
+import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { requestWasmCompile, supplyWasmFetch } from '@betteroffice/shared/office-session/client';
+import { isEngineLoadError, markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import { fontMode, takePreparedPresentationFontWorker } from './preparedFontWorkers';
 import type { OpenPresentationSessionOptions } from './client';
 import { createSharedPresentationCommandClient } from './commandClient';
 import { presentationSharedInputs } from './commandSharedInput';
 import { CommandOutcomeUnknown, PptxResourceLimitError } from './commandProtocol';
-import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '../../../../shared/pptxDefaultFonts';
-import type { MissingFontPackReporting } from '../../../../shared/pptxMissingFontPack';
+import type { DefaultFontInstallation, FontFaceLoading, FontPolicyOption } from '@betteroffice/shared/pptxDefaultFonts';
+import type { MissingFontPackReporting } from '@betteroffice/shared/pptxMissingFontPack';
 import type {
   PresentationCommandClient, PresentationCommandFailure, PresentationCommandOpenResult,
 } from './commandProtocol';
@@ -264,3 +264,4 @@ export function createPptxWorkerSession(
   if (options.signal?.aborted) abort();
   return session;
 }
+

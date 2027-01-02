@@ -8,7 +8,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import { happenedIn } from '../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export interface UseFixedDropdownOptions {
   isOpen: boolean;

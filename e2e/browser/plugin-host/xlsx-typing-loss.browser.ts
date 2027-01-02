@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import type { ClientMessage, HostMessage } from '../../../shared/office-session/protocol';
+import type { ClientMessage, HostMessage } from '@betteroffice/shared/office-session/protocol';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import { sheetKeyboard } from '../xlsx-keyboard';
 

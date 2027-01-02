@@ -1,6 +1,6 @@
-import { createWorkerEditSession } from '../../../../shared/office-session/commands/session';
-import { cloneData } from '../../../../shared/office-session/commands/clone';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { createWorkerEditSession } from '@betteroffice/shared/office-session/commands/session';
+import { cloneData } from '@betteroffice/shared/office-session/commands/clone';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { discardCommandPresentation } from './residentCommandPresentation';
 import type {
   DocxCommandAck,

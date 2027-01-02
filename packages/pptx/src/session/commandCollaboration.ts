@@ -1,5 +1,5 @@
-import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
-import { REPLICA_RETIRED, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
+import { REPLICA_RETIRED, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { PptxPresenceCursor, PptxPresencePeer } from '../collaboration/types';
 import type { PresentationCommandClient } from './commandProtocol';
 

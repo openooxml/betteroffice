@@ -1,5 +1,5 @@
-import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
-import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
+import { useDocumentLayoutEffect } from '@betteroffice/shared/documentEffect';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { RefObject } from 'react';
 import type { DeckSnapshot, ShapeSnapshot } from '@betteroffice/pptx';

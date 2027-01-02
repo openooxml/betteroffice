@@ -1,4 +1,4 @@
-import type { EchoEntry } from '../../../../../../shared/office-session/commands/types';
+import type { EchoEntry } from '@betteroffice/shared/office-session/commands/types';
 import type { DocxCommandFrame, DocxEngineWorkerResponse } from '@betteroffice/docx/yrs';
 import type { PeerlessEchoIntent } from './echoPainter';
 import type { PeerlessFrameGeometry } from './viewStore';

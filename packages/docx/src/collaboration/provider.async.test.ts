@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { roomFullError } from '../../../../shared/collaboration-errors';
-import { createCollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
+import { roomFullError } from '@betteroffice/shared/collaboration-errors';
+import { createCollaborationPipeHost } from '@betteroffice/shared/collaboration-pipe/worker';
 import { attachCollaborationPipe, createAsyncCollaborationReplica } from './asyncReplica';
 import { MAX_AWARENESS_TRACKED_PEERS } from './awareness';
 import { CollaborationProvider, providerArrival, providerLeave } from './provider';

@@ -1,4 +1,4 @@
-import { isWorkerEngineTrap } from '../../../../shared/office-session/trap';
+import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { DisplayList } from '../layout/render/displayList';
 import {
   abandonDisplayListQueriesLine,

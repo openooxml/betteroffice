@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { FormatGlyph } from "../../../../shared/format-glyph";
+import { FormatGlyph } from "@betteroffice/shared/format-glyph";
 import { PREVIEW_STATUS, type Format } from "../../lib/formats";
 
 // one editor on the launcher: its line drawing, then name, status, kind and tagline;

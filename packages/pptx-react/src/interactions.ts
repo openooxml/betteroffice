@@ -1,5 +1,5 @@
-import { connectorHit, containsConnector } from '../../../shared/bentConnectorHit';
-import { letterPosition, mixedLetters } from '../../../shared/pptxLineLetters';
+import { connectorHit, containsConnector } from '@betteroffice/shared/bentConnectorHit';
+import { letterPosition, mixedLetters } from '@betteroffice/shared/pptxLineLetters';
 import type {
   DeckSnapshot,
   ShapeRect,
@@ -9,7 +9,7 @@ import type {
   SlideSnapshot,
   TextBoxPrimitive,
 } from '@betteroffice/pptx';
-import { resizedShapeRect } from '../../../shared/office-session/shapeResize';
+import { resizedShapeRect } from '@betteroffice/shared/office-session/shapeResize';
 
 export interface SlidePoint {
   x: number;

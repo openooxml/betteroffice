@@ -16,9 +16,9 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
-import { drawStored, keepQuarterTurn, quarterTurnOf } from '../../../../shared/cameraTag';
-import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
-import { mixedLetters } from '../../../../shared/pptxLineLetters';
+import { drawStored, keepQuarterTurn, quarterTurnOf } from '@betteroffice/shared/cameraTag';
+import { rasterSurfaceSize } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
+import { mixedLetters } from '@betteroffice/shared/pptxLineLetters';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 import { fontMark } from './fontMark';
 

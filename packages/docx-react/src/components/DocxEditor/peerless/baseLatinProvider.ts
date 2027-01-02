@@ -1,7 +1,7 @@
 import type { BundledFontProvider } from '@betteroffice/docx/layout';
 
 const baseLatinLoaders = (['Regular', 'Bold', 'Italic', 'BoldItalic'] as const).map(style => async () => {
-  const { baseLatinFaces } = await import('../../../../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   return new Uint8Array(baseLatinFaces[style]).buffer;
 });
 

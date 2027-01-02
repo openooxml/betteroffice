@@ -3,7 +3,7 @@ import {
   DOCUMENT_TOO_LARGE,
   connectionRecovery,
   createErrorNormalizer,
-} from '../../../../shared/collaboration-errors';
+} from '@betteroffice/shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,

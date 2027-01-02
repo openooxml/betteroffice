@@ -34,7 +34,7 @@ import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
 import { toggledHeaderRows } from '../yrsCommands';
 import { groupReview, groupRevisions } from '../revisionGroups';
-import { changesStillInTurn, hostReviewComments } from '../../../../../../shared/office-session/docxReview';
+import { changesStillInTurn, hostReviewComments } from '@betteroffice/shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches, reviewVersionOf } from './workerReview';
 import { workerRevisions, type WorkerRevisionState } from './workerRevisions';
 import type { DocxProposalResult, DocxProposalSnapshot, DocxReviewSnapshot, DocxReviewTarget, YrsStoryRange } from '@betteroffice/docx/yrs';
@@ -42,7 +42,7 @@ import type { Comment } from '@betteroffice/docx/types/content';
 import { yrsIdToNumericId } from '@betteroffice/docx/layout/render';
 import { getCommentText } from '@betteroffice/docx/utils/comments';
 import { withoutOrphanedComments } from './orphanedComments';
-import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
+import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
 
 import { LAYOUT_POLL_MS, LAYOUT_REFUSALS, LAYOUT_WAIT_MS, VIEWER_LAYOUT_WAIT_MS, type WorkerPageExportResult } from '../internals/workerOpenExport';
 import { routeViewerRefAccess } from '../hooks/useDocxEditorRefApi';

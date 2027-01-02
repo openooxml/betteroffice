@@ -65,7 +65,7 @@ import type {
   PagedEditorSelectedImage,
 } from './usePagedEditorRefApi';
 import { workerOpenReplicaPending } from '../internals/workerOpenReplica';
-import { changeBeside, changesStillInTurn } from '../../../../../../shared/office-session/docxReview';
+import { changeBeside, changesStillInTurn } from '@betteroffice/shared/office-session/docxReview';
 
 /** Outcome of the built-in save workflow. */
 export type DocxSaveOutcome = 'saved' | 'requested' | 'failed';

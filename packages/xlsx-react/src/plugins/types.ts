@@ -10,7 +10,7 @@ import type {
   XlsxReadResult,
   XlsxValidationResult,
 } from '@betteroffice/xlsx';
-import type { CommandState } from '../../../../shared/host-contracts/commands';
+import type { CommandState } from '@betteroffice/shared/host-contracts/commands';
 import type {
   MaybePromise,
   PluginCleanupReason,
@@ -23,7 +23,7 @@ import type {
   PluginLocaleChangeEvent,
   PluginRefusal,
   PluginSelectionSettleEvent,
-} from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/plugins';
 import type {
   XlsxCommandArgs,
   XlsxCommandDescriptor,
@@ -42,7 +42,7 @@ export type {
   PluginCleanupReason,
   PluginGrant,
   PluginLoadReason,
-} from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/plugins';
 
 /**
  * What the host lets one plugin do. Without a grant a plugin reads, validates and navigates only.

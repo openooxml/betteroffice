@@ -1,10 +1,10 @@
-import { ConnectionEnded } from '../../../shared/ConnectionEnded';
-import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
-import { isEngineTrap } from '../../../shared/office-session/trap';
-import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
-import { caretColumnOffset } from '../../../shared/caretColumnOffset';
-import { lineBreakOffsets, offsetPastLine } from '../../../shared/pptxLineBreaks';
-import { caretAfterLetter, letterPosition, letterSpans, mixedLetters, staysAtLetter } from '../../../shared/pptxLineLetters';
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '@betteroffice/shared/clipboard-picture';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
+import { caretColumnOffset } from '@betteroffice/shared/caretColumnOffset';
+import { lineBreakOffsets, offsetPastLine } from '@betteroffice/shared/pptxLineBreaks';
+import { caretAfterLetter, letterPosition, letterSpans, mixedLetters, staysAtLetter } from '@betteroffice/shared/pptxLineLetters';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';

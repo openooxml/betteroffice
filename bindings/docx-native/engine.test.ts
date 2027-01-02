@@ -15,7 +15,7 @@ import {
   isEngineTrap,
   NATIVE_MEMORY_BUDGET_EXCEEDED,
   nativeBudgetFailure,
-} from '../../shared/office-session/trap';
+} from '@betteroffice/shared/office-session/trap';
 import { readClipboardSlice, readTableFragment, type ClipboardTableReader } from '../../packages/docx/src/yrs/clipboardFragment';
 import type { DocxParagraphSavePlan, YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import {

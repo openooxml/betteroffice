@@ -9,8 +9,8 @@ import {
 } from 'react';
 import type { RefObject } from 'react';
 import { resolvedLocale } from '../i18n/LocaleContext';
-import { createSelectionSettle } from '../../../../shared/plugin-host/selectionSettle';
-import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
+import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import type { TFunction } from '@betteroffice/xlsx-i18n';
 import type { Proposal } from '@betteroffice/xlsx';
 import type { XlsxCommandController } from '../commands/createXlsxCommandStore';

@@ -16,7 +16,7 @@
  *
  */
 
-import type { GlyphOutlineProvider } from '../../../../../shared/glyphCache';
+import type { GlyphOutlineProvider } from '@betteroffice/shared/glyphCache';
 
 /**
  * Resolve the wasm-backed {@link GlyphOutlineProvider} (`outlineGlyphJson`).

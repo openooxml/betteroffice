@@ -1,4 +1,4 @@
-import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
 
 export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutput }) => {
   const engine = await import('./edit');

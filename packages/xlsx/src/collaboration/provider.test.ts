@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { roomFullError } from '../../../../shared/collaboration-errors';
+import { roomFullError } from '@betteroffice/shared/collaboration-errors';
 import {
   DEFAULT_MAX_AWARENESS_STATES,
   decodeAwarenessUpdate,

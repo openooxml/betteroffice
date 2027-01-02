@@ -3,10 +3,10 @@ import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { configureFontCdn } from '@betteroffice/fonts';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { DisplayList, TextCmd } from '@betteroffice/xlsx';
-import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
 import {
   getFontCdnConfiguration, getPageRemoteFontProvider, setFontCdnConfiguration, setPageRemoteFontProvider,
-} from '../../../shared/office-session/fontCdnRuntime';
+} from '@betteroffice/shared/office-session/fontCdnRuntime';
 import type { createDefaultFontPainter } from './defaultFonts';
 import { defaultFontPainterModule, useDefaultFonts } from './useDefaultFonts';
 

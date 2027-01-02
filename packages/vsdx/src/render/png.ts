@@ -1,6 +1,6 @@
-import type { GlyphOutline } from '../../../../shared/glyphCache';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { installPngFaces, pngFontKey } from '../../../../shared/office-session/pngFonts';
+import type { GlyphOutline } from '@betteroffice/shared/glyphCache';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { installPngFaces, pngFontKey } from '@betteroffice/shared/office-session/pngFonts';
 import type { PageDisplayList, PagePrimitive, PositionedLine, TextRun, VsdxFontFace } from '../types';
 import { canvasFontFor, effectiveDprForSurface, paintPage, type TextFace } from './canvas';
 import { glyphSources, resolveGlyphs, visitTextFragments } from './text';

@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "paths": {}
+    "paths": { "@betteroffice/shared/*": ["../../shared/*"] }
   }
 }

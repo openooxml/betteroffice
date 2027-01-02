@@ -7,7 +7,7 @@ import { clampCrop } from '../render/canvas';
 import type { SvgDecodeSize } from '../session/commandSvgDecoding';
 import { frameAssetIds, frameImages } from '../session/frame';
 import type { PptxFontFace, SlideDisplayList } from '../types';
-import type { FontPolicyOption, HostFontFaceLoader } from '../../../../shared/pptxDefaultFonts';
+import type { FontPolicyOption, HostFontFaceLoader } from '@betteroffice/shared/pptxDefaultFonts';
 
 const MAX_WORKER_SVG_REQUESTS = 64;
 const PICTURE_DEADLINE_MS = 20_000;

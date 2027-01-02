@@ -1,4 +1,4 @@
-import { shouldSlicePresentationFonts } from '../../../../shared/office-session/render/pptxSlicedFonts';
+import { shouldSlicePresentationFonts } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
 import type { preparePresentationFontDecoder } from './fontWorker';
 
 type FontMode = 'disabled' | 'whole' | 'sliced';

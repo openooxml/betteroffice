@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { imageDecodeScale } from '../render/browserImage';
 import { createCommandSvgDecoder, withCommandSvgDecoding } from './commandSvgDecoding';
 import { createPresentationSessionHost } from './host';

@@ -1,5 +1,5 @@
-import { grantsEditBatch } from '../../../../shared/plugin-host/grants';
-import type { PluginInvocation } from '../../../../shared/plugin-host/runtime';
+import { grantsEditBatch } from '@betteroffice/shared/plugin-host/grants';
+import type { PluginInvocation } from '@betteroffice/shared/plugin-host/runtime';
 import type { XlsxCommandStore } from '../commands/types';
 import {
   ALIGNMENTS, NAVIGATION_MESSAGES, pluginRefusal, unlessAborted, type XlsxPluginClients, type XlsxPluginEditorAccess,

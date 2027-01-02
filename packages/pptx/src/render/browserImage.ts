@@ -1,5 +1,5 @@
-import { isTiff } from '../../../../shared/media';
-import { keepQuarterTurn, quarterTurnOf, storedPicture } from '../../../../shared/cameraTag';
+import { isTiff } from '@betteroffice/shared/media';
+import { keepQuarterTurn, quarterTurnOf, storedPicture } from '@betteroffice/shared/cameraTag';
 import { rasterImageSize, type ImageSize } from './imageSize';
 
 /** @internal */

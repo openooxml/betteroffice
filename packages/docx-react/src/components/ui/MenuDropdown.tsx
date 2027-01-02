@@ -8,7 +8,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { MaterialSymbol } from './MaterialSymbol';
-import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export interface MenuItem {
   icon?: string;

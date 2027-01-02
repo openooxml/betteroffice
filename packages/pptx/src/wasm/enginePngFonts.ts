@@ -1,14 +1,14 @@
 import type { BundledFontFace, BundledFontScript } from '@betteroffice/fonts';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../shared/fontCdnDiagnostics';
-import { pngFontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
-import { importFonts } from '../../../../shared/office-session/fontModules';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
+import { pngFontCdnCacheKey } from '@betteroffice/shared/office-session/fontCdnRuntime';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import type { PngFontFace } from '@betteroffice/shared/office-session/pngFonts';
 import {
   hostFallbackFamily, type BundledFontPolicy, type FontPolicy, type HostFontFaceLoader, type HostFontLookup,
   type RequestedFontFace,
-} from '../../../../shared/pptxDefaultFonts';
-import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
+} from '@betteroffice/shared/pptxDefaultFonts';
+import { fontPolicyAllowsFace } from '@betteroffice/shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
 import { PptxRenderer } from './engine';

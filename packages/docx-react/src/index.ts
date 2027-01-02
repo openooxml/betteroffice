@@ -55,9 +55,9 @@ export type {
   DocxShortcuts,
   DocxShortcutVariantId,
 } from './commands/shortcuts';
-export type { ShortcutChord } from '../../../shared/keyboard/chords';
-export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
-export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '../../../shared/keyboard/resolve';
+export type { ShortcutChord } from '@betteroffice/shared/keyboard/chords';
+export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
+export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 
 // Commands: one authority for built-in and host chrome
 export { DocxCommandProvider, type DocxCommandProviderProps } from './commands/DocxCommandProvider';
@@ -141,7 +141,7 @@ export {
   type FloatingRect,
   type FloatingSide,
   type FloatingSize,
-} from '../../../shared/plugin-host/floatingPlacement';
+} from '@betteroffice/shared/plugin-host/floatingPlacement';
 export type {
   DocxEditorPluginProps,
   DocxAnchorGeometryResult,

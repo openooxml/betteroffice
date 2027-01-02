@@ -1,5 +1,5 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
-import { createCollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { createCollaborationPipeHost } from '@betteroffice/shared/collaboration-pipe/worker';
 import { CollaborationProvider, providerArrival, providerLeave } from '../collaboration/provider';
 import { CollaborationError, type PptxPresenceCursor, type PptxPresencePeer } from '../collaboration/types';
 import type { PresentationHandle } from '../wasm/loader';

@@ -3,8 +3,8 @@ import type { DisplayList, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxPngTa
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
 import type { FontEnvironment } from '@betteroffice/fonts/options';
 import type { createDefaultFontPainter, xlsxDefaultFontManager } from './defaultFonts';
-import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
-import type { XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
+import type { FontFaceLoader } from '@betteroffice/shared/fontFaceRequest';
+import type { XlsxSessionPaint } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 
 export const defaultFontPainterModule = { load: () => import('./defaultFonts') };
 

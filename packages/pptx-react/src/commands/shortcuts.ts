@@ -1,4 +1,4 @@
-import { isMacPlatform } from '../../../../shared/keyboard/format';
+import { isMacPlatform } from '@betteroffice/shared/keyboard/format';
 import { inputKeepsChord } from './shortcutKeys';
 
 export { CLIPBOARD_IDS, inputKeepsChord } from './shortcutKeys';
@@ -8,7 +8,7 @@ import {
   type ShortcutBinding,
   type ShortcutDefault,
   type ShortcutIssue,
-} from '../../../../shared/keyboard/resolve';
+} from '@betteroffice/shared/keyboard/resolve';
 import { isPluginCommandId, isPptxCommandId, PPTX_COMMAND_DESCRIPTORS } from './descriptors';
 import type { PptxCommandArgs, PptxCommandId, PptxCommandShortcut, PptxPluginCommandId } from './types';
 

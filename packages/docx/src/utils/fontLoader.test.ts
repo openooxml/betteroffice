@@ -3,8 +3,8 @@ import { afterAll, afterEach, beforeAll, expect, jest, mock, spyOn, test } from 
 import * as fontManager from '@betteroffice/fonts';
 import { fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '../../../../shared/office-session/fontCdnRuntime';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { getPageRemoteFontProvider, setPageRemoteFontProvider } from '@betteroffice/shared/office-session/fontCdnRuntime';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();

@@ -1,5 +1,5 @@
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
-import { clipboardPictureFiles } from '../../../../shared/clipboard-picture';
+import { clipboardPictureFiles } from '@betteroffice/shared/clipboard-picture';
 import type {
   PresentationCommandAck,
   PresentationCommandSelected,

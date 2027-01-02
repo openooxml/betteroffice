@@ -3,7 +3,7 @@ import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:te
 import { en } from '@betteroffice/docx-i18n';
 import type { DocxCommandPayload, DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
-import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
+import type { CommandTicket, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import * as clipboardHtml from '../internals/clipboardHtml';
 import type { PeerlessEchoIntent } from './echoPainter';
 import { createInputAdmission } from './inputAdmission';
@@ -11,7 +11,7 @@ import * as inputEvents from './inputEvents';
 import { PeerlessInput } from './PeerlessInput';
 import { createPeerlessViewStore } from './viewStore';
 import { useWorkerContextMenu } from './useWorkerContextMenu';
-import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
 

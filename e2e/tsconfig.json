@@ -34,7 +34,8 @@
       ],
       "@betteroffice/pptx-i18n": [
         "../packages/pptx-i18n/src/index.ts"
-      ]
+      ],
+      "@betteroffice/shared/*": ["../shared/*"]
     }
   },
   "include": [

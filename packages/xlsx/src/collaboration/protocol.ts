@@ -1,4 +1,4 @@
-import { FrameSizeError, ProtocolError } from '../../../../shared/collaboration-errors';
+import { FrameSizeError, ProtocolError } from '@betteroffice/shared/collaboration-errors';
 import { DEFAULT_MAX_FRAME_BYTES, OPEN_SYNC_CLIENT } from './validation';
 import type { AwarenessPayload, AwarenessUpdate } from './types';
 import {

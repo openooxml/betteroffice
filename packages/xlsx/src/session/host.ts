@@ -1,15 +1,15 @@
-import type { CollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
-import { ownedBuffer, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
-import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
+import type { CollaborationPipeHost } from '@betteroffice/shared/collaboration-pipe/worker';
+import { ownedBuffer, type PipeCommandPayload, type PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
+import type { PngPictureUnavailableDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
-import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
-import { engineStartError } from '../../../../shared/office-session/engineSupport';
-import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
+import { createSessionHost, type SessionHost } from '@betteroffice/shared/office-session/host';
+import { engineStartError } from '@betteroffice/shared/office-session/engineSupport';
+import { setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { deferReply, isHostMessage, transferable } from '@betteroffice/shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
-import { applySharedState } from '../../../../shared/office-session/sharedState';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '../../../../shared/office-session/types';
+import { applySharedState } from '@betteroffice/shared/office-session/sharedState';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '@betteroffice/shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
@@ -49,7 +49,7 @@ import {
 } from './replay';
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import { decodeWorkbookRecovery, isCollaborativeWorkbookRecovery, restoreWorkbookCommandState, type WorkbookRecovery } from './recovery';
-import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
+import { isEngineTrap, nativeBudgetFailure } from '@betteroffice/shared/office-session/trap';
 import type { WorkbookSessionPainter, WorkbookSessionPaintMethods } from './workerPaint';
 
 type Events = { [K in keyof WorkbookSessionEvents]: WorkbookSessionEvents[K] } & {

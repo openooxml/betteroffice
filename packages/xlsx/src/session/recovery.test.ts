@@ -1,9 +1,9 @@
 import { expect, mock, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { initWasm } from '../wasm/loader';
 import type { WorkbookHandle } from '../wasm/loader';
 import { createWorkbookCommandState, projectEditState } from './commandHandlers';

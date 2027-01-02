@@ -15,6 +15,7 @@
     "apps/wopi",
     "bindings/*",
     "packages/*",
+    "shared",
     "crates"
   ],
   "overrides": {
@@ -102,6 +103,7 @@
     "url": "https://github.com/openooxml/betteroffice.git"
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@changesets/cli": "^2.31.0",
     "@napi-rs/cli": "^3.9.0",
     "esbuild": "^0.28.1",

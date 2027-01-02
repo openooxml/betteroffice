@@ -7,7 +7,7 @@ import {
   toolbarFocusStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 
 export interface ColorPickerProps {
   value: string;
