@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+use ooxml_drawingml::json::to_text;
 use serde_json::Value;
 use yrs::branch::{Branch, BranchID, BranchPtr};
 use yrs::types::Attrs;
@@ -977,10 +978,7 @@ fn link_tokens(
             }));
         }
         if fields.iter().any(Option::is_some) {
-            empty.insert(
-                format!("para:{key}:{index}"),
-                serde_json::to_string(&fields).unwrap(),
-            );
+            empty.insert(format!("para:{key}:{index}"), to_text(&fields));
         }
         tokens.push(LinkToken {
             token: Token::Paragraph(index),
