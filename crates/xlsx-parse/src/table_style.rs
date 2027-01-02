@@ -263,6 +263,7 @@ mod tests {
             totals_rows: 0,
             columns: Vec::new(),
             style: Vec::new(),
+            filtered: false,
             created: None,
         };
         let info = TableStyleInfo {

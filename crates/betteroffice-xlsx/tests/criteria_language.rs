@@ -285,6 +285,7 @@ fn a_refused_first_entry_in_dutch_leaves_the_workbook_as_it_was() {
         totals_rows: 0,
         columns: vec!["Name".into()],
         style: Vec::new(),
+        filtered: false,
         created: None,
     });
     let mut workbook = Workbook::from_model_collaborative(model, 1).unwrap();

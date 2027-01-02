@@ -4,6 +4,7 @@ import { applyCommandBatch, commandBatchRequest } from './residentCommandBatches
 import { isTableUnavailableRefusal } from './tableUnavailable';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { selectedShape, shapeRefusal } from './shapeDraft';
+import { equationRefusal } from './equationRefusal';
 import { createProposalRegistry } from './proposals';
 import { applyReviewCommand, grantedHostProposal, preflightReviewCommand, reviewCommandKeys, type ReviewCommand } from './residentReviewCommands';
 import { applyListToggle } from './listCommands';
@@ -400,7 +401,7 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
+  insertImage: { keys: ['image'] }, insertEquation: { keys: ['omml'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
@@ -619,6 +620,9 @@ function validCommandIntent(
     case 'setShape':
       if (!object(payload.change) || !json(payload.change) || payload.suggesting !== undefined ||
         (payload.id !== undefined && !string(payload.id))) return refuse('invalid-payload');
+      break;
+    case 'insertEquation':
+      if (!string(payload.omml)) return refuse('invalid-payload');
       break;
     case 'insertSectionBreak':
       if (!oneOf('nextPage', 'continuous', 'oddPage', 'evenPage')(payload.type)) return refuse('invalid-payload');
@@ -1356,7 +1360,7 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
     left[key].paraId === right[key].paraId && left[key].offset === right[key].offset);
 }
 
-const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertShape', 'pasteFragment']);
+const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertEquation', 'insertShape', 'pasteFragment']);
 const STAYS_AT_THE_CARET = new Set([...INLINE_FORMATTING, ...PARAGRAPH_FORMATTING, ...CELL_RESET_KINDS, 'insertPageBreak', 'insertSectionBreak', 'insertTableRow',
   'insertTableColumn', 'autoFitTable', 'setTableCellShading', 'setTableBorders', 'setTableHeaderRows', 'setTableProperties']);
 
@@ -1457,7 +1461,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
   }
 }
 
-const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
+const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertEquation', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
 
 /** `own` with the change that turns `before` into `after`, so that the other stops of `own` stay. */
@@ -1489,7 +1493,8 @@ export function applyDocxCommand(
     : isDiscreteCommand(prepared.command.kind) ? UNTIMED_DISCRETE_SPAN : null;
   const { command: { kind }, selection: taken } = prepared, { selection, storedMarks } = state;
   const spans = taken && !collapsed({ story: taken.focus.story, start: taken.anchor, end: taken.focus });
-  const cells = spans || kind === 'insertShape' || isTableCommandKind(kind) ? readCellSelection(engine) : undefined;
+  const places = kind === 'insertShape' || kind === 'insertEquation';
+  const cells = spans || places || isTableCommandKind(kind) ? readCellSelection(engine) : undefined;
   try {
     if (!span) return applyPreparedDocxCommand(engine, state, prepared, context, environment);
     engine.setUndoInputTime(span);
@@ -1500,12 +1505,12 @@ export function applyDocxCommand(
     }
   } catch (error) {
     // The engine refuses an operation on an unavailable table or in a locked control, a write into a
-    // table cell that has no story and a shape it cannot take, before it writes anything; no command
+    // table cell that has no story and a shape or equation it cannot take, before it writes anything; no command
     // writes before its first table operation (TABLE-COMMANDS.md).
     const reason = isTableUnavailableRefusal(error) ? 'table-unavailable' : engine.proposalEngine.version() !== version ? null
-      : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : null);
+      : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? equationRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : null);
     if (!reason) throw error;
-    if (kind === 'insertShape' || reason === 'locked-target') {
+    if (places || reason === 'locked-target') {
       // The engine refuses after the selection of the command was taken; the one before it comes back.
       Object.assign(state, { selection, storedMarks, typed });
       const kept = selection ? readCommandSelection(engine, state) : null;
@@ -2011,6 +2016,13 @@ function applyPreparedDocxCommand(
       caret({ story: receipt.range.story, ...receipt.range.end });
       break;
     }
+    case 'insertEquation': {
+      const receipt = engine.insertEquation(range, command.payload.omml, command.payload.suggesting);
+      if (!receipt.range) throw new Error('Equation receipt lacks range');
+      state.storedMarks = null;
+      caret({ story: receipt.range.story, ...receipt.range.end });
+      break;
+    }
     case 'insertFootnote': case 'deleteFootnote': {
       const at = { story: range.story, ...range.end };
       const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, at)! : null;
@@ -2186,9 +2198,11 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
   /**
    * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
    * nothing, and what was typed or clicked behind it goes on. Control+Backspace selected a word for it: that goes back too.
+   * An equation that is not valid changes nothing either.
    */
   const declined = <T extends DocxCommandApplyResult>(result: T, { kind, inputTime }: DocxCommandEnvelope, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) => {
-    if (result.status !== 'refused' || result.reason !== 'locked-target' || !staysAtCaret(kind) || !at || !sameSelection(standing, at)) return result;
+    if (result.status !== 'refused' || !staysAtCaret(kind) || !at || !sameSelection(standing, at)) return result;
+    if (result.reason !== 'locked-target' && equationRefusal(result.reason) === null) return result;
     const extension = extensions.get(state);
     const before = (kind === 'deleteBackward' || kind === 'deleteForward') && extension?.from && extension.time === inputTime
       ? readCommandSelection(engine, state, extension.from) : null;

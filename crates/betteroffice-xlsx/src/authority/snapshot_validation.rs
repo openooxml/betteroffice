@@ -2033,6 +2033,7 @@ impl SnapshotValidation {
                             || left.totals_rows != right.totals_rows
                             || left.style != right.style
                             || left.created != right.created
+                            || left.filtered != right.filtered
                             || left.columns.len() != right.columns.len()
                         {
                             return Err(invalid());

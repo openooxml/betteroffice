@@ -1130,7 +1130,7 @@ impl WorkbookAuthority {
             || base
                 .tables
                 .iter()
-                .any(|table| table.created.is_some() || !table.style.is_empty());
+                .any(|it| it.created.is_some() || it.filtered || !it.style.is_empty());
         let write_gridlines =
             write_tables || base.formats.iter().any(|format| format.hide_gridlines);
         let sized = write_gridlines
@@ -1167,6 +1167,7 @@ impl WorkbookAuthority {
                 for table in &base.tables {
                     table.style.write(&mut tail);
                     table.created.write(&mut tail);
+                    table.filtered.write(&mut tail);
                 }
             }
         }
@@ -1332,6 +1333,7 @@ impl WorkbookAuthority {
             for table in &mut base.tables {
                 table.style = Codec::read(&mut reader)?;
                 table.created = Codec::read(&mut reader)?;
+                table.filtered = Codec::read(&mut reader)?;
             }
         }
         let pictures = if !collaborative && !reader.is_empty() {
@@ -8731,6 +8733,7 @@ pub(crate) mod open_test_cases {
                 totals_rows: 0,
                 columns: vec!["First".into(), "Second".into()],
                 style: Vec::new(),
+                filtered: false,
                 created: None,
             });
             model.sheets[0].charts.push(SheetChart {

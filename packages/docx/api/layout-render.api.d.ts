@@ -124,6 +124,7 @@ files/yrs/documentToYrs.api.d.ts
 files/yrs/editorSave.api.d.ts
 files/yrs/editorSaveKeys.api.d.ts
 files/yrs/edits.api.d.ts
+files/yrs/equationRefusal.api.d.ts
 files/yrs/findMatches.api.d.ts
 files/yrs/findParagraphs.api.d.ts
 files/yrs/formattingError.api.d.ts

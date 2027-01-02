@@ -1,5 +1,6 @@
 //! Map-backed embed operations.
 
+use docx_parse::equation::Equation;
 use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
@@ -418,6 +419,28 @@ impl EditingDoc {
             }
         }
         self.insert_embed_in(&mut txn, ctx, at, kind, payload, revision_id)
+    }
+
+    /// Puts an equation in place of `range`, as [`Self::insert_embed_over`] does.
+    pub fn insert_equation(
+        &self,
+        ctx: &EditCtx,
+        range: StoryRange,
+        equation: &Equation,
+    ) -> OpResult<Receipt> {
+        self.refuse_content_write(&range.story)?;
+        let display = if equation.is_display() {
+            "block"
+        } else {
+            "inline"
+        };
+        let payload = [
+            ("display", display),
+            ("ommlXml", equation.omml()),
+            ("plainText", equation.plain_text()),
+        ]
+        .map(|(key, value)| (key.to_owned(), Any::from(value)));
+        self.insert_embed_over(ctx, range, "math", payload.into())
     }
 
     fn insert_embed_in(

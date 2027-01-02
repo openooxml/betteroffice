@@ -392,6 +392,29 @@ alone('a document read alone fills a session a program shares as earlier version
   expect(session.storySegments('body').some(segment => segment.kind === 'embed' && segment.embedKind === 'field')).toBe(false);
 });
 
+const CHANGED_EQUATION = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>';
+for (const change of ['ins', 'del', 'moveFrom', 'moveTo']) {
+  const bytes = makeDocx(`<w:p>${run('See ')}<w:${change} w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z">${CHANGED_EQUATION}</w:${change}>${run(' first.')}</w:p><w:p>${run('Last')}</w:p>`);
+  const shown = (session: Pick<ResidentEngineSession, 'storySegments'>) => session.storySegments('body').map(segment => segment.kind === 'embed' ? segment.embedKind : segment.kind);
+
+  for (const shared of [false, true]) (shared ? test : alone)(`an equation in w:${change} is left out of a document opened ${shared ? 'together' : 'alone'} and stays in the file`, async () => {
+    const { session, paragraph, body } = await opened(shared ? { collaboration: { clientId: 77 } } : ALONE, bytes);
+    expect(shown(session)).not.toContain('math');
+    session.insertText(paragraph(0), 'X');
+    const xml = await body();
+    expect(xml).toMatch(new RegExp(`<w:${change} [^>]*>(?:(?!</w:${change}>).)*<m:t>x</m:t>`));
+    expect(xml.match(/<m:oMath\b/g)).toHaveLength(1);
+  });
+
+  test(`a document with an equation in w:${change} starts alike from its bytes and from its parsed form`, async () => {
+    const [fromBytes, fromDocument] = [await createYrsSession({ clientId: 78 }), await createYrsSession({ clientId: 79 })];
+    sessions.push(fromBytes, fromDocument);
+    fromBytes.openDocx(bytes.slice(), true);
+    documentToYrs(fromDocument, await parseDocx(bytes.slice().buffer, { preloadFonts: false }));
+    expect(shown(fromDocument)).toEqual(shown(fromBytes));
+  });
+}
+
 alone('a field in a link that one person deletes alone comes back for those who open the saved file together', async () => {
   const link = `<w:hyperlink w:anchor="a">${run('Look at ')}<w:fldSimple w:instr=" REF a ">${run('Chapter')}</w:fldSimple></w:hyperlink>`;
   const { session, paragraph, saved } = await opened(ALONE, makeDocx(`<w:p>${link}</w:p><w:p>${run('Last')}</w:p>`));

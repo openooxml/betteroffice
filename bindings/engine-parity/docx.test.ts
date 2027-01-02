@@ -1370,6 +1370,7 @@ const rows: Row<Docx>[] = [
   }),
   { method: 'EditSession.set_shape', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.set_shape('404', '{}') },
   { method: 'EditSession.shape_properties', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.shape_properties('404') },
+  { method: 'EditSession.insert_equation', mutates: true, call: ({ session: s }) => s.insert_equation(...span(s, 'Second body', 0, 6), '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>') },
   { method: 'EditSession.insert_line_break', mutates: true, call: ({ session: s }) => s.insert_line_break('body', paraId(s, 'Second body'), 3) },
   { method: 'EditSession.insert_table', mutates: true, call: ({ session: s }) => s.insert_table('body', paraId(s, 'Final'), 0, 1, 2) },
   { method: 'EditSession.format_range', mutates: true, call: ({ session: s }) => s.format_range(...span(s, 'First body', 0, 5), JSON.stringify({ bold: true })) },

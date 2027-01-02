@@ -133,6 +133,7 @@ export type ResidentEngineSession = Pick<
   | 'insertShape'
   | 'setShape'
   | 'shapeProperties'
+  | 'insertEquation'
   | 'replaceRange'
   | 'deleteRange'
   | 'splitParagraph'
@@ -1198,6 +1199,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return applyCommandMutation(range.story, () =>
         JSON.parse(session.insert_shape(...rangeArgs(range), json, author?.name, author?.date)));
     },
+    insertEquation: (range, omml, author) => applyCommandMutation(range.story, () =>
+      JSON.parse(session.insert_equation(...rangeArgs(range), omml, author?.name, author?.date))),
     replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
       ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
       : session.edit_text_resident(...rangeArgs(range), text))),

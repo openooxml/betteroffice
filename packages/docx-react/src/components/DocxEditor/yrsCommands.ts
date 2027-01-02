@@ -37,6 +37,7 @@ export type YrsEditorCommand =
   | { type: 'insertImage'; image: Readonly<Record<string, unknown>> }
   | { type: 'insertShape'; shape: ShapeDraft }
   | { type: 'setShape'; id?: string; change: DocxShapeChange }
+  | { type: 'insertEquation'; omml: string }
   | {
       type: 'contentControlValue';
       pmPos: number;
