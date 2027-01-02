@@ -362,8 +362,7 @@ test('a refused text stays the one that is open, and a click on another leads ba
   clickOn(ui, 'Other');
   expect([document.activeElement === first, fields()]).toEqual([true, [first]]);
   fireEvent.keyDown(first, { key: 'Escape' });
-  await act(async () => {});
-  expect(fields()).toEqual([]);
+  await waitFor(() => expect(fields()).toEqual([]));
 });
 
 test('the other text does not open where somebody has gone elsewhere, nor where it is gone', async () => {
@@ -375,7 +374,7 @@ test('the other text does not open where somebody has gone elsewhere, nor where 
     if (gone) await fixture.show({ title: 'new title' });
     await waitFor(() => expect(fields()).toEqual([]));
     await act(async () => {});
-    expect([fields(), document.activeElement === page, fixture.focusPage.mock.calls.length > 0]).toEqual([[], !gone, gone]);
+    await waitFor(() => expect([fields(), document.activeElement === page, fixture.focusPage.mock.calls.length > 0]).toEqual([[], !gone, gone]));
     ui.unmount();
   }
 });
@@ -426,7 +425,7 @@ test('the field stays open over a save with the keys, also where the app takes i
     await save();
     // The second one waits for the same write.
     await save();
-    expect([document.activeElement === first, first.readOnly, written(fixture), saves]).toEqual([true, true, ['new title'], 0]);
+    await waitFor(() => expect([document.activeElement === first, first.readOnly, written(fixture), saves]).toEqual([true, true, ['new title'], 0]));
     release();
     await waitFor(() => expect([saves, first.readOnly]).toEqual([2, false]));
     expect([document.activeElement === first, first.value, first.selectionStart, first.getAttribute('aria-invalid'), written(fixture).length]).toEqual([true, 'new title', 3, 'false', 1]);
@@ -550,8 +549,7 @@ test('a wait that ends as the write begins leaves the write alone', async () => 
     (fixture as unknown as { let: () => void }).let();
     release();
     expect(await end).toBe('saved');
-    await act(async () => {});
-    expect([first.isConnected, first.readOnly, first.value, first.getAttribute('aria-invalid')]).toEqual([true, false, 'new title', 'false']);
+    await waitFor(() => expect([first.isConnected, first.readOnly, first.value, first.getAttribute('aria-invalid')]).toEqual([true, false, 'new title', 'false']));
   } finally { waits.restore(); }
 });
 
@@ -572,15 +570,17 @@ test('a text pressed while the one before it is written opens when its place is 
       if (then === 'goes elsewhere') page.focus();
       if (then === 'no controls') {
         await waits.end();
-        expect(fixture.focusPage).toHaveBeenCalled();
+        await waitFor(() => expect(fixture.focusPage).toHaveBeenCalled());
       }
       if (then === 'views') fixture.setMode('viewing');
       answer();
       await waitFor(() => expect(ui.getAllByRole('button', { name: 'Other' })).toHaveLength(1));
       await act(async () => {});
-      expect(fields().map(field => field.getAttribute('aria-label'))).toEqual(then === 'waits' ? ['Other'] : []);
-      if (then === 'views') expect(fixture.focusPage).toHaveBeenCalled();
-      else if (then !== 'no controls') expect(document.activeElement).toBe(then === 'waits' ? fieldOf(ui, 'Other') : page);
+      await waitFor(() => {
+        expect(fields().map(field => field.getAttribute('aria-label'))).toEqual(then === 'waits' ? ['Other'] : []);
+        if (then === 'views') expect(fixture.focusPage).toHaveBeenCalled();
+        else if (then !== 'no controls') expect(document.activeElement).toBe(then === 'waits' ? fieldOf(ui, 'Other') : page);
+      });
       ui.unmount();
     } finally { waits.restore(); }
   }
