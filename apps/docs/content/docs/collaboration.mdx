@@ -40,9 +40,10 @@ Point your browser transport at the deployed Worker origin. The complete demo
 adapter is [`createRoomTransport`](https://github.com/openooxml/betteroffice/blob/main/shared/editor-host/collaboration/createRoomTransport.ts);
 it handles WebSocket reconnects, binary ownership, and backpressure. If you write
 your own adapter, implement the `CollaborationTransport` exported by the format
-package. A `false` return from `send` means the adapter must emit `drain` when it
-can accept another frame. Emit `error` only when the connection must not come back:
-the provider disconnects on it and waits for the next `provider.connect()`. When a
+package. Deliver frames in the order they were sent. A `false` return from `send`
+means the adapter must emit `drain` when it can accept another frame. Emit `error`
+only when the connection must not come back: the provider disconnects on it and
+waits for the next `provider.connect()`. When a
 connection breaks or an attempt fails, emit `close` and try again. Browsers fire a
 WebSocket's `error` event before its `close` event, so forward `close` alone.
 
