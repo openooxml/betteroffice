@@ -714,13 +714,23 @@
       "plainTable2": "Eenvoudige tabel 2",
       "plainTable3": "Eenvoudige tabel 3",
       "plainTable4": "Eenvoudige tabel 4",
-      "gridTable1Light": "Rastertabel 1 licht",
+      "gridTable1Light": "Rastertabel 1 licht accent 1",
       "gridTable4Accent1": "Rastertabel 4 accent 1",
-      "gridTable5Dark": "Rastertabel 5 donker",
+      "gridTable5Dark": "Rastertabel 5 donker accent 1",
       "listTable3Accent2": "Lijsttabel 3 accent 2",
       "listTable4Accent3": "Lijsttabel 4 accent 3",
       "gridTable4Accent5": "Rastertabel 4 accent 5",
-      "gridTable4Accent6": "Rastertabel 4 accent 6"
+      "gridTable4Accent6": "Rastertabel 4 accent 6",
+      "clear": "Stijl wissen"
+    },
+    "styleOptions": {
+      "title": "Opties voor tabelstijl",
+      "headerRow": "Koprij",
+      "totalRow": "Totaalrij",
+      "bandedRows": "Gestreepte rijen",
+      "firstColumn": "Eerste kolom",
+      "lastColumn": "Laatste kolom",
+      "bandedColumns": "Gestreepte kolommen"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "De hosttoepassing heeft deze plug-in geen toestemming gegeven om deze opdracht te gebruiken.",
       "unsupportedPolicy": "Deze opdracht vereist een gebruikersactie in de eigen interface van de plug-in.",
       "pluginUnavailable": "De plug-in is niet meer actief.",
-      "aborted": "De plug-inactie is geannuleerd voordat de opdracht werd uitgevoerd."
+      "aborted": "De plug-inactie is geannuleerd voordat de opdracht werd uitgevoerd.",
+      "unknownTableStyle": "Dit document heeft deze tabelstijl niet.",
+      "tableStyleShared": "Tabelstijlen kunnen niet worden gewijzigd zolang anderen het document kunnen bewerken."
     }
   },
   "plugins": {

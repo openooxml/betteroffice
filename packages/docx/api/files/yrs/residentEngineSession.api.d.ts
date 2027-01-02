@@ -11,7 +11,7 @@ import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
 import type { Document, SectionProperties } from '../types/document';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia, DocxTableLook } from './residentCommandProtocol';
 import { type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { type ResidentPartGeometry } from './residentParts';
 import { type RetainedFrame } from '../layout/render/frameDelta';
@@ -31,6 +31,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     styleNoWrap(at: YrsCellLoc): boolean;
     /** Whether a table formats its first row as a header, by its own look or else that of its style. */
     tableHasHeaderRow(table: YrsTableLoc): boolean;
+    /** Every style option of a table, by its own look or else that of its style. */
+    tableLook(table: YrsTableLoc): DocxTableLook;
     /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
     tableRowsSharingRanges(table: YrsTableLoc): number[];
     /** Puts the rows of a table in `order`, their current indexes in the new order. */

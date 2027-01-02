@@ -714,13 +714,23 @@
       "plainTable2": "일반 표 2",
       "plainTable3": "일반 표 3",
       "plainTable4": "일반 표 4",
-      "gridTable1Light": "눈금 표 1 밝게",
+      "gridTable1Light": "눈금 표 1 밝게 강조 1",
       "gridTable4Accent1": "눈금 표 4 강조 1",
-      "gridTable5Dark": "눈금 표 5 어둡게",
+      "gridTable5Dark": "눈금 표 5 어둡게 강조 1",
       "listTable3Accent2": "목록 표 3 강조 2",
       "listTable4Accent3": "목록 표 4 강조 3",
       "gridTable4Accent5": "눈금 표 4 강조 5",
-      "gridTable4Accent6": "눈금 표 4 강조 6"
+      "gridTable4Accent6": "눈금 표 4 강조 6",
+      "clear": "스타일 지우기"
+    },
+    "styleOptions": {
+      "title": "표 스타일 옵션",
+      "headerRow": "머리글 행",
+      "totalRow": "요약 행",
+      "bandedRows": "줄무늬 행",
+      "firstColumn": "첫째 열",
+      "lastColumn": "마지막 열",
+      "bandedColumns": "줄무늬 열"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "호스트 애플리케이션이 이 추가 기능의 명령 사용을 허용하지 않았습니다.",
       "unsupportedPolicy": "이 명령을 실행하려면 플러그인 자체 UI에서 사용자 동작이 필요합니다.",
       "pluginUnavailable": "추가 기능이 더 이상 활성화되어 있지 않습니다.",
-      "aborted": "명령이 실행되기 전에 추가 기능 작업이 취소되었습니다."
+      "aborted": "명령이 실행되기 전에 추가 기능 작업이 취소되었습니다.",
+      "unknownTableStyle": "이 문서에는 해당 표 스타일이 없습니다.",
+      "tableStyleShared": "다른 사용자가 문서를 편집할 수 있는 동안에는 표 스타일을 변경할 수 없습니다."
     }
   },
   "plugins": {

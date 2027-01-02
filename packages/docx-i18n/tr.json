@@ -714,13 +714,23 @@
       "plainTable2": "Sade tablo 2",
       "plainTable3": "Sade tablo 3",
       "plainTable4": "Sade tablo 4",
-      "gridTable1Light": "Izgara 1 açık",
+      "gridTable1Light": "Izgara 1 açık vurgu 1",
       "gridTable4Accent1": "Izgara 4 vurgu 1",
-      "gridTable5Dark": "Izgara 5 koyu",
+      "gridTable5Dark": "Izgara 5 koyu vurgu 1",
       "listTable3Accent2": "Liste 3 vurgu 2",
       "listTable4Accent3": "Liste 4 vurgu 3",
       "gridTable4Accent5": "Izgara 4 vurgu 5",
-      "gridTable4Accent6": "Izgara 4 vurgu 6"
+      "gridTable4Accent6": "Izgara 4 vurgu 6",
+      "clear": "Stili temizle"
+    },
+    "styleOptions": {
+      "title": "Tablo stili seçenekleri",
+      "headerRow": "Başlık satırı",
+      "totalRow": "Toplam satırı",
+      "bandedRows": "Şeritli satırlar",
+      "firstColumn": "İlk sütun",
+      "lastColumn": "Son sütun",
+      "bandedColumns": "Şeritli sütunlar"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Ana uygulama bu eklentinin bu komutu kullanmasına izin vermedi.",
       "unsupportedPolicy": "Bu komut, eklentinin kendi arayüzünde bir kullanıcı işlemi gerektirir.",
       "pluginUnavailable": "Eklenti artık etkin değil.",
-      "aborted": "Eklenti eylemi komut çalışmadan önce iptal edildi."
+      "aborted": "Eklenti eylemi komut çalışmadan önce iptal edildi.",
+      "unknownTableStyle": "Bu belgede böyle bir tablo stili yok.",
+      "tableStyleShared": "Başkaları belgeyi düzenleyebilirken tablo stilleri değiştirilemez."
     }
   },
   "plugins": {

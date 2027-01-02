@@ -769,14 +769,16 @@ fn validate_root(id: &str) -> Result<(), ProjectionError> {
 }
 
 /// The run properties an export writes for a run with `attrs` in the paragraph of pilcrow
-/// `paragraph`, where the run inherits `inherited` and the paragraph has no saved run boundaries.
+/// `paragraph`, where the run inherits `inherited` and was read with the formatting `source`, if
+/// the paragraph has saved run boundaries.
 pub(crate) fn written_run_formatting(
     paragraph: &BTreeMap<String, Any>,
     attrs: &serde_json::Map<String, Value>,
     inherited: &serde_json::Map<String, Value>,
+    source: Option<&docx_parse::formatting::TextFormatting>,
     theme: &docx_parse::theme::Theme,
 ) -> Result<Option<docx_parse::formatting::TextFormatting>, ProjectionError> {
-    runs::written_in(paragraph, attrs, inherited, theme)
+    runs::written_in(paragraph, attrs, inherited, source, theme)
 }
 
 /// The paragraph properties an export writes for a new paragraph of pilcrow `values`, whose style

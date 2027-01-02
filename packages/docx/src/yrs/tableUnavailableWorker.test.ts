@@ -74,7 +74,7 @@ test('a worker that joins a document whose table crossing undos emptied lays it 
     expect(b.undo()).toBe(true);
     exchange(a, b);
     const payload = a.tablePayload('body', 0) ?? {};
-    expect(['tblPr', 'grid', 'rows'].filter((key) => key in payload)).toEqual([]);
+    expect(payload).not.toHaveProperty('rows');
 
     const joined = await open(9814, bytes, a.encodeState());
     expect(joined.engine.paragraphs('body').map(({ text }) => text)).toEqual(['Before', 'After']);

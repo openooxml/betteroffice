@@ -1,4 +1,4 @@
-//! Table embeds whose payload lost one of its keys. Each table operation rewrites `tblPr`, `grid`
+//! Table embeds whose payload lost one of its keys. Structural edits can rewrite `tblPr`, `grid`
 //! and `rows` as separate map entries, so two collaborators who each change a table and undo in
 //! crossing order can leave every entry deleted. Such a table lays out as nothing, takes no table
 //! operation and blocks saving until its last undo is redone or the table is deleted.
@@ -22,6 +22,14 @@ pub(crate) struct TablePayload {
 /// The payload of the table embed `table`, or `None` when it lacks any of its entries: the
 /// table is unavailable. Readers take the entries from here rather than reading them again.
 pub(crate) fn table_payload<T: ReadTxn>(table: &MapRef, txn: &T) -> Option<TablePayload> {
+    let mut payload = raw_table_payload(table, txn)?;
+    if let Out::Any(rows) = &mut payload.rows {
+        crate::ops::table::formatting::project_rows(table, txn, rows);
+    }
+    Some(payload)
+}
+
+pub(crate) fn raw_table_payload<T: ReadTxn>(table: &MapRef, txn: &T) -> Option<TablePayload> {
     #[cfg(test)]
     PAYLOAD_READS.with(|reads| reads.set(reads.get() + 1));
     Some(TablePayload {

@@ -1861,6 +1861,12 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Every style option of the table `table_json` ([`TableLocator`]) names, as JSON of its
+    /// `w:tblLook` flags, by its own look or else that of its style.
+    pub fn table_look(&self, table_json: &str) -> Result<String, JsValue> {
+        self.core.table_look(table_json).map_err(JsValue::from)
+    }
+
     /// The rows of the table `table_json` ([`TableLocator`]) names that a range with an end
     /// in one of them covers beyond that row, so sorting must not move them.
     pub fn table_rows_sharing_ranges(&self, table_json: &str) -> Result<Vec<u32>, JsValue> {

@@ -200,7 +200,9 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
     ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),
-    ...(typeof properties?.backgroundColor === 'string'
+    tableStyleId: typeof payload.tblPr?.styleId === 'string' ? payload.tblPr.styleId : null,
+    tableLook: engine.tableLook({ story: focused.story, tableIndex: focused.tableIndex }),
+    ...(typeof properties?.backgroundColor === 'string' && properties.backgroundColor !== 'auto'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
     cellMargins,
     cellNoWrap: properties?.noWrap === true || (ownNoWrap !== false && engine.styleNoWrap(focused)),

@@ -714,13 +714,23 @@
       "plainTable2": "جدول عادي 2",
       "plainTable3": "جدول عادي 3",
       "plainTable4": "جدول عادي 4",
-      "gridTable1Light": "جدول شبكي 1 فاتح",
+      "gridTable1Light": "جدول شبكي 1 فاتح مميز 1",
       "gridTable4Accent1": "جدول شبكي 4 مميز 1",
-      "gridTable5Dark": "جدول شبكي 5 داكن",
+      "gridTable5Dark": "جدول شبكي 5 داكن مميز 1",
       "listTable3Accent2": "جدول قائمة 3 مميز 2",
       "listTable4Accent3": "جدول قائمة 4 مميز 3",
       "gridTable4Accent5": "جدول شبكي 4 مميز 5",
-      "gridTable4Accent6": "جدول شبكي 4 مميز 6"
+      "gridTable4Accent6": "جدول شبكي 4 مميز 6",
+      "clear": "مسح النمط"
+    },
+    "styleOptions": {
+      "title": "خيارات نمط الجدول",
+      "headerRow": "صف الرأس",
+      "totalRow": "صف الإجمالي",
+      "bandedRows": "صفوف مخططة",
+      "firstColumn": "العمود الأول",
+      "lastColumn": "العمود الأخير",
+      "bandedColumns": "أعمدة مخططة"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "لم يسمح التطبيق المضيف لهذا المكون الإضافي باستخدام هذا الأمر.",
       "unsupportedPolicy": "يتطلب هذا الأمر إجراءً من المستخدم داخل واجهة المكوّن الإضافي نفسه.",
       "pluginUnavailable": "لم يعد المكون الإضافي نشطًا.",
-      "aborted": "تم إلغاء إجراء المكون الإضافي قبل تشغيل الأمر."
+      "aborted": "تم إلغاء إجراء المكون الإضافي قبل تشغيل الأمر.",
+      "unknownTableStyle": "لا يحتوي هذا المستند على نمط الجدول هذا.",
+      "tableStyleShared": "لا يمكن تغيير أنماط الجداول ما دام بإمكان آخرين تحرير المستند."
     }
   },
   "plugins": {

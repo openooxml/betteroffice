@@ -4,6 +4,7 @@ import { createResidentEngineSession, type ResidentEngineSession } from '../resi
 import { decodePackedFontFace, preloadEditWasm, preloadEditWasmFrom } from '../wasm/index';
 import { decodeDocxHostJson } from '../yrsSessionFacade';
 import { warmResidentSave } from '../residentSaveWarmup';
+import { builtinTableStylesWire } from '../../wasm/parse';
 import { wasmModuleMemories } from '../../wasm/loadWasmAsset';
 import { extractEmbeddedFontFaces, getEmbeddedFontFaces } from '../../utils/embeddedFonts';
 import type { ResidentEngineWorkerPort } from '../residentEngineWorkerClient';
@@ -40,7 +41,10 @@ const STUBS: Record<string, string> = {
     export const decodePackedFontFace = (...args) => testHarness.decodePackedFontFace(...args);
   `,
   '../docx/wasm': 'export const preloadOpcWasm = () => testHarness.preloadOpcWasm();',
-  '../docx/parseWasm': 'export const preloadParseWasm = () => testHarness.preloadParseWasm();',
+  '../docx/parseWasm': `
+    export const preloadParseWasm = () => testHarness.preloadParseWasm();
+    export const builtinTableStylesWire = () => testHarness.builtinTableStylesWire();
+  `,
   './residentSaveWarmup': 'export const warmResidentSave = (yieldSave) => testHarness.warmResidentSave(yieldSave);',
   './yrsSessionFacade': 'export const decodeDocxHostJson = (...args) => testHarness.decodeDocxHostJson(...args);',
   '../utils/embeddedFonts': `
@@ -103,7 +107,7 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
             loader: 'js',
           }));
           build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
-            importer.endsWith('/residentEngineWorker.ts') && path in STUBS
+            /\/(?:residentEngineWorker|tableStyleOptions)\.ts$/.test(importer) && path in STUBS
               ? { path, namespace: 'resident-worker-stub' }
               : undefined
           );
@@ -286,6 +290,7 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
         decodePackedFontFace,
         preloadOpcWasm: () => import('../../wasm/opc').then((wasm) => wasm.preloadOpcWasm()),
         preloadParseWasm: () => import('../../wasm/parse').then((wasm) => wasm.preloadParseWasm()),
+        builtinTableStylesWire,
         decodeDocxHostJson,
         extractEmbeddedFontFaces, getEmbeddedFontFaces,
         wasmModuleMemories,

@@ -1136,10 +1136,14 @@ fn walk_story_chunks<T: ReadTxn>(
             .as_ref()
             .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
             .and_then(|cell| {
+                let text = match &diff.insert {
+                    Out::Any(Any::String(text)) => Some(text.as_ref()),
+                    _ => None,
+                };
                 cell_paragraph
                     .get_or_insert_with(|| next_cell_paragraph(cell, &chunks[chunk_index..], txn))
                     .as_ref()?
-                    .run_attrs(cell, attributes)
+                    .run_attrs(cell, text, attributes)
             });
         match &diff.insert {
             Out::Any(Any::String(text)) => {
@@ -2792,6 +2796,7 @@ fn lower_table<T: ReadTxn>(
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
     let source = local.source.upgrade();
     let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
+    let live_style = tbl_pr.contains_key(crate::ops::table::style::LIVE_STYLE);
     let mut style = None;
     let mut cell_text = None;
     let inside_cell = parent_edges.inside_cell;
@@ -2903,34 +2908,42 @@ fn lower_table<T: ReadTxn>(
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
             let unseeded = original.is_none() || bare_story_id(&cell_story) != cell_story;
-            if unseeded
+            if (unseeded || live_style)
                 && style.is_none()
                 && let Some(source) = &source
             {
                 let theme = (!env.theme_colors.is_empty())
                     .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-                let table = style_table(tbl_pr, grid, row_values);
+                let mut table = style_table(tbl_pr, grid, row_values);
+                if crate::ops::table::style::names_missing_style(tbl_pr, source) {
+                    table["formatting"]["styleId"].take();
+                }
                 let resolved = source.unseeded_table_style(table, theme);
                 cell_text = Some(cell_text::CellText::new(
                     crate::seed::CellTextStyle::new(Arc::clone(source)),
                     env.font_theme.as_ref(),
                     resolved.styled(),
-                    original.is_some(),
+                    original.is_some() && !(live_style && resolved.styled()),
                 ));
                 style = Some(resolved);
             }
-            let outer_cell_text =
-                cell_text
-                    .take_if(|_| unseeded)
-                    .zip(style.as_ref())
-                    .map(|(mut text, style)| {
-                        let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
-                        text.enter(
-                            cell_story.clone(),
-                            style.cell_text(row_index, start, start + colspan),
-                        );
-                        local.cell_text.replace(text)
+            // Text the seed wrote with the style the table had in the file.
+            let restyled = live_style && style.as_ref().is_some_and(|style| style.styled());
+            let outer_cell_text = cell_text
+                .take_if(|_| unseeded || restyled)
+                .zip(style.as_ref())
+                .map(|(mut text, style)| {
+                    let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                    let seeded_story = restyled.then(|| {
+                        map_string(tc_pr, "_sourceCellStory").unwrap_or_else(|| cell_story.clone())
                     });
+                    text.enter(
+                        cell_story.clone(),
+                        seeded_story.as_deref(),
+                        style.cell_text(row_index, start, start + colspan),
+                    );
+                    local.cell_text.replace(text)
+                });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story_with_preview(
                     txn,
@@ -2986,7 +2999,7 @@ fn lower_table<T: ReadTxn>(
                     }
                 }
             }
-            let table_style = style.as_ref().filter(|_| original.is_none());
+            let table_style = style.as_ref().filter(|_| original.is_none() || live_style);
             let style_cell = table_style.map(|style| {
                 let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
                 style.cell(
@@ -2996,8 +3009,14 @@ fn lower_table<T: ReadTxn>(
                     row_span.unwrap_or(1.0) as usize,
                 )
             });
+            let own_shading = tc_pr
+                .get("_originalFormatting")
+                .and_then(any_map)
+                .is_some_and(|formatting| formatting.contains_key("shading"))
+                && tc_pr.get("backgroundColor") == tc_pr.get("_originalResolvedFill");
             let style_background = style_cell
                 .as_ref()
+                .filter(|_| !own_shading)
                 .and_then(|(_, background)| background.clone());
             let style_borders = style_cell
                 .and_then(|(borders, _)| borders)
@@ -3042,6 +3061,7 @@ fn lower_table<T: ReadTxn>(
                 });
             let background = map_string(tc_pr, "backgroundColor")
                 .or(style_background)
+                .filter(|value| value != crate::ops::table::style::NO_FILL)
                 .map(|value| format!("#{value}"));
             for block in &mut blocks {
                 if let LayoutBlock::Paragraph(paragraph) = block {
@@ -4514,8 +4534,14 @@ fn style_cell_margins(
 ) -> DefaultCellMargins {
     let style_id = map_string(tbl_pr, "styleId").filter(|id| !id.is_empty());
     let bidi = map_bool(tbl_pr, "bidi") == Some(true);
-    let sides = if !env.table_style_cell_margins.is_empty() || env.default_table_style_id.is_some()
-    {
+    let builtin = source.filter(|source| {
+        style_id
+            .as_deref()
+            .is_some_and(|id| source.builtin_table_style(id))
+    });
+    let sides = if let Some(source) = builtin {
+        crate::ops::table::style::style_cell_margins(tbl_pr, source)
+    } else if !env.table_style_cell_margins.is_empty() || env.default_table_style_id.is_some() {
         let margins = style_id
             .as_deref()
             .and_then(|id| env.table_style_cell_margins.get(id))
@@ -4526,7 +4552,7 @@ fn style_cell_margins(
             });
         crate::seed::cell_margin_sides(margins, bidi)
     } else if let Some(source) = source {
-        source.table_cell_margins(style_id.as_deref(), bidi)
+        crate::ops::table::style::style_cell_margins(tbl_pr, source)
     } else {
         [None; 4]
     };

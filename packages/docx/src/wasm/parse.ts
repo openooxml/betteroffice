@@ -21,6 +21,7 @@ export const parseWasmState = createWasmModuleState({
 
 type ParseExports = Pick<
   typeof parseModule,
+  | 'builtinTableStyles'
   | 'decodeTiffPng'
   | 'parse_docx_s9'
   | 'parse_relationships_xml'
@@ -46,6 +47,11 @@ export function preloadParseWasm(input?: WasmAsyncInput): Promise<void> {
     return engine.state.preload();
   }
   return parseWasmState.preload(input);
+}
+
+/** The table styles Word offers in every document, as JSON. */
+export function builtinTableStylesWire(): string {
+  return parserGlue().builtinTableStyles();
 }
 
 export const PARAGRAPH_PATCH_WRITER_VERSION = 1;

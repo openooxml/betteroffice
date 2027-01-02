@@ -2575,7 +2575,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
       }
       case 'toolbarMetadata':
         value = openedSource ? readResidentToolbarMetadata(openedSource.hostJson)
-          : openedParsedToolbar ? openedParsedToolbar() : { styles: [], fontFamilies: [] };
+          : openedParsedToolbar ? openedParsedToolbar() : { styles: [], fontFamilies: [], tableStyles: [] };
         break;
       case 'paragraphIdentities':
         value = session.paragraphIdentities();

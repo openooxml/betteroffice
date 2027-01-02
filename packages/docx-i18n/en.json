@@ -714,13 +714,23 @@
       "plainTable2": "Plain Table 2",
       "plainTable3": "Plain Table 3",
       "plainTable4": "Plain Table 4",
-      "gridTable1Light": "Grid Table 1 Light",
+      "gridTable1Light": "Grid Table 1 Light Accent 1",
       "gridTable4Accent1": "Grid Table 4 Accent 1",
-      "gridTable5Dark": "Grid Table 5 Dark",
+      "gridTable5Dark": "Grid Table 5 Dark Accent 1",
       "listTable3Accent2": "List Table 3 Accent 2",
       "listTable4Accent3": "List Table 4 Accent 3",
       "gridTable4Accent5": "Grid Table 4 Accent 5",
-      "gridTable4Accent6": "Grid Table 4 Accent 6"
+      "gridTable4Accent6": "Grid Table 4 Accent 6",
+      "clear": "Clear style"
+    },
+    "styleOptions": {
+      "title": "Table style options",
+      "headerRow": "Header row",
+      "totalRow": "Total row",
+      "bandedRows": "Banded rows",
+      "firstColumn": "First column",
+      "lastColumn": "Last column",
+      "bandedColumns": "Banded columns"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "The host application has not allowed this plugin to use this command.",
       "unsupportedPolicy": "This command needs a user gesture in the plugin's own UI.",
       "pluginUnavailable": "The plugin is no longer active.",
-      "aborted": "The plugin action was cancelled before the command ran."
+      "aborted": "The plugin action was cancelled before the command ran.",
+      "unknownTableStyle": "This document has no such table style.",
+      "tableStyleShared": "Table styles can't be changed while others can edit the document."
     }
   },
   "plugins": {

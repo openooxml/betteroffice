@@ -1,6 +1,7 @@
 import type {
   DocxClipboardSlice,
   DocxShapeChange,
+  DocxTableLook,
   ShapeDraft,
   TablePayload,
   TablePayloadRow,
@@ -15,9 +16,10 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tableLookFlags, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
+import type { TableLook } from '@betteroffice/docx/types/document';
 import type { TableContextInfo } from './types';
 
 /** Non-toolbar writes that become yrs-authoritative with `?yrsInput=1`. */
@@ -79,6 +81,8 @@ export type YrsEditorCommand =
         indent?: number | null;
         caption?: string | null;
         description?: string | null;
+        styleId?: string | null;
+        look?: Partial<DocxTableLook>;
       };
     }
   | { type: 'tableToggleHeaderRow' }
@@ -485,8 +489,11 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
   const justification = payload.tblPr?.justification;
   const backgroundColor = focusedCell?.tcPr?.backgroundColor;
   const textDirection = focusedCell?.tcPr?.textDirection;
+  const { styleId, look } = payload.tblPr ?? {};
   return {
     isInTable: true,
+    tableStyleId: typeof styleId === 'string' ? styleId : null,
+    ...(look ? { tableLook: tableLookFlags(look as TableLook) } : {}),
     table:
       typeof justification === 'string'
         ? { attrs: { justification } }
@@ -503,7 +510,9 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     selectedRows: selectedTableRows(anchors, target.range),
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
-      typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,
+      typeof backgroundColor === 'string' && backgroundColor !== 'auto'
+        ? backgroundColor.replace(/^#/, '')
+        : undefined,
     cellTextDirection: typeof textDirection === 'string' ? textDirection : undefined,
   };
 }

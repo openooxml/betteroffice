@@ -7,6 +7,7 @@ export type { InitInput, InitOutput, SyncInitInput } from '../../../packages/doc
 type Engine = Pick<
   typeof Wasm,
   | 'build_display_list_json'
+  | 'builtinTableStyles'
   | 'clear_measure_fonts'
   | 'close_display_list'
   | 'decodeTiffPng'
@@ -43,6 +44,7 @@ const binding = createRequire(import.meta.url)('../index.js') as Engine;
 binding.install_panic_hook();
 
 export const build_display_list_json = binding.build_display_list_json;
+export const builtinTableStyles = binding.builtinTableStyles;
 export const clear_measure_fonts = binding.clear_measure_fonts;
 export const close_display_list = binding.close_display_list;
 export const decodeTiffPng = binding.decodeTiffPng;

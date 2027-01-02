@@ -714,13 +714,23 @@
       "plainTable2": "Enkel tabel 2",
       "plainTable3": "Enkel tabel 3",
       "plainTable4": "Enkel tabel 4",
-      "gridTable1Light": "Tabelnet 1, lys",
+      "gridTable1Light": "Tabelnet 1, lys, accent 1",
       "gridTable4Accent1": "Tabelnet 4, accent 1",
-      "gridTable5Dark": "Tabelnet 5, mørk",
+      "gridTable5Dark": "Tabelnet 5, mørk, accent 1",
       "listTable3Accent2": "Listetabel 3, accent 2",
       "listTable4Accent3": "Listetabel 4, accent 3",
       "gridTable4Accent5": "Tabelnet 4, accent 5",
-      "gridTable4Accent6": "Tabelnet 4, accent 6"
+      "gridTable4Accent6": "Tabelnet 4, accent 6",
+      "clear": "Ryd typografi"
+    },
+    "styleOptions": {
+      "title": "Indstillinger for tabeltypografi",
+      "headerRow": "Overskriftsrække",
+      "totalRow": "Totalrække",
+      "bandedRows": "Stribede rækker",
+      "firstColumn": "Første kolonne",
+      "lastColumn": "Sidste kolonne",
+      "bandedColumns": "Stribede kolonner"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Værtsprogrammet har ikke tilladt dette plugin at bruge denne kommando.",
       "unsupportedPolicy": "Denne kommando kræver en brugerhandling i selve pluginnets grænseflade.",
       "pluginUnavailable": "Pluginnet er ikke længere aktivt.",
-      "aborted": "Pluginhandlingen blev annulleret, før kommandoen blev kørt."
+      "aborted": "Pluginhandlingen blev annulleret, før kommandoen blev kørt.",
+      "unknownTableStyle": "Dette dokument har ikke denne tabeltypografi.",
+      "tableStyleShared": "Tabeltypografier kan ikke ændres, mens andre kan redigere dokumentet."
     }
   },
   "plugins": {

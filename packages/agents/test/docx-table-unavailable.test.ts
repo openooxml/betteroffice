@@ -37,7 +37,7 @@ async function emptiedTable(): Promise<Session> {
   expect(b.undo()).toBe(true);
   exchange(a, b);
   const payload = a.tablePayload('body', 0) ?? {};
-  expect(['tblPr', 'grid', 'rows'].filter((key) => key in payload)).toEqual([]);
+  expect(payload).not.toHaveProperty('rows');
   return a;
 }
 

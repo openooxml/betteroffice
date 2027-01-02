@@ -1705,6 +1705,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function Leg
     showFileOpen,
     showHelpMenu,
     partEditing: partEditTarget !== null,
+    shared: !!collaboration,
     fontFamilies,
     documentFonts,
     theme: history.state?.package.theme ?? theme ?? null,

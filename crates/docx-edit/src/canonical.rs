@@ -267,8 +267,7 @@ fn canonical_table<T: ReadTxn>(map: &MapRef, txn: &T) -> CanonicalItem {
         .get(txn, "grid")
         .and_then(|value| canonical_out(value, txn))
         .unwrap_or_else(array);
-    let mut rows = map
-        .get(txn, "rows")
+    let mut rows = crate::ops::table::formatting::read_rows(map, txn)
         .and_then(|value| canonical_out(value, txn))
         .unwrap_or_else(array);
     exclude_cell_story_ids(&mut rows);

@@ -92,6 +92,12 @@ export interface DocxTablePatch {
   indent?: number | null;
   /** Title and description for screen readers. */
   caption?: string | null; description?: string | null;
+  /**
+   * A style of the document or a built-in one of Word; `null` leaves the table without a style. A shared document
+   * refuses this and `look` with `unsupported-collaboration`: a row added at the same time would be lost.
+   */
+  styleId?: string | null;
+  look?: Partial<DocxTableLook>;
 }
 
 /** @internal Rows `first` to `last` of a table and what to set on them. */
@@ -111,6 +117,11 @@ export interface DocxTableCellPatch {
   margins?: Partial<DocxCellMargins>;
   noWrap?: boolean;
   verticalAlign?: 'top' | 'center' | 'bottom';
+}
+
+/** Which parts of a table its style formats on their own, as `w:tblLook` names them. */
+export interface DocxTableLook {
+  firstRow: boolean; lastRow: boolean; firstColumn: boolean; lastColumn: boolean; noHBand: boolean; noVBand: boolean;
 }
 
 export interface DocxCommandTableContext {
@@ -156,6 +167,10 @@ export interface DocxCommandTableContext {
   cellTextDirection?: string;
   /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
   cellDiagonals?: { down: boolean; up: boolean };
+  /** Id of the table style; `null` for none of its own. */
+  tableStyleId?: string | null;
+  /** The parts of the table that the table style formats on their own. */
+  tableLook?: DocxTableLook;
 }
 
 export type DocxEffectiveFormatting = Pick<

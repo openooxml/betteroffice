@@ -798,7 +798,7 @@ impl StoryRevisions {
                                     | "rowspan"
                                     | "colspan"
                                     | "content"
-                            )
+                            ) || ops::table::formatting::private_key(key)
                         })
                 }
                 _ => true,
@@ -852,7 +852,7 @@ impl StoryRevisions {
                                     | "lock"
                                     | "sdtType"
                                     | "rawPropertiesXml"
-                            )
+                            ) || ops::table::formatting::private_key(key)
                         })
                     {
                         structural = true;
@@ -2345,7 +2345,7 @@ impl EditingDoc {
             })?;
             let end = sticky_index(&story, &txn, to, Assoc::Before)
                 .ok_or_else(|| EditError::InvalidComment("end anchor could not be made".into()))?;
-            anchors.push(anchor_value(&range.story, &start, &end));
+            anchors.push(placed_anchor_value(&range.story, &start, &end));
         }
         comment.insert(&mut txn, "anchors", Any::Array(Arc::from(anchors)));
         comment_references::reconcile(&mut txn, &BTreeSet::from([comment_id.to_owned()]), true);
@@ -2444,6 +2444,16 @@ impl EditingDoc {
             Some(Out::Any(Any::Array(values))) => Some(values),
             _ => None,
         })
+    }
+
+    /// Whether an edit put the comment elsewhere since the document was opened.
+    pub(crate) fn comment_was_placed(&self, comment_id: &str) -> EditResult<bool> {
+        let anchors = self.comment_anchor_values(&self.doc.transact(), comment_id)?;
+        Ok(anchors.is_some_and(|anchors| {
+            anchors.iter().any(|anchor| {
+                matches!(anchor, Any::Map(anchor) if anchor.get("placed") == Some(&Any::Bool(true)))
+            })
+        }))
     }
 
     /// Resolves comment anchors for the current repaint.
@@ -3257,9 +3267,12 @@ fn segment_content<T: ReadTxn>(value: Out, txn: &T) -> SegmentContent {
 
 /// An embed's plain values other than its kind: a story segment's `payload`.
 pub(crate) fn embed_payload<T: ReadTxn>(map: &MapRef, txn: &T) -> BTreeMap<String, Any> {
-    map.iter(txn)
+    let table =
+        matches!(map.get(txn, KIND_KEY), Some(Out::Any(Any::String(kind))) if &*kind == "table");
+    let mut payload: BTreeMap<_, _> = map
+        .iter(txn)
         .filter_map(|(key, value)| {
-            if key == KIND_KEY {
+            if key == KIND_KEY || table && ops::table::formatting::private_key(key) {
                 return None;
             }
             let Out::Any(value) = value else {
@@ -3267,7 +3280,11 @@ pub(crate) fn embed_payload<T: ReadTxn>(map: &MapRef, txn: &T) -> BTreeMap<Strin
             };
             Some((key.to_string(), value))
         })
-        .collect()
+        .collect();
+    if table && let Some(rows) = payload.get_mut("rows") {
+        ops::table::formatting::project_rows(map, txn, rows);
+    }
+    payload
 }
 
 fn anchor_value(story: &str, start: &StickyIndex, end: &StickyIndex) -> Any {
@@ -3276,6 +3293,16 @@ fn anchor_value(story: &str, start: &StickyIndex, end: &StickyIndex) -> Any {
         ("start".into(), Any::from(start.encode_v1())),
         ("end".into(), Any::from(end.encode_v1())),
     ])))
+}
+
+/// [`anchor_value`] of a range that an edit gave a comment in place of the one it had.
+fn placed_anchor_value(story: &str, start: &StickyIndex, end: &StickyIndex) -> Any {
+    let Any::Map(anchor) = anchor_value(story, start, end) else {
+        unreachable!("an anchor is a map");
+    };
+    let mut anchor = Arc::unwrap_or_clone(anchor);
+    anchor.insert("placed".into(), Any::Bool(true));
+    Any::Map(Arc::new(anchor))
 }
 
 fn raw_mark_value(story: &str, at: &StickyIndex, ordinal: u32, xml: &str) -> Any {
@@ -3936,9 +3963,11 @@ mod tests {
         for _ in 0..3 {
             let anchor = resolved(&doc, &id);
             assert_eq!((anchor.start, anchor.end), (5, 11));
+            assert!(doc.comment_was_placed(&id).unwrap());
             assert!(undo.undo());
             let anchor = resolved(&doc, &id);
             assert_eq!((anchor.start, anchor.end), (6, 12));
+            assert!(!doc.comment_was_placed(&id).unwrap());
             assert!(undo.redo());
         }
     }

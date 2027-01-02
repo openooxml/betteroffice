@@ -13,6 +13,7 @@ export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_start: () => void;
 export const build_display_list_json: (a: number, b: number) => [number, number, number, number];
+export const builtinTableStyles: () => [number, number];
 export const clear_measure_fonts: () => [number, number];
 export const close_display_list: (a: number) => void;
 export const compare_docx_native: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -281,6 +282,7 @@ export const editsession_style_cant_split: (a: number, b: number, c: number, d: 
 export const editsession_style_languages_json: (a: number) => [number, number];
 export const editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
+export const editsession_table_look: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_take_base_latin_miss: (a: number) => number;

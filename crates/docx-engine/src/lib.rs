@@ -262,6 +262,10 @@ pub fn serialize_docx_s12(request_json: &str) -> EngineResult<String> {
     docx_parse::serialize_docx_s12_json(request_json).map_err(EngineError::message)
 }
 
+pub fn builtin_table_styles() -> String {
+    docx_parse::builtin_table_styles::builtin_table_styles_json()
+}
+
 pub fn paragraph_patch_writer_version() -> u32 {
     docx_parse::paragraph_patch_writer_version_native()
 }

@@ -54,7 +54,7 @@ import type { Document, DocumentBody, SectionProperties } from '../types/documen
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import { mergeBesideReviewLists } from './residentReviewLists';
-import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia, DocxTableLook } from './residentCommandProtocol';
 import { endsInSectionBreak, lackingReferences, listedSections, mainDocument, missingHeadersFooters, removedHeadersFooters, withLivingHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
 import type { SectionInfo } from './sections';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
@@ -205,6 +205,8 @@ export type ResidentEngineSession = Pick<
   styleNoWrap(at: YrsCellLoc): boolean;
   /** Whether a table formats its first row as a header, by its own look or else that of its style. */
   tableHasHeaderRow(table: YrsTableLoc): boolean;
+  /** Every style option of a table, by its own look or else that of its style. */
+  tableLook(table: YrsTableLoc): DocxTableLook;
   /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
   tableRowsSharingRanges(table: YrsTableLoc): number[];
   /** Puts the rows of a table in `order`, their current indexes in the new order. */
@@ -1188,6 +1190,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
+    tableLook: table => JSON.parse(session.table_look(JSON.stringify(table))),
     tableHasHeaderRow: table => session.table_has_header_row(JSON.stringify(table)),
     tableRowsSharingRanges: table => Array.from(session.table_rows_sharing_ranges(JSON.stringify(table))),
     reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {

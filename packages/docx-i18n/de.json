@@ -714,13 +714,23 @@
       "plainTable2": "Einfache Tabelle 2",
       "plainTable3": "Einfache Tabelle 3",
       "plainTable4": "Einfache Tabelle 4",
-      "gridTable1Light": "Rastertabelle 1 hell",
+      "gridTable1Light": "Rastertabelle 1 hell Akzent 1",
       "gridTable4Accent1": "Rastertabelle 4 Akzent 1",
-      "gridTable5Dark": "Rastertabelle 5 dunkel",
+      "gridTable5Dark": "Rastertabelle 5 dunkel Akzent 1",
       "listTable3Accent2": "Listentabelle 3 Akzent 2",
       "listTable4Accent3": "Listentabelle 4 Akzent 3",
       "gridTable4Accent5": "Rastertabelle 4 Akzent 5",
-      "gridTable4Accent6": "Rastertabelle 4 Akzent 6"
+      "gridTable4Accent6": "Rastertabelle 4 Akzent 6",
+      "clear": "Formatvorlage entfernen"
+    },
+    "styleOptions": {
+      "title": "Optionen für Tabellenformat",
+      "headerRow": "Überschriftenzeile",
+      "totalRow": "Ergebniszeile",
+      "bandedRows": "Gebänderte Zeilen",
+      "firstColumn": "Erste Spalte",
+      "lastColumn": "Letzte Spalte",
+      "bandedColumns": "Gebänderte Spalten"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Die Host-Anwendung hat diesem Plugin die Verwendung dieses Befehls nicht gestattet.",
       "unsupportedPolicy": "Dieser Befehl erfordert eine Benutzeraktion in der eigenen Oberfläche des Plugins.",
       "pluginUnavailable": "Das Plugin ist nicht mehr aktiv.",
-      "aborted": "Die Pluginaktion wurde abgebrochen, bevor der Befehl ausgeführt wurde."
+      "aborted": "Die Pluginaktion wurde abgebrochen, bevor der Befehl ausgeführt wurde.",
+      "unknownTableStyle": "Dieses Dokument enthält diese Tabellenformatvorlage nicht.",
+      "tableStyleShared": "Tabellenformatvorlagen können nicht geändert werden, solange andere das Dokument bearbeiten können."
     }
   },
   "plugins": {

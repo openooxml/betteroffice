@@ -288,7 +288,8 @@ fn metadata_edits(
     let after = patch.after["tblPr"].as_object()?;
     let mut properties = BTreeSet::new();
     for key in before.keys().chain(after.keys()) {
-        if before.get(key) == after.get(key) {
+        // The file has nothing for the notes on a change of the style.
+        if before.get(key) == after.get(key) || matches!(&**key, "_restyled" | "_cellStyles") {
             continue;
         }
         if key == "_originalFormatting" {

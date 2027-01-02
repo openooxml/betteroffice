@@ -16,6 +16,7 @@ import {
   crossingFallback,
   crossStoryComments,
   holdsCommentMark,
+  marksIn,
   noteWrittenWhole,
   type CommentMarkKind,
   type CrossingComment,
@@ -561,7 +562,7 @@ const ON_OFF_RUN_PROPERTIES = new Set<string>([
 ]);
 
 const SOURCE_RUN_PROPERTIES = [
-  'bold', 'italic', 'fontSize', 'boldCs', 'italicCs', 'fontSizeCs', 'language', 'fontFamily', 'snapToGrid',
+  'bold', 'italic', 'fontSize', 'boldCs', 'italicCs', 'fontSizeCs', 'language', 'fontFamily', 'snapToGrid', 'color',
 ] as const;
 
 const lentByLinkStyle = (mark: unknown): boolean => asObject(mark)?.inheritedHyperlink === true;
@@ -3599,7 +3600,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     const opened = projectedBlocks.get(origin.source)?.openedTable ?? origin.source;
     context.openedTables.set(payload, opened);
     const covered = opened === origin.source ? origin : matchSourceCells(context, cellStories, prefixHint, opened);
-    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed);
+    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed, (content) => context.hiddenContent(content));
   }
   normalizeVMergeRuns(rows);
   const grid = Array.isArray(payload.grid)
@@ -3825,10 +3826,6 @@ function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
   return Object.keys(borders).length > 0 ? borders : undefined;
 }
 
-/** Whether a cell holds nothing but empty paragraphs without a tracked change. */
-const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
-  block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
-
 /**
  * Whether a row without a cell of its own from the source is row `sourceRow` there, and was covered whole there too: by
  * its `w14:paraId`, else, since such a row cannot go alone, where the merge has as many rows as there. A row that is only
@@ -3842,8 +3839,22 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
     : sameCount && isWhole(source.rows[sourceRow]!);
 }
 
+/** A copy of `value` without the marks of the comments `ids`, and without the runs that held nothing else. */
+function withoutCommentMarks<T>(value: T, ids: ReadonlySet<number>): T {
+  if (Array.isArray(value)) {
+    return value.flatMap((item: { type?: unknown; id?: unknown; content?: unknown[] } | null) => {
+      const isMark = item?.type === 'commentRangeStart' || item?.type === 'commentRangeEnd' || item?.type === 'commentReference';
+      if (isMark && ids.has(item.id as number)) return [];
+      const kept = withoutCommentMarks(item, ids);
+      return item?.type === 'run' && item.content?.length && !kept!.content!.length ? [] : [kept];
+    }) as T;
+  }
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutCommentMarks(item, ids)])) as T;
+}
+
 /**
- * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
+ * Gives each continuation of a vertical merge the settings and the content, which it hides, of the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
  * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
  * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
@@ -3853,7 +3864,8 @@ function restoreCoveredCells(
   cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
   origin: SourceCells,
   untouched: ReadonlySet<string>,
-  crossed: ReadonlySet<string>
+  crossed: ReadonlySet<string>,
+  hidden: (content: BlockContent[]) => BlockContent[]
 ): void {
   const { source, located, cells } = origin;
   const columns = rows.map(gridStarts);
@@ -3900,7 +3912,7 @@ function restoreCoveredCells(
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
         leadingBookmarks: merged.leadingBookmarks,
-        content: isBlank(own) ? own.content : [],
+        content: hidden(own.content),
         ...changedKeys(trackedChanges(before), trackedChanges(merged)),
         formatting: {
           ...own.formatting,
@@ -5301,6 +5313,7 @@ class SaveContext {
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private notes: ReadonlyMap<string, OpenedNote> | undefined;
+  private placedComments: ReadonlySet<string> | undefined;
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
@@ -5332,6 +5345,8 @@ class SaveContext {
   private readonly openedPrefixes = new WeakMap<TablePayload, string>();
   /** The opened table of each payload with merged rows. */
   readonly openedTables = new WeakMap<TablePayload, Table>();
+  /** The cells of tables whose style was replaced. */
+  private readonly restyledCells = new Set<TableCellPayload>();
   private readonly sourceCells = new Map<string, YrsTableInheritance['rows'][number][number]>();
   private readonly cellParagraphs = new Map<string, ParagraphFormatting | undefined>();
   /** The cells an edit made: what the style of the table gives where they stand is not known. */
@@ -5341,7 +5356,7 @@ class SaveContext {
   constructor(
     private readonly session: YrsSession,
     base: Document,
-    commentIds?: ReadonlyMap<number, string>,
+    private readonly commentIds?: ReadonlyMap<number, string>,
     private readonly revisionIds?: RevisionIds,
     private readonly fallback: ReadonlySet<number> = new Set()
   ) {
@@ -5590,6 +5605,41 @@ class SaveContext {
     return whole;
   }
 
+  /** `content`, which a merged cell hides, without the marks of comments that were put elsewhere since. */
+  hiddenContent(content: BlockContent[]): BlockContent[] {
+    const kinds = new Map<number, Set<CommentMarkKind>>();
+    for (const [kind, id] of marksIn(content)) kinds.set(id, (kinds.get(id) ?? new Set<CommentMarkKind>()).add(kind));
+    const moved = new Set([...kinds].flatMap(([id, held]) => {
+      const ranges = [...this.comments].flatMap(([story, found]) =>
+        found.flatMap((range) => range.id === id ? [{ story, start: range.start }] : []));
+      // A comment that only ends here is still the one of the file while it starts where it did there.
+      const endsHere = held.has('end') && !held.has('start') && ranges.length === 1 && !this.wasPlaced(id) &&
+        this.startsAsOpened(id, ranges[0]!);
+      return ranges.length === 0 || endsHere ? [] : [id];
+    }));
+    return moved.size > 0 ? withoutCommentMarks(content, moved) : content;
+  }
+
+  /** Whether an edit gave comment `id` another range than the one it had. */
+  private wasPlaced(id: number): boolean {
+    this.placedComments ??= new Set(this.session.listComments().flatMap((comment) => comment.placed ? [comment.id] : []));
+    return this.placedComments.has(this.commentIds?.get(id) ?? String(id));
+  }
+
+  /** Whether the live range `start` of a comment stands in the paragraph that held its start in the opened file. */
+  private startsAsOpened(id: number, { story, start }: { story: string; start: number }): boolean {
+    const opened = sessionMaterializedSource(this.session);
+    const paragraphs = opened ? collectBaseParagraphs(collectBaseStories(this.session, opened)) : this.baseParagraphs;
+    let end = 0;
+    for (const segment of this.segmentsOf(story)) {
+      if (segment.kind === 'pilcrow' && end >= start) {
+        return paragraphs.get(segment.paraId)?.content.some((item) => item.type === 'commentRangeStart' && item.id === id) ?? false;
+      }
+      end += segment.kind === 'text' ? segment.text.length : 1;
+    }
+    return false;
+  }
+
   /** The comments this projection writes across stories, each with the root story it starts in. */
   writtenWhole(): Map<number, string> {
     const written = new Map<number, string>();
@@ -5718,6 +5768,7 @@ class SaveContext {
       })),
     }).rows.flat();
     for (const [index, cell] of cells.entries()) {
+      if (payload.tblPr?._restyled) this.restyledCells.add(cell);
       if (typeof cell.story !== 'string') continue;
       this.memo.parents.set(cell.story, parent);
       const source = asString(cell.tcPr?._sourceCellStory) ?? cell.story;
@@ -5773,6 +5824,8 @@ class SaveContext {
         const formatting = { ...original, ...stored };
         delete formatting.gridSpan;
         delete formatting.vMerge;
+        // A new table style took the shading of the source cell away.
+        if (this.restyledCells.has(payload)) delete formatting.shading;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
       }
       // Opening a file stores a no-wrap in every cell, so a cell without one was cleared since.

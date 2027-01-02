@@ -30,6 +30,9 @@ use crate::{
     out_len, revision_value, story_ref,
 };
 
+pub(crate) mod formatting;
+pub(crate) mod style;
+
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
 
@@ -315,15 +318,26 @@ fn record_row_revision(resolved: &mut Vec<String>, value: Option<&Any>) {
 }
 
 fn read_table<T: ReadTxn>(map: &MapRef, txn: &T) -> OpResult<TableData> {
-    let payload =
-        crate::unavailable_tables::table_payload(map, txn).ok_or(OpError::TableUnavailable)?;
+    read_payload(crate::unavailable_tables::table_payload(map, txn))
+}
+
+fn read_payload(payload: Option<crate::unavailable_tables::TablePayload>) -> OpResult<TableData> {
+    let payload = payload.ok_or(OpError::TableUnavailable)?;
     let plain = |value: Out, key: &str| match value {
         Out::Any(value) => Ok(value),
         _ => Err(invalid(format!("table is missing {key}"))),
     };
-    let tbl_pr = any_map(&plain(payload.tbl_pr, "tblPr")?, "tblPr")?;
-    let grid = any_array(&plain(payload.grid, "grid")?, "grid")?;
-    let row_values = any_array(&plain(payload.rows, "rows")?, "rows")?;
+    table_data(
+        &plain(payload.tbl_pr, "tblPr")?,
+        &plain(payload.grid, "grid")?,
+        &plain(payload.rows, "rows")?,
+    )
+}
+
+fn table_data(tbl_pr: &Any, grid: &Any, rows: &Any) -> OpResult<TableData> {
+    let tbl_pr = any_map(tbl_pr, "tblPr")?;
+    let grid = any_array(grid, "grid")?;
+    let row_values = any_array(rows, "rows")?;
     if row_values.is_empty() {
         return Err(invalid("table must contain at least one row"));
     }
@@ -535,6 +549,7 @@ fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
 }
 
 fn write_rows(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
+    formatting::clear(txn, map);
     map.insert(txn, "rows", to_any_array(row_values(&data.rows)));
 }
 
@@ -1635,8 +1650,13 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
 /// which cross out that one cell.
 fn added_cell(source: CellData) -> CellData {
     let mut cell = reset_cell_spans(source);
-    let Some(Any::Map(borders)) = cell.tc_pr.get("borders") else {
-        return cell;
+    clear_diagonals(&mut cell.tc_pr);
+    cell
+}
+
+fn clear_diagonals(tc_pr: &mut HashMap<String, Any>) {
+    let Some(Any::Map(borders)) = tc_pr.get("borders") else {
+        return;
     };
     let drawn = |side: &&str| match borders.get(*side) {
         Some(Any::Map(line)) => !matches!(
@@ -1646,15 +1666,18 @@ fn added_cell(source: CellData) -> CellData {
         _ => false,
     };
     let diagonals: Vec<&str> = ["tl2br", "tr2bl"].into_iter().filter(drawn).collect();
-    if !diagonals.is_empty() {
-        let none = None;
-        merge_cell_borders(
-            &mut cell,
-            diagonals.into_iter().map(|side| (side, &none)),
-            false,
-        );
+    if diagonals.is_empty() {
+        return;
     }
-    cell
+    let mut kept = borders.as_ref().clone();
+    for side in diagonals {
+        kept.remove(side);
+    }
+    if kept.is_empty() {
+        tc_pr.remove("borders");
+    } else {
+        tc_pr.insert("borders".to_owned(), to_any_map(kept));
+    }
 }
 
 /// `tr_pr` for a row synthesized from it, without the source row's own
@@ -2608,6 +2631,18 @@ impl EditingDoc {
         ))
     }
 
+    /// Every style option of `locator`'s table, as its own look or else that of its style sets it.
+    pub fn table_look(&self, locator: &TableLocator) -> OpResult<Value> {
+        let tbl_pr = match self.table_payload(locator)?.remove("tblPr") {
+            Some(Any::Map(tbl_pr)) => tbl_pr,
+            _ => Arc::default(),
+        };
+        Ok(style::table_look(
+            &tbl_pr,
+            self.source_metadata().as_deref(),
+        ))
+    }
+
     /// The rows of `locator`'s table that a bookmark, comment, field or permission with an end in
     /// one of them covers beyond that row, and all rows when an end sits between two rows.
     /// Read from the source package, so ranges made since it was opened do not count.
@@ -3163,7 +3198,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
         let (_, table, _) = self.table_to_change(&txn, &locator)?;
-        let mut data = read_table(&table, &txn)?;
+        let mut data = read_payload(crate::unavailable_tables::raw_table_payload(&table, &txn))?;
         let (mut cell_anchors, columns) = anchors(&data)?;
         let original_anchors = cell_anchors.clone();
         let target = covering(&cell_anchors, at.row as usize, at.column as usize)
@@ -3185,7 +3220,9 @@ impl EditingDoc {
             template_row = boundary - 1;
         }
         let [skip_before, skip_after] = skips(template_row)?;
-        let mut tr_pr = fresh_row_properties(data.rows[template_row].tr_pr.clone());
+        let mut tr_pr = data.rows[template_row].tr_pr.clone();
+        formatting::apply_template_format(&table, &txn, template_row, &mut tr_pr);
+        let mut tr_pr = fresh_row_properties(tr_pr);
         tr_pr.remove(TR_INS);
         tr_pr.remove(TR_DEL);
         if let Some(revision_id) = revision_id.as_ref() {
@@ -3228,7 +3265,9 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row_slot, column, self.client_id());
+            let source = template.story.clone();
             let mut cell = added_cell(template);
+            formatting::note_copied(&table, &txn, &source, &mut cell);
             cell.story = story_id.clone();
             inserted_anchors.push(CellAnchor {
                 row: boundary,
@@ -3250,12 +3289,16 @@ impl EditingDoc {
         );
         cell_anchors.extend(inserted_anchors);
         data.rows = reconstruct_rows(data.rows, cell_anchors)?;
+        let previous_grid = data.grid.clone();
         ensure_grid(&mut data, columns);
         anchors(&data)?;
         for story_id in &created {
             new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
         }
-        write_table(&mut txn, &table, &data);
+        if data.grid != previous_grid {
+            table.insert(&mut txn, "grid", to_any_array(data.grid.clone()));
+        }
+        table.insert(&mut txn, "rows", to_any_array(row_values(&data.rows)));
         let mut receipt = receipt(locator, Some(&data), created, Vec::new(), new_para_ids)?;
         receipt.revision_ids = revision_id.into_iter().collect();
         Ok(receipt)
@@ -3273,7 +3316,7 @@ impl EditingDoc {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = self.table_to_change(&txn, &locator)?;
-        let mut data = read_table(&table, &txn)?;
+        let mut data = read_payload(crate::unavailable_tables::raw_table_payload(&table, &txn))?;
         let (mut cell_anchors, columns) = anchors(&data)?;
         let original_anchors = cell_anchors.clone();
         let target = covering(&cell_anchors, at.row as usize, at.column as usize)
@@ -3329,7 +3372,9 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row, column_slot, self.client_id());
+            let source = template.story.clone();
             let mut cell = added_cell(template);
+            formatting::note_copied(&table, &txn, &source, &mut cell);
             cell.story = story_id.clone();
             inserted.push(CellAnchor {
                 row,
@@ -3350,12 +3395,17 @@ impl EditingDoc {
             data.grid[0].clone()
         };
         data.grid.insert(boundary, inserted_width);
+        let previous_width = data.tbl_pr.get("width").cloned();
         follow_grid(&mut data, ratio);
         anchors(&data)?;
         for story_id in &created {
             new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
         }
-        write_table(&mut txn, &table, &data);
+        if data.tbl_pr.get("width") != previous_width.as_ref() {
+            table.insert(&mut txn, "tblPr", to_any_map(data.tbl_pr.clone()));
+        }
+        table.insert(&mut txn, "grid", to_any_array(data.grid.clone()));
+        table.insert(&mut txn, "rows", to_any_array(row_values(&data.rows)));
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
 
@@ -3925,6 +3975,8 @@ impl EditingDoc {
                     turn_off_no_wrap(&mut cell.tc_pr, inherited);
                 } else if key == "noWrap" && matches!(value, Any::Null | Any::Undefined) {
                     clear_no_wrap(&mut cell.tc_pr);
+                } else if key == "backgroundColor" && matches!(value, Any::Null | Any::Undefined) {
+                    style::clear_fill(&mut cell.tc_pr, &data.tbl_pr);
                 } else if matches!(value, Any::Null | Any::Undefined) {
                     cell.tc_pr.remove(key);
                 } else if key == "margins" && matches!(value, Any::Map(_)) {
@@ -4384,7 +4436,7 @@ impl EditingDoc {
         } else {
             None
         };
-        let mut changed = false;
+        let mut changed = BTreeSet::new();
         for (first, last, format) in formats {
             let rows = data
                 .rows
@@ -4398,11 +4450,13 @@ impl EditingDoc {
                         .as_ref()
                         .is_some_and(|style| style.turns_on("trPr", "cantSplit", index, 0, 1, 1));
                 format_row(row, format, inherited);
-                changed |= row.tr_pr != before;
+                if row.tr_pr != before {
+                    changed.insert(index);
+                }
             }
         }
-        if changed {
-            write_table(&mut txn, &table, &data);
+        if !changed.is_empty() {
+            formatting::write_row_formats(&mut txn, &table, &data, &changed);
         }
         receipt(
             locator.clone(),
@@ -4589,6 +4643,12 @@ impl EditingDoc {
                 "caption" | "description" => {
                     matches!(value, Any::Null | Any::Undefined | Any::String(_))
                 }
+                "look" => style::valid_look(value),
+                "styleId" => match value {
+                    Any::Null | Any::Undefined => true,
+                    Any::String(id) => !id.is_empty(),
+                    _ => false,
+                },
                 _ => false,
             };
             if !valid {
@@ -4601,8 +4661,24 @@ impl EditingDoc {
         let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let before = data.tbl_pr.clone();
+        let restyled = patch.contains_key("styleId") || patch.contains_key("look");
+        let source = self.source_metadata();
+        if restyled {
+            style::release_style(&mut data, source.as_deref())?;
+        }
+        if let Some(style_id) = patch.get("styleId") {
+            let source = source
+                .as_deref()
+                .ok_or_else(|| invalid("the styles of the document are not loaded"))?;
+            style::change_style(&mut data, style_id, source, (&txn, &table))?;
+        }
         for (key, value) in patch {
             match (key.as_str(), value) {
+                ("styleId", _) => {}
+                ("look", _) => {
+                    let look = style::merged_look(&data.tbl_pr, value, source.as_deref());
+                    data.tbl_pr.insert(key.clone(), look);
+                }
                 ("indent" | "caption" | "description", Any::Null | Any::Undefined) => {
                     set_own_table_property(&mut data.tbl_pr, key, None);
                 }
@@ -4632,6 +4708,10 @@ impl EditingDoc {
             if let Some(width) = before.get("width").filter(|_| auto(&before)) {
                 data.tbl_pr.insert("width".to_owned(), width.clone());
             }
+        }
+        if restyled {
+            let change = self.next_id(&txn);
+            formatting::write_cell_styles(&mut txn, &table, &mut data, change);
         }
         if data.tbl_pr != before {
             table.insert(&mut txn, "tblPr", to_any_map(data.tbl_pr.clone()));

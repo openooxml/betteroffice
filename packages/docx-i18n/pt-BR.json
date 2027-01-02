@@ -714,13 +714,23 @@
       "plainTable2": "Tabela simples 2",
       "plainTable3": "Tabela simples 3",
       "plainTable4": "Tabela simples 4",
-      "gridTable1Light": "Grade de tabela 1 clara",
+      "gridTable1Light": "Grade de tabela 1 clara destaque 1",
       "gridTable4Accent1": "Grade de tabela 4 destaque 1",
-      "gridTable5Dark": "Grade de tabela 5 escura",
+      "gridTable5Dark": "Grade de tabela 5 escura destaque 1",
       "listTable3Accent2": "Tabela de lista 3 destaque 2",
       "listTable4Accent3": "Tabela de lista 4 destaque 3",
       "gridTable4Accent5": "Grade de tabela 4 destaque 5",
-      "gridTable4Accent6": "Grade de tabela 4 destaque 6"
+      "gridTable4Accent6": "Grade de tabela 4 destaque 6",
+      "clear": "Limpar estilo"
+    },
+    "styleOptions": {
+      "title": "Opções de estilo de tabela",
+      "headerRow": "Linha de cabeçalho",
+      "totalRow": "Linha de totais",
+      "bandedRows": "Linhas em tiras",
+      "firstColumn": "Primeira coluna",
+      "lastColumn": "Última coluna",
+      "bandedColumns": "Colunas em tiras"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "O aplicativo host não permitiu que este plugin usasse este comando.",
       "unsupportedPolicy": "Este comando exige uma ação do usuário na interface do próprio plugin.",
       "pluginUnavailable": "O plugin não está mais ativo.",
-      "aborted": "A ação do plugin foi cancelada antes de o comando ser executado."
+      "aborted": "A ação do plugin foi cancelada antes de o comando ser executado.",
+      "unknownTableStyle": "Este documento não tem esse estilo de tabela.",
+      "tableStyleShared": "Não é possível alterar estilos de tabela enquanto outras pessoas puderem editar o documento."
     }
   },
   "plugins": {

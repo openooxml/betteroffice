@@ -130,7 +130,10 @@ beforeAll(async () => {
       export const decodePackedFontFace = (...args) => testHarness.decodePackedFontFace(...args);
     `,
     '../docx/wasm': 'export const preloadOpcWasm = () => testHarness.preloadSave("opc");',
-    '../docx/parseWasm': 'export const preloadParseWasm = () => testHarness.preloadSave("parse");',
+    '../docx/parseWasm': `
+      export const preloadParseWasm = () => testHarness.preloadSave("parse");
+      export const builtinTableStylesWire = () => '[]';
+    `,
     './residentSaveWarmup': 'export const warmResidentSave = (yieldSave) => testHarness.warmSave(yieldSave);',
     '../../../../shared/glyphCache':
       'export class GlyphCache { constructor(options) { testHarness.glyphs = options.provider; testHarness.glyphCacheCreations += 1; } }',
@@ -188,7 +191,7 @@ beforeAll(async () => {
             loader: 'ts',
           }));
           build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
-            (importer.endsWith('/residentEngineWorker.ts') ||
+            (/\/(?:residentEngineWorker|tableStyleOptions)\.ts$/.test(importer) ||
               (importer.endsWith('/residentCommandFrame.ts') && path === '../layout/render/frameDelta')) && path in modules
               ? { path, namespace: 'worker-test' }
               : undefined
