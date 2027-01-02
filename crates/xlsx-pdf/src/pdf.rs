@@ -9,11 +9,16 @@ use ooxml_pdf::{
     Path, PathSeg, Point, Rect, Stroke, TextMode,
 };
 use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
-use tiny_skia::{PathSegment, Transform};
 use xlsx_render::{DisplayList, DrawCmd, Rect as DlRect};
 
+use crate::font::PdfFonts;
+use crate::geom::{
+    Color as LayoutColor, Path as LayoutPath, PathSeg as LayoutSeg, Point as LayoutPoint,
+    Transform, parse_color,
+};
+use crate::picture::{ImageMap, decode_rgba, png_with_end};
 use crate::placed::{PlacedGlyphs, TextPart, place_text};
-use crate::{ImageMap, RasterFonts, build_path, line_segments, parse_color, pattern_tile};
+use crate::util::{build_path, line_segments, pattern_tile};
 
 mod warning;
 pub use warning::{PdfWarning, PdfWarningKind, pdf_warning_kind_name};
@@ -131,7 +136,7 @@ impl SheetPdfPainter {
         geometry: PageGeometry,
         links: &[Option<DlRect>],
         header_footer: usize,
-        fonts: &RasterFonts,
+        fonts: &PdfFonts,
         images: &ImageMap<'_>,
     ) -> Result<(), String> {
         let mut budget = PageBudget::default();
@@ -244,7 +249,7 @@ impl SheetPdfPainter {
         ops: &mut Vec<Op>,
         frame: &DisplayList,
         cmd: &DrawCmd,
-        fonts: &RasterFonts,
+        fonts: &PdfFonts,
         images: &ImageMap<'_>,
         edges: Option<[f32; 2]>,
     ) -> Result<(), String> {
@@ -481,12 +486,12 @@ impl SheetPdfPainter {
         };
         self.charge_picture((name.len() + size_of::<ImageData>()) as u64)?;
         let id = if !self.black_and_white && pass_through(bytes) {
-            let closed = ooxml_raster::png_with_end(bytes);
+            let closed = png_with_end(bytes);
             let picture = crate::picture::for_writer(&closed);
             self.charge_picture(picture.len() as u64)?;
             Some(self.image(ImageSource::Encoded(picture.into())))
         } else {
-            match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, &mut 0, 65_535) {
+            match decode_rgba(bytes, &mut 0, &mut 0, &mut 0, 65_535) {
                 Ok(mut rgba) => {
                     if self.black_and_white {
                         grayscale(&mut rgba);
@@ -509,16 +514,12 @@ impl SheetPdfPainter {
         if let Some(&id) = self.patterns.get(&key) {
             return Ok(id);
         }
-        let mut tile = pattern_tile(key.pattern, &key.fg, &key.bg)?.take_demultiplied();
+        let mut tile = pattern_tile(key.pattern, &key.fg, &key.bg)?;
         if key.black_and_white {
             grayscale(&mut tile);
         }
         let repeat = PATTERN_SIZE as usize / 8;
-        let rows = tile
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|row| row.repeat(repeat));
+        let rows = tile.chunks(32).map(|row| row.repeat(repeat));
         let pixels = rows.collect::<Vec<_>>().concat().repeat(repeat);
         let cost = pixels.len() + size_of::<PatternKey>() + size_of::<ImageData>();
         self.charge_picture(cost as u64)?;
@@ -686,7 +687,7 @@ fn grayscale(rgba: &mut [u8]) {
     }
 }
 
-fn solid(color: tiny_skia::Color, black_and_white: bool) -> Paint {
+fn solid(color: LayoutColor, black_and_white: bool) -> Paint {
     let c = color.to_color_u8();
     let [r, g, b] = if black_and_white {
         [luma(c.red(), c.green(), c.blue()); 3]
@@ -762,8 +763,8 @@ fn rectangle(x: f32, y: f32, w: f32, h: f32) -> Path {
     ])
 }
 
-fn pdf_path(path: &tiny_skia::Path) -> Path {
-    let point = |p: tiny_skia::Point| Point { x: p.x, y: p.y };
+fn pdf_path(path: &LayoutPath) -> Path {
+    let point = |p: LayoutPoint| Point { x: p.x, y: p.y };
     let control = |a: Point, b: Point| Point {
         x: a.x + (b.x - a.x) * (2.0 / 3.0),
         y: a.y + (b.y - a.y) * (2.0 / 3.0),
@@ -771,27 +772,27 @@ fn pdf_path(path: &tiny_skia::Path) -> Path {
     let mut segments = Vec::new();
     let mut last = Point { x: 0.0, y: 0.0 };
     let mut start = last;
-    for segment in path.segments() {
-        segments.push(match segment {
-            PathSegment::MoveTo(p) => {
+    for segment in &path.0 {
+        segments.push(match *segment {
+            LayoutSeg::MoveTo(p) => {
                 start = point(p);
                 last = start;
                 PathSeg::MoveTo(last)
             }
-            PathSegment::LineTo(p) => {
+            LayoutSeg::LineTo(p) => {
                 last = point(p);
                 PathSeg::LineTo(last)
             }
-            PathSegment::QuadTo(c, p) => {
+            LayoutSeg::QuadTo(c, p) => {
                 let first = control(last, point(c));
                 last = point(p);
                 PathSeg::CubicTo(first, control(last, point(c)), last)
             }
-            PathSegment::CubicTo(a, b, p) => {
+            LayoutSeg::CubicTo(a, b, p) => {
                 last = point(p);
                 PathSeg::CubicTo(point(a), point(b), last)
             }
-            PathSegment::Close => {
+            LayoutSeg::Close => {
                 last = start;
                 PathSeg::Close
             }

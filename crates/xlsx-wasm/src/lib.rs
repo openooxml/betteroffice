@@ -852,9 +852,127 @@ impl XlsxDocument {
         self.inner.save_warnings_json().map_err(map_engine_error)
     }
 
+    /// Prints the workbook to vector PDF. Options are the same JSON object as
+    /// the native binding: `sheets`, `includeHidden`, `title`, `author`,
+    /// `fileName`, `date`, `time`, `maxBytes`, `maxPages`.
+    #[wasm_bindgen(js_name = exportPdf)]
+    pub fn export_pdf(&self, options_json: &str) -> Result<JsValue, JsValue> {
+        let options = pdf_options(options_json)
+            .map_err(|message| JsValue::from_str(&format!("pdf-invalid: {message}")))?;
+        let output = self.inner.export_pdf(&options).map_err(|error| {
+            JsValue::from_str(&format!("{}: {error}", pdf_error_prefix(&error)))
+        })?;
+        let report = js_sys::Object::new();
+        let set = |key: &str, value: JsValue| -> Result<(), JsValue> {
+            js_sys::Reflect::set(&report, &key.into(), &value)
+                .map(|_| ())
+                .map_err(|_| JsValue::from_str("cannot build PDF export report"))
+        };
+        set(
+            "bytes",
+            js_sys::Uint8Array::from(output.bytes.as_slice()).into(),
+        )?;
+        let warnings = js_sys::Array::new();
+        for warning in output.warnings {
+            let item = js_sys::Object::new();
+            let put = |key: &str, value: JsValue| {
+                let _ = js_sys::Reflect::set(&item, &key.into(), &value);
+            };
+            put(
+                "page",
+                warning
+                    .page
+                    .map_or(JsValue::NULL, JsValue::from),
+            );
+            put(
+                "kind",
+                JsValue::from_str(xlsx_engine::pdf_warning_kind_name(&warning.kind)),
+            );
+            put(
+                "name",
+                match warning.kind {
+                    xlsx_engine::PdfWarningKind::DestinationMissing { name } => {
+                        JsValue::from_str(&name)
+                    }
+                    _ => JsValue::NULL,
+                },
+            );
+            warnings.push(&item);
+        }
+        set("warnings", warnings.into())?;
+        let page_sources = js_sys::Array::new();
+        for (sheet, page) in output.page_sources {
+            let item = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&item, &"sheet".into(), &JsValue::from(sheet.0));
+            let _ = js_sys::Reflect::set(&item, &"page".into(), &JsValue::from(page as u32));
+            page_sources.push(&item);
+        }
+        set("pageSources", page_sources.into())?;
+        Ok(report.into())
+    }
+
     /// crate version string.
     pub fn version() -> String {
         xlsx_engine::Session::version().to_string()
+    }
+}
+
+fn pdf_options(options_json: &str) -> Result<xlsx_engine::PdfOptions, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(options_json).map_err(|error| error.to_string())?;
+    let serde_json::Value::Object(fields) = value else {
+        return Err("options must be an object".into());
+    };
+    let mut options = xlsx_engine::PdfOptions::default();
+    for (field, value) in fields {
+        let invalid = |error: serde_json::Error| format!("{field}: {error}");
+        options = match field.as_str() {
+            "sheets" => {
+                let ids = serde_json::from_value::<Vec<u32>>(value).map_err(invalid)?;
+                options.sheets(ids.into_iter().map(xlsx_engine::SheetId))
+            }
+            "includeHidden" => {
+                options.include_hidden(serde_json::from_value(value).map_err(invalid)?)
+            }
+            "title" => options.title(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "author" => options.author(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "fileName" => {
+                options.file_name(serde_json::from_value::<String>(value).map_err(invalid)?)
+            }
+            "date" => options.date(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "time" => options.time(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "maxBytes" => options.max_bytes(serde_json::from_value(value).map_err(invalid)?),
+            "maxPages" => options.max_pages(serde_json::from_value(value).map_err(invalid)?),
+            _ => return Err(format!("unknown option {field}")),
+        };
+    }
+    Ok(options)
+}
+
+fn pdf_error_prefix(error: &xlsx_engine::WorkbookError) -> &'static str {
+    use xlsx_engine::WorkbookError;
+    match error {
+        WorkbookError::InvalidRequest(_) | WorkbookError::SheetOutOfRange(_) => "pdf-invalid",
+        WorkbookError::InvalidOperation(message) if message == "no printable pages" => {
+            "pdf-invalid"
+        }
+        WorkbookError::InvalidOperation(message) | WorkbookError::Raster(message)
+            if message.starts_with("print layout requires")
+                || (message.starts_with("PDF ") && message.ends_with(" limit exceeded"))
+                || matches!(
+                    message.as_str(),
+                    "PDF header or footer too long"
+                        | "PDF paper size exceeds limit"
+                        | "printed page number exceeds u32"
+                ) =>
+        {
+            "pdf-resource-limit"
+        }
+        WorkbookError::DisplayTooLarge { .. } => "pdf-resource-limit",
+        WorkbookError::Pdf(message) if message.starts_with("PDF ") => "pdf-resource-limit",
+        WorkbookError::Pdf(message) if message.starts_with("font ") => "pdf-font",
+        WorkbookError::FontSource(_) | WorkbookError::FontUnavailable { .. } => "pdf-font",
+        _ => "pdf-render",
     }
 }
 

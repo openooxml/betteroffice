@@ -2,11 +2,11 @@ use std::collections::{BTreeSet, HashSet};
 
 use ooxml_pdf::{Document, Metadata, Op, OutlineItem, Point, Warning, WarningKind, WriteOptions};
 use xlsx_parse::SheetPageSetup;
-use xlsx_raster::pdf::{PageGeometry, SheetPdfPainter};
+use xlsx_pdf::{PageGeometry, SheetPdfPainter};
 
 use crate::{Error, Result, SheetId, Workbook};
 
-pub use xlsx_raster::pdf::{PdfWarning, PdfWarningKind, pdf_warning_kind_name};
+pub use xlsx_pdf::{PdfWarning, PdfWarningKind, pdf_warning_kind_name};
 
 const MAX_WRITER_MEMORY: u64 = 1024 * 1024 * 1024;
 const MAX_PAGES: usize = 5_000;
@@ -129,7 +129,7 @@ impl Workbook {
                     },
                     &page.links,
                     page.header_footer,
-                    fonts.fonts(),
+                    fonts.pdf_fonts(),
                     &images,
                 )
                 .map_err(Error::Raster)?;

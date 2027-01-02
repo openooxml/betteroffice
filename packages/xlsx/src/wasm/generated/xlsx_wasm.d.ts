@@ -81,6 +81,12 @@ export class XlsxDocument {
     endPeerSnapshot(): void;
     exportMarkdownJson(options: string, markdown_options: string): string;
     /**
+     * Prints the workbook to vector PDF. Options are the same JSON object as
+     * the native binding: `sheets`, `includeHidden`, `title`, `author`,
+     * `fileName`, `date`, `time`, `maxBytes`, `maxPages`.
+     */
+    exportPdf(options_json: string): any;
+    /**
      * Export the committed workbook with the version it was read at; nothing recalculates.
      */
     exportStructuredJson(options: string): string;
@@ -312,6 +318,7 @@ export interface InitOutput {
     readonly xlsxdocument_encodeStateVector: (a: number) => [number, number];
     readonly xlsxdocument_endPeerSnapshot: (a: number) => void;
     readonly xlsxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly xlsxdocument_exportPdf: (a: number, b: number, c: number) => [number, number, number];
     readonly xlsxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_fillRangeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];

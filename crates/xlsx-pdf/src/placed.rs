@@ -3,11 +3,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ooxml_text::ShapedGlyph;
-use tiny_skia::{Color, Paint, Path, Rect, Transform};
 use xlsx_render::{DrawCmd, Rect as DlRect};
 
-use crate::font::{ITALIC_SHEAR, PX_PER_PT, Rotation, RunFace, TextRun, TextTarget};
-use crate::{RasterFonts, native};
+use crate::font::{
+    ITALIC_SHEAR, PX_PER_PT, PdfFonts, Rotation, RunFace, TextRun, TextTarget, glyph_path,
+};
+use crate::geom::{Color, Paint, Path, Rect, Transform};
+use crate::native;
 
 #[derive(Debug)]
 pub struct PlacedText {
@@ -58,7 +60,7 @@ pub struct PlacedGlyph {
 }
 
 pub fn place_text(
-    fonts: &RasterFonts,
+    fonts: &PdfFonts,
     command: &DrawCmd,
     width: u32,
     height: u32,
@@ -245,7 +247,6 @@ fn text_between(
         return (run.text.to_owned(), Vec::new());
     }
     let shear = if run.italic { ITALIC_SHEAR } else { 0.0 };
-    let mut cache = face.cache.borrow_mut();
     let mut ranges = BTreeMap::new();
     let mut halves = Vec::new();
     for cluster in glyphs.chunk_by(|a, b| a.source == b.source) {
@@ -255,7 +256,7 @@ fn text_between(
             continue;
         }
         for g in cluster {
-            let Some((path, _)) = crate::font::glyph_path(face, &mut cache, g.id, run.bold) else {
+            let Some(path) = glyph_path(face, g.id, run.bold) else {
                 continue;
             };
             let place = Transform::from_row(scale, 0.0, shear * scale, -scale, g.x, g.y);

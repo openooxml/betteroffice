@@ -951,7 +951,6 @@ const notYetCovered: string[] = [];
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/xlsx/src/wasm/enginePng.ts';
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS (packages/xlsx/src/wasm/enginePngFonts.ts:11)';
 const oneEngineOnly: OneEngineOnly[] = [
-  { name: 'XlsxDocument.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'Only the native workbook includes the PDF painter.' },
   { name: 'XlsxDocument.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'XlsxDocument.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },

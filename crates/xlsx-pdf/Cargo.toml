@@ -1,0 +1,34 @@
+[package]
+name = "betteroffice-xlsx-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+description = "Wasm-safe PDF backend for Excel display lists, without a rasterizer."
+readme = "README.md"
+keywords = ["xlsx", "spreadsheet", "pdf", "rendering"]
+categories = ["rendering", "graphics"]
+
+[lib]
+name = "xlsx_pdf"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] }
+ooxml-drawingml.workspace = true
+ooxml-pdf.workspace = true
+ooxml-text.workspace = true
+skrifa = "0.50"
+unicode-segmentation = "1.12"
+xlsx-render.workspace = true
+
+[dev-dependencies]
+xlsx-model.workspace = true
+xlsx-render = { workspace = true, features = ["test-counters"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libm.workspace = true
+ooxml-raster = { workspace = true, features = ["downscale"] }

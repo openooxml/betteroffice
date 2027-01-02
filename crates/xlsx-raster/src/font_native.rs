@@ -213,8 +213,6 @@ fn with_face<R>(
 ) -> R {
     match faces.get(index) {
         Some(face) => paint(RunFace {
-            #[cfg(feature = "pdf")]
-            data: &face.data,
             store: &stack.store,
             id: face.id,
             info: face.info,

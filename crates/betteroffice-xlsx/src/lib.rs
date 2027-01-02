@@ -11,11 +11,11 @@ pub use open_options::OpenOptions;
 mod authority;
 mod conditional;
 mod data_validation;
-#[cfg(feature = "raster")]
+#[cfg(any(feature = "raster", feature = "pdf"))]
 mod embedded_report;
 mod error;
 mod fill;
-#[cfg(all(feature = "fonts", feature = "raster"))]
+#[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
 mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;

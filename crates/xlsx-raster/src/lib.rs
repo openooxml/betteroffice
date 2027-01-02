@@ -3,11 +3,7 @@
 
 mod fmath;
 mod font;
-#[cfg(feature = "pdf")]
-pub mod pdf;
 mod picture;
-#[cfg(feature = "pdf")]
-mod placed;
 use std::collections::{HashMap, hash_map::Entry};
 
 pub use font::measure_text;

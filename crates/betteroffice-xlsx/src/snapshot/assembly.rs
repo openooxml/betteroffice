@@ -60,7 +60,7 @@ impl Lineage {
         let Workbook {
             #[cfg(feature = "fonts")]
                 font_manager: _,
-            #[cfg(all(feature = "fonts", feature = "raster"))]
+            #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
                 fonts: _,
             authority: _,
             mode: _,
@@ -2122,7 +2122,7 @@ impl WorkbookSnapshotBuilder {
                 crate::OpenOptions::default().font_loading,
             )
             .map_err(|source| error(source.to_string()))?,
-            #[cfg(all(feature = "fonts", feature = "raster"))]
+            #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
             fonts: Mutex::new(crate::font::FontRegistry::default()),
             authority: super::AuthoritySlot::built(authority),
             mode: WorkbookMode::Standalone,

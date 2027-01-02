@@ -105,13 +105,6 @@ impl RasterFonts {
             .map(Arc::clone)
     }
 
-    #[cfg(feature = "pdf")]
-    #[doc(hidden)]
-    pub fn print_font_data(&self, family: &str, bold: bool, italic: bool) -> &[u8] {
-        self.font_data(family, bold, italic)
-            .unwrap_or(font::FONT_BYTES)
-    }
-
     pub fn font_data(&self, family: &str, bold: bool, italic: bool) -> Option<&[u8]> {
         self.chain(family, bold, italic)
             .first()

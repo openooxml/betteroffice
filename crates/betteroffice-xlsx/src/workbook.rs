@@ -589,7 +589,7 @@ struct FreshRecalculation {
 pub struct Workbook {
     #[cfg(feature = "fonts")]
     pub(crate) font_manager: betteroffice_fonts::FontManager,
-    #[cfg(all(feature = "fonts", feature = "raster"))]
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
     pub(crate) fonts: Mutex<crate::font::FontRegistry>,
     authority: AuthoritySlot,
     mode: WorkbookMode,
@@ -1357,7 +1357,7 @@ impl Workbook {
                 &crate::OpenOptions::default().font_source,
                 crate::OpenOptions::default().font_loading,
             )?,
-            #[cfg(all(feature = "fonts", feature = "raster"))]
+            #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
             fonts: Mutex::new(crate::font::FontRegistry::default()),
         };
         if build_graph {
@@ -10639,7 +10639,7 @@ impl Workbook {
                 &crate::OpenOptions::default().font_source,
                 crate::OpenOptions::default().font_loading,
             )?,
-            #[cfg(all(feature = "fonts", feature = "raster"))]
+            #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
             fonts: Mutex::new(crate::font::FontRegistry::default()),
         })
     }
