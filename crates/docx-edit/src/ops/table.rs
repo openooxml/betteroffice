@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
+use yrs::types::text::{Diff, YChange};
 use yrs::{
     Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut,
 };
@@ -29,6 +29,10 @@ use crate::{
     Position, STORIES, check_position, insertion_attrs, is_identity_key, is_pilcrow, map_string,
     out_len, revision_value, story_ref,
 };
+
+mod convert;
+
+pub(crate) use convert::{REPLACED_BLOCKS, Separator};
 
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
@@ -1378,6 +1382,23 @@ fn covering<'a>(anchors: &'a [CellAnchor], row: usize, column: usize) -> Option<
     })
 }
 
+fn insert_table_embed(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    at: u32,
+    data: &TableData,
+) -> MapRef {
+    let table = story.insert_embed_with_attributes(
+        txn,
+        at,
+        MapPrelim::default(),
+        insertion_attrs(None, None),
+    );
+    table.insert(txn, KIND_KEY, "table");
+    write_table(txn, &table, data);
+    table
+}
+
 fn table_at<T: ReadTxn>(txn: &T, locator: &TableLocator) -> OpResult<(TextRef, MapRef, u32)> {
     let story = match story_ref(txn, &locator.story) {
         Ok(story) => story,
@@ -1828,29 +1849,32 @@ fn snapshot_story<T: ReadTxn>(story: &TextRef, txn: &T) -> OpResult<Vec<StoryChu
     story
         .diff(txn, YChange::identity)
         .into_iter()
-        .map(|diff| {
-            let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();
-            let insert = match diff.insert {
-                Out::Any(Any::String(text)) => StoryInsert::Text(text.to_string()),
-                Out::YMap(map) => {
-                    let entries = map
-                        .iter(txn)
-                        .map(|(key, value)| match value {
-                            Out::Any(value) => Ok((key.to_string(), value)),
-                            _ => Err(invalid("a story embed property must be JSON-shaped")),
-                        })
-                        .collect::<OpResult<Vec<_>>>()?;
-                    StoryInsert::Embed(entries)
-                }
-                _ => return Err(invalid("cell story contains an unsupported shared value")),
-            };
-            Ok(StoryChunk { insert, attrs })
-        })
+        .map(|diff| story_chunk(diff, txn))
         .collect()
+}
+
+fn story_chunk<T: ReadTxn>(diff: Diff<YChange>, txn: &T) -> OpResult<StoryChunk> {
+    let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();
+    let insert = match diff.insert {
+        Out::Any(Any::String(text)) => StoryInsert::Text(text.to_string()),
+        Out::YMap(map) => {
+            let entries = map
+                .iter(txn)
+                .map(|(key, value)| match value {
+                    Out::Any(value) => Ok((key.to_string(), value)),
+                    _ => Err(invalid("a story embed property must be JSON-shaped")),
+                })
+                .collect::<OpResult<Vec<_>>>()?;
+            StoryInsert::Embed(entries)
+        }
+        _ => return Err(invalid("cell story contains an unsupported shared value")),
+    };
+    Ok(StoryChunk { insert, attrs })
 }
 
 struct MergedCommentRange {
     index: usize,
+    story: String,
     start: u32,
     end: u32,
     start_assoc: Assoc,
@@ -1858,6 +1882,7 @@ struct MergedCommentRange {
 }
 
 struct MergedComment {
+    id: String,
     comment: MapRef,
     anchors: Vec<Any>,
     ranges: Vec<MergedCommentRange>,
@@ -1871,7 +1896,7 @@ fn merged_comments<T: ReadTxn>(
     let Some(comments) = txn.get_map(crate::COMMENTS) else {
         return Ok(moved);
     };
-    for (_, value) in comments.iter(txn) {
+    for (id, value) in comments.iter(txn) {
         let Out::YMap(comment) = value else {
             continue;
         };
@@ -1900,6 +1925,7 @@ fn merged_comments<T: ReadTxn>(
             }
             ranges.push(MergedCommentRange {
                 index,
+                story: anchor.story,
                 start: offset + start.index,
                 end: offset + end.index,
                 start_assoc: anchor.start.assoc,
@@ -1908,6 +1934,7 @@ fn merged_comments<T: ReadTxn>(
         }
         if !ranges.is_empty() {
             moved.push(MergedComment {
+                id: id.to_owned(),
                 comment,
                 anchors: anchors.to_vec(),
                 ranges,
@@ -1940,23 +1967,33 @@ fn move_merged_comments(
 fn append_story(txn: &mut TransactionMut<'_>, destination: &TextRef, chunks: &[StoryChunk]) {
     let mut at = destination.len(txn);
     for chunk in chunks {
-        match &chunk.insert {
-            StoryInsert::Text(text) => {
-                destination.insert_with_attributes(txn, at, text, chunk.attrs.clone());
-                at += text.encode_utf16().count() as u32;
+        at += insert_chunk(txn, destination, at, chunk);
+    }
+}
+
+/// Inserts `chunk` at `at` and returns its length.
+fn insert_chunk(
+    txn: &mut TransactionMut<'_>,
+    destination: &TextRef,
+    at: u32,
+    chunk: &StoryChunk,
+) -> u32 {
+    match &chunk.insert {
+        StoryInsert::Text(text) => {
+            destination.insert_with_attributes(txn, at, text, chunk.attrs.clone());
+            utf16_len(text)
+        }
+        StoryInsert::Embed(entries) => {
+            let map = destination.insert_embed_with_attributes(
+                txn,
+                at,
+                MapPrelim::default(),
+                chunk.attrs.clone(),
+            );
+            for (key, value) in entries {
+                map.insert(txn, key.clone(), value.clone());
             }
-            StoryInsert::Embed(entries) => {
-                let map = destination.insert_embed_with_attributes(
-                    txn,
-                    at,
-                    MapPrelim::default(),
-                    chunk.attrs.clone(),
-                );
-                for (key, value) in entries {
-                    map.insert(txn, key.clone(), value.clone());
-                }
-                at += 1;
-            }
+            1
         }
     }
 }
@@ -2765,6 +2802,62 @@ impl EditingDoc {
         ))
     }
 
+    /// A table of equal columns with the borders, and where the file has it the style, of Table
+    /// Grid. Its cells name fresh stories the caller creates; `revision` tracks every row as
+    /// inserted.
+    fn blank_table(
+        &self,
+        used: &mut HashSet<String>,
+        base: &str,
+        (rows, columns): (usize, usize),
+        revision: Option<&Any>,
+    ) -> OpResult<TableData> {
+        let source = self.source_metadata();
+        // A copy in a document without the style, or a peer without the file, has only the borders
+        // of the cells. Row and column edits keep those in place, so a style that draws its edges
+        // differently is not taken.
+        let style = source.as_deref().and_then(|source| {
+            let id = source.table_style_named("Table Grid")?;
+            Some((source.uniform_table_edge(&id)?, id))
+        });
+        let (edge, style) = match style {
+            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
+            None => (default_edge(), None),
+        };
+        let sides = ["top", "bottom", "left", "right"];
+        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
+        let table_rows = (0..rows).map(|row| RowData {
+            tr_pr: revision
+                .map(|revision| (TR_INS.to_owned(), revision.clone()))
+                .into_iter()
+                .collect(),
+            cells: (0..columns)
+                .map(|column| CellData {
+                    tc_pr: HashMap::from([
+                        ("rowspan".to_owned(), Any::Number(1.0)),
+                        ("colspan".to_owned(), Any::Number(1.0)),
+                        ("borders".to_owned(), borders.clone()),
+                    ]),
+                    story: fresh_cell_story(used, base, row, column, self.client_id()),
+                })
+                .collect(),
+        });
+        let rows = table_rows.collect();
+        let width = (9360.0 / columns as f64).floor().max(1.0);
+        let mut tbl_pr = HashMap::from([
+            ("width".to_owned(), Any::Number(9360.0)),
+            ("widthType".to_owned(), Any::from("dxa")),
+        ]);
+        if let Some(style) = style {
+            tbl_pr.insert("styleId".to_owned(), Any::from(style));
+        }
+        Ok(TableData {
+            tbl_pr,
+            grid: vec![Any::Number(width); columns],
+            rows,
+        })
+    }
+
     /// Inserts a rectangular structural table at a story position. Each cell
     /// receives an independent one-paragraph story. In suggesting mode every
     /// row carries the same `trIns` revision, so one resolve action accepts or
@@ -2824,67 +2917,15 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let source = self.source_metadata();
-        // A copy in a document without the style, or a peer without the file, has only the borders
-        // of the cells. Row and column edits keep those in place, so a style that draws its edges
-        // differently is not taken.
-        let style = source.as_deref().and_then(|source| {
-            let id = source.table_style_named("Table Grid")?;
-            Some((source.uniform_table_edge(&id)?, id))
-        });
-        let (edge, style) = match style {
-            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
-            None => (default_edge(), None),
-        };
-        let sides = ["top", "bottom", "left", "right"];
-        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
-        let mut table_rows = Vec::with_capacity(rows as usize);
-        for row in 0..rows as usize {
-            let mut cells = Vec::with_capacity(columns as usize);
-            for column in 0..columns as usize {
-                let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
-                let tc_pr = HashMap::from([
-                    ("rowspan".to_owned(), Any::Number(1.0)),
-                    ("colspan".to_owned(), Any::Number(1.0)),
-                    ("borders".to_owned(), borders.clone()),
-                ]);
-                cells.push(CellData {
-                    tc_pr,
-                    story: story_id.clone(),
-                });
-                created_story_ids.push(story_id);
-                new_para_ids.push(para_id);
-            }
-            let mut tr_pr = HashMap::new();
-            if let Some(revision) = revision.as_ref() {
-                tr_pr.insert(TR_INS.to_owned(), revision.clone());
-            }
-            table_rows.push(RowData { tr_pr, cells });
+        let size = (rows as usize, columns as usize);
+        let data = self.blank_table(&mut used, &base, size, revision.as_ref())?;
+        for cell in data.rows.iter().flat_map(|row| &row.cells) {
+            new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, &cell.story)?);
+            created_story_ids.push(cell.story.clone());
         }
-        let width = (9360.0 / columns as f64).floor().max(1.0);
-        let mut tbl_pr = HashMap::from([
-            ("width".to_owned(), Any::Number(9360.0)),
-            ("widthType".to_owned(), Any::from("dxa")),
-        ]);
-        if let Some(style) = style {
-            tbl_pr.insert("styleId".to_owned(), Any::from(style));
-        }
-        let data = TableData {
-            tbl_pr,
-            grid: vec![Any::Number(width); columns as usize],
-            rows: table_rows,
-        };
         let ends = SuggestionEnds::at(&story, &txn, at.index, None);
-        let table = story.insert_embed_with_attributes(
-            &mut txn,
-            at.index,
-            MapPrelim::default(),
-            insertion_attrs(None, None),
-        );
+        insert_table_embed(&mut txn, &story, at.index, &data);
         ends.write(&mut txn, &story, at.index + 1);
-        table.insert(&mut txn, KIND_KEY, "table");
-        write_table(&mut txn, &table, &data);
         let mut receipt = receipt(
             locator,
             Some(&data),
@@ -6958,7 +6999,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 19] = [
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 21] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
@@ -6972,6 +7013,13 @@ mod tests {
             doc.delete_column(ctx, &first_cell(held))
         }),
         ("delete_table", |doc, ctx, held| doc.delete_table(ctx, held)),
+        ("table_to_text", |doc, _, held| {
+            doc.table_to_text(held, Separator::Paragraph, true)
+        }),
+        ("text_to_table", |doc, _, held| {
+            // The paragraph after the table.
+            doc.text_to_table(&held.story, (1, 1), Separator::Paragraph, None)
+        }),
         ("merge_cells", |doc, ctx, held| {
             let second = CellLoc::new(held.story.clone(), held.table_index, 0, 1);
             doc.merge_cells(ctx, &TableRange::new(first(held), second))

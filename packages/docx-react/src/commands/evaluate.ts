@@ -39,6 +39,8 @@ export interface DocxCommandEnvironment {
   status: 'ready' | 'loading' | 'empty' | 'unavailable';
   readOnly: boolean;
   mode: EditorMode;
+  /** Others can edit the document at the same time. */
+  shared?: boolean;
   modeControl: DocxCommandControl;
   sidebarOpen: boolean;
   sidebarControl: DocxCommandControl;
@@ -78,6 +80,7 @@ const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
   'read-only': 'commands.reasons.readOnly',
   'viewing-mode': 'commands.reasons.viewingMode',
   'suggesting-unsupported': 'commands.reasons.suggestingUnsupported',
+  'collaboration-unsupported': 'commands.reasons.collaborationUnsupported',
   'selection-required': 'commands.reasons.selectionRequired',
   'unsupported-selection': 'commands.reasons.unsupportedSelection',
   'unsupported-story': 'commands.reasons.unsupportedStory',
@@ -209,6 +212,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 const NAMED_TABLE_ACTIONS: readonly string[] = [
   'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
   'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'sortTable', 'openTableSort',
+  'convertToText', 'openConvertToText',
 ];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
@@ -369,6 +373,10 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
         const spacing = value[key];
         return spacing === undefined || (finite(spacing) && spacing >= 0 && spacing <= 31680);
       });
+    case 'convertTextToTable':
+      return value === null || (isRecord(value) && cellSeparator(value.separator) &&
+        (value.columns === undefined || (Number.isInteger(value.columns) &&
+          (value.columns as number) >= 1 && (value.columns as number) <= MAX_TABLE_COLUMNS)));
     case 'insertTable':
       return (
         isRecord(value) &&
@@ -406,6 +414,11 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
 /** Whether `id` runs without arguments, so a shortcut can trigger it directly. */
 export function acceptsNullArgs(id: DocxCommandId): boolean {
   return validArgs(id, null);
+}
+
+/** Whether `value` names what stands between two cells in text. */
+function cellSeparator(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:paragraph|tab|[^\p{Cc}\p{Cs}\uFFFE\uFFFF])$/u.test(value);
 }
 
 function validTableAction(value: unknown): boolean {
@@ -462,6 +475,11 @@ function validTableAction(value: unknown): boolean {
       return typeof value.cantSplit === 'boolean';
     case 'columnWidth':
       return finite(value.width) && value.width > 0;
+    case 'convertToText':
+      return (
+        cellSeparator(value.separator) &&
+        [undefined, true, false].includes(value.nestedTables as boolean | undefined)
+      );
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -500,6 +518,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
     case 'borderDiagonalDown':
     case 'borderDiagonalUp':
       return table.cellDiagonals ? null : 'unsupported-command';
+    case 'convertToText':
+    case 'openConvertToText':
+      return env.shared ? 'collaboration-unsupported' : null;
     default:
       return null;
   }
@@ -682,6 +703,12 @@ function evaluate<K extends DocxCommandId>(
           (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
           suggestingGate(env),
       };
+    case 'convertTextToTable': {
+      const gate = bodyGate(env) ?? (env.tableActions ? suggestingGate(env) : 'unsupported-command') ??
+        (env.shared ? 'collaboration-unsupported' : null);
+      if (gate) return { gate };
+      return context?.hasSelection ? { gate: null } : { gate: 'selection-required', reasonKey: 'commands.reasons.textSelectionRequired' };
+    }
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':

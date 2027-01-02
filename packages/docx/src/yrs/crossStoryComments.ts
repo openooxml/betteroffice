@@ -47,7 +47,7 @@ const BETWEEN_END_AND_REFERENCE = new Set(['commentRangeStart', 'commentRangeEnd
 const CARRIERS = new Set(['opaqueDrawing', 'shape', 'drawing', 'chart']);
 
 /** Every comment mark `value` holds at any depth, as objects or as markup in its strings. */
-function marksIn(value: unknown): Array<[Kind, number]> {
+export function marksIn(value: unknown): Array<[Kind, number]> {
   const found = new Map<string, [Kind, number]>();
   const visit = (node: unknown): void => {
     if (typeof node === 'string') {

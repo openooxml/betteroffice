@@ -68,6 +68,8 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'autoFitContents' },
   { type: 'sortTable', keys: [{ column: 0, direction: 'ascending' }], header: true, rows: 'all' },
   { type: 'openTableSort' },
+  { type: 'convertToText', separator: 'tab' },
+  { type: 'openConvertToText' },
 ];
 
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
@@ -82,6 +84,8 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'autoFitContents',
   'sortTable',
   'openTableSort',
+  'convertToText',
+  'openConvertToText',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS = new Set([
@@ -102,7 +106,7 @@ function tableKey(action: DocxTableAction): string {
 
 describe('command gate', () => {
   test('every command but the table of contents is available while editing', () => {
-    const env = testEnvironment();
+    const env = testEnvironment({ tableActions: new Set() });
     const unavailable = DOCX_COMMAND_IDS.filter((id) => codeOf(id, env) !== null);
     expect(unavailable).toEqual(['insertTOC']);
     expect(codeOf('insertTOC', env)).toBe('unsupported-command');
@@ -209,6 +213,19 @@ describe('command gate', () => {
       expect(gate({ mode: 'suggesting' })).toBe('suggesting-unsupported');
       expect(gate({ readOnly: true })).toBe('read-only');
     }
+  });
+
+  test('converting text to a table needs selected text in the body', () => {
+    const tableActions = new Set(['convertToText']);
+    const state = (overrides: Partial<DocxCommandEnvironment>) => evaluateDocxCommand('convertTextToTable', null, testEnvironment(overrides));
+    expect(state({ tableActions }).enabled).toBe(true);
+    const caret = { context: { ...PLAIN_CONTEXT, hasSelection: false }, fontFamily: 'Arial', fontSize: 11 };
+    expect(state({ tableActions, selection: caret })).toEqual({ enabled: false,
+      disabledReason: { code: 'selection-required', message: 'commands.reasons.textSelectionRequired' } });
+    expect(state({ tableActions, bodyStory: false })).toMatchObject({ disabledReason: { code: 'unsupported-story' } });
+    expect(state({ tableActions, mode: 'suggesting' })).toMatchObject({ disabledReason: { code: 'suggesting-unsupported' } });
+    expect(state({ tableActions, shared: true })).toMatchObject({ disabledReason: { code: 'collaboration-unsupported' } });
+    expect(state({})).toMatchObject({ disabledReason: { code: 'unsupported-command' } });
   });
 
   test('table actions keep their specific reasons in every mode', () => {

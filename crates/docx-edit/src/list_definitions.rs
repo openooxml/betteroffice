@@ -306,6 +306,19 @@ fn numbered_by_style(values: &BTreeMap<String, Any>) -> bool {
         && map_number(style, "numId").is_some_and(|id| map_number(num_pr, "numId") == Some(id))
 }
 
+/// Takes a paragraph with `values` off its list. One whose style numbers it, even if another list
+/// was in its place, keeps the `numId` 0 that holds it off that numbering.
+pub(crate) fn leave_list(values: &mut BTreeMap<String, Any>, style_numbers: bool) {
+    let by_style = style_numbers || numbered_by_style(values);
+    values.retain(|key, _| {
+        !SOURCE_LIST_KEYS.contains(&key.as_str()) && key != LIST_DEF && key != LIST_LEVEL_INDENTS
+    });
+    if by_style {
+        let off = ["numId", "ilvl"].map(|key| (key.to_owned(), Any::Number(0.0)));
+        values.insert("numPr".to_owned(), Any::from(HashMap::from(off)));
+    }
+}
+
 /// The attributes that put a paragraph on level `level` of the created list `key` of `kind`.
 fn created_attrs(kind: ListKind, key: &str, level: f64) -> BTreeMap<String, Any> {
     let num_id = kind.marker_num_id();

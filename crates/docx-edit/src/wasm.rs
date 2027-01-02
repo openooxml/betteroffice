@@ -186,6 +186,18 @@ impl From<EngineError> for JsValue {
                 );
                 value.into()
             }
+            EngineErrorKind::TableConversionRefused { reason } => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("TableConversionRefusedError");
+                for (key, text) in [("code", "table-conversion-refused"), ("reason", reason)] {
+                    let _ = js_sys::Reflect::set(
+                        &value,
+                        &JsValue::from_str(key),
+                        &JsValue::from_str(text),
+                    );
+                }
+                value.into()
+            }
         }
     }
 }
@@ -1732,6 +1744,40 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .delete_table(table_json, author_name, author_date)
+            .map_err(JsValue::from)
+    }
+
+    /// Replaces the table `table_json` ([`TableLocator`]) names with the text of its cells, with
+    /// `separator` (`paragraph`, `tab` or one character) between them. `nested_tables` also
+    /// unrolls the tables inside cells, which a separator character always does. Always a plain
+    /// local edit. Throws a `TableConversionRefusedError` with a `reason`, before any write,
+    /// when the text could not keep something the cells hold.
+    pub fn table_to_text(
+        &self,
+        table_json: &str,
+        separator: &str,
+        nested_tables: bool,
+    ) -> Result<String, JsValue> {
+        self.core
+            .table_to_text(table_json, separator, nested_tables)
+            .map_err(JsValue::from)
+    }
+
+    /// Replaces the paragraphs of `story` from `first_para_id` to `last_para_id` with a table: a
+    /// row for each, a cell for each stretch between separators, or with the separator
+    /// `paragraph`, a cell for each paragraph. Without `columns` (1 to 63) the longest row sets
+    /// their count. Always a plain local edit. Throws a `TableConversionRefusedError` with a
+    /// `reason`, before any write, when cells could not keep something the text holds.
+    pub fn text_to_table(
+        &self,
+        story: &str,
+        first_para_id: &str,
+        last_para_id: &str,
+        separator: &str,
+        columns: Option<u32>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .text_to_table(story, first_para_id, last_para_id, separator, columns)
             .map_err(JsValue::from)
     }
 

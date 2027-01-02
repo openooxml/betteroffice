@@ -773,6 +773,7 @@ describe('overflow coverage', () => {
       'Distribute columns evenly',
       'Auto-fit to contents',
       'Toggle no-wrap',
+      'Convert to text...',
       'Table properties...',
     ]);
     expect(labels(find(tree, ['Table', 'Borders']))).toEqual([

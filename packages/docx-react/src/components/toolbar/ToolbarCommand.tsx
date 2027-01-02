@@ -98,6 +98,7 @@ const COMMAND_ICONS: Partial<Record<DocxCommandId, string>> = {
   insertLink: 'link',
   insertImage: 'image',
   insertTable: 'grid_on',
+  convertTextToTable: 'table',
   insertPageBreak: 'page_break',
   insertSectionBreakNextPage: 'horizontal_rule',
   insertSectionBreakContinuous: 'border_horizontal',
@@ -544,6 +545,7 @@ const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKe
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },
+  { action: { type: 'openConvertToText' }, labelKey: 'tableAdvanced.convertToText' },
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
 

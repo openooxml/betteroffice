@@ -246,6 +246,7 @@ impl EditSessionCore {
     /// Every comment the session holds, sorted by id:
     /// `[{"id","author","date","done","parentId","body"}, …]`, `parentId`
     /// null for a top-level comment and `body` the JSON value it was given.
+    /// `"placed": true` joins them once an edit gave the comment other ranges.
     pub fn list_comments(&self) -> EngineResult<String> {
         let comments = self
             .engine
@@ -254,14 +255,22 @@ impl EditSessionCore {
             .map_err(EngineError::message)?;
         let mut items = Vec::with_capacity(comments.len());
         for comment in comments {
-            items.push(json!({
+            let mut item = json!({
                 "id": comment.id,
                 "author": comment.author,
                 "date": comment.date,
                 "done": comment.done,
                 "parentId": comment.parent_id,
                 "body": serde_json::to_value(&comment.body).map_err(EngineError::message)?,
-            }));
+            });
+            let doc = self.engine.doc();
+            if doc
+                .comment_was_placed(&comment.id)
+                .map_err(EngineError::message)?
+            {
+                item["placed"] = json!(true);
+            }
+            items.push(item);
         }
         serde_json::to_string(&items).map_err(EngineError::message)
     }

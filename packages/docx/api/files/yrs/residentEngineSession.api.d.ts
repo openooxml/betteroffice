@@ -66,6 +66,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
     fittedColumnWidths(table: YrsTableLoc): number[] | null;
     fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
+    /** Replaces a table with the text of its cells; throws a coded refusal when the text could not keep something. */
+    tableToText(table: YrsTableLoc, separator: string, nestedTables: boolean): YrsTableReceipt;
+    /** Replaces the paragraphs from `first` to `last` with a table; throws a coded refusal when cells could not keep something. */
+    textToTable(story: string, first: string, last: string, separator: string, columns?: number): YrsTableReceipt;
     splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
     /**
      * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.

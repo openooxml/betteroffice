@@ -26,6 +26,10 @@ pub struct Table {
     pub property_changes: Option<Vec<TablePropertyChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<Vec<f64>>,
+    /// The source tracks a change of the grid (`w:tblGridChange`) or of the exceptions of a row
+    /// (`w:tblPrExChange`), which the model does not hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread_revisions: bool,
     pub rows: Vec<TableRow>,
     /// Bookmark boundaries after the last row, as source XML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +47,7 @@ impl Table {
             formatting: None,
             property_changes: None,
             column_widths: None,
+            unread_revisions: false,
             rows: Vec::new(),
             trailing_bookmarks: None,
         }

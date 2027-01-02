@@ -92,6 +92,9 @@ export type DocxTableAction =
       rows: 'all' | 'selected';
     }
   | { type: 'openTableSort' }
+  /** Replaces the table with its text; `separator` is `paragraph`, `tab` or one character, and any but `paragraph` unrolls nested tables too. */
+  | { type: 'convertToText'; separator: string; nestedTables?: boolean }
+  | { type: 'openConvertToText' }
   | { type: 'applyTableStyle'; styleId: string };
 
 /**
@@ -196,6 +199,8 @@ export interface DocxCommandArgs {
    */
   insertEquation: { omml: string };
   insertTable: { rows: number; columns: number };
+  /** `null` opens the dialog. The separator is `paragraph`, `tab` or one character. */
+  convertTextToTable: { separator: string; columns?: number } | null;
   insertPageBreak: null;
   /** Adds an empty footnote after the selection and puts the caret in it. */
   insertFootnote: null;
@@ -288,6 +293,7 @@ export interface DocxCommandValues {
   setShape: null;
   insertEquation: null;
   insertTable: null;
+  convertTextToTable: null;
   insertPageBreak: null;
   insertFootnote: null;
   deleteFootnote: null;
@@ -332,6 +338,7 @@ export type DocxCommandDisabledCode =
   | 'read-only'
   | 'viewing-mode'
   | 'suggesting-unsupported'
+  | 'collaboration-unsupported'
   | 'selection-required'
   | 'unsupported-selection'
   | 'unsupported-story'

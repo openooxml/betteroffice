@@ -18,7 +18,7 @@ import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUna
 export type TableCommandKind =
   | 'autoFitTable'
   | 'insertTableRow' | 'insertTableColumn'
-  | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
+  | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'convertTableToText'
   | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
   | 'setTableHeaderRows';
 
@@ -45,7 +45,7 @@ export interface DocxTableCommandTarget {
 
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
-  deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  deleteTable: true, convertTableToText: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
   autoFitTable: true,
   setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
@@ -451,6 +451,12 @@ export function applyTableCommand(
       place(engine.deleteTable(target.table, command.payload.suggesting).deletedTable
         ? target.near : caretInCellStory(engine, keep.story, keep));
       break;
+    case 'convertTableToText': {
+      const { separator, nestedTables = false } = command.payload;
+      const [paraId] = engine.tableToText(target.table, separator, nestedTables).newParaIds;
+      place(paraId === undefined ? null : { story: target.table.story, paraId, offset: 0 });
+      break;
+    }
     case 'mergeTableCells': {
       engine.mergeCells(target.range);
       const surviving = readCellSelection(engine)?.anchor ?? target.range.anchor;

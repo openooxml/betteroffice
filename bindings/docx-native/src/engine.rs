@@ -720,6 +720,13 @@ fn map_error(env: Env, error: EngineError) -> Error {
                 exception.set_named_property("code", "locked-target")?;
                 env.throw(exception)
             }
+            EngineErrorKind::TableConversionRefused { reason } => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "TableConversionRefusedError")?;
+                exception.set_named_property("code", "table-conversion-refused")?;
+                exception.set_named_property("reason", reason)?;
+                env.throw(exception)
+            }
         }
     })();
     match result {
@@ -4449,6 +4456,36 @@ impl EditSession {
             .table_payload(&story, table_index)
             .map_err(|error| map_error(env, error))
             .map(optional_result)
+    }
+
+    #[napi(catch_unwind, js_name = "table_to_text")]
+    pub fn table_to_text(
+        &self,
+        env: Env,
+        table_json: String,
+        separator: String,
+        nested_tables: bool,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .table_to_text(&table_json, &separator, nested_tables)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "text_to_table")]
+    pub fn text_to_table(
+        &self,
+        env: Env,
+        story: String,
+        first_para_id: String,
+        last_para_id: String,
+        separator: String,
+        columns: Option<u32>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .text_to_table(&story, &first_para_id, &last_para_id, &separator, columns)
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "toggle_mark")]

@@ -1378,6 +1378,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.insert_equation', mutates: true, call: ({ session: s }) => s.insert_equation(...span(s, 'Second body', 0, 6), '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>') },
   { method: 'EditSession.insert_line_break', mutates: true, call: ({ session: s }) => s.insert_line_break('body', paraId(s, 'Second body'), 3) },
   { method: 'EditSession.insert_table', mutates: true, call: ({ session: s }) => s.insert_table('body', paraId(s, 'Final'), 0, 1, 2) },
+  { method: 'EditSession.text_to_table', mutates: true, call: ({ session: s }) => s.text_to_table('body', paraId(s, 'First body'), paraId(s, 'Second body'), ' ', 2) },
   { method: 'EditSession.format_range', mutates: true, call: ({ session: s }) => s.format_range(...span(s, 'First body', 0, 5), JSON.stringify({ bold: true })) },
   defineRow({
     method: 'EditSession.clear_formatting',
@@ -1593,6 +1594,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.delete_row', mutates: true, call: ({ session: s }) => s.delete_row(cellRange([0, 0], [0, 1])) },
   { method: 'EditSession.delete_column', mutates: true, call: ({ session: s }) => s.delete_column(cellRange([0, 0], [1, 0])) },
   { method: 'EditSession.delete_table', mutates: true, call: ({ session: s }) => s.delete_table(TABLE_LOC) },
+  { method: 'EditSession.table_to_text', mutates: true, call: ({ session: s }) => s.table_to_text(TABLE_LOC, 'tab', true) },
   { method: 'EditSession.merge_cells', mutates: true, call: ({ session: s }) => s.merge_cells(cellRange([0, 0], [0, 1])) },
   defineRow({
     method: 'EditSession.split_cell',
