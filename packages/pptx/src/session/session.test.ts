@@ -12,7 +12,7 @@ import type { PptxEditRequest, PptxReadResult } from '../edits';
 import {
   decodeTiffImage, initWasm, openPresentation, type PresentationHandle,
 } from '../wasm/loader';
-import { PptxDocument } from '../wasm/engine';
+import { applyUpdate, engineKind, PptxDocument, runCommand } from '../wasm/engine';
 import { createPresentationSession, type PresentationSession } from './client';
 import { createPresentationSessionHost } from './host';
 import {
@@ -23,6 +23,8 @@ import {
   type PresentationSessionMethods,
   type PresentationWireFrame,
 } from './methods';
+
+const snapshotDoor = (engineKind === 'native' ? 'snapshotJson' : 'snapshotMessage') as 'snapshotMessage';
 
 const root = resolve(import.meta.dir, '../../../..');
 let fixture: Uint8Array;
@@ -117,7 +119,7 @@ describe('presentation sessions', () => {
       const summaries = snapshot.slides.map((slide, index) => ({
         id: slide.id, index, name: slide.name, layoutPartPath: slide.layoutPartPath,
       }));
-      const snapshotSpy = spyOn(PptxDocument.prototype, 'snapshotJson');
+      const snapshotSpy = spyOn(PptxDocument.prototype, snapshotDoor);
       try {
         worker = await session(9691, bytes);
         expect(worker.state).toEqual({
@@ -159,7 +161,7 @@ describe('presentation sessions', () => {
       documents.push(document);
       return document;
     });
-    const snapshotSpy = spyOn(PptxDocument.prototype, 'snapshotJson');
+    const snapshotSpy = spyOn(PptxDocument.prototype, snapshotDoor);
     let worker: PresentationSession | undefined;
     try {
       worker = await session(9692);
@@ -168,7 +170,7 @@ describe('presentation sessions', () => {
       await matchingFrame(worker, main, 0);
       const index = snapshot.slides.length;
       const inserted = main.insertSlide(index);
-      expect(JSON.parse(openedDocument.insertSlideJson(JSON.stringify({ index }))).slideId)
+      expect(runCommand(openedDocument, 'insertSlide', { index }).slideId)
         .toBe(inserted.slideId);
       await matchingFrame(worker, main, index);
       const summaries = await worker.call.slides();
@@ -177,7 +179,7 @@ describe('presentation sessions', () => {
         id: inserted.slideId, index, name: `Slide ${index + 1}`, layoutPartPath: null,
       });
       main.deleteSlide(inserted.slideId);
-      openedDocument.deleteSlideJson(JSON.stringify({ slideId: inserted.slideId }));
+      runCommand(openedDocument, 'deleteSlide', { slideId: inserted.slideId });
       await expect(worker.call.frame(index)).rejects.toThrow('out of range');
       await matchingFrame(worker, main, 0);
       expect(snapshotSpy).not.toHaveBeenCalled();
@@ -188,7 +190,7 @@ describe('presentation sessions', () => {
         peer.insertSlide(index);
         const update = peer.encodeStateAsUpdate();
         main.applyUpdate(update);
-        openedDocument.applyUpdateJson(update);
+        applyUpdate(openedDocument, update);
         snapshotSpy.mockClear();
         await matchingFrame(worker, main, index);
         for (const slide of await worker.call.slides()) {
@@ -196,7 +198,7 @@ describe('presentation sessions', () => {
         }
         const emptyUpdate = peer.encodeStateAsUpdate();
         main.applyUpdate(emptyUpdate);
-        openedDocument.applyUpdateJson(emptyUpdate);
+        applyUpdate(openedDocument, emptyUpdate);
         expect(await worker.call.slides()).toEqual([]);
         await expect(worker.call.frame(0)).rejects.toThrow('out of range');
         expect(snapshotSpy).not.toHaveBeenCalled();
@@ -592,7 +594,7 @@ describe('presentation sessions', () => {
       });
       let worker: PresentationSession | undefined;
       const snapshot = main.snapshot();
-      const snapshotSpy = spyOn(PptxDocument.prototype, 'snapshotJson');
+      const snapshotSpy = spyOn(PptxDocument.prototype, snapshotDoor);
       try {
         const pair = createInProcessPair();
         createPresentationSessionHost(pair.host);

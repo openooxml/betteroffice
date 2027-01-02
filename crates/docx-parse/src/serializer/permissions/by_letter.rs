@@ -246,6 +246,56 @@ pub(super) fn split(
         .collect()
 }
 
+/// Whether the permission `id`, which opened the paragraph `source` or has its ends in it, opens in
+/// `written`, which an edit made of it, no character that was shut, and what was put in only where
+/// all it took the place of was open. `None` where that is not known.
+pub(super) fn stays_shut(
+    source: &str,
+    written: &str,
+    id: &str,
+    stayed: &S13StayedUnits,
+) -> Option<bool> {
+    let (source, written) = (expanded(source), expanded(written));
+    let (source_tags, written_tags) = (tags(&source)?, tags(&written)?);
+    let (was, _) = opened_line(&source, &source_tags)?;
+    let whole = |now: &Line<'_, '_>| stayed.runs.iter().all(|run| run.width == now.width);
+    let now = match Line::new(&written, &written_tags, &[]).filter(whole) {
+        Some(now) => now,
+        None => opened_line(&written, &written_tags)
+            .map(|(now, _)| now)
+            .filter(whole)?,
+    };
+    (stayed.alone() && was.width == stayed.width).then_some(())?;
+    let open = |markers: Vec<Marker<'_>>, width| {
+        let end = |start| (markers.iter()).find(|at| at.start == start && at.id == id);
+        end(true).map_or(0, |at| at.unit)..end(false).map_or(width, |at| at.unit)
+    };
+    let had = open(markers(&source, &source_tags, &was)?, was.width);
+    let has = open(markers(&written, &written_tags, &now)?, now.width);
+    let opens = |units: Range<u32>| units.start.max(has.start) < units.end.min(has.end);
+    let held = |units: Range<u32>| had.start <= units.start && units.end <= had.end;
+    let (mut from, mut at) = (0, 0);
+    for run in &stayed.runs {
+        (from <= run.from && at <= run.at).then_some(())?;
+        let end = run.at + run.to - run.from;
+        let source = |unit: u32| run.from + unit.clamp(run.at, end) - run.at;
+        if opens(at..run.at) && !held(from..run.from)
+            || opens(run.at..end) && !held(source(has.start)..source(has.end))
+        {
+            return Some(false);
+        }
+        (from, at) = (run.to, end);
+    }
+    Some(!opens(at..now.width) || held(from..was.width))
+}
+
+/// Whether [`stays_shut`] holds for every permission with a marker in `written`.
+pub(super) fn all_stay_shut(source: &str, written: &str, stayed: &S13StayedUnits) -> bool {
+    super::read(written).is_some_and(|line| {
+        (line.markers.iter()).all(|at| stays_shut(source, written, &at.id, stayed) == Some(true))
+    })
+}
+
 /// A paragraph as the file has it, and the parts of it the model leaves out.
 pub(super) fn opened_line<'t, 'a>(
     xml: &'a str,

@@ -15,7 +15,7 @@ export interface ResidentControlTarget {
     at: ResidentControlPosition;
 }
 export interface ResidentControlWidget {
-    kind: 'checkbox' | 'dropdown' | 'date' | 'repeatingItem';
+    kind: 'checkbox' | 'dropdown' | 'date' | 'repeatingItem' | 'text';
     checked?: boolean;
     value?: string;
     items?: {

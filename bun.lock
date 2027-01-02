@@ -438,6 +438,7 @@
       "devDependencies": {
         "@types/bun": "^1.4.2",
         "@types/node": "^26.0.0",
+        "hyperfly": "1.1.2",
         "typescript": "^6.0.3",
       },
     },

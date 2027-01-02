@@ -146,7 +146,7 @@ pub struct DeckUndoManager {
 }
 
 #[cfg(any(feature = "engine", test))]
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, hyperfly_core::typed::Encode)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryReceipt {
     pub applied: bool,

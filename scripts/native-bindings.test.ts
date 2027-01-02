@@ -1023,7 +1023,8 @@ echo "$answer"`);
       'fail-fast': false,
       matrix: {
         include: [
-          { shard: 'docx', limit: 45 },
+          { shard: 'docx-1', limit: 45 },
+          { shard: 'docx-2', limit: 45 },
           { shard: 'xlsx', limit: 30 },
           { shard: 'pptx', limit: 30 },
         ],
@@ -1047,7 +1048,8 @@ echo "$answer"`);
       ['Test the xlsx packages on the native engine', 'xlsx'],
       ['Check engine surface', 'pptx'],
       ['Test the pptx packages on the native engine', 'pptx'],
-      ['Test the docx packages on the native engine', 'docx'],
+      ['Test the first half of the docx packages on the native engine', 'docx-1'],
+      ['Test the second half of the docx packages on the native engine', 'docx-2'],
       ['Test the agents package on the native engine', 'pptx'],
       ['Test the command-line package on the native engine', 'pptx'],
       ['Check native and wasm parity', 'pptx'],
@@ -1154,13 +1156,11 @@ echo "$answer"`);
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts'
     );
     expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(parity));
-    const docx = packageJob.steps.find(
-      (step: any) => step.name === 'Test the docx packages on the native engine'
-    );
-    expect(docx.run).toBe(
-      'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/'
-    );
-    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docx));
+    const docxHalves = packageJob.steps.filter((step: any) => step.name?.endsWith('half of the docx packages on the native engine'));
+    expect(docxHalves.map((step: any) => step.run)).toEqual([1, 2].map((half) =>
+      `bun test --isolate --shard=${half}/2 --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/`
+    ));
+    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docxHalves[0]));
     const pptx = packageJob.steps.find(
       (step: any) => step.name === 'Test the pptx packages on the native engine'
     );
@@ -1171,8 +1171,8 @@ echo "$answer"`);
       (step: any) => step.name === 'Test the agents package on the native engine'
     );
     expect(agents.run).toBe('bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/');
-    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docx));
-    expect(packageJob.steps.indexOf(docx)).toBeLessThan(packageJob.steps.indexOf(agents));
+    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docxHalves[0]));
+    expect(packageJob.steps.indexOf(docxHalves[0])).toBeLessThan(packageJob.steps.indexOf(agents));
     const surface = packageJob.steps.find((step: any) => step.name === 'Check engine surface');
     expect(surface.run).toContain('bun scripts/check-engine-surface.ts pptx-metafile');
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));

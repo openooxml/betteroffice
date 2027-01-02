@@ -24,7 +24,9 @@ pub mod relationship_types {
         "http://schemas.microsoft.com/office/2018/10/relationships/authors";
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TargetMode {
     #[default]
@@ -32,7 +34,7 @@ pub enum TargetMode {
     External,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Relationship {
     pub id: String,

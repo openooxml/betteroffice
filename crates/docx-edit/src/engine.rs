@@ -41,9 +41,9 @@ use docx_layout::regions::{
     effective_header_footer_refs, section_region_indices,
 };
 use docx_layout::types::{
-    BlockExtent, BlockId, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput, Layout,
-    LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent, Run,
-    SectionBreakType, SectionPageMargins,
+    BlockExtent, BlockId, BlockKey, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput,
+    Layout, LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent,
+    Run, SectionBreakType, SectionPageMargins,
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
@@ -6258,7 +6258,7 @@ struct RegionPlacementState {
     compact: Option<CompactRegionPlacement>,
 }
 
-type LineMarks = HashMap<(serde_json::Value, usize, usize), Vec<bool>>;
+type LineMarks = HashMap<(BlockKey, usize, usize), Vec<bool>>;
 
 struct CompactRegionPlacement {
     page_runs: Vec<(usize, docx_layout::types::Page)>,
@@ -8974,7 +8974,8 @@ impl EngineSession {
                 regions.even_and_odd_headers = value["headersFooters"]["evenAndOddHeaders"]
                     .as_bool()
                     .unwrap_or(false);
-                regions.watermark = value["headersFooters"].get("watermark").cloned();
+                regions.watermark =
+                    serde::Deserialize::deserialize(&value["headersFooters"]["watermark"]).ok();
                 regions.headers_footers = value.get("headersFooters").cloned();
             }
             let needs_regions = self
@@ -12755,7 +12756,7 @@ impl EngineSession {
             header_watermarks: regions
                 .header_watermarks
                 .values()
-                .any(|watermark| watermark["kind"] == "text"),
+                .any(docx_layout::display_list::WatermarkIn::is_text),
         }))
     }
 
@@ -18242,10 +18243,12 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ..Default::default()
         };
         for (index, page) in layout.pages.iter_mut().take(3).enumerate() {
-            page.put_line_marks(HashMap::from([(
-                (json!(index), index, index + 2),
-                vec![true, index == 1],
-            )]));
+            let key = (
+                BlockKey::from(&BlockId::Num(index as f64)),
+                index,
+                index + 2,
+            );
+            page.put_line_marks(HashMap::from([(key, vec![true, index == 1])]));
         }
         let pass = RegionPlacementState {
             phase: RegionPlacementPhase::Body,
@@ -18406,9 +18409,10 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             (-0.0_f64).to_bits()
         );
 
-        for (key, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
+        for (note_id, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
             let mut pass = make_pass(&primary);
-            pass.layout.pages[0].put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
+            let line = (BlockKey::Str("p1".into()), 0, 1);
+            pass.layout.pages[0].put_line_marks(HashMap::from([(line, vec![true])]));
             let pages = format!("{:?}", pass.layout.pages);
             let marks = page_marks(&pass.layout);
             Arc::make_mut(
@@ -18418,7 +18422,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     .as_mut()
                     .unwrap(),
             )
-            .insert(key.to_owned(), height);
+            .insert(note_id.to_owned(), height);
             assert!(!pass.compact(&mut primary));
             assert!(pass.compact.is_none());
             assert_eq!(format!("{:?}", pass.layout.pages), pages);
@@ -18462,6 +18466,31 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(note["pos"].is_i64(), "the note resolved no position");
         // the body line above the area stays the body's
         assert_eq!(hit(20.0, 20.0)["region"], "body");
+    }
+
+    #[test]
+    fn unreadable_worker_watermark_keeps_the_header() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = paragraphs_engine(137, 1);
+        engine
+            .doc()
+            .create_story("hf:live", "Shared", "Normal", "left")
+            .unwrap();
+        let request = json!({
+            "measured": [], "workerOwned": preview_pagination_request(font),
+            "options": {"pageSize": {"w": 816, "h": 1056}},
+            "workerHeadersFooters": {
+                "watermark": {"kind": "text", "text": null},
+                "variants": [{"kind": "header", "type": "default", "rId": "live"}]
+            }
+        });
+        engine.layout_document_json(&request.to_string()).unwrap();
+        let retained = engine.retained_headers_footers_json().unwrap().unwrap();
+        let bands: serde_json::Value = serde_json::from_str(&retained).unwrap();
+        assert!(bands.get("watermark").is_none());
+        assert_eq!(bands["variants"][0]["rId"], "live");
     }
 
     #[test]
@@ -18961,6 +18990,36 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             display["pages"][0]["watermarkPrimitiveCount"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn only_boxed_header_text_collects_a_watermark_font() {
+        let engine = EngineSession::new(1338);
+        let shape = json!({"widthPt": 100, "heightPt": 20});
+        let request = json!({
+            "measured": [], "regions": {
+                "headerWatermarks": {
+                    "a": {"kind": "text", "font": "Boxed", "text": "שלום", "box": shape},
+                    "b": {"kind": "text", "font": "Empty", "text": "", "box": shape},
+                    "c": {"kind": "text", "font": "Plain", "text": "C", "box": null},
+                    "d": {"kind": "picture", "relId": "image"}
+                }
+            }
+        });
+        let output = engine
+            .layout_font_requirements_json(&request.to_string())
+            .unwrap();
+        let fonts: serde_json::Value = serde_json::from_str(&output).unwrap();
+        let has = |family: &str| {
+            fonts
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["family"] == family)
+        };
+        assert!(has("Boxed"));
+        assert!(!has("Plain"));
+        assert!(!has("Empty"));
     }
 
     #[test]

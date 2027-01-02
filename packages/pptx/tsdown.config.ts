@@ -20,6 +20,7 @@ export default defineConfig((inline) => ({
   dts: { sourcemap: false },
   fixedExtension: false,
   external: ['#session-worker'],
+  noExternal: [/^hyperfly/],
   sourcemap: false,
   clean: true,
   treeshake: true,

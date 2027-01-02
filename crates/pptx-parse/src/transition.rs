@@ -10,12 +10,12 @@ const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006
 const P14_NS: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 
 /// How one slide replaces the previous one in a slide show.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SlideTransition {
     pub effect: TransitionEffect,
     /// PowerPoint reads an absent speed as fast.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub speed: Option<TransitionSpeed>,
     /// The exact length, which PowerPoint 2010 and later prefer over `speed`.
     #[serde(
@@ -23,6 +23,7 @@ pub struct SlideTransition {
         deserialize_with = "given",
         skip_serializing_if = "Option::is_none"
     )]
+    #[hyperfly(ignore_serde)]
     pub duration_ms: Option<u32>,
     #[serde(default = "advances")]
     pub advance_on_click: bool,
@@ -32,6 +33,7 @@ pub struct SlideTransition {
         deserialize_with = "given",
         skip_serializing_if = "Option::is_none"
     )]
+    #[hyperfly(ignore_serde)]
     pub advance_after_ms: Option<u32>,
 }
 
@@ -45,7 +47,7 @@ fn given<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::E
     u32::deserialize(deserializer).map(Some)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -83,7 +85,9 @@ pub enum TransitionEffect {
 }
 
 /// The way the effect moves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionDirection {
     #[default]
@@ -93,7 +97,9 @@ pub enum TransitionDirection {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionOrientation {
     #[default]
@@ -101,7 +107,9 @@ pub enum TransitionOrientation {
     Vertical,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionMotion {
     In,
@@ -109,7 +117,9 @@ pub enum TransitionMotion {
     Out,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionSpeed {
     Slow,

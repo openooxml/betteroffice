@@ -9,7 +9,10 @@ import type { createCommandSvgDecoder } from './commandSvgDecoding';
 import { presentationContexts } from '../wasm/presentationContext';
 import { beforePictureDeadline } from '../render/png';
 import { pngExportReply } from './pngExportReply';
-import { PptxDocument, engineKind } from '../wasm/engine';
+import type { AnchoredRange, StoryUnits } from '../wasm/anchors';
+import {
+  PptxDocument, anchorRange, anchorUnits, engineKind, publishChange, resolveRange, resolveUnits, slideSnapshot as readSlide,
+} from '../wasm/engine';
 import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
@@ -49,7 +52,7 @@ import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
 } from '../../../../shared/pptxDefaultFonts';
-import { changeParts, type WireChange } from './commandChange';
+import type { WireChange } from './commandChange';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -152,7 +155,7 @@ export function registerPresentationCommandHandlers(
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
     /** A range by its first and its last letter, and the state of the document it was chosen in, which tells what others have put there since. */
-    letters?: { storyId: string; first: string; last: string; seen: string };
+    letters?: AnchoredRange;
     /** A caret where others have taken out all that was selected: the first key that would delete it finds nothing. */
     spent?: boolean;
     /** A program of the person has written since the letters were chosen: its text is no letter of the choice, and goes with it while it stands right beside it. */
@@ -184,7 +187,6 @@ export function registerPresentationCommandHandlers(
       text: string; style?: TextStyle };
   type Mutation = { seq: number; story: string; start: number; deleted: number; inserted: number;
     version: string; beforeText: string };
-  type StoryUnits = { storyId: string; units: [client: number, clock: number, length: number][] };
   /** The letters of a text by their ids, and the person's own changes up to then: a press on an older picture finds its place by them. */
   type LeftText = { units: StoryUnits; mutations: Pick<Mutation, 'seq' | 'start' | 'deleted' | 'inserted'>[] };
   type FormattingProjection = { formatting: TextStyleSnapshot; alignment: ParagraphAlignment | null };
@@ -533,10 +535,14 @@ export function registerPresentationCommandHandlers(
     if (metadata && slides) metadata = { ...metadata, slides };
     const tables = new Map<string, NonNullable<PresentationCommandEditState['toolbar']['table']>>();
     const resize = new Map<string, boolean>();
+    const snapshots = new Map<string, StorySnapshot>();
     const visit = (shapes: readonly ShapeSnapshot[], topLevel: boolean) => {
       for (const shape of shapes) {
         const graphic = shape.graphic as { type?: string; grid?: unknown[] } | null;
-        for (const story of shape.textStories) resize.set(story.id, graphic?.type !== 'table' && topLevel && canResizeShape(shape));
+        for (const story of shape.textStories) {
+          resize.set(story.id, graphic?.type !== 'table' && topLevel && canResizeShape(shape));
+          snapshots.set(story.id, story);
+        }
         if (graphic?.type === 'table' && Array.isArray(graphic.grid) && graphic.grid.length) {
           const columns = graphic.grid.length;
           (shape.textStories ?? []).forEach((story, index) => tables.set(story.id, {
@@ -553,7 +559,7 @@ export function registerPresentationCommandHandlers(
       const keys = slideStoryKeys.get(story.slideId) ?? new Set<string>();
       keys.add(key);
       slideStoryKeys.set(story.slideId, keys);
-      stories.set(key, { text: story, snapshot: presentation().story(story.storyId), echoRanges: [],
+      stories.set(key, { text: story, snapshot: snapshots.get(story.storyId) ?? presentation().story(story.storyId), echoRanges: [],
         canResize: resize.get(story.storyId) ?? false,
         table: tables.get(story.storyId) ?? null,
         source: new Map((sources.get(story.storyId) ?? []).map((paragraph) => {
@@ -585,7 +591,7 @@ export function registerPresentationCommandHandlers(
       if (!text) continue;
       let units = storyUnits.get(text);
       if (units === undefined) {
-        units = context.jsonWasmCall(() => context.doc.anchorCaretJson(JSON.stringify({ storyId: text.storyId, index: 0, units: true }))) as StoryUnits | null;
+        units = context.wasmCall(() => anchorUnits(context.doc, text.storyId));
         storyUnits.set(text, units);
       }
       if (units) texts.set(key, { units,
@@ -606,7 +612,7 @@ export function registerPresentationCommandHandlers(
       return index;
     };
     const context = presentationContexts.get(presentation()), places = [place > 0 ? letter(place - 1) : null, letter(place)];
-    return context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...units, places }))) : [null, null];
+    return context ? context.wasmCall(() => resolveUnits(context.doc, units, places)) as [number | null, number | null] : [null, null];
   }
 
   function refreshHistory(seq: number, receipt: PresentationHistoryReceipt, selectAppeared = false): string[] {
@@ -774,25 +780,21 @@ export function registerPresentationCommandHandlers(
       value.documentEpoch, value.incarnation]);
   }
 
+  /** How the engine stopped while nobody waited: whoever asks next hears of it. */
+  let stopped: unknown;
+
   function presentation(): PresentationHandle {
     if (failedSeq !== undefined) throw new CommandOutcomeUnknown(failedSeq, 'Presentation command session has failed');
     if (disposed) throw new Error('Presentation command session is disposed');
     if (!handle || !identity || !metadata) throw new Error('Presentation command session is not open');
+    if (stopped) throw stopped;
     return handle;
-  }
-
-  function changeSnapshotJson(slideId?: string): string | undefined {
-    const context = presentationContexts.get(presentation());
-    type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(slideId?: string): string };
-    const doc = context?.doc as ChangeSnapshotDocument | undefined;
-    if (!context || typeof doc?.changeSnapshotJson !== 'function') return undefined;
-    return context.wasmCall(() => doc.changeSnapshotJson(slideId));
   }
 
   /** The deck with at least this slide, when it shows it; new pictures may come without their data. */
   function slideSnapshot(slideId: string): DeckSnapshot {
-    const json = changeSnapshotJson(slideId);
-    return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
+    const opened = presentation(), context = presentationContexts.get(opened);
+    return context ? context.wasmCall(() => readSlide(context.doc, slideId)) : opened.snapshot();
   }
 
   /** Applies in one step what a session before took in update by update. False when that is refused. */
@@ -804,9 +806,10 @@ export function registerPresentationCommandHandlers(
   }
 
   function change(): WireChange {
-    const published = partialChanges ? changeSnapshotJson() : undefined;
+    const opened = presentation(), context = presentationContexts.get(opened);
+    const parts = partialChanges && context ? context.wasmCall(() => publishChange(context.doc)) : undefined;
     return { ...identity!, throughSeq, version,
-      ...(wholeChanges || published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
+      ...(wholeChanges || !parts ? { snapshot: opened.snapshot() } : { parts }) };
   }
 
   function matches(value: PresentationCommandIdentity): boolean {
@@ -835,15 +838,14 @@ export function registerPresentationCommandHandlers(
     if (value.kind !== undefined || !context) return kept;
     if (value.anchor === value.focus) return was?.letters || was?.spent ? { ...kept, spent: true } : kept;
     const [index, to] = was?.beside && chosenLeft(was) || [Math.min(value.anchor, value.focus), Math.max(value.anchor, value.focus)];
-    const letters: NonNullable<AnchoredSelection['letters']> = context.jsonWasmCall(() =>
-      context.doc.anchorCaretJson(JSON.stringify({ storyId: value.storyId, index, to, seen: was?.letters?.seen })));
+    const letters = context.wasmCall(() => anchorRange(context.doc, value.storyId, index, to, was?.letters?.seen));
     return was?.letters ? { ...was, selection: kept.selection, letters } : { ...kept, letters };
   }
 
   /** Where the chosen letters themselves stand, and null once none is left. */
   function chosenLeft({ letters }: AnchoredSelection): [from: number, to: number] | null {
     const context = presentationContexts.get(presentation());
-    const range: [number, number] | null = letters && context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify(letters))) : null;
+    const range = letters && context ? context.wasmCall(() => resolveRange(context.doc, letters)) : null;
     return range && range[0] < range[1] ? range : null;
   }
 
@@ -862,8 +864,8 @@ export function registerPresentationCommandHandlers(
     let anchor = opened.resolveCaretAnchor(value.anchor), focus = opened.resolveCaretAnchor(value.focus);
     if (anchor === null || focus === null) return null;
     if (letters && context) {
-      const within = [Math.min(anchor, focus), Math.max(anchor, focus)];
-      const range: [number, number] | null = context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...letters, within })));
+      const within = [Math.min(anchor, focus), Math.max(anchor, focus)] as const;
+      const range = context.wasmCall(() => resolveRange(context.doc, letters, within));
       if (!range) return null;
       if (range[0] === range[1] || value.beside && !chosenLeft(value)) anchor = focus;
       else [anchor, focus] = value.selection.anchor < value.selection.focus ? range : [range[1], range[0]];
@@ -898,7 +900,7 @@ export function registerPresentationCommandHandlers(
         return field.end <= start || field.start >= end;
       });
     }
-    const snapshot = presentation().story(value.storyId);
+    const snapshot = presentationStoryFormatting(presentation(), value);
     let text = '';
     const paragraphs = snapshot.paragraphs.map((paragraph, index) => {
       if (index > 0) text += '\n';
@@ -944,9 +946,24 @@ export function registerPresentationCommandHandlers(
         return ranges;
       }, []);
     }
-    cached.snapshot = snapshot;
-    cached.formatting = undefined;
+    cached.snapshot = cached.formatting = snapshot;
     cached.text = { ...cached.text, text, paragraphs };
+  }
+
+  /** Asks, once nobody waits, for what the first key in a text of the shown slide needs. */
+  function prepareShownTexts(): void {
+    setTimeout(() => {
+      if (disposed || readOnly || activeSlideId === null) return;
+      for (const key of [...slideStoryKeys.get(activeSlideId) ?? []].slice(0, 8)) {
+        const story = stories.get(key)!;
+        try {
+          story.formatting ??= presentationStoryFormatting(presentation(), story.text);
+        } catch (error) {
+          if (isEngineTrap(error)) stopped = error;
+          return;
+        }
+      }
+    });
   }
 
   function formattingAt(at: PresentationCommandSelection): FormattingProjection {
@@ -2414,6 +2431,7 @@ export function registerPresentationCommandHandlers(
           [...result.transfer, ...(recoveryUpdate ? [recoveryUpdate] : [])]);
         sourceLayouts = prepareSourceLayouts(source, this.scheduler);
         sourceLayouts.start();
+        prepareShownTexts();
         return reply;
       } catch (error) {
         dispose();

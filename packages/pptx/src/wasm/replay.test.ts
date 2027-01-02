@@ -7,7 +7,7 @@ import {
   openPresentation,
   openPresentationPeerDeck,
   openPresentationReplayBaseline,
-  presentationPeerDisplayListJson,
+  presentationPeerSlideToSend,
   presentationPeerHydration,
   presentationPeerMetadata,
   PresentationPeerError,
@@ -270,7 +270,7 @@ test('layout_and_proposal_previews_do_not_change_replay_state', async () => {
   const proposals = peer.listProposals();
   const anchor = peer.anchorCaret(story, 0);
   for (let index = 0; index < 3; index += 1) {
-    expect(presentationPeerDisplayListJson(peer, 0)).toBe(presentationPeerDisplayListJson(worker, 0));
+    expect(presentationPeerSlideToSend(peer, 0)).toEqual(presentationPeerSlideToSend(worker, 0));
     expect(peer.layoutSlide(0)).toEqual(worker.layoutSlide(0));
     expect(peer.hitTest(30, 30)).toEqual(worker.hitTest(30, 30));
     expect(peer.previewProposal(id)).toEqual(worker.previewProposal(id));

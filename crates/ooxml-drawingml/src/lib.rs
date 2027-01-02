@@ -5,6 +5,9 @@ pub mod camera;
 #[cfg(feature = "chart")]
 pub mod chart;
 mod color;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub mod digits;
 mod emit;
 mod fmath;
 mod geometry;
@@ -12,6 +15,8 @@ mod geometry;
 pub mod json;
 #[cfg(feature = "tiff")]
 pub mod media;
+#[doc(hidden)]
+pub mod page_whole;
 mod picture;
 #[cfg(feature = "png")]
 pub mod png_encode;

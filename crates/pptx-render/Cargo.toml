@@ -19,9 +19,11 @@ font-registration = []
 fuzzing = []
 fitted-text = ["unicode-properties/general-category"]
 line-ends = []
+messages = ["dep:hyperfly-core", "ooxml-drawingml/messages"]
 pdf = ["dep:ooxml-pdf", "fitted-text", "line-ends"]
 
 [dependencies]
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive"], optional = true }
 ooxml-drawingml.workspace = true
 ooxml-metafile.workspace = true
 ooxml-pdf = { workspace = true, optional = true }

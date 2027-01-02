@@ -400,6 +400,7 @@ dependencies = [
  "betteroffice-ooxml-diff",
  "betteroffice-ooxml-text",
  "betteroffice-pptx-parse",
+ "hyperfly-core",
  "serde",
  "serde_json",
  "sha2",
@@ -414,6 +415,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-opc",
+ "hyperfly-core",
  "libm",
  "quick-xml",
  "serde",
@@ -4366,7 +4368,7 @@ dependencies = [
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=1bef88b99037fdd05488d788fe68bf79d8845246#1bef88b99037fdd05488d788fe68bf79d8845246"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=e570e195acfb05803e5f413326c2ba98759a4171#e570e195acfb05803e5f413326c2ba98759a4171"
 dependencies = [
  "arc-swap",
  "async-lock",

@@ -23,6 +23,7 @@ import {
 import type { YrsSession } from './index';
 
 const ROOTS: Root[] = ['no w14', 'w alone'];
+type Range = Parameters<YrsSession['setHyperlink']>[0];
 const split = (open: Opened, text: string, offset: number) =>
   open.session.splitParagraph({ ...place(open, text), offset });
 /** The prefixes `xml` uses and declares nowhere around their place. */
@@ -92,6 +93,25 @@ for (const root of ROOTS)
           expect(undeclared(xml)).toEqual([]);
         });
       });
+
+    const MARKS: Record<string, (session: YrsSession, range: Range) => void> = {
+      'a comment': (session, range) => {
+        const text = [{ type: 'run', content: [{ type: 'text', text: 'Note' }] }];
+        session.addComment([range], 'Ada', '2026-01-02T00:00:00Z', [{ type: 'paragraph', content: text }]);
+      },
+      'a link': (session, range) => session.setHyperlink(range, { href: 'https://example.org/a' }),
+    };
+    for (const [name, mark] of Object.entries(MARKS))
+      for (const way of WAYS.filter((way) => way !== 'in the editor'))
+        test(`${name} on the text, ${way}`, async () => {
+          await opened(docx(title, 'body', false, root), way, async (open) => {
+            const { story, paraId } = place(open, 'title');
+            mark(open.session as YrsSession, { story, start: { paraId, offset: 0 }, end: { paraId, offset: 5 } });
+            const xml = xmlOf(await open.save());
+            expect(xml).toContain(`<w:sdtContent>${run('title').replace(' xml:space="preserve"', '')}</w:sdtContent>`);
+            expect(undeclared(xml)).toEqual([]);
+          });
+        });
 
     for (const way of WAYS.filter((way) => way !== 'in the editor'))
       test(`a link in the second line, ${way}`, async () => {

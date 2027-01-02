@@ -1528,19 +1528,9 @@ fn shift_paragraph(paragraph: &mut ParagraphBlock, delta: i64) {
         match run {
             Run::Text(run) => {
                 shift_pair(&mut run.pm_start, &mut run.pm_end, delta);
-                if let Some(widget) = run
-                    .inline_sdt_widget
-                    .as_mut()
-                    .and_then(Value::as_object_mut)
-                {
-                    if let Some(pos) = widget.get_mut("pos")
-                        && let Some(value) = pos.as_i64()
-                    {
-                        *pos = Value::from(value + delta);
-                    }
-                    if let Some(Value::String(id)) = widget.get_mut("groupId") {
-                        shift_group_id(id, delta);
-                    }
+                if let Some(widget) = &mut run.inline_sdt_widget {
+                    widget.pos += delta;
+                    shift_group_id(&mut widget.group_id, delta);
                 }
             }
             Run::Tab(run) => shift_pair(&mut run.pm_start, &mut run.pm_end, delta),

@@ -5,6 +5,8 @@ import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectPngRule, expectPngTracking, pngPixels } from '../raster-pixels';
+import { deckSnapshot } from '../engine-parity/pptxDeck';
+import { runCommand } from '../engine-parity/pptxEdits';
 
 const raw = require('./index.js') as typeof import('./index.js');
 const fixture = readFileSync(new URL('../../apps/demo/public/betteroffice-demo.pptx', import.meta.url));
@@ -153,11 +155,11 @@ test('native pptx PNG requires registered fonts for slide text', () => {
   const document = raw.PptxDocument.openCollaborative(bytes(), 402);
   const renderer = new raw.PptxRenderer();
   try {
-    const slideId = (JSON.parse(document.snapshotJson()) as { slides: { id: string }[] }).slides[0].id;
-    document.addTextBoxJson(JSON.stringify({ slideId, draft: {
+    const slideId = (JSON.parse(deckSnapshot(document)) as { slides: { id: string }[] }).slides[0].id;
+    runCommand(document, 'addTextBox', { slideId, draft: {
       name: 'PNG text', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
       text: 'Registered face required', style: { fontFamily: 'Arial', fontSizePt: 18, color: '#000000' },
-    } }));
+    } });
     const error = caughtValue(() => slidePng(renderer, document, 0, 1));
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toStartWith('png-font-unavailable:');

@@ -321,6 +321,50 @@ for (const [step, act] of Object.entries(WHOLE)) for (const last of ['', '<w:for
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
+/** Two locked lines with the ends of a passage between them, which only some people may edit. */
+const PASSAGE = '<w:p><w:r><w:t>locked1</w:t></w:r><w:permStart w:id="5" w:edGrp="everyone"/></w:p><w:p><w:permEnd w:id="5"/><w:r><w:t>locked2</w:t></w:r></w:p>';
+const openWith = async () => {
+  const files = unzipContainer(documentBytes());
+  files['word/document.xml'] = toBytes(new TextDecoder().decode(files['word/document.xml']!).replace('<w:body>', `<w:body>${PASSAGE}`));
+  const page = await open(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(files)))));
+  const text = async () => new TextDecoder().decode((await page.parts())['word/document.xml']!);
+  const join = () => {
+    const [one, two] = page.engine.paragraphs('body');
+    page.engine.addUndoBoundary();
+    page.engine.deleteRange({ story: 'body', start: { paraId: one!.paraId, offset: 7 }, end: { paraId: two!.paraId, offset: 0 } });
+    page.engine.addUndoBoundary();
+  };
+  return { page, text, join, source: new TextDecoder().decode(files['word/document.xml']!) };
+};
+const marks = (xml: string) => xml.match(/<w:perm(?:Start|End) /g)?.length ?? 0;
+const mayEdit = (xml: string) => (/<w:permStart .*?<w:permEnd /s.exec(xml)?.[0] ?? '').replace(/<[^>]*>/g, '').replace('<w:permEnd ', '');
+for (const [step, act] of Object.entries({ ...WHOLE, width: (page: Awaited<ReturnType<typeof open>>) => page.setWidth('dialog') })) {
+  test(`a_passage_stays_beside_${step}_and_the_text_is_as_in_the_file_once_it_is_undone`, async () => {
+    const { page, text, source } = await openWith();
+    try {
+      await act(page);
+      for (let save = 0; save < 2; save += 1) expect(marks(await text())).toBe(2);
+      for (let steps = 0; steps < 3; steps += 1) await page.send('undo', {});
+      for (let save = 0; save < 2; save += 1) expect(await text()).toBe(source);
+    } finally { page.session.dispose(); }
+  }, TIMEOUT);
+  for (const first of [true, false]) test(`a_line_joined_${first ? 'before' : 'after'}_${step}_was_saved_and_undone_opens_nothing_of_a_passage`, async () => {
+    const { page, text, join } = await openWith();
+    try {
+      if (first) join();
+      await act(page);
+      expect(mayEdit(await text())).not.toContain('locked');
+      for (let steps = 0; steps < (step === 'header' ? 2 : 1); steps += 1) await page.send('undo', {});
+      if (!first) join();
+      for (let save = 0; save < 2; save += 1) {
+        const xml = await text();
+        expect(xml.replace(/<[^>]*>/g, '')).toContain('locked1locked2');
+        expect(mayEdit(xml)).not.toContain('locked');
+      }
+    } finally { page.session.dispose(); }
+  }, TIMEOUT);
+}
+
 for (const [name, change] of [['', ''], ['_beside_a_tracked_change_of_the_section', '<w:sectPrChange w:id="81" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:sectPrChange>']] as const) test(`a_setting_of_the_last_section_the_editor_does_not_know_stays_after_page_setup_a_save_and_a_table${name}`, async () => {
   const page = await open(documentBytes({ last: `<w:textDirection w:val="tbRl"/>${change}` }));
   try {

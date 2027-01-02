@@ -8,7 +8,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
-use crate::display_list::{ShapeStrokeIn, shape_text_insets};
+use crate::display_list::{ShapeStrokeIn, WatermarkIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
@@ -493,16 +493,10 @@ impl FontRequirementCollector {
     }
 
     /// Adds the face a text watermark stretched to its shape box paints with.
-    pub fn collect_watermark(&mut self, watermark: &Value) {
-        if watermark["kind"] != "text" || watermark["box"].is_null() {
-            return;
-        }
-        let Some(text) = watermark["text"].as_str().filter(|text| !text.is_empty()) else {
+    pub fn collect_watermark(&mut self, watermark: &WatermarkIn) {
+        let Some((text, family)) = watermark.boxed_text() else {
             return;
         };
-        let family = watermark["font"]
-            .as_str()
-            .unwrap_or(crate::display_list::DEFAULT_FONT_FAMILY);
         let scripts =
             ooxml_text::paragraph_scripts_with_languages(std::iter::once((text, None)), false);
         let mut characters = FontCharacters::default();
@@ -6272,11 +6266,11 @@ mod tests {
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],
-                "attrs": {"pPrIns": {"n": 1, "items": ["x", null]}}
+                "attrs": {"pPrIns": {"revisionId": 1, "author": "Ann", "date": null}}
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],
-                "attrs": {"pPrIns": {"n": 2, "items": ["x", null]}}
+                "attrs": {"pPrIns": {"revisionId": 2, "author": "Ann", "date": null}}
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],

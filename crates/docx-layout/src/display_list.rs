@@ -85,7 +85,7 @@ use crate::mark_style::{
 };
 use crate::table_grid::MergedColumns;
 use crate::transcode::{Both, Transcoder, read_by_kind};
-use crate::types::RevisionPaint;
+use crate::types::{BlockId, BlockKey, LayoutNumber, RevisionPaint, UnderlineSpec};
 use crate::utf16_index::RunTexts;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
@@ -401,7 +401,7 @@ pub struct DocAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_end: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_id: Option<Number>,
+    pub block_id: Option<BlockNumber>,
     /// raw string block id, emitted when the id is NOT numeric (the live
     /// pipeline's compound `block-N` keys). Consumers group by
     /// `blockKey ?? String(blockId)` — exactly one of the two is present
@@ -574,8 +574,13 @@ pub struct DocAttrs {
     /// Text/GlyphRun-only member: modern w14 text effects payload
     /// (glow/shadow/reflection/textFill/textOutline), passed through losslessly
     /// from `RunFormatting.modernEffects`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modern_effects: Option<Box<Value>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(ignore_serde))]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub modern_effects: Option<Box<ModernEffects>>,
     /// Enabled switches relative to DOCX's optional typography defaults.
     #[allow(clippy::box_collection)]
     #[serde(default, skip_serializing_if = "font_features_empty")]
@@ -629,6 +634,239 @@ pub fn docx_paint_features(
         })
         .filter(|feature| feature.value != 0 || !matches!(&feature.tag, b"hlig" | b"dlig"))
         .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OptionalField<T> {
+    Known(T),
+    Other(serde::de::IgnoredAny),
+}
+
+pub(crate) fn optional_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    reader: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(match OptionalField::deserialize(reader)? {
+        OptionalField::Known(value) => Some(value),
+        OptionalField::Other(_) => None,
+    })
+}
+
+fn effect_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    reader: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Field<T> {
+        List(Vec<serde::de::IgnoredAny>),
+        Item(Option<T>),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Field::deserialize(reader)? {
+        Field::List(_items) => None,
+        Field::Item(item) => Some(item),
+        Field::Other(_) => None,
+    })
+}
+
+pub(crate) fn optional_object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    reader: D,
+) -> Result<Option<T>, D::Error> {
+    effect_object(reader).map(Option::flatten)
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(text_fill))
+)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModernEffects {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    pub glow: Option<Option<TextGlow>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    pub reflection: Option<Option<TextReflection>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    pub shadow: Option<Option<TextShadow>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(keep_null))]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    pub text_fill: Option<Option<TextFill>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    pub text_outline: Option<Option<TextOutline>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(kind))
+)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextFill {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub angle: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub color: Option<Option<String>>,
+    #[cfg_attr(feature = "wasm-query", hyperfly(keep_null))]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub kind: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub stops: Option<Option<Vec<TextGradientStop>>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextGlow {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub color: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub radius: Option<Option<LayoutNumber>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextShadow {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub blur_radius: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub color: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub direction: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub distance: Option<Option<LayoutNumber>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextReflection {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub blur_radius: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub direction: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub distance: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub end_opacity: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub start_opacity: Option<Option<LayoutNumber>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextGradientStop {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub color: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub position: Option<Option<LayoutNumber>>,
+}
+
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextOutline {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub color: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub dash: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub no_fill: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub width: Option<Option<LayoutNumber>>,
+}
+
+impl ModernEffects {
+    pub(crate) fn fill_kind(&self) -> Option<&str> {
+        self.text_fill.as_ref()?.as_ref()?.kind.as_ref()?.as_deref()
+    }
+
+    pub(crate) fn outline(&self) -> Option<&TextOutline> {
+        self.text_outline.as_ref()?.as_ref()
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -881,7 +1119,7 @@ pub struct SdtAttrs {
     pub repeating_item: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[cfg_attr(
     feature = "wasm-query",
     derive(hyperfly_core::typed::Typed),
@@ -893,6 +1131,8 @@ pub struct InlineSdtWidgetAttrs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_kind: Option<String>,
     pub group_id: String,
+    #[cfg_attr(feature = "wasm-query", hyperfly(ignore_serde))]
+    #[serde(deserialize_with = "crate::whole_number::widget_pos")]
     pub pos: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
@@ -900,11 +1140,19 @@ pub struct InlineSdtWidgetAttrs {
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::whole_number::control_id"
+    )]
     pub control_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::whole_number::selected_index"
+    )]
     pub selected_index: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub list_items: Vec<InlineSdtListItemAttrs>,
@@ -1923,118 +2171,390 @@ struct CommentReplyIn {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RenderOptionsIn {
-    #[serde(default)]
-    page_borders: Option<PageBordersIn>,
+    #[serde(default, deserialize_with = "optional_object")]
+    page_borders: Option<Box<PageBordersIn>>,
     #[serde(default, deserialize_with = "crate::types::word_appearance")]
     tracked_change_appearance: Option<String>,
     #[serde(default, deserialize_with = "crate::types::mirror_margins")]
     mirror_margins: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-struct PageBordersIn {
-    #[serde(default)]
-    top: Option<PageBorderSpecIn>,
-    #[serde(default)]
-    right: Option<PageBorderSpecIn>,
-    #[serde(default)]
-    bottom: Option<PageBorderSpecIn>,
-    #[serde(default)]
-    left: Option<PageBorderSpecIn>,
-    #[serde(default)]
-    display: Option<String>,
-    #[serde(default)]
-    offset_from: Option<String>,
-    #[serde(default)]
-    z_order: Option<String>,
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PageBordersIn {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    bottom: Option<Option<PageBorderSpecIn>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    display: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    left: Option<Option<PageBorderSpecIn>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    offset_from: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    right: Option<Option<PageBorderSpecIn>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    top: Option<Option<PageBorderSpecIn>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    z_order: Option<Option<String>>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 struct PageBorderSpecIn {
-    #[serde(default)]
-    style: Option<String>,
-    #[serde(default)]
-    color: Option<Value>,
-    /// width in eighths of a point (OOXML w:sz)
-    #[serde(default)]
-    size: Option<f64>,
-    /// spacing from page/text in points
-    #[serde(default)]
-    space: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    art_name: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "effect_object"
+    )]
+    color: Option<Option<PageBorderColor>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    frame: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    relationship_id: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    shadow: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    size: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    space: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    style: Option<Option<String>>,
 }
 
-#[derive(Clone)]
-pub(crate) enum WatermarkIn {
-    Text(TextWatermarkIn),
-    Picture(PictureWatermarkIn),
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PageBorderColor {
+    Direct(String),
+    Channels(Box<PageColorChannels>),
 }
 
-read_by_kind!(WatermarkIn {
-    "text" => Text,
-    "picture" => Picture,
-});
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct PageColorChannels {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    alpha: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    auto: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    luminance_modulation: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    luminance_offset: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    rgb: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    saturation_modulation: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    theme_color: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    theme_shade: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    theme_tint: Option<Option<String>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    transforms: Option<Option<Vec<PageColorTransform>>>,
+}
 
-#[derive(Deserialize, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TextWatermarkIn {
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    font: Option<String>,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default)]
-    semitransparent: Option<bool>,
-    #[serde(default)]
-    layout: Option<String>,
-    /// points; absent means Word's "Auto" sizing
-    #[serde(default)]
-    font_size: Option<f64>,
-    #[serde(default)]
-    decorative: Option<bool>,
-    /// The shape box the glyphs stretch to; wins over `font_size` and `layout`.
-    #[serde(default, rename = "box")]
-    shape_box: Option<WatermarkBoxIn>,
+struct PageColorTransform {
+    kind: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    value: Option<Option<LayoutNumber>>,
 }
 
-#[derive(Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WatermarkBoxIn {
-    width_pt: f64,
-    height_pt: f64,
-    #[serde(default)]
-    rotation: f64,
-    #[serde(default)]
-    horizontal: Option<String>,
-    #[serde(default)]
-    horizontal_relative: Option<String>,
-    #[serde(default)]
-    vertical: Option<String>,
-    #[serde(default)]
-    vertical_relative: Option<String>,
+#[doc(hidden)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WatermarkIn {
+    Text(Box<TextWatermarkIn>),
+    Picture(Box<PictureWatermarkIn>),
 }
 
-#[derive(Deserialize, Clone)]
+impl WatermarkIn {
+    pub fn is_text(&self) -> bool {
+        matches!(self, Self::Text(_))
+    }
+
+    pub(crate) fn boxed_text(&self) -> Option<(&str, &str)> {
+        let Self::Text(wm) = self else {
+            return None;
+        };
+        wm.shape_box.as_ref()?.as_ref()?;
+        Some((wm.text()?, wm.family()))
+    }
+}
+
+impl Serialize for WatermarkIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        macro_rules! field {
+            ($key:literal, $value:expr) => {
+                if let Some(value) = &$value {
+                    map.serialize_entry($key, value)?;
+                }
+            };
+        }
+        match self {
+            Self::Text(wm) => {
+                field!("box", wm.shape_box);
+                field!("color", wm.color);
+                field!("decorative", wm.decorative);
+                field!("font", wm.font);
+                field!("fontSize", wm.font_size);
+                field!("heightEmu", wm.height_emu);
+                map.serialize_entry("kind", "text")?;
+                field!("layout", wm.layout);
+                field!("semitransparent", wm.semitransparent);
+                field!("text", wm.text);
+                field!("widthEmu", wm.width_emu);
+            }
+            Self::Picture(wm) => {
+                field!("contentType", wm.content_type);
+                field!("data", wm.data);
+                field!("dataUrl", wm.data_url);
+                field!("decorative", wm.decorative);
+                field!("heightEmu", wm.height_emu);
+                map.serialize_entry("kind", "picture")?;
+                field!("mediaPath", wm.media_path);
+                field!("relId", wm.rel_id);
+                field!("scale", wm.scale);
+                field!("washout", wm.washout);
+                field!("widthEmu", wm.width_emu);
+            }
+        }
+        map.end()
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextWatermarkIn {
+    #[serde(rename = "box", deserialize_with = "crate::types::present")]
+    shape_box: Option<Option<WatermarkBoxIn>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    color: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    decorative: Option<Option<bool>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    font: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    font_size: Option<Option<LayoutNumber>>,
+    #[serde(deserialize_with = "optional_field")]
+    height_emu: Option<Option<LayoutNumber>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    layout: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    semitransparent: Option<Option<bool>>,
+    #[serde(deserialize_with = "required_if_present")]
+    text: Option<String>,
+    #[serde(deserialize_with = "optional_field")]
+    width_emu: Option<Option<LayoutNumber>>,
+}
+
+fn required_if_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    reader: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(reader).map(Some)
+}
+
+impl TextWatermarkIn {
+    fn text(&self) -> Option<&str> {
+        self.text.as_deref().filter(|s| !s.is_empty())
+    }
+
+    fn family(&self) -> &str {
+        self.font
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or(DEFAULT_FONT_FAMILY)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PictureWatermarkIn {
-    /// Parsed package watermarks usually carry a renderable data URL. This is
-    /// the same key shape the canvas image resolver accepts for normal images.
-    #[serde(default)]
-    data_url: Option<String>,
-    /// Fallback/testing key when no data URL is available.
-    #[serde(default)]
-    rel_id: Option<String>,
-    #[serde(default)]
-    scale: Option<f64>,
-    #[serde(default)]
-    washout: Option<bool>,
-    #[serde(default)]
-    width_emu: Option<f64>,
-    #[serde(default)]
-    height_emu: Option<f64>,
-    #[serde(default)]
-    decorative: Option<bool>,
+struct WatermarkBoxIn {
+    height_pt: LayoutNumber,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    horizontal: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    horizontal_relative: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    rotation: Option<LayoutNumber>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    vertical: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::present"
+    )]
+    vertical_relative: Option<Option<String>>,
+    width_pt: LayoutNumber,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PictureBytes {
+    Array(Vec<u8>),
+    Indexed(std::collections::BTreeMap<String, u8>),
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PictureWatermarkIn {
+    #[serde(deserialize_with = "optional_field")]
+    content_type: Option<Option<String>>,
+    #[serde(deserialize_with = "optional_field")]
+    data: Option<Option<PictureBytes>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    data_url: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    decorative: Option<Option<bool>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    height_emu: Option<Option<LayoutNumber>>,
+    #[serde(deserialize_with = "optional_field")]
+    media_path: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    rel_id: Option<Option<String>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    scale: Option<Option<LayoutNumber>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    washout: Option<Option<bool>>,
+    #[serde(deserialize_with = "crate::types::present")]
+    width_emu: Option<Option<LayoutNumber>>,
+}
+
+struct DisplayId(&'static str);
+
+impl serde::de::Visitor<'_> for DisplayId {
+    type Value = BlockId;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "a number or string for {}", self.0)
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<BlockId, E> {
+        Ok(BlockId::Num(value as f64))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<BlockId, E> {
+        Ok(BlockId::Num(value as f64))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<BlockId, E> {
+        Ok(BlockId::Num(value))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<BlockId, E> {
+        Ok(BlockId::Str(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<BlockId, E> {
+        Ok(BlockId::Str(value.to_owned()))
+    }
+}
+
+fn read_id<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BlockId, D::Error> {
+    reader.deserialize_any(DisplayId("id"))
+}
+
+fn read_block_id<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BlockId, D::Error> {
+    reader.deserialize_any(DisplayId("blockId"))
 }
 
 #[derive(Deserialize)]
@@ -2076,7 +2596,8 @@ struct ReservationRefIn {
 
 #[derive(Deserialize)]
 pub(crate) struct ReservedBlockIn {
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     reservation: ReservationRefIn,
 }
@@ -2086,7 +2607,8 @@ pub(crate) struct ReservedBlockIn {
 pub(crate) struct ParagraphBlockIn {
     #[serde(default)]
     sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     /// stable Word `w14:paraId`, threaded onto the paragraph's
     /// primitives so the a11y mirror can emit `data-para-id`
     #[serde(default)]
@@ -2160,6 +2682,30 @@ struct ReservedRunIn {
     pm_end: Option<i64>,
 }
 
+fn read_underline<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Option<UnderlineSpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Underline {
+        Flag(bool),
+        List(Vec<serde::de::IgnoredAny>),
+        Styled {
+            #[serde(default, deserialize_with = "optional_field")]
+            style: Option<String>,
+            #[serde(default, deserialize_with = "optional_field")]
+            color: Option<String>,
+        },
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Underline::deserialize(reader)? {
+        Underline::Flag(flag) => Some(UnderlineSpec::Flag(flag)),
+        Underline::Styled { style, color } => Some(UnderlineSpec::Styled { style, color }),
+        Underline::List(_items) => None,
+        Underline::Other(_) => None,
+    })
+}
+
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 struct RunFormattingIn {
@@ -2172,8 +2718,8 @@ struct RunFormattingIn {
     #[serde(default)]
     italic: Option<bool>,
     /// bool or { style, color }
-    #[serde(default)]
-    underline: Option<Value>,
+    #[serde(default, deserialize_with = "read_underline")]
+    underline: Option<UnderlineSpec>,
     #[serde(default)]
     strike: Option<bool>,
     #[serde(default)]
@@ -2226,8 +2772,8 @@ struct RunFormattingIn {
     text_effect: Option<String>,
     /// modern w14 text effects payload, passed through verbatim to the
     /// text/glyph primitives (the canvas backend owns the paint recipe)
-    #[serde(default)]
-    modern_effects: Option<Value>,
+    #[serde(default, deserialize_with = "optional_object")]
+    modern_effects: Option<Box<ModernEffects>>,
     #[serde(default)]
     footnote_ref_id: Option<i64>,
     #[serde(default)]
@@ -2271,18 +2817,7 @@ struct RunLanguageIn {
     bidi: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Default, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-struct RevisionInfoIn {
-    #[serde(default)]
-    revision_id: Option<i64>,
-    #[serde(default)]
-    author: Option<String>,
-    #[serde(default)]
-    date: Option<String>,
-    #[serde(default)]
-    change_bar_only: bool,
-}
+type RevisionInfoIn = crate::types::RevisionInfo<i64>;
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -2379,21 +2914,26 @@ impl From<Both<TabRunOwnIn, RunFormattingIn>> for TabRunIn {
     }
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[doc(hidden)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct LeaderGlyphIn {
-    #[serde(default)]
-    glyph: Option<String>,
-    #[serde(default)]
-    count: Option<u64>,
-    #[serde(default)]
-    advance: Option<f64>,
-    #[serde(default)]
-    font: Option<String>,
-    #[serde(default)]
-    font_size: Option<f64>,
-    #[serde(default)]
-    color: Option<String>,
+pub struct LeaderGlyphIn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::whole_number::leader_count"
+    )]
+    pub count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -2722,7 +3262,8 @@ struct BorderEdgeIn {
 pub(crate) struct TableBlockIn {
     #[serde(default)]
     sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     pub(crate) rows: Vec<TableRowIn>,
     #[serde(default)]
@@ -2869,7 +3410,8 @@ struct CellPaddingIn {
 pub(crate) struct ImageBlockIn {
     #[serde(default)]
     pub(crate) sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     pub(crate) src: String,
     #[serde(default)]
@@ -2930,7 +3472,8 @@ pub(crate) struct CropIn {
 pub(crate) struct ShapeBlockIn {
     #[serde(default)]
     sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     shape_type: Option<String>,
     #[serde(default)]
@@ -2998,7 +3541,8 @@ pub(crate) struct ShapeBlockIn {
 pub(crate) struct ChartBlockIn {
     #[serde(default)]
     sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     chart: ChartIn,
     #[serde(default)]
@@ -3353,7 +3897,8 @@ struct ShapeTransformIn {
 pub(crate) struct TextBoxBlockIn {
     #[serde(default)]
     sdt_groups: Vec<SdtGroupIn>,
-    pub(crate) id: Value,
+    #[serde(deserialize_with = "read_id")]
+    pub(crate) id: BlockId,
     #[serde(default)]
     fill_color: Option<String>,
     #[serde(default)]
@@ -3636,14 +4181,14 @@ pub(crate) struct PageIn {
     pub(crate) parity_filler: Option<bool>,
     #[serde(default)]
     background: Option<String>,
-    #[serde(default)]
-    page_borders: Option<PageBordersIn>,
+    #[serde(default, deserialize_with = "optional_object")]
+    page_borders: Option<Box<PageBordersIn>>,
     #[serde(default)]
     columns: Option<ColumnLayoutIn>,
     #[serde(default)]
     note_areas: Vec<NoteAreaIn>,
     #[serde(skip)]
-    unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
+    unobstructed_lines: HashMap<(BlockKey, usize, usize), Vec<bool>>,
     #[serde(default)]
     fragments: Vec<FragmentIn>,
 }
@@ -3817,7 +4362,8 @@ read_by_kind!(FragmentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReservedFragmentIn {
-    block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    block_id: BlockId,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -3833,7 +4379,8 @@ struct ReservedFragmentIn {
 pub(crate) struct ParagraphFragmentIn {
     #[serde(default)]
     pub(crate) horizontal_frame: Option<crate::types::HorizontalFrame>,
-    pub(crate) block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    pub(crate) block_id: BlockId,
     #[serde(default)]
     pub(crate) x: f64,
     #[serde(default)]
@@ -3858,20 +4405,16 @@ pub(crate) struct ParagraphFragmentIn {
 }
 
 impl ParagraphFragmentIn {
-    fn line_key(&self) -> (Value, usize, usize) {
-        let id = self
-            .block_id
-            .as_f64()
-            .map(Value::from)
-            .unwrap_or_else(|| self.block_id.clone());
-        (id, self.from_line, self.to_line)
+    fn line_key(&self) -> (BlockKey, usize, usize) {
+        (BlockKey::from(&self.block_id), self.from_line, self.to_line)
     }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TableFragmentIn {
-    pub(crate) block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    pub(crate) block_id: BlockId,
     #[serde(default)]
     pub(crate) x: f64,
     #[serde(default)]
@@ -3956,7 +4499,8 @@ impl TableFragmentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImageFragmentIn {
-    block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    block_id: BlockId,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -3974,7 +4518,8 @@ struct ImageFragmentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TextBoxFragmentIn {
-    block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    block_id: BlockId,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -3999,7 +4544,8 @@ struct TextBoxFragmentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ShapeFragmentIn {
-    block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    block_id: BlockId,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -4027,7 +4573,8 @@ struct ShapeFragmentIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChartFragmentIn {
-    block_id: Value,
+    #[serde(deserialize_with = "read_block_id")]
+    block_id: BlockId,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -4075,43 +4622,75 @@ fn round3(v: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
+pub struct BlockNumber(pub f64);
+
+impl BlockNumber {
+    fn integer(self) -> Option<i64> {
+        let n = self.0;
+        (n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64).then_some(n as i64)
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        self.integer()?.try_into().ok()
+    }
+
+    pub(crate) fn key(self) -> u64 {
+        BlockKey::number_bits(self.0)
+    }
+}
+
+impl Serialize for BlockNumber {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.integer() {
+            Some(n) => serializer.serialize_i64(n),
+            None => serializer.serialize_f64(self.0),
+        }
+    }
+}
+
+impl std::fmt::Display for BlockNumber {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(n) = self.integer() {
+            std::fmt::Display::fmt(&n, formatter)
+        } else if let Some(n) = Number::from_f64(self.0) {
+            std::fmt::Display::fmt(&n, formatter)
+        } else {
+            formatter.write_str("null")
+        }
+    }
+}
+
 /// Primitive block identity for string or numeric identifiers.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct BlockRef {
-    id: Option<Number>,
+    id: Option<BlockNumber>,
     key: Option<String>,
 }
 
 impl BlockRef {
-    pub(crate) fn of(raw: &Value) -> Self {
+    pub(crate) fn of(raw: &BlockId) -> Self {
         match raw {
-            Value::Number(n) => BlockRef {
-                id: Some(n.clone()),
+            BlockId::Num(n) => BlockRef {
+                id: Some(BlockNumber(*n)),
                 key: None,
             },
-            Value::String(s) => BlockRef {
+            BlockId::Str(s) => BlockRef {
                 id: None,
                 key: Some(s.clone()),
             },
-            _ => BlockRef::default(),
         }
     }
 
     /// DocAttrs carrying only the block identity; callers fill the rest
     pub(crate) fn attrs(&self) -> DocAttrs {
         DocAttrs {
-            block_id: self.id.clone(),
+            block_id: self.id,
             block_key: self.key.clone(),
             ..Default::default()
         }
-    }
-}
-
-/// Returns the canonical string key for a block identifier.
-fn block_key(id: &Value) -> Cow<'_, str> {
-    match id {
-        Value::String(s) => Cow::Borrowed(s),
-        other => Cow::Owned(other.to_string()),
     }
 }
 
@@ -4224,8 +4803,9 @@ fn in_small_capitals(fmt: &RunFormattingIn) -> bool {
 /// The glyph painter draws every outline solid.
 fn has_dashed_outline(fmt: &RunFormattingIn) -> bool {
     fmt.modern_effects
-        .as_ref()
-        .and_then(|effects| effects.pointer("/textOutline/dash")?.as_str())
+        .as_deref()
+        .and_then(ModernEffects::outline)
+        .and_then(|outline| outline.dash.as_ref()?.as_deref())
         .is_some_and(|dash| dash != "solid")
 }
 
@@ -4773,17 +5353,25 @@ fn fitted_text_watermark(
     family: &str,
     text: &str,
 ) -> Option<FittedTextWatermark> {
-    let width = shape_box.width_pt * 96.0 / 72.0;
-    let em = shape_box.height_pt * 96.0 / 72.0;
+    let width = shape_box.width_pt.as_f64() * 96.0 / 72.0;
+    let em = shape_box.height_pt.as_f64() * 96.0 / 72.0;
     if !(width.is_finite() && em.is_finite() && width > 0.0 && em > 0.0) {
         return None;
     }
     let margins = &page.margins;
-    let (left, right) = match shape_box.horizontal_relative.as_deref() {
+    let (left, right) = match shape_box
+        .horizontal_relative
+        .as_ref()
+        .and_then(Option::as_deref)
+    {
         Some("page") => (0.0, page.size.w),
         _ => (margins.left, page.size.w - margins.right),
     };
-    let (top, bottom) = match shape_box.vertical_relative.as_deref() {
+    let (top, bottom) = match shape_box
+        .vertical_relative
+        .as_ref()
+        .and_then(Option::as_deref)
+    {
         Some("page") => (0.0, page.size.h),
         _ => (margins.top, page.size.h - margins.bottom),
     };
@@ -4792,9 +5380,20 @@ fn fitted_text_watermark(
         Some("right" | "bottom") => end - size / 2.0,
         _ => (start + end) / 2.0,
     };
-    let centre_x = centre(left, right, width, shape_box.horizontal.as_deref());
-    let centre_y = centre(top, bottom, em, shape_box.vertical.as_deref());
-    let rotation = (shape_box.rotation % 360.0 + 540.0) % 360.0 - 180.0;
+    let centre_x = centre(
+        left,
+        right,
+        width,
+        shape_box.horizontal.as_ref().and_then(Option::as_deref),
+    );
+    let centre_y = centre(
+        top,
+        bottom,
+        em,
+        shape_box.vertical.as_ref().and_then(Option::as_deref),
+    );
+    let rotation = shape_box.rotation.map_or(0.0, LayoutNumber::as_f64);
+    let rotation = (rotation % 360.0 + 540.0) % 360.0 - 180.0;
     let (sin, cos) = rotation.to_radians().sin_cos();
     let pivot_x = centre_x - 0.1 * em * sin;
     let pivot_y = centre_y + 0.1 * em * cos;
@@ -4880,23 +5479,27 @@ fn emit_text_watermark(
     page: &PageIn,
     fonts: Option<&ShapeFonts<'_>>,
 ) {
-    if wm.text.is_empty() {
+    let Some(source) = wm.text() else {
         return;
-    }
-    let text: String = wm.text.chars().take(MAX_ALT_TEXT_CHARS).collect();
-    let family = wm.font.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+    };
+    let text: String = source.chars().take(MAX_ALT_TEXT_CHARS).collect();
+    let family = wm.family();
     let fitted = wm
         .shape_box
         .as_ref()
+        .and_then(Option::as_ref)
         .and_then(|shape_box| fitted_text_watermark(shape_box, page, fonts, family, &text));
     let content_width = page.size.w - page.margins.left - page.margins.right;
-    let target_width = if wm.layout.as_deref() == Some("diagonal") {
+    let diagonal = wm.layout.as_ref().and_then(Option::as_deref) == Some("diagonal");
+    let target_width = if diagonal {
         content_width * 1.3
     } else {
         content_width
     };
     let font_px = wm
         .font_size
+        .flatten()
+        .map(LayoutNumber::as_f64)
         .map(|pt| pt * 96.0 / 72.0)
         .filter(|px| px.is_finite() && *px > 0.0)
         .unwrap_or_else(|| watermark_auto_font_px(&text, target_width));
@@ -4905,12 +5508,8 @@ fn emit_text_watermark(
     // textRunRect centers at baseline - 0.2em; choose the baseline so the
     // primitive's geometry center is exactly the page center before rotation.
     let baseline = page.size.h / 2.0 + font_px * 0.2;
-    let opacity = (wm.semitransparent == Some(true)).then(|| px(0.5));
-    let rotation = if wm.layout.as_deref() == Some("diagonal") {
-        Some(px(-45.0))
-    } else {
-        None
-    };
+    let opacity = (wm.semitransparent.flatten() == Some(true)).then(|| px(0.5));
+    let rotation = diagonal.then(|| px(-45.0));
     let (x, baseline, width, font_px, rotation, horizontal_scale, glyphs) = match fitted {
         Some(fitted) => (
             fitted.x,
@@ -4924,10 +5523,14 @@ fn emit_text_watermark(
         None => (x, baseline, width, font_px, rotation, None, None),
     };
     let font = format!("400 {}px {}, sans-serif", px(font_px), family);
-    let color = wm.color.clone().unwrap_or_else(|| "#C0C0C0".to_string());
+    let color = wm
+        .color
+        .clone()
+        .flatten()
+        .unwrap_or_else(|| "#C0C0C0".to_string());
 
     let mut attrs = DocAttrs {
-        decorative: Some(wm.decorative.unwrap_or(true)),
+        decorative: Some(wm.decorative.flatten().unwrap_or(true)),
         ..DocAttrs::default()
     };
     if let (Some((face, glyphs)), Some(fonts)) = (glyphs, fonts) {
@@ -4991,8 +5594,9 @@ fn emit_text_watermark(
 fn emit_picture_watermark(prims: &mut Vec<Primitive>, wm: &PictureWatermarkIn, page: &PageIn) {
     let rel_id = wm
         .data_url
-        .as_deref()
-        .or(wm.rel_id.as_deref())
+        .as_ref()
+        .and_then(Option::as_deref)
+        .or(wm.rel_id.as_ref().and_then(Option::as_deref))
         .unwrap_or("");
     if rel_id.is_empty() {
         return;
@@ -5000,21 +5604,27 @@ fn emit_picture_watermark(prims: &mut Vec<Primitive>, wm: &PictureWatermarkIn, p
     let content_width = page.size.w - page.margins.left - page.margins.right;
     let natural_width = wm
         .width_emu
+        .flatten()
+        .map(LayoutNumber::as_f64)
         .map(emu_to_px)
         .filter(|w| w.is_finite() && *w > 0.0)
         .unwrap_or(content_width * 0.75);
     let natural_height = wm
         .height_emu
+        .flatten()
+        .map(LayoutNumber::as_f64)
         .map(emu_to_px)
         .filter(|h| h.is_finite() && *h > 0.0)
         .unwrap_or(natural_width);
     let scale = wm
         .scale
+        .flatten()
+        .map(LayoutNumber::as_f64)
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(1.0);
     let w = natural_width * scale;
     let h = natural_height * scale;
-    let washout = wm.washout == Some(true);
+    let washout = wm.washout.flatten() == Some(true);
 
     prims.push(Primitive::Image(ImagePrimitive {
         rel_id: rel_id.to_string(),
@@ -5029,7 +5639,7 @@ fn emit_picture_watermark(prims: &mut Vec<Primitive>, wm: &PictureWatermarkIn, p
         } else {
             None
         },
-        decorative: wm.decorative.unwrap_or(true),
+        decorative: wm.decorative.flatten().unwrap_or(true),
         crop: None,
         alt_text: None,
         relationship_id: None,
@@ -7106,17 +7716,9 @@ fn build_display_list_selected(
     // Index measured blocks by canonical block key.
     let mut by_id: HashMap<Cow<'_, str>, &MeasuredBlockIn> = HashMap::new();
     for mb in &input.measured {
-        let key = match &mb.block {
-            BlockIn::Paragraph(p) => block_key(&p.id),
-            BlockIn::Table(t) => block_key(&t.id),
-            BlockIn::Image(i) => block_key(&i.id),
-            BlockIn::TextBox(t) => block_key(&t.id),
-            BlockIn::Shape(s) => block_key(&s.id),
-            BlockIn::Chart(c) => block_key(&c.id),
-            BlockIn::Reserved(r) => block_key(&r.id),
-            BlockIn::Unsupported => continue,
-        };
-        by_id.entry(key).or_insert(mb);
+        if let Some(key) = measured_block_key(mb) {
+            by_id.entry(key).or_insert(mb);
+        }
     }
 
     let mut float_runs = HashMap::new();
@@ -7194,7 +7796,7 @@ fn build_display_list_selected(
             match fragment {
                 FragmentIn::Paragraph(fragment) => {
                     let Some((key, measured)) =
-                        by_id.get_key_value(block_key(&fragment.block_id).as_ref())
+                        by_id.get_key_value(resident_block_id_key(&fragment.block_id).as_ref())
                     else {
                         continue;
                     };
@@ -7240,7 +7842,8 @@ fn build_display_list_selected(
                     }
                 }
                 FragmentIn::Shape(fragment) => {
-                    let Some(measured) = by_id.get(block_key(&fragment.block_id).as_ref()) else {
+                    let key = resident_block_id_key(&fragment.block_id);
+                    let Some(measured) = by_id.get(key.as_ref()) else {
                         continue;
                     };
                     if let BlockIn::Shape(block) = &measured.block
@@ -7283,7 +7886,7 @@ fn build_display_list_selected(
         // Paragraph border grouping uses neighboring fragment borders.
         let para_borders_of = |frag: &FragmentIn| -> Option<ParaBordersIn> {
             if let FragmentIn::Paragraph(p) = frag
-                && let Some(mb) = by_id.get(block_key(&p.block_id).as_ref())
+                && let Some(mb) = by_id.get(resident_block_id_key(&p.block_id).as_ref())
                 && let BlockIn::Paragraph(b) = &mb.block
             {
                 return b.attrs.as_ref().and_then(|a| a.borders.clone());
@@ -7295,7 +7898,7 @@ fn build_display_list_selected(
         for (i, frag) in page.fragments.iter().enumerate() {
             match frag {
                 FragmentIn::Paragraph(pf) => {
-                    let Some(mb) = by_id.get(block_key(&pf.block_id).as_ref()) else {
+                    let Some(mb) = by_id.get(resident_block_id_key(&pf.block_id).as_ref()) else {
                         prev_para_borders = None;
                         continue;
                     };
@@ -7328,7 +7931,7 @@ fn build_display_list_selected(
                 }
                 FragmentIn::Table(tf) => {
                     prev_para_borders = None;
-                    let Some(mb) = by_id.get(block_key(&tf.block_id).as_ref()) else {
+                    let Some(mb) = by_id.get(resident_block_id_key(&tf.block_id).as_ref()) else {
                         continue;
                     };
                     let (BlockIn::Table(block), MeasureIn::Table(measure)) =
@@ -7376,7 +7979,7 @@ fn build_display_list_selected(
                             if let Some(attrs) = attrs {
                                 apply_clip_group(
                                     attrs,
-                                    format!("clip-{}-column", block_key(&tf.block_id)),
+                                    format!("clip-{}-column", resident_block_id_key(&tf.block_id)),
                                     clip.clone(),
                                 );
                             }
@@ -7385,7 +7988,8 @@ fn build_display_list_selected(
                 }
                 FragmentIn::Image(imf) => {
                     prev_para_borders = None;
-                    let block = by_id.get(block_key(&imf.block_id).as_ref()).and_then(|mb| {
+                    let key = resident_block_id_key(&imf.block_id);
+                    let block = by_id.get(key.as_ref()).and_then(|mb| {
                         if let BlockIn::Image(b) = &mb.block {
                             Some(b)
                         } else {
@@ -7425,7 +8029,7 @@ fn build_display_list_selected(
                 }
                 FragmentIn::TextBox(tf) => {
                     prev_para_borders = None;
-                    let Some(mb) = by_id.get(block_key(&tf.block_id).as_ref()) else {
+                    let Some(mb) = by_id.get(resident_block_id_key(&tf.block_id).as_ref()) else {
                         continue;
                     };
                     let (BlockIn::TextBox(block), MeasureIn::TextBox(measure)) =
@@ -7437,7 +8041,7 @@ fn build_display_list_selected(
                 }
                 FragmentIn::Shape(sf) => {
                     prev_para_borders = None;
-                    let Some(mb) = by_id.get(block_key(&sf.block_id).as_ref()) else {
+                    let Some(mb) = by_id.get(resident_block_id_key(&sf.block_id).as_ref()) else {
                         continue;
                     };
                     let BlockIn::Shape(block) = &mb.block else {
@@ -7449,7 +8053,7 @@ fn build_display_list_selected(
                 }
                 FragmentIn::Chart(cf) => {
                     prev_para_borders = None;
-                    let Some(mb) = by_id.get(block_key(&cf.block_id).as_ref()) else {
+                    let Some(mb) = by_id.get(resident_block_id_key(&cf.block_id).as_ref()) else {
                         continue;
                     };
                     let BlockIn::Chart(block) = &mb.block else {
@@ -7459,7 +8063,7 @@ fn build_display_list_selected(
                 }
                 FragmentIn::Reserved(rf) => {
                     prev_para_borders = None;
-                    if let Some(mb) = by_id.get(block_key(&rf.block_id).as_ref())
+                    if let Some(mb) = by_id.get(resident_block_id_key(&rf.block_id).as_ref())
                         && let BlockIn::Reserved(block) = &mb.block
                     {
                         ctx.reserve(&block.reservation, rf.x, rf.y, rf.width, rf.height);
@@ -9537,12 +10141,9 @@ fn emit_line<'a>(
                 }
                 if *width > 0.0
                     && !matches!(
-                        run.fmt
-                            .underline
-                            .as_ref()
-                            .and_then(|value| value.get("style"))
-                            .and_then(Value::as_str),
-                        Some("none" | "words")
+                        &run.fmt.underline,
+                        Some(UnderlineSpec::Styled { style: Some(style), .. })
+                            if style == "none" || style == "words"
                     )
                 {
                     let mut attrs = block_ref.attrs();
@@ -9989,14 +10590,10 @@ fn underline_decoration(
     mark_styles: &MarkStyles,
 ) -> Option<DecorationPrimitive> {
     let (color, style) = match &fmt.underline {
-        Some(Value::Bool(true)) => (run_color(fmt, mark_styles), DisplayBorderStyle::Solid),
-        Some(Value::Object(value)) => (
-            value
-                .get("color")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| run_color(fmt, mark_styles)),
-            display_border_style(value.get("style").and_then(Value::as_str)),
+        Some(UnderlineSpec::Flag(true)) => (run_color(fmt, mark_styles), DisplayBorderStyle::Solid),
+        Some(UnderlineSpec::Styled { color, style }) => (
+            color.clone().unwrap_or_else(|| run_color(fmt, mark_styles)),
+            display_border_style(style.as_deref()),
         ),
         _ => return None,
     };
@@ -10260,7 +10857,7 @@ fn emit_text_segment(
     };
     if !emitted_glyphs {
         let mut text_attrs = attrs.clone();
-        text_attrs.modern_effects = fmt.modern_effects.clone().map(Box::new);
+        text_attrs.modern_effects = fmt.modern_effects.clone();
         text_attrs.font_features =
             primitive_features(&kern_features_of(fmt, effective_font_px_of(fmt)));
         let level = levels.first().copied().unwrap_or(bidi_level);
@@ -10587,7 +11184,7 @@ fn glyph_run_primitive(
         Some((bold, italic)) => styled_css_font(fmt, ooxml_text::BASE_LATIN_FAMILY, bold, italic),
         None => css_font(fmt),
     });
-    attrs.modern_effects = fmt.modern_effects.clone().map(Box::new);
+    attrs.modern_effects = fmt.modern_effects.clone();
     attrs.font_features = primitive_features(&kern_features_of(fmt, size_px));
     GlyphRunPrimitive {
         font_id: font.to_u32(),
@@ -11336,12 +11933,16 @@ fn page_border_visible(border: Option<&PageBorderSpecIn>) -> bool {
     let Some(border) = border else {
         return false;
     };
-    !matches!(border.style.as_deref(), Some("none") | Some("nil"))
+    !matches!(
+        border.style.as_ref().and_then(Option::as_deref),
+        Some("none") | Some("nil")
+    )
 }
 
 fn page_border_space_px(border: Option<&PageBorderSpecIn>) -> f64 {
     border
-        .and_then(|b| b.space)
+        .and_then(|b| b.space.flatten())
+        .map(LayoutNumber::as_f64)
         .map(points_to_px)
         .unwrap_or(0.0)
 }
@@ -11372,20 +11973,19 @@ fn normalize_hex_color(raw: &str) -> String {
     raw.to_string()
 }
 
-fn page_border_color(color: Option<&Value>) -> String {
-    let Some(color) = color else {
-        return "#000000".to_string();
-    };
-    if let Some(s) = color.as_str() {
-        return normalize_hex_color(s);
+fn page_border_color(color: Option<&PageBorderColor>) -> String {
+    match color {
+        Some(PageBorderColor::Direct(raw)) => normalize_hex_color(raw),
+        Some(PageBorderColor::Channels(channels)) if channels.auto.flatten() != Some(true) => {
+            channels
+                .rgb
+                .as_ref()
+                .and_then(Option::as_deref)
+                .map(normalize_hex_color)
+                .unwrap_or_else(|| "#000000".to_owned())
+        }
+        _ => "#000000".to_owned(),
     }
-    if color.get("auto").and_then(Value::as_bool).unwrap_or(false) {
-        return "#000000".to_string();
-    }
-    if let Some(rgb) = color.get("rgb").and_then(Value::as_str) {
-        return normalize_hex_color(rgb);
-    }
-    "#000000".to_string()
 }
 
 fn page_border_side(border: Option<&PageBorderSpecIn>) -> Option<PageBorderSide> {
@@ -11393,14 +11993,14 @@ fn page_border_side(border: Option<&PageBorderSpecIn>) -> Option<PageBorderSide>
         return None;
     }
     let border = border?;
-    let mut width = eighths_to_px(border.size.unwrap_or(6.0)).max(1.0);
-    let style = page_border_style(border.style.as_deref()).to_string();
+    let mut width = eighths_to_px(border.size.flatten().map_or(6.0, LayoutNumber::as_f64)).max(1.0);
+    let style = page_border_style(border.style.as_ref().and_then(Option::as_deref)).to_string();
     if style == "double" && width < 3.0 {
         width = 3.0;
     }
     Some(PageBorderSide {
         width: px(width),
-        color: page_border_color(border.color.as_ref()),
+        color: page_border_color(border.color.as_ref().and_then(Option::as_ref)),
         style,
     })
 }
@@ -11419,26 +12019,26 @@ fn page_border_primitive(
         ),
         (None, None) => return None,
     };
-    if !page_border_should_render(page_number, pb.display.as_deref()) {
+    if !page_border_should_render(page_number, pb.display.as_ref().and_then(Option::as_deref)) {
         return None;
     }
-    if ![
-        pb.top.as_ref(),
-        pb.right.as_ref(),
-        pb.bottom.as_ref(),
-        pb.left.as_ref(),
-    ]
-    .into_iter()
-    .any(page_border_visible)
+    let top_side = pb.top.as_ref().and_then(Option::as_ref);
+    let right_side = pb.right.as_ref().and_then(Option::as_ref);
+    let bottom_side = pb.bottom.as_ref().and_then(Option::as_ref);
+    let left_side = pb.left.as_ref().and_then(Option::as_ref);
+    if ![top_side, right_side, bottom_side, left_side]
+        .into_iter()
+        .any(page_border_visible)
     {
         return None;
     }
 
-    let top_offset = page_border_space_px(pb.top.as_ref());
-    let right_offset = page_border_space_px(pb.right.as_ref());
-    let bottom_offset = page_border_space_px(pb.bottom.as_ref());
-    let left_offset = page_border_space_px(pb.left.as_ref());
-    let (top, right, bottom, left) = if pb.offset_from.as_deref() == Some("page") {
+    let top_offset = page_border_space_px(top_side);
+    let right_offset = page_border_space_px(right_side);
+    let bottom_offset = page_border_space_px(bottom_side);
+    let left_offset = page_border_space_px(left_side);
+    let from_page = pb.offset_from.as_ref().and_then(Option::as_deref) == Some("page");
+    let (top, right, bottom, left) = if from_page {
         (top_offset, right_offset, bottom_offset, left_offset)
     } else {
         (
@@ -11455,15 +12055,15 @@ fn page_border_primitive(
         y: px(top),
         w: px(w),
         h: px(h),
-        z_order: if pb.z_order.as_deref() == Some("back") {
+        z_order: if pb.z_order.as_ref().and_then(Option::as_deref) == Some("back") {
             Some(PageBorderZOrder::Back)
         } else {
             Some(PageBorderZOrder::Front)
         },
-        top: page_border_side(pb.top.as_ref()),
-        right: page_border_side(pb.right.as_ref()),
-        bottom: page_border_side(pb.bottom.as_ref()),
-        left: page_border_side(pb.left.as_ref()),
+        top: page_border_side(top_side),
+        right: page_border_side(right_side),
+        bottom: page_border_side(bottom_side),
+        left: page_border_side(left_side),
     })
 }
 
@@ -12267,12 +12867,12 @@ fn emit_shape_fragment_with_clip(
                 if let Some(attrs) = doc_attrs_mut(primitive) {
                     apply_clip_group(
                         attrs,
-                        format!("shape-text:{}", block_key(&block.id)),
+                        format!("shape-text:{}", resident_block_id_key(&block.id)),
                         group_clip.clone(),
                     );
                     apply_clip_group(
                         attrs,
-                        format!("shape-text:{}", block_key(&block.id)),
+                        format!("shape-text:{}", resident_block_id_key(&block.id)),
                         clip.clone(),
                     );
                 }
@@ -13697,7 +14297,7 @@ fn emit_table_fragment_inner(
     nested: bool,
 ) {
     let stamp_from = prims.len();
-    let table_id = block_key(&frag.block_id);
+    let table_id = resident_block_id_key(&frag.block_id);
     let plan = TablePaintPlan::new(frag, block, measure);
     let TablePaintPlan {
         row_tops,
@@ -17298,33 +17898,23 @@ pub(crate) fn resident_fragment_block_key(fragment: &crate::types::Fragment) -> 
     resident_block_id_key(id)
 }
 
-/// [`block_key`] of `id` once transcoded, which reads an integral number back
-/// as an integer.
-pub(crate) fn resident_block_id_key(id: &crate::types::BlockId) -> Cow<'_, str> {
+pub(crate) fn resident_block_id_key(id: &BlockId) -> Cow<'_, str> {
     match id {
-        crate::types::BlockId::Str(value) => Cow::Borrowed(value),
-        crate::types::BlockId::Num(value)
-            if value.fract() == 0.0 && *value >= i64::MIN as f64 && *value <= i64::MAX as f64 =>
-        {
-            Cow::Owned((*value as i64).to_string())
-        }
-        crate::types::BlockId::Num(value) => Cow::Owned(
-            serde_json::Number::from_f64(*value)
-                .map_or_else(|| "null".to_owned(), |n| n.to_string()),
-        ),
+        BlockId::Str(value) => Cow::Borrowed(value),
+        BlockId::Num(value) => Cow::Owned(BlockNumber(*value).to_string()),
     }
 }
 
 /// Borrows rendered measured block ids with their canonical key text.
 fn measured_block_key(measured: &MeasuredBlockIn) -> Option<Cow<'_, str>> {
     match &measured.block {
-        BlockIn::Paragraph(value) => Some(block_key(&value.id)),
-        BlockIn::Table(value) => Some(block_key(&value.id)),
-        BlockIn::Image(value) => Some(block_key(&value.id)),
-        BlockIn::TextBox(value) => Some(block_key(&value.id)),
-        BlockIn::Shape(value) => Some(block_key(&value.id)),
-        BlockIn::Chart(value) => Some(block_key(&value.id)),
-        BlockIn::Reserved(value) => Some(block_key(&value.id)),
+        BlockIn::Paragraph(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::Table(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::Image(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::TextBox(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::Shape(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::Chart(value) => Some(resident_block_id_key(&value.id)),
+        BlockIn::Reserved(value) => Some(resident_block_id_key(&value.id)),
         BlockIn::Unsupported => None,
     }
 }
@@ -17341,7 +17931,7 @@ fn fragment_block_key_ref(fragment: &FragmentIn) -> Option<Cow<'_, str>> {
         FragmentIn::Reserved(value) => &value.block_id,
         FragmentIn::Unsupported => return None,
     };
-    Some(block_key(id))
+    Some(resident_block_id_key(id))
 }
 
 /// Classifies effective position changes without revisiting primitives.
@@ -18265,9 +18855,15 @@ mod tests {
             } else {
                 (index - 1).to_string()
             });
-            page.page_numbering = Some(json!({
-                "format": if section == 0 { "lowerRoman" } else { "decimal" }, "start": 1
-            }));
+            let format = if section == 0 {
+                "lowerRoman"
+            } else {
+                "decimal"
+            };
+            page.page_numbering = Some(crate::regions::PageNumbering {
+                start: Some(1),
+                format: Some(format.to_owned()),
+            });
             page.header_footer_refs = Some(
                 serde_json::from_value(json!({
                     "headerDefault": "header", "footerDefault": "footer"
@@ -18711,8 +19307,6 @@ mod tests {
             BlockId::Num(-42.0),
             BlockId::Num(50.5),
             BlockId::Num(1e30),
-            BlockId::Num(f64::NAN),
-            BlockId::Num(f64::INFINITY),
             BlockId::Str("50".to_owned()),
             BlockId::Str("50.0".to_owned()),
         ] {
@@ -19089,6 +19683,134 @@ mod tests {
         )
         .unwrap();
         (first, list)
+    }
+
+    #[test]
+    fn drawing_ignores_invalid_underline_members_independently() {
+        let read = |value: Value| {
+            crate::transcode::transcode::<_, RunFormattingIn>(&json!({"underline": value}))
+                .unwrap()
+                .underline
+        };
+        for absent in [json!(null), json!(1), json!([]), json!("wave")] {
+            assert_eq!(read(absent), None);
+        }
+        for flag in [true, false] {
+            assert_eq!(read(json!(flag)), Some(UnderlineSpec::Flag(flag)));
+        }
+        assert_eq!(
+            read(json!({"style": false, "color": "#112233"})),
+            Some(UnderlineSpec::Styled {
+                style: None,
+                color: Some("#112233".into()),
+            })
+        );
+        assert_eq!(
+            read(json!({"style": "words", "color": [], "future": 1})),
+            Some(UnderlineSpec::Styled {
+                style: Some("words".into()),
+                color: None,
+            })
+        );
+    }
+
+    #[test]
+    fn effect_fields_keep_nulls_and_tolerate_malformed_neighbors() {
+        for (wire, expected) in [
+            (json!(null), json!(null)),
+            (json!(false), json!(null)),
+            (json!("glow"), json!(null)),
+            (json!(1), json!(null)),
+            (json!([]), json!(null)),
+            (json!({"unknown": 1}), json!({})),
+            (json!({"glow": null}), json!({"glow": null})),
+            (json!({"textFill": null}), json!({"textFill": null})),
+            (
+                json!({"glow": [], "shadow": 1, "reflection": false, "textOutline": "x"}),
+                json!({}),
+            ),
+            (
+                json!({"textFill": {"kind": "none", "stops": false}, "glow": {"radius": []}}),
+                json!({"textFill": {"kind": "none"}, "glow": {}}),
+            ),
+            (
+                json!({"textOutline": {"noFill": true, "width": "4", "dash": null}}),
+                json!({"textOutline": {"noFill": true, "dash": null}}),
+            ),
+        ] {
+            let input = json!({"modernEffects": wire});
+            let fmt: crate::types::RunFormatting = serde_json::from_value(input.clone()).unwrap();
+            let attrs: DocAttrs = serde_json::from_value(input.clone()).unwrap();
+            let drawing: RunFormattingIn = crate::transcode::transcode(&input).unwrap();
+            assert_eq!(serde_json::to_value(&fmt.modern_effects).unwrap(), expected);
+            assert_eq!(drawing.modern_effects, attrs.modern_effects, "{input}");
+            assert_eq!(drawing.modern_effects, fmt.modern_effects, "{input}");
+        }
+    }
+
+    #[test]
+    fn drawing_block_ids_keep_their_kind_and_number_spelling() {
+        for (raw, expected) in [
+            ("5", "5"),
+            ("5.0", "5"),
+            ("-0", "0"),
+            ("1e21", "1e+21"),
+            ("5.0001", "5.0001"),
+            (r#""5""#, r#""5""#),
+        ] {
+            let input = r#"{
+                "measured":[{"block":{"kind":"image","id":ID,"src":"pic"},
+                             "measure":{"kind":"image"}}],
+                "layout":{"pages":[{"fragments":[{"kind":"image","blockId":ID}]}]}
+            }"#
+            .replace("ID", raw);
+            let output = build_display_list_json(&input).unwrap();
+            let list: Value = serde_json::from_str(&output).unwrap();
+            let image = &list["pages"][0]["primitives"][0];
+            assert_eq!(image["relId"], "pic", "{raw}");
+            let (field, other) = if expected.starts_with('"') {
+                ("blockKey", "blockId")
+            } else {
+                ("blockId", "blockKey")
+            };
+            assert_eq!(image[field].to_string(), expected, "{raw}");
+            assert!(output.contains(&format!(r#""{field}":{expected}"#)));
+            assert!(image.get(other).is_none());
+        }
+    }
+
+    #[test]
+    fn drawing_takes_numbers_and_strings_alone_as_ids() {
+        for invalid in [json!([5]), json!({"value": 5}), json!(null), json!(true)] {
+            let block = json!({
+                "measured": [{"block": {"kind": "paragraph", "id": invalid},
+                              "measure": {"kind": "paragraph"}}],
+                "layout": {}
+            });
+            let fragment = json!({
+                "layout": {"pages": [{"fragments": [{"kind": "paragraph", "blockId": invalid}]}]}
+            });
+            for (input, field) in [(block, "id"), (fragment, "blockId")] {
+                let error = build_display_list_json(&input.to_string()).unwrap_err();
+                assert!(error.contains(&format!("for {field}")), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn line_marks_distinguish_strings_and_normalize_numeric_ids() {
+        let key = |id: Value| {
+            let fragment: ParagraphFragmentIn = crate::transcode::transcode(&json!({
+                "blockId": id, "fromLine": 2, "toLine": 4
+            }))
+            .unwrap();
+            fragment.line_key()
+        };
+        let marks = HashMap::from([(key(json!(5)), true), (key(json!("5")), false)]);
+        assert_eq!(marks[&key(json!(5.0))], marks[&key(json!(5))]);
+        assert!(marks[&(BlockKey::from(&BlockId::Num(5.0)), 2, 4)]);
+        assert!(!marks[&key(json!("5"))]);
+        assert_eq!(key(json!(0)), (BlockKey::from(&BlockId::Num(-0.0)), 2, 4));
     }
 
     #[test]

@@ -665,6 +665,7 @@ exit 2`,
       'cargo test --locked -p betteroffice-pptx-render --features pdf --lib pdf::',
       'cargo test --locked -p betteroffice-pptx --no-default-features --features pdf --test pdf',
       'cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling',
+      'cargo test -p betteroffice-pptx-edit -p betteroffice-pptx-engine --features betteroffice-pptx-edit/messages,betteroffice-pptx-engine/messages --lib messages::',
       'cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling',
       'cargo test -p betteroffice-vsdx-edit --features wasm',
       'cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::',
@@ -705,7 +706,7 @@ exit 2`,
     expect(build['timeout-minutes']).toBe(65);
     expect(packages.name).toBe('Native package tests (${{ matrix.shard }})');
     expect(packages['timeout-minutes']).toBe('${{ matrix.limit }}');
-    expect(timeouts(packages)).toEqual([45, 30, 30]);
+    expect(timeouts(packages)).toEqual([45, 45, 30, 30]);
     expect(parity['timeout-minutes']).toBe(50);
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');

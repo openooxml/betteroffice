@@ -6,7 +6,7 @@ import { createDocx } from '../docx/rezip';
 import { injectReplyRangeMarkers, injectTCReplyRangeMarkers } from '../docx/injectReplyRangeMarkers';
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import { unzipContainer } from '../docx/wasm';
-import { partOf, readModelSaveDirectory, readModelSaveMember, replaceModelSaveMember } from '../docx/modelSave';
+import { holdsPassages, partOf, readModelSaveDirectory, readModelSaveMember, replaceModelSaveMember } from '../docx/modelSave';
 import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import type { Comment } from '../types/content';
 import type { Document, Endnote, Footnote, HeaderFooter, Section } from '../types/document';
@@ -378,9 +378,12 @@ async function writeEditorDocument(
     ?.source?.partUri.slice(1);
   engineProgress();
   const footnotesAdded = source !== null && keys.metadata !== source.keys.metadata && addsOnlyFootnotes(document, source.keys.metadata);
+  // Beside other parts that changed, lines of an edited one with passages that only some people may edit are not taken from the opened file.
+  const guarded = () => !!capture.plan.splicedParts?.some(({ part }) =>
+    !capture.plan.patchedParts.some(unedited => unedited.part === part) && holdsPassages(source!.buffer, part));
   // What made a save write every part is undone, and that save started from the opened file.
   const back = !whole && source !== null && saves.full && saves.complete && original === saves.saved &&
-    (footnotesAdded || sameMetadata(keys.metadata, source.keys.metadata));
+    (footnotesAdded || sameMetadata(keys.metadata, source.keys.metadata)) && !guarded();
   if (
     !source || whole ||
     (!back && (
@@ -391,7 +394,7 @@ async function writeEditorDocument(
   ) {
     saves.full = true;
     // A complete document needs nothing an earlier save wrote, so its save starts from the opened file.
-    const opened = source && saves.complete && (original === saves.saved || sameBytes(original, source.buffer)) ? source : undefined;
+    const opened = source && saves.complete && (original === saves.saved || sameBytes(original, source.buffer)) && !guarded() ? source : undefined;
     const body = (bodyPart ?? (opened && mainDocumentPart(opened.buffer)))?.toLowerCase();
     const planned = new Set([...capture.plan.patchedParts, ...capture.plan.splicedParts ?? []].map(({ part }) => part.toLowerCase()));
     // Such a text stays as it is where writing it would lose something, and with it what was formatted.

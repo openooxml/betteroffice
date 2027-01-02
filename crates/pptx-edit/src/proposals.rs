@@ -13,7 +13,7 @@ use crate::{
     TextStyle, TextStylePatch,
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[allow(clippy::large_enum_variant)]
 #[serde(
     tag = "type",
@@ -103,6 +103,7 @@ pub enum ProposalEdit {
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
         #[serde(deserialize_with = "required_anchor")]
+        #[hyperfly(required)]
         after_slide_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout_part_path: Option<String>,
@@ -116,6 +117,7 @@ pub enum ProposalEdit {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "present_anchor"
         )]
+        #[hyperfly(keep_null)]
         after_slide_id: Option<Option<String>>,
     },
     DeleteSlide {
@@ -124,6 +126,7 @@ pub enum ProposalEdit {
     MoveSlide {
         slide_id: String,
         #[serde(deserialize_with = "required_anchor")]
+        #[hyperfly(required)]
         after_slide_id: Option<String>,
     },
     ReplaceText {
@@ -186,11 +189,13 @@ pub enum ProposalEdit {
         slide_id: String,
         layout_part_path: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[hyperfly(via = "LayoutSlots")]
         mapping: Vec<(String, u32)>,
     },
     SetSlideBackground {
         slide_id: String,
         #[serde(deserialize_with = "required_background")]
+        #[hyperfly(required)]
         background: Option<ShapeFill>,
     },
     SetSlideNotes {
@@ -204,8 +209,39 @@ pub enum ProposalEdit {
     SetSlideTransition {
         slide_id: String,
         #[serde(deserialize_with = "crate::batch::nullable")]
+        #[hyperfly(required)]
         transition: Option<SlideTransition>,
     },
+}
+
+/// The pairs of a layout mapping as their JSON holds them: `[shape id, placeholder index]`.
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub(crate) struct LayoutSlots(Vec<[LayoutSlot; 2]>);
+
+#[derive(Clone, hyperfly_core::typed::Typed)]
+#[serde(untagged)]
+enum LayoutSlot {
+    Shape(String),
+    Placeholder(u32),
+}
+
+impl From<Vec<(String, u32)>> for LayoutSlots {
+    fn from(pairs: Vec<(String, u32)>) -> Self {
+        let slot = |(id, index)| [LayoutSlot::Shape(id), LayoutSlot::Placeholder(index)];
+        Self(pairs.into_iter().map(slot).collect())
+    }
+}
+
+impl TryFrom<LayoutSlots> for Vec<(String, u32)> {
+    type Error = ();
+
+    fn try_from(slots: LayoutSlots) -> Result<Self, ()> {
+        let pair = |slot: [LayoutSlot; 2]| match slot {
+            [LayoutSlot::Shape(id), LayoutSlot::Placeholder(index)] => Ok((id, index)),
+            _ => Err(()),
+        };
+        slots.0.into_iter().map(pair).collect()
+    }
 }
 
 fn required_background<'de, D: serde::Deserializer<'de>>(
@@ -232,7 +268,9 @@ fn present_index<'de, D: serde::Deserializer<'de>>(
     Option::<usize>::deserialize(deserializer).map(Some)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ProposalChangeKind {
     Content,
@@ -241,7 +279,9 @@ pub enum ProposalChangeKind {
     Moved,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ProposalShapeOrder {
     Front,
@@ -250,7 +290,9 @@ pub enum ProposalShapeOrder {
     Backward,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ProposalStripStatus {
     Unchanged,
@@ -260,7 +302,7 @@ pub enum ProposalStripStatus {
     Moved,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalStripEntry {
     pub slide_id: String,
@@ -269,7 +311,7 @@ pub struct ProposalStripEntry {
     pub preview_index: Option<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposalRequest {
     pub agent_id: String,
@@ -277,7 +319,7 @@ pub struct ProposalRequest {
     pub edits: Vec<ProposalEdit>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,12 +329,14 @@ pub struct ProposalChange {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_index"
     )]
+    #[hyperfly(keep_null)]
     pub before_index: Option<Option<usize>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_index"
     )]
+    #[hyperfly(keep_null)]
     pub after_index: Option<Option<usize>>,
     pub slide_id: String,
     pub shape_id: Option<String>,
@@ -324,7 +368,7 @@ impl ProposalChange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Proposal {
     pub id: String,
@@ -337,7 +381,7 @@ pub struct Proposal {
     pub refs: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalAcceptance {
     pub proposal_id: String,
@@ -345,7 +389,7 @@ pub struct ProposalAcceptance {
     pub snapshot: DeckSnapshot,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalPreview {
     pub proposal: Proposal,
