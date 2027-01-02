@@ -1273,11 +1273,14 @@ fn a_table_reusing_its_measurement_keeps_the_new_zero_sign() {
 #[test]
 fn table_negative_zero_check_visits_nested_free_values() {
     let table = |width: f64| {
-        let mut table: docx_layout::types::TableBlock =
-            serde_json::from_value(json!({"id": "table", "rows": [{"id": "row", "cells": []}]}))
-                .unwrap();
-        table.rows[0].tracked_ins = Some(json!({"styles": [{"width": width}]}));
-        LayoutBlock::Table(table)
+        serde_json::from_value(json!({
+            "kind": "table", "id": "table",
+            "rows": [{"id": "row", "cells": [{"id": "cell", "blocks": [{
+                "kind": "image", "id": "picture", "src": "", "width": 1, "height": 1,
+                "effects": [{"styles": [{"width": width}]}]
+            }]}]}]
+        }))
+        .unwrap()
     };
     let negative = table(-0.0);
     let positive = table(0.0);

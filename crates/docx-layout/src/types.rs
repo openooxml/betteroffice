@@ -14,14 +14,13 @@
 //! `Unsupported` variant, which lets the engine refuse a document deliberately
 //! instead of failing to parse it.
 //!
-//! Fields pagination never inspects — revision markers, content-control
-//! payloads, chart models, DrawingML scene data — are typed as
-//! [`serde_json::Value`] so they survive a round trip untouched.
-//!
 //! Numeric fields are `f64` even where a count would do, because the values
 //! arrive from and return to a JavaScript host that has a single number type,
 //! and intermediate arithmetic must agree with it.
 
+use crate::display_list::{
+    InlineSdtWidgetAttrs, LeaderGlyphIn, ModernEffects, StructuralRevisionKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +35,28 @@ use std::collections::{BTreeMap, HashMap};
 pub enum BlockId {
     Num(f64),
     Str(String),
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BlockKey {
+    Num(u64),
+    Str(String),
+}
+
+impl BlockKey {
+    pub(crate) fn number_bits(value: f64) -> u64 {
+        if value == 0.0 { 0 } else { value.to_bits() }
+    }
+}
+
+impl From<&BlockId> for BlockKey {
+    fn from(id: &BlockId) -> Self {
+        match id {
+            BlockId::Num(value) => Self::Num(Self::number_bits(*value)),
+            BlockId::Str(value) => Self::Str(value.clone()),
+        }
+    }
 }
 
 /// `{ w, h }` page-size pair.
@@ -112,6 +133,80 @@ pub enum SectionBreakType {
 // ---------------------------------------------------------------------------
 // runs
 // ---------------------------------------------------------------------------
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum LayoutNumber {
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionInfo<N = LayoutNumber> {
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub change_bar_only: bool,
+    pub date: Option<String>,
+    pub revision_id: Option<N>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CellMarker {
+    pub info: RevisionInfo,
+    pub kind: StructuralRevisionKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_merge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v_merge_orig: Option<String>,
+}
+
+struct Object<T>(std::marker::PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an object or null")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Some)
+    }
+}
+
+macro_rules! object_fields {
+    ($($name:ident => $field:literal),*) => {
+        $(
+            fn $name<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+                reader: D,
+            ) -> Result<Option<T>, D::Error> {
+                reader.deserialize_any(Object(std::marker::PhantomData)).map_err(|error| {
+                    serde::de::Error::custom(format!("{}: {error}", $field))
+                })
+            }
+        )*
+    };
+}
+
+object_fields! {
+    p_pr_ins => "pPrIns",
+    p_pr_del => "pPrDel",
+    tracked_ins => "trackedIns",
+    tracked_del => "trackedDel",
+    tracked_marker => "trackedMarker",
+    inline_sdt_widget => "inlineSdtWidget",
+    leader_glyphs => "leaderGlyphs"
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -246,8 +341,12 @@ pub struct RunFormatting {
     pub snap_to_grid: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_effect: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modern_effects: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::read_effects"
+    )]
+    pub modern_effects: Option<Box<ModernEffects>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hyperlink: Option<HyperlinkInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,8 +386,12 @@ pub struct TextRun {
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_end: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inline_sdt_widget: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "inline_sdt_widget"
+    )]
+    pub inline_sdt_widget: Option<Box<InlineSdtWidgetAttrs>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,8 +405,12 @@ pub struct TabRun {
     pub pm_end: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader_glyphs: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "leader_glyphs"
+    )]
+    pub leader_glyphs: Option<Box<LeaderGlyphIn>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -743,10 +850,18 @@ pub struct ParagraphAttrs {
     /// gated to an activating grid type. `None` disables snapping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc_grid_pitch_px: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub p_pr_ins: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub p_pr_del: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "p_pr_ins"
+    )]
+    pub p_pr_ins: Option<Box<RevisionInfo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "p_pr_del"
+    )]
+    pub p_pr_del: Option<Box<RevisionInfo>>,
     #[doc(hidden)]
     #[serde(
         default,
@@ -834,8 +949,6 @@ pub struct SdtGroup {
     pub control_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub properties: Option<Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -945,8 +1058,12 @@ pub struct TableCell {
     pub padding: Option<BoxEdges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_wrap: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tracked_marker: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tracked_marker"
+    )]
+    pub tracked_marker: Option<Box<CellMarker>>,
     /// The source cell continues a vertical merge (`w:vMerge` without
     /// `restart`), even where layout gives it a slot of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -997,10 +1114,18 @@ pub struct TableRow {
     pub width_before: Option<PreferredWidth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_after: Option<PreferredWidth>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tracked_ins: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tracked_del: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tracked_ins"
+    )]
+    pub tracked_ins: Option<Box<RevisionInfo>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tracked_del"
+    )]
+    pub tracked_del: Option<Box<RevisionInfo>>,
 }
 
 impl TableRow {
@@ -2433,12 +2558,8 @@ pub struct ParagraphFragment {
 }
 
 impl ParagraphFragment {
-    pub(crate) fn line_key(&self) -> (Value, usize, usize) {
-        let id = match &self.block_id {
-            BlockId::Num(n) => Value::from(*n),
-            BlockId::Str(s) => Value::String(s.clone()),
-        };
-        (id, self.from_line, self.to_line)
+    pub(crate) fn line_key(&self) -> (BlockKey, usize, usize) {
+        (BlockKey::from(&self.block_id), self.from_line, self.to_line)
     }
 }
 
@@ -2720,7 +2841,7 @@ pub struct Page {
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
     #[serde(skip)]
-    pub(crate) unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
+    pub(crate) unobstructed_lines: HashMap<(BlockKey, usize, usize), Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
@@ -2842,12 +2963,12 @@ impl std::fmt::Debug for Page {
 
 impl Page {
     #[doc(hidden)]
-    pub fn take_line_marks(&mut self) -> HashMap<(Value, usize, usize), Vec<bool>> {
+    pub fn take_line_marks(&mut self) -> HashMap<(BlockKey, usize, usize), Vec<bool>> {
         std::mem::take(&mut self.unobstructed_lines)
     }
 
     #[doc(hidden)]
-    pub fn put_line_marks(&mut self, marks: HashMap<(Value, usize, usize), Vec<bool>>) {
+    pub fn put_line_marks(&mut self, marks: HashMap<(BlockKey, usize, usize), Vec<bool>>) {
         self.unobstructed_lines = marks;
     }
 
@@ -3114,6 +3235,125 @@ mod contract_tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn layout_marks_and_controls_require_named_objects() {
+        fn check<T: serde::de::DeserializeOwned + Serialize>(
+            mut input: Value,
+            field: &str,
+            valid: Value,
+            invalid: &[Value],
+        ) {
+            let read = |input: &Value| serde_json::from_value::<T>(input.clone());
+            let absent = serde_json::to_value(read(&input).unwrap()).unwrap();
+            input[field] = Value::Null;
+            assert_eq!(serde_json::to_value(read(&input).unwrap()).unwrap(), absent);
+            input[field] = valid;
+            assert!(serde_json::to_value(read(&input).unwrap()).unwrap()[field].is_object());
+            for value in [json!(false), json!("mark"), json!(1), json!([])]
+                .iter()
+                .chain(invalid)
+            {
+                input[field] = value.clone();
+                let Err(error) = read(&input) else {
+                    panic!("accepted {field} = {value}");
+                };
+                assert!(
+                    error.to_string().contains(field),
+                    "{field} = {value}: {error}"
+                );
+            }
+        }
+
+        let revision = json!({"revisionId": 5.0, "author": "לי", "date": null, "future": true});
+        let invalid = [
+            json!({"revisionId": "5"}),
+            json!({"author": []}),
+            json!({"date": false}),
+            json!({"changeBarOnly": null}),
+        ];
+        for field in ["pPrIns", "pPrDel"] {
+            check::<ParagraphAttrs>(json!({}), field, revision.clone(), &invalid);
+        }
+        for field in ["trackedIns", "trackedDel"] {
+            check::<TableRow>(
+                json!({"id": 1, "cells": []}),
+                field,
+                revision.clone(),
+                &invalid,
+            );
+        }
+        check::<TableCell>(
+            json!({"id": 1, "blocks": []}),
+            "trackedMarker",
+            json!({"kind": "merge", "info": revision, "vMerge": "cont"}),
+            &[
+                json!({"kind": "del"}),
+                json!({"kind": "other", "info": {}}),
+                json!({"kind": "ins", "info": {"date": 12}}),
+            ],
+        );
+        check::<TextRun>(
+            json!({"text": "x"}),
+            "inlineSdtWidget",
+            json!({"kind": "checkbox", "groupId": "g", "pos": 5.0, "controlId": -4.0}),
+            &[
+                json!({"kind": "checkbox", "pos": 1}),
+                json!({"kind": "checkbox", "groupId": "g", "pos": 1.5}),
+                json!({"kind": "checkbox", "groupId": "g", "pos": 1, "checked": 0}),
+            ],
+        );
+        check::<TabRun>(
+            json!({}),
+            "leaderGlyphs",
+            json!({"glyph": ".", "count": 4.0, "advance": 3.5}),
+            &[
+                json!({"count": -1}),
+                json!({"count": 1.5}),
+                json!({"glyph": 2}),
+                json!({"advance": "3"}),
+            ],
+        );
+    }
+
+    #[test]
+    fn layout_marks_and_controls_keep_every_field() {
+        fn kept<T: serde::de::DeserializeOwned + Serialize>(value: Value) {
+            let read: T = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), value);
+        }
+        let revision = json!({"revisionId": 5, "author": "Ann", "date": "2026-10-21T00:00:00Z", "changeBarOnly": true});
+        kept::<CellMarker>(
+            json!({"kind": "merge", "info": revision, "vMerge": "cont", "vMergeOrig": "rest"}),
+        );
+        kept::<InlineSdtWidgetAttrs>(json!({
+            "kind": "checkbox", "controlKind": "richText", "groupId": "g", "pos": 5, "tag": "t", "alias": "a",
+            "checked": true, "controlId": -4, "value": "v", "selectedIndex": 1,
+        }));
+        kept::<LeaderGlyphIn>(json!({
+            "glyph": ".", "count": 4, "advance": 3.5, "font": "Arial", "fontSize": 9.5, "color": "#112233",
+        }));
+    }
+
+    #[test]
+    fn control_groups_keep_their_overlay_fields_and_ignore_properties() {
+        let expected = json!({"id": "g", "sdtType": "date", "tag": "born", "controlId": 9});
+        for properties in [json!(null), json!([]), json!({"dateFormat": "yyyy"})] {
+            let mut input = expected.clone();
+            input["properties"] = properties;
+            let group: SdtGroup = serde_json::from_value(input).unwrap();
+            assert_eq!(serde_json::to_value(group).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn revision_numbers_retain_their_spelling_until_drawing() {
+        for number in ["5", "5.0", "-0.0", "1e+21", "18446744073709551615"] {
+            let text = format!(r#"{{"author":null,"date":null,"revisionId":{number}}}"#);
+            let revision: RevisionInfo = serde_json::from_str(&text).unwrap();
+            assert_eq!(serde_json::to_string(&revision).unwrap(), text);
+        }
+    }
+
     fn empty_page() -> Page {
         let mut paginator = crate::page_flow::Paginator::new(
             Size { w: 600.0, h: 600.0 },
@@ -3130,7 +3370,8 @@ mod contract_tests {
     fn line_marks_round_trip_without_changing_page_debug() {
         let mut page = empty_page();
         let shell = format!("{page:?}");
-        let marks = HashMap::from([((json!("p1"), 2, 5), vec![true, false, true])]);
+        let key = (BlockKey::Str("p1".into()), 2, 5);
+        let marks = HashMap::from([(key, vec![true, false, true])]);
         page.unobstructed_lines = marks.clone();
         let taken = page.take_line_marks();
         assert_eq!(taken, marks);
