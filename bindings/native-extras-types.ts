@@ -85,6 +85,11 @@ export interface PptxNativeExtras {
       hitTestJson(x: number, y: number): string;
       hitTestSlideJson(document: unknown, id: string, x: number, y: number): string;
       requestedFontFacesJson(document: unknown, slideId?: string | null): string;
+      layoutSlideJson(document: unknown, slideIndex: number): string;
+      exportSlideJson(document: unknown, slideIndex: number): string;
+      layoutSlideProfiledJson(document: unknown, slideIndex: number): string;
+      layoutProposalSlideJson(document: unknown, id: string, slideIndex: number): string;
+      previewShapeRectJson(document: unknown, request: object): string;
       registerDefaultFonts(document: unknown, slide: number): void;
       exportPdf(document: unknown, optionsJson: string): PptxPdfResult;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;

@@ -6,12 +6,17 @@ import initWasmModule, {
   engineKind,
   exportPptxMarkdownJson,
   exportPptxStructuredJson,
+  exportSlide,
   hitTest,
   hitTestSlide,
+  layoutProposalSlide,
+  layoutSlide,
+  layoutSlideProfiled,
   parsePptxJson,
   parsePptxJsonWithoutMedia,
   PptxDocument,
   PptxRenderer,
+  previewShapeRect,
   renderPptxMarkdownJson,
   rendererVersion,
 } from './engine';
@@ -445,7 +450,7 @@ type PeerInternals = {
   adopt(): void;
   hydration(): string;
   metadata(): PresentationMetadata;
-  displayListJson(slideIndex: number): string;
+  displayList(slideIndex: number): SlideDisplayList;
   replay(envelope: PresentationReplayEnvelope, captured?: (reply: PresentationReplayReply) => void): PresentationReplayReply;
 };
 const peerInternals = new WeakMap<PresentationPeerHandle, PeerInternals>();
@@ -499,8 +504,8 @@ export function presentationPeerMetadata(handle: PresentationPeerHandle): Presen
 }
 
 /** @internal */
-export function presentationPeerDisplayListJson(handle: PresentationPeerHandle, slideIndex: number): string {
-  return peerInternal(handle).displayListJson(slideIndex);
+export function presentationPeerDisplayList(handle: PresentationPeerHandle, slideIndex: number): SlideDisplayList {
+  return peerInternal(handle).displayList(slideIndex);
 }
 
 /** @internal */
@@ -567,11 +572,11 @@ export function presentationMetadata(handle: PresentationHandle): PresentationMe
   throw new Error('Presentation metadata is unavailable');
 }
 
-/** @experimental */
-export function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string {
+/** @internal */
+export function presentationDisplayList(handle: PresentationHandle, slideIndex: number): SlideDisplayList {
   const context = presentationContexts.get(handle);
   if (!context) throw new Error('Presentation display list is unavailable');
-  return context.wasmCall(() => context.renderer.layoutSlideJson(context.doc, slideIndex));
+  return context.wasmCall(() => layoutSlide(context.renderer, context.doc, slideIndex));
 }
 
 /** @internal Renders one tentative shape rectangle without changing the presentation. */
@@ -580,14 +585,11 @@ export function presentationShapeRectPreview(
 ): SlideDisplayList {
   const context = presentationContexts.get(handle);
   if (!context) throw new Error('Presentation shape preview is unavailable');
-  return context.jsonWasmCall(() => context.renderer.previewShapeRectJson(
-    context.doc, { slideId, shapeId, ...rect },
-  ));
+  return context.wasmCall(() => previewShapeRect(context.renderer, context.doc, { slideId, shapeId, ...rect }));
 }
 
 export function isProposalsAvailable(): boolean {
-  return typeof PptxDocument.prototype.proposeJson === 'function'
-    && typeof PptxRenderer.prototype.layoutProposalSlideJson === 'function';
+  return typeof PptxDocument.prototype.proposeJson === 'function';
 }
 let initialization: Promise<void> | undefined;
 
@@ -928,7 +930,7 @@ function openPresentationInternal(
       return proposalMedia(jsonWasmCall<ProposalDiffSlide>(() => renderer.layoutProposalDiffSlideJson(doc, id, slideIndex)));
     },
     layoutProposalSlide(id, slideIndex) {
-      return jsonWasmCall(() => renderer.layoutProposalSlideJson(doc, id, slideIndex));
+      return wasmCall(() => layoutProposalSlide(renderer, doc, id, slideIndex));
     },
     acceptProposal(id, options) {
       return jsonWasmCall(() => doc.acceptProposalJson(JSON.stringify({ id, force: options?.force ?? false })), true);
@@ -1042,7 +1044,7 @@ function openPresentationInternal(
         ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
         ...(context?.appFontFaces ? { appFontFaces: true } : {}),
         ...(context?.loadHostFontFace ? { loadHostFontFace: context.loadHostFontFace } : {}),
-        displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
+        displayList: (index) => wasmCall(() => exportSlide(renderer, doc, index)),
         media: (assetId, deadline) => {
           assertAlive();
           let source: Uint8Array;
@@ -1063,10 +1065,10 @@ function openPresentationInternal(
         .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
     },
     layoutSlide(slideIndex: number): SlideDisplayList {
-      return jsonWasmCall(() => renderer.layoutSlideJson(doc, slideIndex));
+      return wasmCall(() => layoutSlide(renderer, doc, slideIndex));
     },
     layoutSlideProfiled(slideIndex: number): ProfiledLayout {
-      return jsonWasmCall(() => renderer.layoutSlideProfiledJson(doc, slideIndex));
+      return wasmCall(() => layoutSlideProfiled(renderer, doc, slideIndex));
     },
     hitTest(x: number, y: number): HitTestResult | null {
       return wasmCall(() => hitTest(renderer, x, y));
@@ -1520,9 +1522,9 @@ function openPresentationInternal(
         requireStage('ready');
         return jsonWasmCall(() => (doc as SessionMetadataDocument).sessionMetadataJson());
       },
-      displayListJson(slideIndex) {
+      displayList(slideIndex) {
         requireStage('ready');
-        return wasmCall(() => renderer.layoutSlideJson(doc, slideIndex));
+        return wasmCall(() => layoutSlide(renderer, doc, slideIndex));
       },
       async registerFonts() {
         try {

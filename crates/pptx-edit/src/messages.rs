@@ -50,6 +50,13 @@ impl<T: Encode> Message<T> {
             format!(r#""{name}":{{"ir":{ir},"fingerprint":"{hex}"}}"#),
         )
     }
+
+    /// Whether the fingerprint is that of the type.
+    pub fn is_current(&self) -> bool {
+        TypedCodec::<T>::with_fingerprint(self.fingerprint, limits())
+            .check()
+            .is_ok()
+    }
 }
 
 impl<T: Typed> Message<T> {
@@ -129,6 +136,7 @@ mod tests {
         let value = vec![Some("slide:1".to_owned()), None];
         let written = message.write(&value).unwrap();
         assert_eq!(message.read(&written).unwrap(), value);
+        assert!(!message.is_current());
         let other = Message::<Vec<Option<String>>>::new("texts", [8; 16]);
         let error = other.read(&written).unwrap_err();
         assert!(error.message.contains("does not match"), "{error}");

@@ -467,7 +467,7 @@ test('font_size_steps_above_400_are_monotonic_and_share_validation_bound', async
 test('typing_does_not_add_a_full_slide_formatting_pass', async () => {
   const session = await open();
   const layout = spyOn(session.handle(), 'layoutSlide');
-  const frames = spyOn(wasm, 'presentationDisplayListJson');
+  const frames = spyOn(wasm, 'presentationDisplayList');
   try {
     const selected = await session.command(session.state, 1, { kind: 'setSelection', payload: {
       ...input, selection: selection(session.story, 2) } });

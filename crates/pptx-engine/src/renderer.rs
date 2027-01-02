@@ -8,9 +8,14 @@ use crate::{EngineError, engine_error};
 
 /// stage latencies of one slide layout, in milliseconds. the clock comes from
 /// the caller, so the ordinary layout path pays no timer calls.
-struct LayoutProfile {
-    scope_ms: f64,
+#[cfg_attr(
+    feature = "messages",
+    derive(hyperfly_core::typed::Encode),
+    serde(rename_all = "camelCase")
+)]
+pub(crate) struct LayoutProfile {
     layout_ms: f64,
+    scope_ms: f64,
     serialize_ms: f64,
 }
 
@@ -219,7 +224,7 @@ impl Renderer {
         slide_index: u32,
     ) -> Result<String, EngineError> {
         Ok(self
-            .layout_slide_timed(session, slide_index, &mut || 0.0)?
+            .layout_slide_timed(session, slide_index, &mut || 0.0, slide_json)?
             .0)
     }
 
@@ -229,8 +234,12 @@ impl Renderer {
         session: &pptx_edit::DeckSession,
         slide_index: u32,
     ) -> Result<String, EngineError> {
+        self.keeping_last_slide(|renderer| renderer.layout_slide_json(session, slide_index))
+    }
+
+    pub(crate) fn keeping_last_slide<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let last_slide = self.last_slide.clone();
-        let result = self.layout_slide_json(session, slide_index);
+        let result = run(self);
         self.last_slide = last_slide;
         result
     }
@@ -337,7 +346,7 @@ impl Renderer {
         slide_index: u32,
         now: &mut impl FnMut() -> f64,
     ) -> Result<String, EngineError> {
-        let (json, profile) = self.layout_slide_timed(session, slide_index, now)?;
+        let (json, profile) = self.layout_slide_timed(session, slide_index, now, slide_json)?;
         let profile = serde_json::json!({
             "scopeMs": profile.scope_ms,
             "layoutMs": profile.layout_ms,
@@ -481,12 +490,12 @@ impl Renderer {
         serde_json::to_string(&self.hit_test_slide(session, id, x, y)?).map_err(engine_error)
     }
 
-    pub fn layout_proposal_slide_json(
+    pub(crate) fn proposal_slide(
         &self,
         session: &pptx_edit::DeckSession,
         id: &str,
         slide_index: u32,
-    ) -> Result<String, EngineError> {
+    ) -> Result<pptx_render::SurfaceDisplayList, EngineError> {
         let preview = session.proposal_preview_session(id).map_err(engine_error)?;
         let scope = slide_scope(&preview, slide_index)?;
         let rendered = self
@@ -497,7 +506,16 @@ impl Renderer {
                 &preview.slide_links(&scope.slide).map_err(engine_error)?,
             )
             .map_err(engine_error)?;
-        serde_json::to_string(&rendered.display_list).map_err(engine_error)
+        Ok(rendered.display_list)
+    }
+
+    pub fn layout_proposal_slide_json(
+        &self,
+        session: &pptx_edit::DeckSession,
+        id: &str,
+        slide_index: u32,
+    ) -> Result<String, EngineError> {
+        slide_json(&self.proposal_slide(session, id, slide_index)?)
     }
 
     pub fn layout_proposal_diff_slide_by_id_json(
@@ -553,13 +571,13 @@ impl Renderer {
         .map_err(engine_error)
     }
 
-    pub fn preview_shape_rect_json(
+    pub(crate) fn shape_rect_preview(
         &self,
         session: &pptx_edit::DeckSession,
         slide_id: &str,
         shape_id: &str,
         rect: pptx_edit::ShapeRect,
-    ) -> Result<String, EngineError> {
+    ) -> Result<pptx_render::SurfaceDisplayList, EngineError> {
         const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
         if rect.width <= 0
             || rect.height <= 0
@@ -594,7 +612,17 @@ impl Renderer {
                 &session.slide_links(&scope.slide).map_err(engine_error)?,
             )
             .map_err(engine_error)?;
-        serde_json::to_string(&rendered.display_list).map_err(engine_error)
+        Ok(rendered.display_list)
+    }
+
+    pub fn preview_shape_rect_json(
+        &self,
+        session: &pptx_edit::DeckSession,
+        slide_id: &str,
+        shape_id: &str,
+        rect: pptx_edit::ShapeRect,
+    ) -> Result<String, EngineError> {
+        slide_json(&self.shape_rect_preview(session, slide_id, shape_id, rect)?)
     }
 }
 
@@ -747,12 +775,14 @@ impl Renderer {
         Ok(())
     }
 
-    fn layout_slide_timed(
+    /// Lays the slide out and gives it in the form `write` makes.
+    pub(crate) fn layout_slide_timed<T>(
         &mut self,
         session: &pptx_edit::DeckSession,
         slide_index: u32,
         now: &mut impl FnMut() -> f64,
-    ) -> Result<(String, LayoutProfile), EngineError> {
+        write: impl FnOnce(&pptx_render::SurfaceDisplayList) -> Result<T, EngineError>,
+    ) -> Result<(T, LayoutProfile), EngineError> {
         let started = now();
         let scope = slide_scope(session, slide_index)?;
         let scoped = now();
@@ -760,11 +790,10 @@ impl Renderer {
         self.sync_package(session);
         self.cache_slide(session, &scope, &version)?;
         let laid_out = now();
-        let json = serde_json::to_string(&self.rendered[&scope.slide.id].rendered.display_list)
-            .map_err(engine_error)?;
+        let written = write(&self.rendered[&scope.slide.id].rendered.display_list)?;
         let serialized = now();
         Ok((
-            json,
+            written,
             LayoutProfile {
                 scope_ms: scoped - started,
                 layout_ms: laid_out - scoped,
@@ -772,6 +801,10 @@ impl Renderer {
             },
         ))
     }
+}
+
+fn slide_json(slide: &pptx_render::SurfaceDisplayList) -> Result<String, EngineError> {
+    serde_json::to_string(slide).map_err(engine_error)
 }
 
 #[cfg(feature = "raster")]

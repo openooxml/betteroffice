@@ -41,6 +41,11 @@ export const pptxExtras = {
       hitTestJson: ANSWER_AS_TEXT,
       hitTestSlideJson: ANSWER_AS_TEXT,
       requestedFontFacesJson: ANSWER_AS_TEXT,
+      layoutSlideJson: ANSWER_AS_TEXT,
+      exportSlideJson: ANSWER_AS_TEXT,
+      layoutSlideProfiledJson: ANSWER_AS_TEXT,
+      layoutProposalSlideJson: ANSWER_AS_TEXT,
+      previewShapeRectJson: ANSWER_AS_TEXT,
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
       exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
@@ -80,6 +85,11 @@ export const pptxWasmOnly = {
   'PptxRenderer.prototype.hitTestMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.hitTestSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.requestedFontFacesMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.layoutSlideMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.exportSlideMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.layoutSlideProfiledMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.layoutProposalSlideMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.previewShapeRectMessage': ANSWER_MESSAGE,
 } satisfies Record<string, Extra>;
 
 const QUERY_MESSAGE: Extra = { reason: 'takes or gives a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the display-list queries of the browser packages' };

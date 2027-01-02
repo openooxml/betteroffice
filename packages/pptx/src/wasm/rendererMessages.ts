@@ -1,13 +1,15 @@
 // What the renderer answers as Hyperfly messages. rendererMessages.json is written by the test of
 // crates/pptx-engine/src/messages.rs from the Rust types.
 import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
-import type { HitTestResult } from '../types';
-import type { PptxDocument, PptxRenderer } from './generated/pptx_wasm.js';
+import type { HitTestResult, LayoutProfile, ProfiledLayout, SlideDisplayList } from '../types';
+import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from './generated/pptx_wasm.js';
 import { answerReader } from './messages';
 import schemas from './rendererMessages.json';
 
 const faces = answerReader<RequestedFontFace[]>(schemas.faces);
 const hit = answerReader<HitTestResult | null>(schemas.hit);
+const slide = answerReader<SlideDisplayList>(schemas.slide);
+const timed = answerReader<{ slide: Uint8Array; profile: LayoutProfile }>(schemas.timed);
 
 export const requestedFontFaces = (renderer: PptxRenderer, doc: PptxDocument, slideId?: string): RequestedFontFace[] =>
   faces(renderer.requestedFontFacesMessage(doc, slideId));
@@ -18,3 +20,21 @@ export const hitTest = (renderer: PptxRenderer, x: number, y: number): HitTestRe
 
 export const hitTestSlide = (renderer: PptxRenderer, doc: PptxDocument, slideId: string, x: number, y: number): HitTestResult | null =>
   hit(renderer.hitTestSlideMessage(doc, slideId, x, y));
+
+export const layoutSlide = (renderer: PptxRenderer, doc: PptxDocument, index: number): SlideDisplayList =>
+  slide(renderer.layoutSlideMessage(doc, index));
+
+/** `layoutSlide` for an export: hit testing keeps the slide it had. */
+export const exportSlide = (renderer: PptxRenderer, doc: PptxDocument, index: number): SlideDisplayList =>
+  slide(renderer.exportSlideMessage(doc, index));
+
+export const layoutSlideProfiled = (renderer: PptxRenderer, doc: PptxDocument, index: number): ProfiledLayout => {
+  const { slide: layout, profile } = timed(renderer.layoutSlideProfiledMessage(doc, index));
+  return { layout: slide(layout), profile };
+};
+
+export const layoutProposalSlide = (renderer: PptxRenderer, doc: PptxDocument, id: string, index: number): SlideDisplayList =>
+  slide(renderer.layoutProposalSlideMessage(doc, id, index));
+
+export const previewShapeRect = (renderer: PptxRenderer, doc: PptxDocument, request: ShapeRectPreviewRequest): SlideDisplayList =>
+  slide(renderer.previewShapeRectMessage(doc, request));

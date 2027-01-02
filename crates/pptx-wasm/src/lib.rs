@@ -106,26 +106,26 @@ impl PptxRenderer {
         self.inner.save_bytes(document.session()).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = layoutSlideJson)]
-    pub fn layout_slide_json(
+    #[wasm_bindgen(js_name = layoutSlideMessage)]
+    pub fn layout_slide_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_slide_json(document.session(), slide_index)
+            .layout_slide_message(document.session(), slide_index)
             .map_err(js_error)
     }
 
-    /// `layoutSlideJson` for an export: hit testing keeps the slide it had.
-    #[wasm_bindgen(js_name = exportSlideJson)]
-    pub fn export_slide_json(
+    /// `layoutSlideMessage` for an export: hit testing keeps the slide it had.
+    #[wasm_bindgen(js_name = exportSlideMessage)]
+    pub fn export_slide_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .export_slide_json(document.session(), slide_index)
+            .export_slide_message(document.session(), slide_index)
             .map_err(js_error)
     }
 
@@ -147,16 +147,15 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    /// `layoutSlideJson` with its stages timed, returned as
-    /// `{"layout": ..., "profile": {"scopeMs", "layoutMs", "serializeMs"}}`.
-    #[wasm_bindgen(js_name = layoutSlideProfiledJson)]
-    pub fn layout_slide_profiled_json(
+    /// The message of `layoutSlideMessage` with the times of its stages.
+    #[wasm_bindgen(js_name = layoutSlideProfiledMessage)]
+    pub fn layout_slide_profiled_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_slide_profiled_json(document.session(), slide_index, &mut performance_now)
+            .layout_slide_profiled_message(document.session(), slide_index, &mut performance_now)
             .map_err(js_error)
     }
 
@@ -204,15 +203,15 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = layoutProposalSlideJson)]
-    pub fn layout_proposal_slide_json(
+    #[wasm_bindgen(js_name = layoutProposalSlideMessage)]
+    pub fn layout_proposal_slide_message(
         &self,
         document: &PptxDocument,
         id: &str,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_proposal_slide_json(document.session(), id, slide_index)
+            .layout_proposal_slide_message(document.session(), id, slide_index)
             .map_err(js_error)
     }
 
@@ -240,12 +239,12 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = previewShapeRectJson)]
-    pub fn preview_shape_rect_json(
+    #[wasm_bindgen(js_name = previewShapeRectMessage)]
+    pub fn preview_shape_rect_message(
         &self,
         document: &PptxDocument,
         #[wasm_bindgen(unchecked_param_type = "ShapeRectPreviewRequest")] request: &JsValue,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         let field = |name: &str| {
             js_sys::Reflect::get(request, &JsValue::from_str(name)).map_err(|_| {
                 JsValue::from(JsError::new("shape rectangle preview request is invalid"))
@@ -284,7 +283,7 @@ impl PptxRenderer {
             height: number("height")?,
         };
         self.inner
-            .preview_shape_rect_json(document.session(), &slide_id, &shape_id, rect)
+            .preview_shape_rect_message(document.session(), &slide_id, &shape_id, rect)
             .map_err(js_error)
     }
 }

@@ -11,7 +11,7 @@ import {
 import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
-import { PptxRenderer, requestedFontFaces } from './engine';
+import { exportSlide, PptxRenderer, requestedFontFaces } from './engine';
 import { fontFaceBytes } from './fontFaceBytes';
 import { decodeFontFace } from './loader';
 
@@ -324,7 +324,7 @@ export async function defaultFontLayout(
         if (document.documentVersion() === version) break;
       }
       signal?.throwIfAborted();
-      const list = JSON.parse(layout.renderer.exportSlideJson(document, slideIndex(document, slideId))) as SlideDisplayList;
+      const list = exportSlide(layout.renderer, document, slideIndex(document, slideId));
       return { list, fonts: [...layout.faces] };
     } finally {
       if (layout !== held) layout.renderer.free();

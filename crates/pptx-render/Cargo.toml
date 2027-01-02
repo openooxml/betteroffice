@@ -19,7 +19,7 @@ font-registration = []
 fuzzing = []
 fitted-text = ["unicode-properties/general-category"]
 line-ends = []
-messages = ["dep:hyperfly-core"]
+messages = ["dep:hyperfly-core", "ooxml-drawingml/messages"]
 pdf = ["dep:ooxml-pdf", "fitted-text", "line-ends"]
 
 [dependencies]

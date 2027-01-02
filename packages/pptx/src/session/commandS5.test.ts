@@ -159,7 +159,7 @@ test('modifier_edges_worker', () => {
 });
 
 test('pending_unicode_stops', () => {
-  const json = spyOn(wasm, 'presentationDisplayListJson').mockReturnValue(JSON.stringify(list('e\u0301😀a', [line(0, 5, 0)])));
+  const json = spyOn(wasm, 'presentationDisplayList').mockImplementation(() => list('e\u0301😀a', [line(0, 5, 0)]));
   try {
     const frame = buildCommandFrame({} as wasm.PresentationHandle, { slideId: 'slide', slideIndex: 0,
       slideRevision: 1, coversThroughSeq: 1, documentEpoch: 1, incarnation: 'worker', epoch: 1, version: 'v1' }, new Set()).value;
@@ -191,8 +191,8 @@ test('discarded_frame_keeps_media_pending_for_the_next_frame', () => {
 
 test('line_edges_respect_wrapped_graphemes', () => {
   const text = 'a😀b';
-  const json = spyOn(wasm, 'presentationDisplayListJson').mockReturnValue(JSON.stringify(list(text,
-    [line(0, 2, 0), line(2, 4, 20)])));
+  const json = spyOn(wasm, 'presentationDisplayList').mockImplementation(() => list(text,
+    [line(0, 2, 0), line(2, 4, 20)]));
   try {
     const frame = buildCommandFrame({} as wasm.PresentationHandle, { slideId: 'slide', slideIndex: 0,
       slideRevision: 1, coversThroughSeq: 1, documentEpoch: 1, incarnation: 'worker', epoch: 1, version: 'v1' }, new Set()).value;
@@ -210,7 +210,7 @@ test('confirmed_and_pending_ligature_stops', () => {
   const ligature = { ...line(0, 3, 0), caretStops: [
     { position: 0, x: 0 }, { position: 2, x: 20 }, { position: 3, x: 30 },
   ] };
-  const json = spyOn(wasm, 'presentationDisplayListJson').mockReturnValue(JSON.stringify(list('fia', [ligature])));
+  const json = spyOn(wasm, 'presentationDisplayList').mockImplementation(() => list('fia', [ligature]));
   try {
     const frame = buildCommandFrame({} as wasm.PresentationHandle, { slideId: 'slide', slideIndex: 0,
       slideRevision: 1, coversThroughSeq: 1, documentEpoch: 1, incarnation: 'worker', epoch: 1, version: 'v1' }, new Set()).value;
