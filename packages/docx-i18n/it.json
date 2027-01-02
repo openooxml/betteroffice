@@ -187,6 +187,7 @@
       "findNextTitle": "Trova successivo (Invio)",
       "matchCount": "{current} di {total} corrispondenze",
       "noResults": "Nessun risultato trovato",
+      "notChanged": "Corrispondenze che non è stato possibile modificare: {count}",
       "replaceLabel": "Sostituisci:",
       "replacePlaceholder": "Immetti il testo sostitutivo...",
       "replaceAriaLabel": "Sostituisci testo",

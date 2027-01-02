@@ -75,6 +75,7 @@ export declare class EditSession {
   add_comment(rangesJson: string, author: string, date: string, bodyJson: string): string
   add_undo_boundary(): void
   apply_edits_json(request: string): string
+  replace_places_json(request: string): string
   apply_host_update(update: Uint8Array): void
   apply_local_update(update: Uint8Array): void
   /** @internal */
@@ -141,6 +142,7 @@ export declare class EditSession {
   has_pending_update(): boolean
   has_story(story: string): boolean
   content_locked(story: string): boolean
+  paragraph_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   open_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   header_footer_aliases_json(): string
   headings_json(story: string): string

@@ -183,6 +183,8 @@ export interface DocxEditState {
   pageNumbers?: { seq: number; result: { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' } };
   comment?: DocxCommentResult;
   commentChange?: DocxCommentChangeResult;
+  /** How many places a `replaceMatches` command replaced. */
+  replaced?: { seq: number; places: number };
   activePart?: ResidentPartTarget | null;
   readOnly: boolean;
   review?: { version: string; previewVersion: number };
@@ -210,7 +212,8 @@ export interface DocxSelectionIntent {
 /** @internal */
 export type DocxNavigationIntent =
   | {
-    unit: 'character' | 'word' | 'line' | 'paragraph' | 'document-boundary';
+    /** `story-boundary`: of the cell, the control or the part that holds the caret. */
+    unit: 'character' | 'word' | 'line' | 'paragraph' | 'document-boundary' | 'story-boundary';
     direction: 'backward' | 'forward';
     extend: boolean;
   }

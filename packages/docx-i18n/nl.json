@@ -187,6 +187,7 @@
       "findNextTitle": "Volgende zoeken (Enter)",
       "matchCount": "{current} van {total} overeenkomsten",
       "noResults": "Geen resultaten gevonden",
+      "notChanged": "Overeenkomsten die niet konden worden gewijzigd: {count}",
       "replaceLabel": "Vervangen:",
       "replacePlaceholder": "Voer de vervangende tekst in…",
       "replaceAriaLabel": "Tekst vervangen",

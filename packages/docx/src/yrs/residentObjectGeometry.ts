@@ -4,7 +4,7 @@ import { positionSegments } from './residentPositionSegments';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import { cellsInRange } from './storyPlainText';
-import { createYrsPositionProjection } from './yrsPositionProjection';
+import { createYrsPositionProjection, type YrsProjectedTable } from './yrsPositionProjection';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import { deriveDisplayListSelectedCellRects, type DisplayListSelectedCellSpec, type DisplayListTableRegion } from '../layout/render/displayListTables';
 import { findImagePrimitiveByDocPos } from '../layout/render/displayListImages';
@@ -182,6 +182,17 @@ function projectionOf(engine: ResidentEngineSession, root: string): ReturnType<t
   return projection;
 }
 
+/** Where `table` stands: in the paragraph behind it, or without one at the start of its first cell with text, as the engine has it. */
+function tablePlace(engine: ResidentEngineSession, projection: NonNullable<ReturnType<typeof createYrsPositionProjection>>, table: YrsProjectedTable): YrsLoc | null {
+  const behind = projection.blockBoundaryAt(table.start);
+  if (behind) return behind;
+  for (const { story } of table.cells) {
+    const first = engine.geometryReader.hasStory(story) ? engine.geometryReader.paragraphSpans(story)[0] : undefined;
+    if (first) return { story, paraId: first.paraId, offset: 0 };
+  }
+  return null;
+}
+
 function resolveCell(engine: ResidentEngineSession, story: string): { at: YrsLoc; cell: YrsCellLoc } | null {
   const root = rootOf(story);
   const projection = projectionOf(engine, root);
@@ -189,7 +200,7 @@ function resolveCell(engine: ResidentEngineSession, story: string): { at: YrsLoc
   for (const table of projection.allTables()) {
     const cell = table.cells.find(candidate => candidate.story === story);
     if (!cell) continue;
-    const at = projection.blockBoundaryAt(table.start);
+    const at = tablePlace(engine, projection, table);
     return at ? { at, cell: { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.column } } : null;
   }
   return null;

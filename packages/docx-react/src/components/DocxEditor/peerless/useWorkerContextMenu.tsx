@@ -262,8 +262,8 @@ export function useWorkerContextMenu(options: {
     notifyPaste();
   };
   const selectAll = (current: PeerlessEditSessionBinding) => {
-    current.commands.submit({ kind: 'navigate', payload: { unit: 'document-boundary', direction: 'backward', extend: false } }, { source: 'selection', fence: true });
-    current.commands.submit({ kind: 'navigate', payload: { unit: 'document-boundary', direction: 'forward', extend: true } }, { source: 'selection', fence: true });
+    current.commands.submit({ kind: 'navigate', payload: { unit: 'story-boundary', direction: 'backward', extend: false } }, { source: 'selection', fence: true });
+    current.commands.submit({ kind: 'navigate', payload: { unit: 'story-boundary', direction: 'forward', extend: true } }, { source: 'selection', fence: true });
   };
   /** Runs a clipboard or select-all command from a remapped shortcut. */
   const input = async (id: 'cut' | 'copy' | 'paste' | 'pasteAsPlainText' | 'selectAll', clipboardText?: Promise<string>, merge = false): Promise<DocxCommandResult> => {

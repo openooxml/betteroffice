@@ -1408,6 +1408,34 @@ const rows: Row<Docx>[] = [
     masked: [sessionVersion('baseVersion')],
     call: ({ session: s }) => JSON.parse(s.validate_edits_json(editRequest(s))) as unknown,
   },
+  defineRow({
+    method: 'EditSession.replace_places_json',
+    mutates: true,
+    masked: [sessionVersion('plain.version'), sessionVersion('suggested.version'), sessionVersion('kept.version'), sessionVersion('refused.version')],
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: ({ session: s }, f) => {
+      type Answer = { ok: boolean; replaced?: number; kept?: number };
+      const place = (story: string, id: string, from: number, to: number) =>
+        ({ story, view: 'accepted', start: { paraId: id, offset: from }, end: { paraId: id, offset: to } });
+      const replace = (of: Session, targets: unknown[], more: object = {}) =>
+        JSON.parse(of.replace_places_json(JSON.stringify({ expectVersion: of.version(), targets, text: 'Parity', ...more }))) as Answer;
+      const [first, second] = [paraId(s, 'First body'), paraId(s, 'Second body')];
+      const plain = replace(s, [place('body', first, 0, 5), place('body', second, 0, 6)]);
+      const suggested = replace(s, [place('body', first, 7, 11)], { suggest: { author: 'Parity', date: DATE } });
+      const refused = replace(s, [place('body', second, 0, 6), place('body', 'missing', 0, 5)]);
+      const everywhere = f.story_ids().flatMap((story) => (JSON.parse(f.paragraphs(story)) as { paraId: string; text: string }[])
+        .filter(({ text }) => text === 'Locked words' || text === 'Open field').map(({ paraId: id }) => place(story, id, 0, 4)));
+      const kept = replace(f, everywhere);
+      if (plain.replaced !== 2 || suggested.replaced !== 1 || refused.ok || !kept.replaced || !kept.kept) {
+        throw new Error(`the replacements were ${JSON.stringify({ plain, suggested, refused, kept })}`);
+      }
+      return { plain, suggested, refused, kept, texts: f.story_ids().map((story) => f.paragraphs(story)) };
+    },
+  }),
   { method: 'EditSession.read_paragraphs_json', call: ({ session: s }) => s.read_paragraphs_json(JSON.stringify({ story: 'body', view: 'accepted' })) },
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
@@ -1433,6 +1461,23 @@ const rows: Row<Docx>[] = [
       const parts = JSON.parse(f.open_parts(locked, first.paraId, 2, last.paraId, 3)) as { story: string }[];
       if (parts.map(({ story }) => texts(story)[0]!.text).join() !== 'Open field') throw new Error(`open parts were ${JSON.stringify(parts)}`);
       return parts;
+    },
+  }),
+  { method: 'EditSession.paragraph_parts', call: ({ session: s }) => s.paragraph_parts(...span(s, 'Second body', 0, 6)) },
+  defineRow({
+    method: 'EditSession.paragraph_parts',
+    name: 'EditSession.paragraph_parts over cells and controls',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const body = JSON.parse(f.paragraphs('body')) as { paraId: string }[];
+      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, body.at(-1)!.paraId, 0)) as { parts: { story: string }[]; locked: boolean };
+      const texts = found.parts.map(({ story }) => (JSON.parse(f.paragraphs(story)) as { text: string }[])[0]!.text);
+      if (!found.locked || !texts.includes('Open field') || texts.includes('Locked words')) throw new Error(`paragraph parts were ${JSON.stringify(texts)}`);
+      return found;
     },
   }),
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },

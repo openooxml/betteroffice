@@ -123,7 +123,7 @@ for (const ids of [true, false]) {
       expect(twice.replace('LYast', 'Last')).toBe(documentXml(once.bytes));
     });
 
-    test('stays for the one who opened the file, and is alike for everyone who joined', async () => {
+    test('stays in a shared document, whoever saves it', async () => {
       const opener = await open(source);
       const join = async () => {
         const session = await createYrsSession();
@@ -136,12 +136,9 @@ for (const ids of [true, false]) {
       typeIn('One')(early);
       typeIn('Last')(early);
       opener.applyUpdate(early.encodeStateAsUpdate(opener.encodeStateVector()));
-      const [first, ...others] = await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)));
-      expect(read(documentXml(first!.bytes))).toEqual(all);
-      for (const other of others) {
-        expect(documentXml(other.bytes)).toBe(documentXml(others[0]!.bytes));
-        expect(held(documentXml(other.bytes))).toEqual([POE, POE].flatMap(read));
-        expect(JSON.stringify(other.structureDropped)).toContain('w:fldData');
+      for (const { bytes, structureDropped } of await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)))) {
+        expect(read(documentXml(bytes))).toEqual(all);
+        expect(JSON.stringify(structureDropped ?? [])).not.toContain('w:fldData');
       }
     });
 
@@ -449,7 +446,7 @@ describe('two citations that read the same and hold other data', () => {
       expect(xml.split('>(1)<')).toHaveLength(2);
       expect(read(xml)).toEqual(read(upper ? ROE : DOE));
     });
-    test(`a guest who comes late saves the ${form} one left ${upper ? 'without the data of the one deleted before it' : 'with its data when the one behind it is gone'}`, async () => {
+    test(`a guest who comes late saves the ${form} one left with its data when the one ${upper ? 'before' : 'behind'} it is gone`, async () => {
       const source = documentOf(true, text('Shown by ') + cite('(1)', DOE), text('Also in ') + cite('(1)', ROE), text('Last'));
       const opener = await open(source);
       const [first, second] = opener.paragraphs('body');
@@ -464,8 +461,7 @@ describe('two citations that read the same and hold other data', () => {
       typeIn('Last')(guest);
       const xml = documentXml(new Uint8Array((await saveYrsDocx(guest, { updateModifiedDate: false })).bytes));
       expect(xml.split('>(1)<')).toHaveLength(2);
-      if (upper) expect(read(xml)).toEqual([]);
-      else expect(read(xml)).toEqual(read(DOE));
+      expect(read(xml)).toEqual(read(upper ? ROE : DOE));
     });
   }
   // A copied line shows its first data at its first like citation, whoever stands there now.

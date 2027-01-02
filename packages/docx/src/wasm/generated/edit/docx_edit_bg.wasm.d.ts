@@ -165,6 +165,7 @@ export const editsession_outline_glyph_json: (a: number, b: number, c: number, d
 export const editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_paragraph_identities: (a: number) => [number, number, number, number];
+export const editsession_paragraph_parts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const editsession_paragraph_save_plan: (a: number) => [number, number, number, number];
 export const editsession_paragraph_save_plan_with_local_provenance: (a: number) => [number, number, number, number];
 export const editsession_paragraph_segments: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -191,6 +192,7 @@ export const editsession_reject_change: (a: number, b: number, c: number) => [nu
 export const editsession_release_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_reorder_rows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_repeat_content_control_at: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+export const editsession_replace_places_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_replace_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_reset_frame_base: (a: number) => void;
 export const editsession_resident_caret_snapshot_json: (a: number) => [number, number, number, number];

@@ -947,6 +947,10 @@ export class EditSession {
      */
     paragraph_identities(): string;
     /**
+     * `{"parts","locked"}`: the open text that a range covers, cells and controls too. @internal
+     */
+    paragraph_parts(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number): string;
+    /**
      * The paragraph IDs a save applies, as the package writer's
      * `paragraphIds` request field: `{"assignments":[{"part","ordinal",
      * "paraId"}],"patchedParts":[{"part","paraIds":[[ordinal,"ID"]]}]}`,
@@ -1091,6 +1095,12 @@ export class EditSession {
      */
     reorder_rows(table_json: string, order: Uint32Array): string;
     repeat_content_control_at(story: string, index: number, remove: boolean): boolean;
+    /**
+     * Replaces many places as one step, all or none:
+     * `{"expectVersion","targets","text","suggest"?}` ->
+     * `{"ok":true,"version","applied","replaced","kept","changedStories"}`.
+     */
+    replace_places_json(request: string): string;
     /**
      * Replaces `[start, end)` with `text` in one transaction. The inserted
      * text adopts the first replaced unit's formatting; in suggesting mode
@@ -2166,6 +2176,7 @@ export interface InitOutput {
     readonly editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_paragraph_identities: (a: number) => [number, number, number, number];
+    readonly editsession_paragraph_parts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_save_plan_with_local_provenance: (a: number) => [number, number, number, number];
     readonly editsession_paragraph_segments: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -2192,6 +2203,7 @@ export interface InitOutput {
     readonly editsession_release_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_reorder_rows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_repeat_content_control_at: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly editsession_replace_places_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_replace_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_reset_frame_base: (a: number) => void;
     readonly editsession_resident_caret_snapshot_json: (a: number) => [number, number, number, number];

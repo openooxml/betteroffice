@@ -2779,6 +2779,12 @@ impl EditingDoc {
         ))
     }
 
+    /// Whether this session joined a document that `client` filled, from a file it holds itself.
+    pub(crate) fn joined_as_seeded(&self, client: u64) -> bool {
+        let clients = self.joined_seed_clients.get();
+        client >= SEED_CLIENT_START && clients.is_some_and(|clients| clients.contains_key(&client))
+    }
+
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
         if let Some(seed_clients) = self.joined_seed_clients.get() {
             update_chunks::validate_peer_state_vector(bytes, seed_clients)?;

@@ -2788,6 +2788,15 @@ impl EditSession {
         self.core.apply_edits_json(request).map_err(JsValue::from)
     }
 
+    /// Replaces many places as one step, all or none:
+    /// `{"expectVersion","targets","text","suggest"?}` ->
+    /// `{"ok":true,"version","applied","replaced","kept","changedStories"}`.
+    pub fn replace_places_json(&self, request: &str) -> Result<String, JsValue> {
+        self.core
+            .replace_places_json(request)
+            .map_err(JsValue::from)
+    }
+
     /// Structured export of the committed document state:
     /// `{"revisionView","stories"?,"includeFormatting"?,"maxBlocks"?,"maxBytes"?}` ->
     /// `{"ok":true,"version","content"}` or `{"ok":false,"version","failure"}`. Anchors are scoped
@@ -3087,6 +3096,20 @@ impl EditSession {
     /// Whether the nearest content control around the contents of `story` locks them. @internal
     pub fn content_locked(&self, story: &str) -> bool {
         self.core.content_locked(story)
+    }
+
+    /// `{"parts","locked"}`: the open text that a range covers, cells and controls too. @internal
+    pub fn paragraph_parts(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .paragraph_parts_json(story, (start_para, start_offset), (end_para, end_offset))
+            .map_err(JsValue::from)
     }
 
     /// `[{"story","start","end"}]`: the parts of a range that no content control locks. @internal

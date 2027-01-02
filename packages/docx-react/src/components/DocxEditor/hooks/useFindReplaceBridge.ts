@@ -214,7 +214,7 @@ export function useFindReplaceBridge({
           (loc) => editor.yrsLocToDisplayPosition(loc),
           searchText,
           options
-        ).filter(canReplace);
+        ).filter((match) => canReplace(match) && !session.contentLocked(match.yrsRange.story));
         if (matches.length === 0) return commandOutcome(false);
         let landed: YrsStoryRange | undefined;
         for (const match of [...matches].sort((a, b) => b.displayFrom - a.displayFrom)) {

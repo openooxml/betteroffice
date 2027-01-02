@@ -333,9 +333,6 @@ impl ResidentGeometryIndex {
                         continue;
                     };
                     if kind == "table" {
-                        let Some(paragraph) = paragraph else {
-                            break;
-                        };
                         let id = tables.len();
                         let start = cursor;
                         let mut size = 0;
@@ -394,28 +391,46 @@ impl ResidentGeometryIndex {
                                     from: cell_from,
                                     to: cell_to,
                                 };
-                                records.push((
-                                    cell_from,
-                                    cell_to,
-                                    Item::Cell(id, cell.clone()),
-                                    Vec::new(),
-                                ));
                                 cells.push(cell);
                                 row_size += content_size + 2;
                             }
                             size += row_size + 2;
                         }
                         let end = start + size + 2;
+                        // Behind the last table of a control, a header or a note no paragraph has to
+                        // stand: such a table is known by the start of its first cell with text.
+                        let at = paragraph
+                            .map(|paragraph| ResidentLoc {
+                                story: story.clone(),
+                                para_id: paragraph.para_id.clone(),
+                                offset: leading,
+                            })
+                            .or_else(|| {
+                                cells.iter().find_map(|cell| {
+                                    let first = outline.get(&cell.story)?.paragraphs.first()?;
+                                    Some(ResidentLoc {
+                                        story: cell.story.clone(),
+                                        para_id: first.para_id.clone(),
+                                        offset: 0,
+                                    })
+                                })
+                            });
+                        // Without text in a cell of its own nothing names the table, but it takes its room.
+                        let Some(at) = at else {
+                            cursor = end;
+                            leading += 1;
+                            table_index += 1;
+                            continue;
+                        };
+                        records.extend(cells.iter().map(|cell: &ResidentCell| {
+                            (cell.from, cell.to, Item::Cell(id, cell.clone()), Vec::new())
+                        }));
                         tables.push(ResidentTable {
                             story: story.clone(),
                             table_index,
                             from: start,
                             to: end,
-                            at: ResidentLoc {
-                                story: story.clone(),
-                                para_id: paragraph.para_id.clone(),
-                                offset: leading,
-                            },
+                            at,
                             right_to_left: right_to_left(map(payload.get("tblPr"))),
                             grows_left: grows_left(map(payload.get("tblPr"))),
                             cells,
@@ -1206,6 +1221,90 @@ mod tests {
             assert_eq!(resident_positions(&value), layout);
             assert_eq!(value["tables"][0]["cells"][0]["paraId"], "00000008");
         }
+    }
+
+    #[test]
+    fn a_table_with_no_paragraph_behind_it_is_known_by_its_first_cell_with_text() {
+        let table = |id: &str, held: &str| {
+            let cell = |content: &str| format!("<w:tc><w:tcPr/>{content}</w:tc>");
+            let text = format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>Cell</w:t></w:r></w:p>"#);
+            format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+                cell(&block_control(7, &INSIDE.replace("00000008", held))),
+                cell(&text)
+            )
+        };
+        let tail = r#"<w:p w14:paraId="00000009"><w:r><w:t>Tail</w:t></w:r></w:p>"#;
+        let places = |content: &str| {
+            let doc = EditingDoc::new(88004);
+            crate::seed_from_docx(&doc, &package(content)).unwrap();
+            let value =
+                serde_json::to_value(doc.resident_geometry("body", &whole(None)).unwrap()).unwrap();
+            let (ours, laid) = (resident_positions(&value), layout_positions(&doc));
+            assert_eq!((&ours.0, &ours.1), (&laid.0, &laid.1));
+            // `layout_positions` finds a control by the paragraphs right in it, not one of tables only.
+            assert!(ours.2.is_superset(&laid.2));
+            let mut tables: Vec<_> = value["tables"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|table| {
+                    let held = |from: u64, to: u64| {
+                        table["from"].as_u64().unwrap() < from && to < table["to"].as_u64().unwrap()
+                    };
+                    for cell in table["cells"].as_array().unwrap() {
+                        assert!(held(
+                            cell["from"].as_u64().unwrap(),
+                            cell["to"].as_u64().unwrap()
+                        ));
+                        let mut inside = ours
+                            .0
+                            .iter()
+                            .filter(|paragraph| cell["story"] == paragraph.0);
+                        assert!(inside.all(|paragraph| held(paragraph.2, paragraph.3)));
+                    }
+                    let known = table["at"]["story"] == table["cells"][1]["story"];
+                    (
+                        table["from"].as_u64().unwrap(),
+                        known,
+                        table["at"]["paraId"].as_str().unwrap().to_owned(),
+                        table["at"]["offset"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            tables.sort();
+            tables
+                .into_iter()
+                .map(|(_, known, para_id, offset)| (known, para_id, offset))
+                .collect::<Vec<_>>()
+        };
+        let (one, two) = (table("00000001", "00000003"), table("00000002", "00000004"));
+        assert_eq!(
+            places(&format!(
+                "{}{tail}",
+                block_control(1, &format!("{one}{two}"))
+            )),
+            [(true, "00000001".into(), 0), (true, "00000002".into(), 0)]
+        );
+        // No cell of this one has text of its own: it has no place and is left out, and what follows keeps its own.
+        let mute = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr></w:tbl>"#,
+            block_control(8, &INSIDE.replace("00000008", "00000005"))
+        );
+        for (content, known) in [
+            (mute.clone(), vec![]),
+            (format!("{mute}{one}"), vec![(true, "00000001".into(), 0)]),
+            (format!("{one}{mute}"), vec![(true, "00000001".into(), 0)]),
+        ] {
+            assert_eq!(
+                places(&format!("{}{tail}", block_control(1, &content))),
+                known
+            );
+        }
+        assert_eq!(
+            places(&format!("{one}{two}{tail}")),
+            [(false, "00000009".into(), 0), (false, "00000009".into(), 1)]
+        );
     }
 
     #[test]

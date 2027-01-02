@@ -187,6 +187,7 @@
       "findNextTitle": "Suivant (Entrée)",
       "matchCount": "{current} sur {total}",
       "noResults": "Aucun résultat trouvé",
+      "notChanged": "Occurrences qui n'ont pas pu être modifiées : {count}",
       "replaceLabel": "Remplacer :",
       "replacePlaceholder": "Texte de remplacement...",
       "replaceAriaLabel": "Remplacer le texte",

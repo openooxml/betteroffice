@@ -579,6 +579,47 @@ fn removes_a_body_paragraph_beside_an_untouched_table() {
 }
 
 #[test]
+fn saves_after_the_line_behind_a_last_table_was_edited_and_emptied() {
+    let source = package(&format!(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>Title</w:t></w:r></w:p>{TWO_CELL_TABLE}"#
+    ));
+    let last = |session: &EditSessionCore| {
+        let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+        let last = paragraphs.as_array().unwrap().last().unwrap();
+        last["paraId"].as_str().unwrap().to_owned()
+    };
+    let typed: fn(&EditSessionCore, &str) = |session, line| {
+        session
+            .insert_text("body", line, 1, "x", None, None)
+            .unwrap();
+        session
+            .delete_range("body", line, 1, line, 2, None, None)
+            .unwrap();
+    };
+    let entered: fn(&EditSessionCore, &str) = |session, line| {
+        session
+            .split_paragraph("body", line, 1, None, None)
+            .unwrap();
+        let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+        let next = paragraphs.as_array().unwrap().last().unwrap()["paraId"].clone();
+        session
+            .delete_range("body", line, 1, next.as_str().unwrap(), 0, None, None)
+            .unwrap();
+    };
+    for edit in [typed, entered] {
+        let session = open(&source);
+        edit(&session, &last(&session));
+        for _ in 0..2 {
+            let saved = save(&session);
+            let xml = document_xml(&saved.bytes);
+            let (_, behind) = xml.split_once(TWO_CELL_TABLE).unwrap();
+            assert!(behind.starts_with("<w:p"), "{behind}");
+            assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+        }
+    }
+}
+
+#[test]
 fn refuses_removing_a_paragraph_inside_a_table_cell() {
     let session = open(&package(&body_with_table()));
     let cell = cell_story(&session);

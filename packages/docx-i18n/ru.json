@@ -187,6 +187,7 @@
       "findNextTitle": "Найти следующее (Enter)",
       "matchCount": "{current} из {total} совпадений",
       "noResults": "Ничего не найдено",
+      "notChanged": "Совпадения, которые не удалось изменить: {count}",
       "replaceLabel": "Заменить на:",
       "replacePlaceholder": "Введите текст замены...",
       "replaceAriaLabel": "Текст замены",

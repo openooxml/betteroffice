@@ -139,6 +139,7 @@ import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  removeYrsTabStop,
   selectedYrsToolbarCells,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
@@ -1365,20 +1366,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             if (command.type === 'paragraphAttrs') {
               session.setParagraphAttrs(selection.range, command.attrs, structuralAuthor);
             } else {
-              const currentTabs = selection.context.paragraphProperties.tabs;
-              const tabs = Array.isArray(currentTabs)
-                ? currentTabs.filter(
-                    (tab) =>
-                      tab != null &&
-                      typeof tab === 'object' &&
-                      Number((tab as { position?: unknown }).position) !== command.positionTwips
-                  )
-                : [];
-              session.setParagraphAttrs(
-                selection.range,
-                { tabs: tabs.length > 0 ? (tabs as never) : null },
-                structuralAuthor
-              );
+              removeYrsTabStop(session, selection.range, command.positionTwips, structuralAuthor);
             }
           } else if (command.type === 'setHyperlink') {
             const selected = currentYrsSelectionRange(session);

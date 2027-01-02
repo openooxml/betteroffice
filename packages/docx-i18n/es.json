@@ -187,6 +187,7 @@
       "findNextTitle": "Buscar siguiente (Intro)",
       "matchCount": "{current} de {total} coincidencias",
       "noResults": "No se han encontrado resultados",
+      "notChanged": "Coincidencias que no se pudieron cambiar: {count}",
       "replaceLabel": "Reemplazar por:",
       "replacePlaceholder": "Escriba el texto de reemplazo...",
       "replaceAriaLabel": "Texto de reemplazo",

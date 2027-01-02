@@ -93,8 +93,8 @@ export function normalizeInputEvent(
     const { key, shift: extend, alt, ctrl, meta } = event;
     if ((ctrl || meta) && !alt && (key.toLowerCase() === 'z' || key.toLowerCase() === 'y')) return result([{ kind: key.toLowerCase() === 'y' || extend ? 'redo' : 'undo', payload: {} }], true);
     if (selectsAll(event)) return result([
-      { kind: 'navigate', payload: { unit: 'document-boundary', direction: 'backward', extend: false } },
-      { kind: 'navigate', payload: { unit: 'document-boundary', direction: 'forward', extend: true } },
+      { kind: 'navigate', payload: { unit: 'story-boundary', direction: 'backward', extend: false } },
+      { kind: 'navigate', payload: { unit: 'story-boundary', direction: 'forward', extend: true } },
     ], true);
     if (key === 'ArrowLeft' || key === 'ArrowRight') return result([{ kind: 'navigate', payload: {
       unit: meta ? 'line' : ctrl || alt ? 'word' : 'character',

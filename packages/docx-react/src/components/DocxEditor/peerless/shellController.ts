@@ -212,7 +212,7 @@ export function createPeerlessShellController(initial: Options) {
     fontRevision = 0; fontFamilies = []; metadata = null; defaultText = undefined; revisions = null; firstPainted = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
-    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null;
+    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); replacedPlaces.clear(); appliedBatches.clear(); commentList = null;
     snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null };
     closeReadyDocument();
     publish();
@@ -899,6 +899,7 @@ export function createPeerlessShellController(initial: Options) {
   const pageNumberResults = new Map<number, { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' }>();
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
+  const replacedPlaces = new Map<number, number>();
   let commentTail: Promise<unknown> = Promise.resolve();
   /** The version of the opened document, whose comments the page shows until the worker gives a list. */
   let openedVersion: number | undefined;
@@ -1045,6 +1046,13 @@ export function createPeerlessShellController(initial: Options) {
     });
     commentTail = pending.catch(() => null);
     return pending;
+  };
+  /** Resolves how many of the places were replaced, or null when the document changed before. */
+  const replaceMatches = async (payload: Extract<PeerlessInputIntent, { kind: 'replaceMatches' }>['payload']): Promise<number | null> => {
+    const { result, seq } = await settleTicket(ready(), ready().commands.submit({ kind: 'replaceMatches', payload }, { fence: true }));
+    const places = seq === undefined ? undefined : replacedPlaces.get(seq);
+    if (seq !== undefined) replacedPlaces.delete(seq);
+    return result.ok ? places ?? 0 : result.failure.message === 'stale-version' ? null : 0;
   };
   const commentTicket = async (current: PeerlessEditSessionBinding, intent: PeerlessInputIntent) => {
     const { result, seq } = await settleTicket(current, current.commands.submit(intent, { fence: true }));
@@ -1704,7 +1712,7 @@ export function createPeerlessShellController(initial: Options) {
     get: (target, member) => member in target ? Reflect.get(target, member) : Reflect.get(syncRef, member),
   });
   return {
-    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
+    commands, ref, read, readAt, query, applyQuery, submit, replaceMatches, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
     autosave: () => save('autosave'),
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,
@@ -1818,6 +1826,10 @@ export function createPeerlessShellController(initial: Options) {
           pageNumberResults.set(view.editState.pageNumbers.seq, view.editState.pageNumbers.result);
           if (pageNumberResults.size > 256) pageNumberResults.delete(pageNumberResults.keys().next().value!);
         }
+        if (view.editState?.replaced) {
+          replacedPlaces.set(view.editState.replaced.seq, view.editState.replaced.places);
+          if (replacedPlaces.size > 256) replacedPlaces.delete(replacedPlaces.keys().next().value!);
+        }
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
@@ -1874,7 +1886,7 @@ export function createPeerlessShellController(initial: Options) {
       reset('empty');
     },
     dispose() {
-      resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear();
+      resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); replacedPlaces.clear(); appliedBatches.clear();
       closed = true; closeReadyDocument(); publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear();
     },
   };

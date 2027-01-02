@@ -4,13 +4,23 @@ import type { DocxHostSearch, DocxSearchState } from '../hooks/useHostSearch';
 import type { createPeerlessShellController } from './shellController';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 
-type Hit = { text: string; anchor?: YrsStickyPosition | null; spelled?: boolean; displayFrom: number; range: YrsStoryRange; ordinal: number; match: FindMatch };
+type Hit = { text: string; anchor?: YrsStickyPosition | null; spelled?: boolean; displayFrom: number; displayTo: number; range: YrsStoryRange; ordinal: number; match: FindMatch };
 type Run = { query: string; options: FindOptions; token: string; version: number; session: string; hits: Hit[]; all: Hit[]; current: number; starting: boolean };
+
+/** How often all matches are looked for again while others keep changing the document. */
+const REPLACE_TRIES = 5;
+
+const lineOf = ({ range }: Hit) => `${range.story}\n${range.start.paraId}`;
 
 export function createWorkerSearch(controller: ReturnType<typeof createPeerlessShellController>, reveal: (rect: DocxEchoRect) => void) {
   let run: Run | null = null;
   let generation = 0;
   let pendingReplaces = 0;
+  /** What was asked for last, and how often that changed; asking again for the same is no new search. */
+  let last: Pick<Run, 'query' | 'options'> | null = null;
+  let searches = 0;
+  /** Each press of Replace or Replace All ends the one before it. */
+  let presses = 0;
   let disposed = false;
   let state = { isOpen: false, replaceMode: false, initialSearchText: '', result: null as FindResult | null, highlights: [] as Array<DocxEchoRect & { current: boolean }> };
   const listeners = new Set<() => void>();
@@ -21,7 +31,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     listeners.forEach(listener => listener());
     hostListeners.forEach(listener => { try { listener(hostState()); } catch {} });
   };
-  const clear = () => { generation++; run = null; state = { ...state, highlights: [] }; publish(); };
+  const clear = () => { generation++; searches++; last = null; run = null; state = { ...state, highlights: [] }; publish(); };
   const current = (candidate: Run) => {
     const view = controller.getSnapshot().view;
     return !disposed && run === candidate && view?.identity.session === candidate.session && view.version === candidate.version;
@@ -34,19 +44,63 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       ? { selection: { anchor: { ...anchor, sticky: hit.anchor.encoded }, focus }, found: { text: hit.text, version: candidate.token } }
       : { selection: { anchor, focus } } }).catch(() => {});
   };
+  /** The text of the lines with matches, and the stories whose text is not given out, as that of a suggested table row. */
   const paragraphs = async (candidate: Run) => {
     const groups = new Map<string, Set<string>>();
     for (const hit of candidate.all) {
       const ids = groups.get(hit.range.story) ?? new Set<string>();
       ids.add(hit.range.start.paraId); groups.set(hit.range.story, ids);
     }
-    const found = new Map<string, string>();
+    const text = new Map<string, string>(), closed = new Set<string>();
     for (const [story, ids] of groups) {
-      const result = await controller.readAt({ kind: 'readParagraphs', request: { story, paraIds: [...ids], view: 'accepted' } }, candidate.token);
-      if (!result.ok) throw new Error('Search text is unavailable');
-      for (const paragraph of result.paragraphs) found.set(`${story}\n${paragraph.paraId}`, paragraph.text);
+      const read = (paraIds?: string[]) => controller.readAt({ kind: 'readParagraphs', request: { story, paraIds, view: 'accepted' } }, candidate.token);
+      let result = await read([...ids]);
+      // A line that a tracked deletion joins with the next one is none of its own here.
+      if (!result.ok) result = await read();
+      if (!result.ok) {
+        if (result.failure.code !== 'unsupported') throw new Error('Search text is unavailable');
+        closed.add(story);
+        continue;
+      }
+      for (const paragraph of result.paragraphs) if (ids.has(paragraph.paraId)) text.set(`${story}\n${paragraph.paraId}`, paragraph.text);
     }
-    return found;
+    return { text, closed };
+  };
+  /** What a stretch of the page beside or at a match says and where that stands, or null where the line ends or hides something. */
+  const stretch = async (candidate: Run, { range: { story, start: { paraId } } }: Hit, from: number, to: number) => {
+    const read = await controller.readAt({ kind: 'selectionText', story: 'body', anchor: from, head: to, expectVersion: candidate.token }, candidate.token);
+    const range = read?.range;
+    return read && range && range.story === story && range.start.paraId === paraId && range.end.paraId === paraId &&
+      range.end.offset - range.start.offset === read.text.length ? { text: read.text, range } : null;
+  };
+  const isWholeWord = async (candidate: Run, hit: Hit) => {
+    const before = (await stretch(candidate, hit, hit.displayFrom - 1, hit.displayFrom))?.text ?? '';
+    const after = (await stretch(candidate, hit, hit.displayTo, hit.displayTo + 1))?.text ?? '';
+    return findAllMatches(before + hit.text + after, candidate.query, candidate.options).some(({ start }) => start === before.length);
+  };
+  /** Where `asked` stands in the text a replacement works on, which leaves out deleted text. */
+  const places = async (candidate: Run, asked: readonly Hit[], all: boolean): Promise<DocxTextRange[]> => {
+    const { text, closed } = await paragraphs(candidate);
+    const lines = new Map<string, { found: number; asked: Hit[] }>();
+    for (const hit of candidate.all) {
+      const line = lines.get(lineOf(hit)) ?? { found: 0, asked: [] };
+      line.found += 1; lines.set(lineOf(hit), line);
+    }
+    for (const hit of asked) lines.get(lineOf(hit))!.asked.push(hit);
+    const inClosed: DocxTextRange[] = [];
+    for (const hit of asked) {
+      const read = closed.has(hit.range.story) ? await stretch(candidate, hit, hit.displayFrom, hit.displayTo) : null;
+      if (read) inClosed.push(read.range);
+    }
+    return inClosed.concat([...lines].flatMap(([line, { found, asked }]) => {
+      if (!asked.length) return [];
+      const { story, start: { paraId } } = asked[0]!.range;
+      const value = text.get(line) ?? '';
+      const matches = findAllMatches(value, candidate.query, { ...candidate.options, matchWholeWord: false });
+      const taken = matches.length === found ? asked.map(hit => matches[hit.ordinal]!)
+        : all && matches.length < found ? findAllMatches(value, candidate.query, candidate.options) : [];
+      return taken.map(({ start, end }): DocxTextRange => ({ story, start: { paraId, offset: start }, end: { paraId, offset: end }, view: 'accepted' }));
+    }));
   };
   const highlights = async (candidate: Run, scroll: boolean) => {
     const geometry = controller.getSnapshot().view?.geometry;
@@ -111,14 +165,16 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     const hits = result.matches.map((hit, index): Hit => {
       const key = `${hit.story}\n${hit.paraId}`;
       const ordinal = counts.get(key) ?? 0; counts.set(key, ordinal + 1);
-      return { ordinal, text: hit.text, displayFrom: hit.displayFrom, range: { story: hit.story, start: { paraId: hit.paraId, offset: hit.start }, end: { paraId: hit.paraId, offset: hit.start + query.length } },
+      return { ordinal, text: hit.text, displayFrom: hit.displayFrom, displayTo: hit.displayTo, range: { story: hit.story, start: { paraId: hit.paraId, offset: hit.start }, end: { paraId: hit.paraId, offset: hit.start + query.length } },
         match: { paragraphIndex: index, contentIndex: 0, startOffset: hit.start, endOffset: hit.start + query.length, text: query } };
     });
     const candidate: Run = { query, options, token: token.version, version: view.version, session: view.identity.session, hits, all: hits, current: hits.length ? 0 : -1, starting: !carry };
     if (options.matchWholeWord) {
-      const text = await paragraphs(candidate);
+      const { text, closed } = await paragraphs(candidate), whole = new Set<Hit>();
+      for (const hit of hits) if (closed.has(hit.range.story) && await isWholeWord(candidate, hit)) whole.add(hit);
       candidate.hits = hits.filter(hit => {
-        const value = text.get(`${hit.range.story}\n${hit.range.start.paraId}`) ?? '';
+        if (closed.has(hit.range.story)) return whole.has(hit);
+        const value = text.get(lineOf(hit)) ?? '';
         const plain = findAllMatches(value, query, { ...options, matchWholeWord: false });
         const native = hits.filter(other => other.range.story === hit.range.story && other.range.start.paraId === hit.range.start.paraId);
         const at = plain[hit.ordinal];
@@ -136,6 +192,37 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     if (request !== generation || disposed) throw new Error('Search was superseded');
     return hostState()!;
   };
+  const note = (query: string, options: FindOptions) => {
+    if (last?.query !== query || last.options.matchCase !== options.matchCase || last.options.matchWholeWord !== options.matchWholeWord) searches++;
+    last = { query, options };
+  };
+  const ask = (query: string, options: FindOptions) => { note(query, options); return find(query, options); };
+  /** Whether this press is still wanted later: followed by no other one, its search not closed, cleared or followed by another one. */
+  const pressed = () => {
+    const press = ++presses, since = searches;
+    return () => !disposed && presses === press && searches === since;
+  };
+  /** Null when the matches found are no longer those of the document. */
+  const replaceOnce = async (text: string, all: boolean, wanted: () => boolean): Promise<number | null> => {
+    const candidate = run;
+    if (controller.environment().readOnly || controller.environment().mode === 'viewing') return 0;
+    if (!candidate) return null;
+    const request = generation;
+    pendingReplaces++;
+    try {
+      await controller.ref.flushPendingInput();
+      if (!wanted() || !current(candidate)) return null;
+      const asked = all ? candidate.hits : candidate.hits.slice(candidate.current, candidate.current + 1);
+      const targets = await places(candidate, asked, all).catch(error => { if (current(candidate)) throw error; return null; });
+      if (!targets || !wanted() || !current(candidate)) return null;
+      if (!targets.length) return 0;
+      const replaced = await controller.replaceMatches({ targets, text, expectVersion: candidate.token });
+      if (replaced !== null && request === generation && !disposed) await find(candidate.query, candidate.options, true);
+      return replaced;
+    } finally {
+      pendingReplaces--;
+    }
+  };
   const goTo = (index: number) => {
     if (!run?.hits.length || !Number.isInteger(index)) return hostState();
     run.current = ((index % run.hits.length) + run.hits.length) % run.hits.length;
@@ -145,7 +232,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     return hostState();
   };
   const host: DocxHostSearch = {
-    search: (query, options) => find(query, { matchCase: options?.caseSensitive ?? false, matchWholeWord: false }),
+    search: (query, options) => ask(query, { matchCase: options?.caseSensitive ?? false, matchWholeWord: false }),
     searchNext: () => goTo((run?.current ?? -1) + 1), searchPrevious: () => goTo((run?.current ?? 0) - 1), searchGoTo: goTo,
     clearSearch: clear, getSearchState: hostState,
     onSearchChange(listener) { hostListeners.add(listener); return () => hostListeners.delete(listener); },
@@ -170,7 +257,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     host, getSnapshot: () => state,
     async find(query: string, options: FindOptions): Promise<DocxSearchState> {
       if (!state.isOpen) return { query, options: { caseSensitive: options.matchCase }, total: 0, current: -1 };
-      return find(query, options);
+      return ask(query, options);
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
     open(replaceMode: boolean, selectedText?: string) {
@@ -182,36 +269,28 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       if (!pendingReplaces && run && run.query === query && run.options.matchCase === options.matchCase && run.options.matchWholeWord === options.matchWholeWord) select(run);
       state = { ...state, isOpen: false }; clear();
     },
-    async replace(text: string, all = false): Promise<number> {
-      const candidate = run;
-      if (!candidate || !current(candidate) || controller.environment().readOnly || controller.environment().mode === 'viewing') return 0;
-      const request = generation;
-      pendingReplaces++;
-      try {
-        await controller.ref.flushPendingInput();
-        if (!current(candidate)) return 0;
-        const projection = await paragraphs(candidate);
-        const targets: DocxTextRange[] = [];
-        for (const hit of all ? candidate.hits : candidate.hits.slice(candidate.current, candidate.current + 1)) {
-          const value = projection.get(`${hit.range.story}\n${hit.range.start.paraId}`) ?? '';
-          const matches = findAllMatches(value, candidate.query, { ...candidate.options, matchWholeWord: false });
-          const native = candidate.all.filter(other => other.range.story === hit.range.story && other.range.start.paraId === hit.range.start.paraId);
-          const match = matches[hit.ordinal];
-          if (!match || matches.length !== native.length) return 0;
-          const result = await controller.readAt({ kind: 'findText', request: { text: value.slice(match.start, match.end),
-            within: { kind: 'paragraph', story: hit.range.story, paraId: hit.range.start.paraId }, view: 'accepted', limit: 10000 } }, candidate.token);
-          if (!result.ok || result.truncated) return 0;
-          const target = result.matches.find(item => item.range.start.offset === match.start && item.range.end.offset === match.end)?.range;
-          if (!target) return 0;
-          targets.push(target);
-        }
-        if (!current(candidate)) return 0;
-        const result = await controller.submit({ kind: 'replaceMatches', payload: { targets, text, expectVersion: candidate.token } });
-        if (request === generation && !disposed) await find(candidate.query, candidate.options, true);
-        return result.ok && result.status === 'executed' ? targets.length : 0;
-      } finally {
-        pendingReplaces--;
+    /** Replaces the current match; resolves how many were replaced. */
+    async replace(text: string): Promise<number> {
+      const found = run;
+      if (!found) return 0;
+      const wanted = pressed();
+      const replaced = await replaceOnce(text, false, wanted);
+      if (replaced === null && wanted()) await find(found.query, found.options, true).catch(() => {});
+      return replaced ?? 0;
+    },
+    /** Looks for all matches and replaces them; resolves how many were replaced. */
+    async replaceAll(query: string, options: FindOptions, text: string): Promise<number> {
+      if (!query) return 0;
+      note(query, options);
+      // A listener may search for other words as soon as this search starts.
+      const wanted = pressed();
+      await find(query, options).catch(() => {});
+      for (let tries = REPLACE_TRIES; tries > 0 && wanted(); tries -= 1) {
+        const replaced = await replaceOnce(text, true, wanted);
+        if (replaced !== null) return replaced;
+        if (wanted()) await find(query, options, true).catch(() => {});
       }
+      return 0;
     },
     dispose() { disposed = true; generation++; unsubscribe(); listeners.clear(); hostListeners.clear(); },
   };

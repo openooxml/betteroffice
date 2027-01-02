@@ -187,6 +187,7 @@
       "findNextTitle": "Знайти наступне (Enter)",
       "matchCount": "{current} із {total} збігів",
       "noResults": "Нічого не знайдено",
+      "notChanged": "Збіги, які не вдалося змінити: {count}",
       "replaceLabel": "Замінити на:",
       "replacePlaceholder": "Введіть текст заміни…",
       "replaceAriaLabel": "Текст заміни",
