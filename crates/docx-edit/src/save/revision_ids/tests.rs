@@ -746,15 +746,29 @@ fn patch_string_path_examples() -> Value {
     .enumerate()
     .map(|(ordinal, code)| json!({"ordinal": ordinal, "code": code, "detail": "Reason"}))
     .collect::<Vec<_>>();
+    let stayed = json!({"ordinal": 0, "width": 2, "runs": [
+        {"from": 0, "to": 1, "at": 0, "width": 2, "paragraph": {"source": 0}}
+    ]});
     json!({
         "removedCommentIds": ["1"],
         "sectionEdits": {"sha256": "sections", "edits": [{"properties": {"type": "nextPage"}}]},
         "assignments": [{"part": DOCUMENT, "ordinal": 0, "paraId": "00000001"}],
         "patchedParts": [{"part": DOCUMENT, "paraIds": [[0, "00000001"]]}],
         "wholeParts": [{"part": "word/header1.xml", "sha256": "header", "changed": [0]}],
-        "touchedParts": [{"part": "word/footer1.xml", "touched": [0]}],
+        "touchedParts": [{
+            "part": "word/footer1.xml", "touched": [0], "unedited": [[1, "00000002"]],
+            "lines": {"stayed": [stayed], "edited": [[0, "00000003"]], "made": ["00000004"]},
+            "opened": "<w:ftr/>", "names": [[null, ["line 1", null]], ["note 1", ["line 2"]]]
+        }],
+        "pageNumbers": {"part": DOCUMENT, "sha256": "body", "paragraphs": [
+            [0, [{"code": "PAGEREF a", "locked": false, "from": "1", "to": "2"}]]
+        ]},
+        "openedWatermarks": [["rId1", null]],
+        "openedFields": [[DOCUMENT, "<w:ins w:id='777'/>"]],
         "splicedParts": [{
             "part": DOCUMENT, "sha256": "body", "paragraphPatches": [current, patch],
+            "replaced": [[0, "body:1"]], "stayed": [stayed],
+            "breaks": {"lines": [[0, [1], [true]]], "counted": [1]},
             "legacyParagraphs": legacy, "tablePatches": [{
                 "ordinal": 0, "before": {"type": "table", "rows": []},
                 "after": {"type": "table", "rows": ["untyped row"]}
@@ -765,12 +779,13 @@ fn patch_string_path_examples() -> Value {
 
 #[test]
 fn scans_all_serialized_string_paths() {
-    const TS_SKIPPED_REVISION_INFOS: (&str, [&str; 3]) = (
+    const TS_SKIPPED: (&str, [&str; 4]) = (
         "packages/docx/src/docx/sessionRevisionIds.ts:60",
         [
             "/document/content/0/pPrIns",
             "/document/content/0/content/0/content/1/shape/drawingModel/info",
             "/document/content/0/content/0/content/3/textBox/drawingModel/info",
+            "/paragraphIds/openedFields",
         ],
     );
     let mut run_content = drawing_string_path_examples();
@@ -826,6 +841,7 @@ fn scans_all_serialized_string_paths() {
             "numFmt": "decimal", "levelNumFmts": ["decimal"]
         },
         "extraAttributes": [{"name": "custom", "value": "body"}],
+        "fieldOrigins": {"part": DOCUMENT, "fields": [[0, 0, 1]]},
         "content": [
             {"type": "run", "formatting": run_formatting, "content": run_content,
                 "directionScopes": [{"kind": "dir", "id": 0, "val": "ltr"}, {"kind": "bdo", "id": 1}],
@@ -916,7 +932,7 @@ fn scans_all_serialized_string_paths() {
     let found =
         session_revision_id_reservations(&request, &BTreeSet::from([FIRST, SECOND])).unwrap();
     let wire = serde_json::to_value(&request).unwrap();
-    let (source, skipped) = TS_SKIPPED_REVISION_INFOS;
+    let (source, skipped) = TS_SKIPPED;
     for path in skipped {
         assert!(
             wire.pointer(path).is_some(),
@@ -926,6 +942,7 @@ fn scans_all_serialized_string_paths() {
     let expected = string_paths::json_string_paths(&wire, &BTreeSet::from(skipped));
     assert_eq!(found.string_paths, expected, "{source}");
     assert!(BTreeSet::from([90, 91, 92]).is_subset(&found.used));
+    assert!(!found.used.contains(&777));
 }
 
 #[test]
