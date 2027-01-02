@@ -293,11 +293,7 @@ fn seed_linked_story(
         }
         if fields.iter().any(Option::is_some) {
             fields.reverse();
-            marker.insert(
-                txn,
-                links::EMPTY_FIELDS,
-                serde_json::to_string(&fields).unwrap(),
-            );
+            marker.insert(txn, links::EMPTY_FIELDS, to_text(&fields));
         }
     }
     Ok(())

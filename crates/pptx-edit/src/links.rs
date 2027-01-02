@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use ooxml_drawingml::json::{OldText, ReadOldText, TextReader, from_text, to_text};
 use pptx_parse::RunProperties;
 use serde::{Deserialize, Serialize};
 use yrs::types::text::YChange;
@@ -17,6 +18,36 @@ const LIMIT: usize = 2048;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link(Option<String>, Option<String>, bool, bool);
+
+impl OldText for Link {
+    fn write_text(&self, out: &mut String) {
+        let Self(id, action, keep_color, no_fill) = self;
+        let fields: [&dyn OldText; 4] = [id, action, keep_color, no_fill];
+        fields.write_text(out);
+    }
+}
+
+impl ReadOldText for Link {
+    fn read(r: &mut TextReader<'_>) -> Result<Self, String> {
+        let mut link = Self(None, None, false, false);
+        let mut index = 0;
+        r.list(|r| {
+            match index {
+                0 => link.0 = Option::read(r)?,
+                1 => link.1 = Option::read(r)?,
+                2 => link.2 = bool::read(r)?,
+                3 => link.3 = bool::read(r)?,
+                _ => return Err("too many link fields".into()),
+            }
+            index += 1;
+            Ok(())
+        })?;
+        if index != 4 {
+            return Err("too few link fields".into());
+        }
+        Ok(link)
+    }
+}
 
 impl Link {
     pub(crate) fn from_run(run: &RunProperties) -> Option<Self> {
@@ -51,15 +82,11 @@ impl Link {
                 .iter()
                 .chain(&self.1)
                 .all(|s| crate::model::validate_xml_text(s).is_ok())
-            && self.encoded().len() <= LIMIT
-    }
-
-    fn encoded(&self) -> String {
-        serde_json::to_string(self).unwrap()
+            && to_text(self).len() <= LIMIT
     }
 
     pub(crate) fn attribute(&self) -> Any {
-        self.encoded().into()
+        to_text(self).into()
     }
 
     pub(crate) fn with_color(mark: &Any, color: Option<&str>, previous: Option<&str>) -> Any {
@@ -90,7 +117,7 @@ impl Link {
         if json.len() > LIMIT {
             return None;
         }
-        serde_json::from_str::<Self>(json).ok().filter(Self::valid)
+        from_text::<Self>(json).ok().filter(Self::valid)
     }
 
     pub fn target(&self) -> (Option<&str>, Option<&str>) {
@@ -205,7 +232,7 @@ pub(crate) fn field_links<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> EditResult<
         return Ok(Vec::new());
     };
     if let Out::Any(Any::String(json)) = value
-        && let Ok(fields) = serde_json::from_str::<Vec<Option<Link>>>(&json)
+        && let Ok(fields) = from_text::<Vec<Option<Link>>>(&json)
         && fields.iter().flatten().all(Link::valid)
     {
         return Ok(fields
@@ -287,4 +314,104 @@ pub(crate) fn visit(
         visit(&shape.children, callback)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use yrs::Doc;
+
+    use super::*;
+
+    #[test]
+    fn stored_links_match_serde() {
+        for text in [
+            r#"["rId7",null,false,true]"#,
+            r#"[null,"ppaction:\/\/hlinksldjump",true,false]"#,
+            r#"[ "אَ\uD83D\uDC69", "a\"\\\n", false, false ]"#,
+            r#"["",null,true,true]"#,
+            r#"[null,null,false,true]"#,
+            r#"["\ud800",null,false,true]"#,
+            r#"["rId7",null,true]"#,
+            r#"["rId7",null,false,true,null]"#,
+            r#"["rId7",null,0,true]"#,
+            r#"["rId7",null,false,null]"#,
+            r#"["rId7",null,false,true] []"#,
+            r#"{"0":"rId7","1":null,"2":false,"3":true}"#,
+            "null",
+        ] {
+            let expected = serde_json::from_str::<Link>(text).ok();
+            assert_eq!(from_text::<Link>(text).ok(), expected, "{text}");
+            if let Some(link) = expected {
+                assert_eq!(to_text(&link), serde_json::to_string(&link).unwrap());
+            }
+            let list = format!(r#"[null,{text},null,["last",null,true,false]]"#);
+            let expected = serde_json::from_str::<Vec<Option<Link>>>(&list).ok();
+            assert_eq!(from_text::<Vec<Option<Link>>>(&list).ok(), expected);
+            if let Some(fields) = expected {
+                assert_eq!(to_text(&fields), serde_json::to_string(&fields).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn links_of_empty_fields_are_stored_with_their_holes() {
+        let text = concat!(
+            r#"[null,["rId7",null,false,true],"#,
+            r#"[null,"ppaction://hlinksldjump",true,false]]"#
+        );
+        let fields: Vec<Option<Link>> = from_text(text).unwrap();
+        let jump = Link(None, Some("ppaction://hlinksldjump".into()), true, false);
+        assert!(fields[0].is_none());
+        assert_eq!(fields[2].as_ref(), Some(&jump));
+        assert_eq!(to_text(&fields), text);
+    }
+
+    #[test]
+    fn marks_limit_both_raw_and_encoded_bytes() {
+        let short = Link(Some("é".into()), None, false, true);
+        let text = to_text(&short);
+        for size in [LIMIT - 1, LIMIT, LIMIT + 1] {
+            let padding = " ".repeat(size - text.len());
+            let raw = Any::from(format!("{padding}{text}"));
+            assert_eq!(Link::decode(&raw).is_some(), size <= LIMIT);
+            let id = format!("é{}", "a".repeat(padding.len()));
+            let mark = Link(Some(id), None, false, true);
+            assert_eq!(to_text(&mark).len(), size);
+            assert_eq!(mark.valid(), size <= LIMIT);
+        }
+    }
+
+    #[test]
+    fn empty_field_links_keep_holes_and_limit_each_link_separately() {
+        let doc = Doc::new();
+        let marker = doc.get_or_insert_map("marker");
+        let mut txn = doc.transact_mut();
+        let first = Link(Some("x".repeat(1500)), None, false, true);
+        let last = Link(None, Some("y".repeat(1500)), true, false);
+        let empty = Link(Some(String::new()), None, false, false);
+        let fields = [None, Some(first.clone()), Some(empty), Some(last.clone())];
+        let text = to_text(&fields);
+        assert!(text.len() > LIMIT);
+        marker.insert(&mut txn, EMPTY_FIELDS, text);
+        assert_eq!(
+            field_links(&marker, &txn).unwrap(),
+            [None, Some(first), None, Some(last)]
+        );
+
+        let oversized = Link(Some("a".repeat(LIMIT)), None, false, false);
+        for invalid in [
+            to_text(&[Some(oversized)]),
+            r#"[null,["a/b",null,true,true]]"#.into(),
+            r#"[[null,"https://a",true,true]]"#.into(),
+            r#"[["\u0000",null,false,false]]"#.into(),
+            r#"[[null,null,false,false]]"#.into(),
+            r#"[["rId7",null,false]]"#.into(),
+        ] {
+            marker.insert(&mut txn, EMPTY_FIELDS, invalid);
+            assert!(matches!(
+                field_links(&marker, &txn),
+                Err(EditError::InvalidState(message)) if message == "invalid slide number links"
+            ));
+        }
+    }
 }
