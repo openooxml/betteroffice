@@ -9,6 +9,7 @@
     "betteroffice-pptx-native.win32-arm64-msvc.node",
     "BSD-3-Clause-Zstandard.txt",
     "MIT-wuff.txt",
+    "Apache-2.0-Hyperfly.txt",
     "MIT-mimalloc.txt"
   ],
   "description": "Native Rust bindings for the BetterOffice PPTX engine in Node.js, Bun and Deno.",

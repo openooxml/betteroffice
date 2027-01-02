@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1419,6 +1419,19 @@ describe('native package public names', () => {
     }
   });
 
+  test('every package built with the drawing crates carries the notice of Hyperfly', () => {
+    const notice = read('packages/docx/LICENSES/Apache-2.0-Hyperfly.txt');
+    const bindings = readdirSync(new URL('../bindings/', import.meta.url));
+    const wheels = bindings.filter((name) => existsSync(new URL(`../bindings/${name}/pyproject.toml`, import.meta.url)));
+    const platforms = NATIVE_PACKAGES.flatMap((path) => readdirSync(new URL(`../${path}/npm`, import.meta.url)).map((platform) => `${path}/npm/${platform}`));
+    const packages = ['docx', 'pptx', 'vsdx', 'xlsx'].map((format) => `packages/${format}/LICENSES`);
+    expect(wheels.length).toBeGreaterThan(3);
+    for (const path of [...packages, ...platforms, ...wheels.map((name) => `bindings/${name}/licenses`)]) {
+      expect(read(`${path}/Apache-2.0-Hyperfly.txt`), path).toBe(notice);
+    }
+    for (const name of wheels) expect(read(`bindings/${name}/pyproject.toml`), name).toContain('"licenses/Apache-2.0-Hyperfly.txt"');
+  });
+
   test('the mimalloc notice carries both upstream copyrights', () => {
     const notice = read('bindings/docx-native/npm/linux-x64-gnu/MIT-mimalloc.txt');
     expect(notice).toContain('Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen');
@@ -1438,7 +1451,7 @@ describe('native package public names', () => {
         expect(identity).toBe(triple);
         expect(platform.main).toBe(`${manifest.napi.binaryName}.${triple}.node`);
         const allocator = format === 'xlsx' ? [] : ['MIT-mimalloc.txt'];
-        expect(platform.files).toEqual([platform.main, 'BSD-3-Clause-Zstandard.txt', 'MIT-wuff.txt', ...allocator]);
+        expect(platform.files).toEqual([platform.main, 'BSD-3-Clause-Zstandard.txt', 'MIT-wuff.txt', 'Apache-2.0-Hyperfly.txt', ...allocator]);
         for (const notice of allocator) {
           expect(read(`${path}/npm/${identity}/${notice}`)).toBe(read('bindings/docx-native/npm/linux-x64-gnu/MIT-mimalloc.txt'));
         }
