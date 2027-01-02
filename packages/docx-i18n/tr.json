@@ -676,6 +676,7 @@
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",
+    "splitTable": "Tabloyu böl",
     "sort": {
       "ascending": "Artan düzende sırala",
       "descending": "Azalan düzende sırala",
@@ -922,6 +923,10 @@
       "tableRequired": "Önce imleci bir tabloya yerleştirin.",
       "multipleCellsRequired": "Birden çok hücre seçin.",
       "cannotSplitCell": "Bu hücre bölünemez.",
+      "cannotSplitTable": "Bu tablo bir alana ait olduğu için bölünemez.",
+      "splitTableShared": "Başkaları belgeyi düzenleyebilirken tablolar bölünemez.",
+      "splitTableFloating": "Çevresinde metin kaydırılan bir tablo bölünemez.",
+      "splitTableHidden": "Bu tablo bölünemez: birleştirilmiş hücreleri, kaybolacak gizli içerik barındırıyor.",
       "lastRow": "Bir tabloda en az bir satır olmalıdır.",
       "lastColumn": "Bir tabloda en az bir sütun olmalıdır.",
       "mergedCells": "Tabloda birleştirilmiş hücreler var. Önce bunları bölün.",

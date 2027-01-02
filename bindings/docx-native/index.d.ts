@@ -275,6 +275,7 @@ export declare class EditSession {
   set_table_header_rows(tableJson: string, count: number): string
   table_has_header_row(tableJson: string): boolean
   table_rows_sharing_ranges(tableJson: string): Uint32Array
+  table_hides_content(tableJson: string): boolean
   reorder_rows(tableJson: string, order: Uint32Array): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
@@ -283,6 +284,7 @@ export declare class EditSession {
   shown_column_widths(tableJson: string): string | undefined
   split_cell(atJson: string, rows?: number | undefined | null, columns?: number | undefined | null): string
   split_paragraph(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
+  split_table(tableJson: string, row: number): string
   /**
    * Runs callbacks before each call returns, after its transactions commit, allowing session reads and edits.
    * For calls with multiple commits, every callback sees the state after the call.

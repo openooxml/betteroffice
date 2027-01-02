@@ -30,6 +30,8 @@ use crate::{
     out_len, revision_value, story_ref,
 };
 
+mod split;
+
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
 
@@ -1619,6 +1621,7 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     cell.tc_pr
         .entry("_sourceCellStory".to_owned())
         .or_insert(source_story);
+    cell.tc_pr.remove(split::MERGED_ROW);
     set_spans(&mut cell, 1, 1);
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
@@ -1780,24 +1783,43 @@ fn create_cell_story(
     ids: &mut IdAllocator,
     story_id: &str,
 ) -> OpResult<String> {
+    let mut para_ids = create_cell_paragraphs(doc, txn, ids, story_id, vec![Vec::new()])?;
+    Ok(para_ids.remove(0))
+}
+
+/// Creates the story of a cell with one empty paragraph for each list of properties.
+fn create_cell_paragraphs(
+    doc: &EditingDoc,
+    txn: &mut TransactionMut<'_>,
+    ids: &mut IdAllocator,
+    story_id: &str,
+    paragraphs: Vec<Vec<(String, Any)>>,
+) -> OpResult<Vec<String>> {
     let stories = txn
         .get_map(STORIES)
         .expect("stories root is declared by EditingDoc::new");
     if stories.contains_key(txn, story_id) {
         return Err(OpError::StoryExists(story_id.to_owned()));
     }
-    let para_id = ids.session_key(doc, txn);
     let story = crate::insert_story(txn, &stories, story_id);
-    let pilcrow = story.insert_embed_with_attributes(
-        txn,
-        0,
-        MapPrelim::default(),
-        insertion_attrs(None, None),
-    );
-    pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
-    pilcrow.insert(txn, crate::PARA_ID, para_id.as_str());
-    ids.bind(txn, &pilcrow, &para_id, ParagraphIdOrigin::Authored);
-    Ok(para_id)
+    let mut para_ids = Vec::new();
+    for (index, properties) in paragraphs.into_iter().enumerate() {
+        let para_id = ids.session_key(doc, txn);
+        let pilcrow = story.insert_embed_with_attributes(
+            txn,
+            index as u32,
+            MapPrelim::default(),
+            insertion_attrs(None, None),
+        );
+        pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
+        for (key, value) in properties {
+            pilcrow.insert(txn, key, value);
+        }
+        pilcrow.insert(txn, crate::PARA_ID, para_id.as_str());
+        ids.bind(txn, &pilcrow, &para_id, ParagraphIdOrigin::Authored);
+        para_ids.push(para_id);
+    }
+    Ok(para_ids)
 }
 
 fn remove_story_exact(txn: &mut TransactionMut<'_>, story_id: &str, deleted: &mut Vec<String>) {
@@ -3038,6 +3060,7 @@ impl EditingDoc {
                 {
                     data.tc_pr.remove("noWrap");
                 }
+                data.tc_pr.remove(split::MERGED_ROW);
                 set_spans(&mut data, rowspan, colspan);
                 if let Some(shading) = cell.shading.as_ref() {
                     data.tc_pr.insert(
@@ -6958,7 +6981,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 19] = [
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 20] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
@@ -7017,6 +7040,9 @@ mod tests {
         }),
         ("fit_table_columns", |doc, ctx, held| {
             doc.fit_table_columns(ctx, held, &[300.0, 400.0])
+        }),
+        ("split_table", |doc, ctx, held| {
+            doc.split_table(ctx, held, 1)
         }),
         ("set_table_properties", |doc, ctx, held| {
             let centred = HashMap::from([("justification".to_owned(), Any::from("center"))]);

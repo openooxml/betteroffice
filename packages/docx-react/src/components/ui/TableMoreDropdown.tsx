@@ -199,6 +199,9 @@ export function TableMoreDropdown({
           {menuItem('splitCell', 'call_split', t('table.splitCell'), 'splitCell', {
             itemDisabled: !tableContext?.canSplitCell,
           })}
+          {menuItem('splitTable', 'splitscreen', t('table.splitTable'), 'splitTable', {
+            itemDisabled: !actionState,
+          })}
 
           <div style={separatorStyles} role="separator" />
 

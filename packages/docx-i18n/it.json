@@ -676,6 +676,7 @@
     "selectTable": "Seleziona l'intera tabella",
     "mergeCells": "Unisci celle",
     "splitCell": "Dividi celle",
+    "splitTable": "Dividi tabella",
     "sort": {
       "ascending": "Ordina in modo crescente",
       "descending": "Ordina in modo decrescente",
@@ -922,6 +923,10 @@
       "tableRequired": "Posiziona prima il cursore in una tabella.",
       "multipleCellsRequired": "Seleziona più di una cella.",
       "cannotSplitCell": "Questa cella non può essere divisa.",
+      "cannotSplitTable": "Questa tabella appartiene a un campo e non può essere divisa.",
+      "splitTableShared": "Non è possibile dividere le tabelle mentre altri possono modificare il documento.",
+      "splitTableFloating": "Una tabella con testo disposto intorno non può essere divisa.",
+      "splitTableHidden": "Questa tabella non può essere divisa: le celle unite contengono contenuto nascosto che andrebbe perso.",
       "lastRow": "Una tabella deve contenere almeno una riga.",
       "lastColumn": "Una tabella deve contenere almeno una colonna.",
       "mergedCells": "La tabella contiene celle unite. Dividile prima di continuare.",

@@ -88,6 +88,7 @@ const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
   'table-required': 'commands.reasons.tableRequired',
   'multiple-cells-required': 'commands.reasons.multipleCellsRequired',
   'cannot-split-cell': 'commands.reasons.cannotSplitCell',
+  'cannot-split-table': 'commands.reasons.cannotSplitTable',
   'last-row': 'commands.reasons.lastRow',
   'last-column': 'commands.reasons.lastColumn',
   'revision-required': 'commands.reasons.revisionRequired',
@@ -209,6 +210,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 const NAMED_TABLE_ACTIONS: readonly string[] = [
   'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
   'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'sortTable', 'openTableSort',
+  'splitTable',
 ];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
@@ -245,6 +247,7 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'deleteColumn',
   'mergeCells',
   'splitCell',
+  'splitTable',
   'deleteTable',
   'selectTable',
   'selectRow',
@@ -260,6 +263,13 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderDiagonalDown',
   'borderDiagonalUp',
 ]);
+
+const SPLIT_TABLE_REASONS: Record<NonNullable<TableContextInfo['splitTableRefusal']>, TranslationKey> = {
+  shared: 'commands.reasons.splitTableShared',
+  'floating-table': 'commands.reasons.splitTableFloating',
+  'field-result-table': 'commands.reasons.cannotSplitTable',
+  'hidden-content': 'commands.reasons.splitTableHidden',
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -500,6 +510,8 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
     case 'borderDiagonalDown':
     case 'borderDiagonalUp':
       return table.cellDiagonals ? null : 'unsupported-command';
+    case 'splitTable':
+      return table.splitTableRefusal ? 'cannot-split-table' : null;
     default:
       return null;
   }
@@ -716,8 +728,12 @@ function evaluate<K extends DocxCommandId>(
     case 'tableAction': {
       const table = env.table;
       const border = table?.cellBorderColor?.rgb;
+      const gate = evaluateTableAction(env, args as DocxTableAction | undefined);
       return result<'tableAction'>({
-        gate: evaluateTableAction(env, args as DocxTableAction | undefined),
+        gate,
+        reasonKey: gate === 'cannot-split-table' && table?.splitTableRefusal
+          ? SPLIT_TABLE_REASONS[table.splitTableRefusal]
+          : undefined,
         value:
           args === undefined
             ? table?.isInTable

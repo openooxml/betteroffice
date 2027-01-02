@@ -24,6 +24,7 @@ use super::run::{
     append_generated, nonempty, nonempty_trimmed, normalized_tracked_id, write_shading,
 };
 use super::sdt::serialize_block_content;
+use super::table_splice::{patch_child, table_rank};
 use super::xml_writer::{XmlWriter, escape_xml, int_attr};
 
 pub fn serialize_table(
@@ -32,7 +33,13 @@ pub fn serialize_table(
 ) -> Result<String, ParseError> {
     let properties =
         serialize_table_formatting(table.formatting.as_ref(), table.property_changes.as_deref());
-    let grid = serialize_table_grid(table);
+    let mut grid = serialize_table_grid(table);
+    if let Some(change) = &table.grid_change
+        && let Some(columns) = grid.strip_suffix("</w:tblGrid>")
+    {
+        check_kept(change, "w:tblGridChange")?;
+        grid = format!("{columns}{change}</w:tblGrid>");
+    }
     let mut writer = XmlWriter::with_capacity(1024);
     writer.start_element("w:tbl");
     if !properties.is_empty() {
@@ -160,6 +167,32 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
 }
 
 /// Replays table-level bookmark boundaries, rejecting anything that is not one.
+/// Checks that kept source XML is one `name` element.
+fn check_kept(xml: &str, name: &str) -> Result<(), ParseError> {
+    let opens = xml.strip_prefix('<').and_then(|xml| xml.strip_prefix(name));
+    if !opens.is_some_and(|rest| rest.starts_with([' ', '>', '/'])) {
+        return Err(ParseError::Canonical(format!(
+            "kept table XML is not {name}"
+        )));
+    }
+    super::raw::validate_replayed_fragment(xml)
+}
+
+/// The row's `w:tblPrEx`: the source one, if it was kept, with the cell margins the row has now.
+fn row_exceptions(row: &TableRow) -> Result<String, ParseError> {
+    let margins = (row.formatting.as_ref()).and_then(|formatting| formatting.cell_margins.as_ref());
+    let mut body = XmlWriter::with_capacity(160);
+    write_margins(&mut body, margins, "w:tblCellMar");
+    let margins = body.finish();
+    let Some(source) = &row.property_exceptions else {
+        return Ok(wrap_properties("w:tblPrEx", margins));
+    };
+    check_kept(source, "w:tblPrEx")?;
+    let margins = (!margins.is_empty()).then_some(margins.as_str());
+    patch_child(source, "w:tblCellMar", margins, table_rank)
+        .ok_or_else(|| ParseError::Canonical("kept table row exceptions cannot be read".to_owned()))
+}
+
 fn bookmarks(fragments: Option<&[String]>) -> Result<String, ParseError> {
     let mut output = String::new();
     for xml in fragments.unwrap_or_default() {
@@ -327,17 +360,7 @@ fn write_row(
         row.structural_change.as_ref(),
         row.structural_deletion.as_ref(),
     );
-    let mut content = if let Some(margins) = row
-        .formatting
-        .as_ref()
-        .and_then(|f| f.cell_margins.as_ref())
-    {
-        let mut body = XmlWriter::with_capacity(160);
-        write_margins(&mut body, Some(margins), "w:tblCellMar");
-        wrap_properties("w:tblPrEx", body.finish())
-    } else {
-        String::new()
-    };
+    let mut content = row_exceptions(row)?;
     content.push_str(&properties);
     for (index, cell) in row.cells.iter().enumerate() {
         content.push_str(&bookmarks(cell.leading_bookmarks.as_deref())?);
@@ -814,8 +837,10 @@ mod tests {
             }),
             property_changes: None,
             column_widths: Some(vec![1008.0000000000001]),
+            grid_change: None,
             rows: vec![TableRow {
                 extra_attributes: None,
+                property_exceptions: None,
                 node_type: "tableRow".to_owned(),
                 formatting: None,
                 property_changes: None,
@@ -971,6 +996,26 @@ mod tests {
             "<w:tr><w:tblPrEx><w:tblCellMar><w:top w:w=\"200\" w:type=\"dxa\"/>\
              <w:left w:w=\"180\" w:type=\"dxa\"/></w:tblCellMar></w:tblPrEx></w:tr>"
         );
+    }
+
+    #[test]
+    fn kept_row_exceptions_take_the_margins_of_the_row() {
+        let write = |exceptions: &str| {
+            let row: TableRow = serde_json::from_value(serde_json::json!({
+                "type": "tableRow", "propertyExceptions": exceptions, "cells": [],
+                "formatting": {"cellMargins": {"left": {"value": 180, "type": "dxa"}}}
+            }))
+            .unwrap();
+            serialize_table_row(&row, &mut context())
+        };
+        assert_eq!(
+            write("<w:tblPrEx><w:shd w:fill=\"11CC99\"/><w:tblLook/></w:tblPrEx>").unwrap(),
+            "<w:tr><w:tblPrEx><w:shd w:fill=\"11CC99\"/><w:tblCellMar>\
+             <w:left w:w=\"180\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook/></w:tblPrEx></w:tr>"
+        );
+        for other in ["<w:tblPr/>", "<w:tblPrEx/><w:tc/>", "<w:tblPrEx>"] {
+            assert!(write(other).is_err(), "{other}");
+        }
     }
 
     #[test]

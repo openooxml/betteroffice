@@ -676,6 +676,7 @@
     "selectTable": "Hele tabel selecteren",
     "mergeCells": "Cellen samenvoegen",
     "splitCell": "Cellen splitsen",
+    "splitTable": "Tabel splitsen",
     "sort": {
       "ascending": "Oplopend sorteren",
       "descending": "Aflopend sorteren",
@@ -922,6 +923,10 @@
       "tableRequired": "Plaats eerst de cursor in een tabel.",
       "multipleCellsRequired": "Selecteer meer dan één cel.",
       "cannotSplitCell": "Deze cel kan niet worden gesplitst.",
+      "cannotSplitTable": "Deze tabel hoort bij een veld en kan niet worden gesplitst.",
+      "splitTableShared": "Tabellen kunnen niet worden gesplitst zolang anderen het document kunnen bewerken.",
+      "splitTableFloating": "Een tabel met tekstterugloop kan niet worden gesplitst.",
+      "splitTableHidden": "Deze tabel kan niet worden gesplitst: de samengevoegde cellen bevatten verborgen inhoud die verloren zou gaan.",
       "lastRow": "Een tabel heeft ten minste één rij nodig.",
       "lastColumn": "Een tabel heeft ten minste één kolom nodig.",
       "mergedCells": "De tabel bevat samengevoegde cellen. Splits deze eerst.",

@@ -516,6 +516,7 @@ const TABLE_ACTIONS: readonly ({ action: DocxTableAction; labelKey: TranslationK
   null,
   { action: 'mergeCells', labelKey: 'table.mergeCells' },
   { action: 'splitCell', labelKey: 'table.splitCell' },
+  { action: 'splitTable', labelKey: 'table.splitTable' },
   null,
   { action: 'selectRow', labelKey: 'table.selectRow' },
   { action: 'selectColumn', labelKey: 'table.selectColumn' },
@@ -1285,7 +1286,12 @@ function CommandTableControls() {
         value={value?.fillColor ?? undefined}
       />
       <TableMoreDropdown
-        onAction={onAction}
+        onAction={(action) =>
+          // The chosen item goes away with the menu, and the keyboard would go with it.
+          void runTableAction(store, t, action).then((result) => {
+            if (!result.ok || result.status !== 'opened') restoreEditorFocus(store);
+          })
+        }
         disabled={disabled}
         tableContext={{
           isInTable: state.enabled,

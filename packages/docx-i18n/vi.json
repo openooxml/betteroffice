@@ -676,6 +676,7 @@
     "selectTable": "Chọn toàn bộ bảng",
     "mergeCells": "Trộn ô",
     "splitCell": "Tách ô",
+    "splitTable": "Tách bảng",
     "sort": {
       "ascending": "Sắp xếp tăng dần",
       "descending": "Sắp xếp giảm dần",
@@ -922,6 +923,10 @@
       "tableRequired": "Hãy đặt con trỏ trong bảng trước.",
       "multipleCellsRequired": "Hãy chọn nhiều hơn một ô.",
       "cannotSplitCell": "Không thể tách ô này.",
+      "cannotSplitTable": "Bảng này thuộc về một trường nên không thể tách.",
+      "splitTableShared": "Không thể tách bảng khi người khác có thể chỉnh sửa tài liệu.",
+      "splitTableFloating": "Không thể tách bảng có văn bản bao quanh.",
+      "splitTableHidden": "Không thể tách bảng này: các ô đã trộn chứa nội dung ẩn sẽ bị mất.",
       "lastRow": "Bảng cần ít nhất một hàng.",
       "lastColumn": "Bảng cần ít nhất một cột.",
       "mergedCells": "Bảng có ô đã trộn. Hãy tách chúng trước.",

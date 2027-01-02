@@ -272,6 +272,7 @@ describe('command gate', () => {
     expect(codeOf('tableAction', env, 'deleteColumn')).toBe('last-column');
     expect(codeOf('tableAction', env, 'mergeCells')).toBe('multiple-cells-required');
     expect(codeOf('tableAction', env, 'splitCell')).toBe('cannot-split-cell');
+    expect(codeOf('tableAction', env, 'splitTable')).toBe('unsupported-command');
     expect(codeOf('tableAction', env, 'addRowBelow')).toBeNull();
     expect(codeOf('tableAction', testEnvironment({ table: null }), 'addRowBelow')).toBe(
       'table-required'

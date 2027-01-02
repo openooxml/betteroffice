@@ -4193,6 +4193,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "table_hides_content")]
+    pub fn table_hides_content(&self, env: Env, table_json: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .table_hides_content(&table_json)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "reorder_rows")]
     pub fn reorder_rows(&self, env: Env, table_json: String, order: Uint32Array) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -4282,6 +4290,14 @@ impl EditSession {
 
     /// Runs callbacks before each call returns, after its transactions commit, allowing session reads and edits.
     /// For calls with multiple commits, every callback sees the state after the call.
+    #[napi(catch_unwind, js_name = "split_table")]
+    pub fn split_table(&self, env: Env, table_json: String, row: u32) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .split_table(&table_json, row)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(
         catch_unwind,
         js_name = "set_update_observer",

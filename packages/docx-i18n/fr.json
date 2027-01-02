@@ -676,6 +676,7 @@
     "selectTable": "Sélectionner le tableau entier",
     "mergeCells": "Fusionner les cellules",
     "splitCell": "Fractionner les cellules",
+    "splitTable": "Fractionner le tableau",
     "sort": {
       "ascending": "Trier par ordre croissant",
       "descending": "Trier par ordre décroissant",
@@ -922,6 +923,10 @@
       "tableRequired": "Placez d’abord le curseur dans un tableau.",
       "multipleCellsRequired": "Sélectionnez plus d’une cellule.",
       "cannotSplitCell": "Cette cellule ne peut pas être fractionnée.",
+      "cannotSplitTable": "Ce tableau appartient à un champ et ne peut pas être fractionné.",
+      "splitTableShared": "Impossible de fractionner un tableau tant que d’autres personnes peuvent modifier le document.",
+      "splitTableFloating": "Un tableau avec habillage du texte ne peut pas être fractionné.",
+      "splitTableHidden": "Ce tableau ne peut pas être fractionné : ses cellules fusionnées contiennent du contenu masqué qui serait perdu.",
       "lastRow": "Un tableau doit comporter au moins une ligne.",
       "lastColumn": "Un tableau doit comporter au moins une colonne.",
       "mergedCells": "Le tableau contient des cellules fusionnées. Fractionnez-les d’abord.",

@@ -1011,7 +1011,7 @@ const SUGGESTED = {
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   autoFitTable: true,
-  deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
+  deleteTable: true, mergeTableCells: true, splitTableCell: true, splitTable: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,
   setHyperlink: true, setShape: false, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,

@@ -374,6 +374,14 @@ export function IconSplit(props: IconProps) {
   );
 }
 
+export function IconSplitscreen(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path d="M200-520q-33 0-56.5-23.5T120-600v-160q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v160q0 33-23.5 56.5T760-520H200Zm0-80h560v-160H200v160Zm0 480q-33 0-56.5-23.5T120-200v-160q0-33 23.5-56.5T200-440h560q33 0 56.5 23.5T840-360v160q0 33-23.5 56.5T760-120H200Zm0-80h560v-160H200v160Z" />
+    </SvgIcon>
+  );
+}
+
 export function IconDragIndicator(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -910,6 +918,7 @@ const iconMap: Record<string, React.ComponentType<IconProps>> = {
   delete_sweep: IconDeleteSweep,
   call_merge: IconMerge,
   call_split: IconSplit,
+  splitscreen: IconSplitscreen,
   drag_indicator: IconDragIndicator,
   // Image toolbar
   image: IconImage,

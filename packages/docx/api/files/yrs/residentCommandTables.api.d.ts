@@ -1,9 +1,9 @@
 // @betteroffice/docx declaration yrs/residentCommandTables.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { type TableCellAnchor } from './storyPlainText';
-import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
-export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
+import { type TableCellAnchor, type TablePayload } from './storyPlainText';
+import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState, TableSplitRefusal } from './residentCommandProtocol';
+export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'splitTable' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;
@@ -43,6 +43,13 @@ export declare function preflightTableCommand(engine: DocxWorkerCommandEngine, c
 } | {
     reason: string;
 };
+/**
+ * Halves of a floating table would overlap, a field owns the table in its result, and saving the halves
+ * would lose what a merged cell, also one of a table inside, hides in the cells below its first row.
+ */
+export declare function tableSplitRefusal(engine: DocxWorkerCommandEngine, table: YrsTableLoc, payload: TablePayload & {
+    blockId?: unknown;
+}): TableSplitRefusal | null;
 /** @internal The last row a cell of `range` starts in. Word gives no height to the rows below it and leaves their page breaks alone. */
 export declare function lastStartingRow(anchors: readonly TableCellAnchor[], range: YrsTableRange): number;
 /**

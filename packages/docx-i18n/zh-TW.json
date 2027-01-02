@@ -676,6 +676,7 @@
     "selectTable": "選取整個表格",
     "mergeCells": "合併儲存格",
     "splitCell": "分割儲存格",
+    "splitTable": "分割表格",
     "sort": {
       "ascending": "遞增排序",
       "descending": "遞減排序",
@@ -922,6 +923,10 @@
       "tableRequired": "請先將游標置於表格中。",
       "multipleCellsRequired": "請選取多個儲存格。",
       "cannotSplitCell": "此儲存格無法分割。",
+      "cannotSplitTable": "此表格屬於某個功能變數，無法分割。",
+      "splitTableShared": "其他人可以編輯文件時，無法分割表格。",
+      "splitTableFloating": "無法分割設定了文繞圖的表格。",
+      "splitTableHidden": "無法分割此表格：其合併儲存格包含會遺失的隱藏內容。",
       "lastRow": "表格至少需要一列。",
       "lastColumn": "表格至少需要一欄。",
       "mergedCells": "表格中有合併的儲存格。請先將其分割。",

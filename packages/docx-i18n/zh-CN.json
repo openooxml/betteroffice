@@ -676,6 +676,7 @@
     "selectTable": "选择整个表格",
     "mergeCells": "合并单元格",
     "splitCell": "拆分单元格",
+    "splitTable": "拆分表格",
     "sort": {
       "ascending": "升序排序",
       "descending": "降序排序",
@@ -922,6 +923,10 @@
       "tableRequired": "请先将光标置于表格中。",
       "multipleCellsRequired": "请选择多个单元格。",
       "cannotSplitCell": "此单元格无法拆分。",
+      "cannotSplitTable": "此表格属于某个域，无法拆分。",
+      "splitTableShared": "其他人可以编辑文档时，无法拆分表格。",
+      "splitTableFloating": "无法拆分设置了文字环绕的表格。",
+      "splitTableHidden": "无法拆分此表格：其合并单元格包含会丢失的隐藏内容。",
       "lastRow": "表格至少需要一行。",
       "lastColumn": "表格至少需要一列。",
       "mergedCells": "表格中有合并的单元格。请先将其拆分。",

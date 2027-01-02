@@ -268,6 +268,7 @@ export const editsession_shape_properties_at: (a: number, b: number, c: number, 
 export const editsession_shown_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+export const editsession_split_table: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_start_update_event_observation: (a: number) => [number, number];
 export const editsession_stories_changed_since: (a: number, b: number) => [number, number];
 export const editsession_story_checksum: (a: number, b: number, c: number) => [number, number, number, number];
@@ -281,6 +282,7 @@ export const editsession_style_cant_split: (a: number, b: number, c: number, d: 
 export const editsession_style_languages_json: (a: number) => [number, number];
 export const editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
+export const editsession_table_hides_content: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_take_base_latin_miss: (a: number) => number;

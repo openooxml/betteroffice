@@ -676,6 +676,7 @@
     "selectTable": "Selecionar tabela inteira",
     "mergeCells": "Mesclar células",
     "splitCell": "Dividir célula",
+    "splitTable": "Dividir tabela",
     "sort": {
       "ascending": "Classificar em ordem crescente",
       "descending": "Classificar em ordem decrescente",
@@ -922,6 +923,10 @@
       "tableRequired": "Posicione primeiro o cursor em uma tabela.",
       "multipleCellsRequired": "Selecione mais de uma célula.",
       "cannotSplitCell": "Não é possível dividir esta célula.",
+      "cannotSplitTable": "Esta tabela pertence a um campo e não pode ser dividida.",
+      "splitTableShared": "Não é possível dividir tabelas enquanto outras pessoas puderem editar o documento.",
+      "splitTableFloating": "Uma tabela com quebra de texto ao redor não pode ser dividida.",
+      "splitTableHidden": "Esta tabela não pode ser dividida: suas células mescladas contêm conteúdo oculto que seria perdido.",
       "lastRow": "Uma tabela precisa de pelo menos uma linha.",
       "lastColumn": "Uma tabela precisa de pelo menos uma coluna.",
       "mergedCells": "A tabela tem células mescladas. Divida-as primeiro.",
