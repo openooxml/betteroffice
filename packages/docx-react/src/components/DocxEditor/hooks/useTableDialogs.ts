@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
 
 import type { DocxTableAction } from '../../../commands/types';
-import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
 import type { PagedEditorRef } from '../PagedEditor';
 import {
   currentYrsSplitCellConfig,
@@ -128,10 +127,8 @@ export function useTableDialogs({
           case 'openTableProperties':
             setTablePropsOpen(true);
             return 'opened';
-          case 'applyTableStyle': {
-            const preset = getBuiltinTableStyle(action.styleId);
-            return preset?.tableBorders ? applyBorders(preset.tableBorders) : false;
-          }
+          case 'applyTableStyle':
+            return apply({ type: 'tableProperties', properties: { styleId: action.styleId } });
           default:
             return false;
         }

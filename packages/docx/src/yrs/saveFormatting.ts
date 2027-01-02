@@ -410,6 +410,16 @@ export interface TableCellSaveAttrs extends Record<string, unknown> {
   tcPrChange?: TableCellPropertyChange[] | null;
 }
 
+/** The cell's own shading. `auto` stands for no fill, which the original shading may already say. */
+function cellShading(attrs: TableCellSaveAttrs): TableCellFormatting['shading'] {
+  const original = attrs._originalFormatting?.shading;
+  const fill = attrs.backgroundColor ?? null;
+  const seeded = attrs._originalResolvedFill ?? null;
+  if (fill === seeded || (fill === 'auto' && seeded === null && original)) return original;
+  if (!fill) return undefined;
+  return { fill: fill === 'auto' ? { auto: true } : { rgb: fill } };
+}
+
 export function tableCellAttrsToFormatting(
   attrs: TableCellSaveAttrs
 ): TableCellFormatting | undefined {
@@ -418,6 +428,7 @@ export function tableCellAttrsToFormatting(
   const margins = sameValue(attrs.margins, attrs._originalResolvedMargins)
     ? attrs._originalFormatting?.margins
     : attrs.margins ? cellMargins(attrs.margins) : undefined;
+  const shading = cellShading(attrs);
   if (attrs._originalFormatting) {
     const orig = attrs._originalFormatting;
     const result = { ...orig };
@@ -431,9 +442,7 @@ export function tableCellAttrsToFormatting(
     if (attrs.verticalAlign !== (orig.verticalAlign || undefined)) {
       result.verticalAlign = attrs.verticalAlign || undefined;
     }
-    if ((attrs.backgroundColor ?? null) !== (attrs._originalResolvedFill ?? null)) {
-      result.shading = attrs.backgroundColor ? { fill: { rgb: attrs.backgroundColor } } : undefined;
-    }
+    if (shading !== orig.shading) result.shading = shading;
     if (borders !== orig.borders) result.borders = borders;
     if (margins !== orig.margins) result.margins = margins;
     if (attrs.textDirection !== (orig.textDirection || undefined)) {
@@ -443,14 +452,12 @@ export function tableCellAttrsToFormatting(
     return result;
   }
 
-  const fill =
-    (attrs.backgroundColor ?? null) !== (attrs._originalResolvedFill ?? null) ? attrs.backgroundColor : undefined;
   const hasFormatting =
     attrs.colspan > 1 ||
     attrs.rowspan > 1 ||
     attrs.width != null ||
     attrs.verticalAlign ||
-    fill ||
+    shading ||
     borders ||
     margins ||
     attrs.noWrap ||
@@ -467,7 +474,7 @@ export function tableCellAttrsToFormatting(
         : undefined,
     verticalAlign: attrs.verticalAlign || undefined,
     textDirection: attrs.textDirection || undefined,
-    shading: fill ? { fill: { rgb: fill } } : undefined,
+    shading,
     borders,
     margins,
     noWrap: attrs.noWrap || undefined,

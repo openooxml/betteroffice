@@ -75,4 +75,9 @@ export interface TableContextInfo {
   cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
   cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
+  tableStyleId?: string | null;
+  tableLook?: DocxTableValue['tableLook'];
+  tableStyles?: DocxTableValue['tableStyles'];
+  /** Whether the document is edited with others, where a change of the table style could lose a row they add. */
+  sharedTableStyle?: boolean;
 }

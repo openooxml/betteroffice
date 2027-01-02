@@ -714,13 +714,23 @@
       "plainTable2": "טבלה פשוטה 2",
       "plainTable3": "טבלה פשוטה 3",
       "plainTable4": "טבלה פשוטה 4",
-      "gridTable1Light": "רשת טבלה 1 בהירה",
+      "gridTable1Light": "רשת טבלה 1 בהירה הדגשה 1",
       "gridTable4Accent1": "רשת טבלה 4 הדגשה 1",
-      "gridTable5Dark": "רשת טבלה 5 כהה",
+      "gridTable5Dark": "רשת טבלה 5 כהה הדגשה 1",
       "listTable3Accent2": "טבלת רשימה 3 הדגשה 2",
       "listTable4Accent3": "טבלת רשימה 4 הדגשה 3",
       "gridTable4Accent5": "רשת טבלה 4 הדגשה 5",
-      "gridTable4Accent6": "רשת טבלה 4 הדגשה 6"
+      "gridTable4Accent6": "רשת טבלה 4 הדגשה 6",
+      "clear": "נקה סגנון"
+    },
+    "styleOptions": {
+      "title": "אפשרויות סגנון טבלה",
+      "headerRow": "שורת כותרת",
+      "totalRow": "שורת סיכום",
+      "bandedRows": "שורות מפוספסות",
+      "firstColumn": "עמודה ראשונה",
+      "lastColumn": "עמודה אחרונה",
+      "bandedColumns": "עמודות מפוספסות"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "היישום המארח לא התיר לתוסף זה להשתמש בפקודה זו.",
       "unsupportedPolicy": "פקודה זו דורשת פעולת משתמש בממשק של התוסף עצמו.",
       "pluginUnavailable": "התוסף אינו פעיל עוד.",
-      "aborted": "פעולת התוסף בוטלה לפני שהפקודה רצה."
+      "aborted": "פעולת התוסף בוטלה לפני שהפקודה רצה.",
+      "unknownTableStyle": "במסמך הזה אין סגנון טבלה כזה.",
+      "tableStyleShared": "לא ניתן לשנות סגנונות טבלה כל עוד אחרים יכולים לערוך את המסמך."
     }
   },
   "plugins": {

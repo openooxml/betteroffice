@@ -714,13 +714,23 @@
       "plainTable2": "縞模様なしの表 2",
       "plainTable3": "縞模様なしの表 3",
       "plainTable4": "縞模様なしの表 4",
-      "gridTable1Light": "グリッド表 1（淡色）",
+      "gridTable1Light": "グリッド表 1（淡色）アクセント 1",
       "gridTable4Accent1": "グリッド表 4 アクセント 1",
-      "gridTable5Dark": "グリッド表 5（濃色）",
+      "gridTable5Dark": "グリッド表 5（濃色）アクセント 1",
       "listTable3Accent2": "リスト表 3 アクセント 2",
       "listTable4Accent3": "リスト表 4 アクセント 3",
       "gridTable4Accent5": "グリッド表 4 アクセント 5",
-      "gridTable4Accent6": "グリッド表 4 アクセント 6"
+      "gridTable4Accent6": "グリッド表 4 アクセント 6",
+      "clear": "スタイルをクリア"
+    },
+    "styleOptions": {
+      "title": "表スタイルのオプション",
+      "headerRow": "見出し行",
+      "totalRow": "集計行",
+      "bandedRows": "縞模様 (行)",
+      "firstColumn": "最初の列",
+      "lastColumn": "最後の列",
+      "bandedColumns": "縞模様 (列)"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "ホスト アプリケーションがこのプラグインによるこのコマンドの使用を許可していません。",
       "unsupportedPolicy": "このコマンドには、プラグイン自体の UI 内でのユーザー操作が必要です。",
       "pluginUnavailable": "プラグインは現在アクティブではありません。",
-      "aborted": "コマンドが実行される前にプラグインの操作がキャンセルされました。"
+      "aborted": "コマンドが実行される前にプラグインの操作がキャンセルされました。",
+      "unknownTableStyle": "この文書にはその表のスタイルがありません。",
+      "tableStyleShared": "他のユーザーが文書を編集できる間は、表のスタイルを変更できません。"
     }
   },
   "plugins": {

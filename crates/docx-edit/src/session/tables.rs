@@ -244,6 +244,16 @@ impl EditSessionCore {
             .map_err(EngineError::message)
     }
 
+    pub fn table_look(&self, table_json: &str) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let look = self
+            .engine
+            .doc()
+            .table_look(&table)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&look).map_err(EngineError::message)
+    }
+
     pub fn table_rows_sharing_ranges(&self, table_json: &str) -> EngineResult<Vec<u32>> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         self.engine

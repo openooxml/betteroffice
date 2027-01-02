@@ -714,13 +714,23 @@
       "plainTable2": "Tabel Polos 2",
       "plainTable3": "Tabel Polos 3",
       "plainTable4": "Tabel Polos 4",
-      "gridTable1Light": "Tabel Kisi 1 Terang",
+      "gridTable1Light": "Tabel Kisi 1 Terang Aksen 1",
       "gridTable4Accent1": "Tabel Kisi 4 Aksen 1",
-      "gridTable5Dark": "Tabel Kisi 5 Gelap",
+      "gridTable5Dark": "Tabel Kisi 5 Gelap Aksen 1",
       "listTable3Accent2": "Tabel Daftar 3 Aksen 2",
       "listTable4Accent3": "Tabel Daftar 4 Aksen 3",
       "gridTable4Accent5": "Tabel Kisi 4 Aksen 5",
-      "gridTable4Accent6": "Tabel Kisi 4 Aksen 6"
+      "gridTable4Accent6": "Tabel Kisi 4 Aksen 6",
+      "clear": "Hapus Gaya"
+    },
+    "styleOptions": {
+      "title": "Opsi Gaya Tabel",
+      "headerRow": "Baris Header",
+      "totalRow": "Baris Total",
+      "bandedRows": "Baris Berselang",
+      "firstColumn": "Kolom Pertama",
+      "lastColumn": "Kolom Terakhir",
+      "bandedColumns": "Kolom Berselang"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Aplikasi host tidak mengizinkan plugin ini menggunakan perintah ini.",
       "unsupportedPolicy": "Perintah ini memerlukan tindakan pengguna di antarmuka plugin itu sendiri.",
       "pluginUnavailable": "Plugin tidak lagi aktif.",
-      "aborted": "Tindakan plugin dibatalkan sebelum perintah dijalankan."
+      "aborted": "Tindakan plugin dibatalkan sebelum perintah dijalankan.",
+      "unknownTableStyle": "Dokumen ini tidak memiliki gaya tabel tersebut.",
+      "tableStyleShared": "Gaya tabel tidak dapat diubah selama orang lain dapat mengedit dokumen."
     }
   },
   "plugins": {

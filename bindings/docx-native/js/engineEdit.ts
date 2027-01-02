@@ -11,6 +11,7 @@ type Engine = Pick<
   | 'RetainedLayoutMeta'
   | 'RunInheritance'
   | 'build_display_list_json'
+  | 'builtinTableStyles'
   | 'clear_measure_fonts'
   | 'close_display_list'
   | 'decodeFontFace'
@@ -73,6 +74,7 @@ export type RetainedLayoutMeta = Wasm.RetainedLayoutMeta;
 export const RunInheritance = binding.RunInheritance;
 export type RunInheritance = Wasm.RunInheritance;
 export const build_display_list_json = binding.build_display_list_json;
+export const builtinTableStyles = binding.builtinTableStyles;
 export const clear_measure_fonts = binding.clear_measure_fonts;
 export const close_display_list = binding.close_display_list;
 export const decodeFontFace = binding.decodeFontFace;

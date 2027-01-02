@@ -714,13 +714,23 @@
       "plainTable2": "Bảng thuần 2",
       "plainTable3": "Bảng thuần 3",
       "plainTable4": "Bảng thuần 4",
-      "gridTable1Light": "Bảng lưới 1 sáng",
+      "gridTable1Light": "Bảng lưới 1 sáng điểm nhấn 1",
       "gridTable4Accent1": "Bảng lưới 4 điểm nhấn 1",
-      "gridTable5Dark": "Bảng lưới 5 tối",
+      "gridTable5Dark": "Bảng lưới 5 tối điểm nhấn 1",
       "listTable3Accent2": "Bảng danh sách 3 điểm nhấn 2",
       "listTable4Accent3": "Bảng danh sách 4 điểm nhấn 3",
       "gridTable4Accent5": "Bảng lưới 4 điểm nhấn 5",
-      "gridTable4Accent6": "Bảng lưới 4 điểm nhấn 6"
+      "gridTable4Accent6": "Bảng lưới 4 điểm nhấn 6",
+      "clear": "Xóa kiểu"
+    },
+    "styleOptions": {
+      "title": "Tùy chọn kiểu bảng",
+      "headerRow": "Hàng tiêu đề",
+      "totalRow": "Hàng tổng",
+      "bandedRows": "Hàng xen kẽ",
+      "firstColumn": "Cột đầu tiên",
+      "lastColumn": "Cột cuối cùng",
+      "bandedColumns": "Cột xen kẽ"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Ứng dụng chủ chưa cho phép plugin này dùng lệnh này.",
       "unsupportedPolicy": "Lệnh này yêu cầu thao tác của người dùng trong giao diện của chính plugin.",
       "pluginUnavailable": "Plugin không còn hoạt động.",
-      "aborted": "Hành động của plugin đã bị hủy trước khi lệnh chạy."
+      "aborted": "Hành động của plugin đã bị hủy trước khi lệnh chạy.",
+      "unknownTableStyle": "Tài liệu này không có kiểu bảng đó.",
+      "tableStyleShared": "Không thể thay đổi kiểu bảng khi người khác có thể chỉnh sửa tài liệu."
     }
   },
   "plugins": {

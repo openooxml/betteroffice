@@ -37,6 +37,7 @@ import { type DocxProposalRegistryState, type DocxProposalRequest, type DocxProp
 import type { DocxContentControlQuery, DocxContentControlsOptions, DocxContentControlsResult } from './contentControls';
 import type { DocxExportFailure, DocxExportOptions, DocxExportResult, DocxMarkdownContent, DocxMarkdownOptions, DocxStructuredContent } from './structuredExport';
 import type { DocxLayoutMap, DocxPageExportOptions, DocxPagedStructuredContent, DocxSnapshotLayoutMap } from './pagedExport';
+import type { DocxTableLook } from './residentCommandProtocol';
 export { decodeDocxHostJson } from './yrsSessionFacade';
 import type { DocxPngOptions, DocxPngTarget } from '../layout/render/png';
 import type { PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
@@ -44,6 +45,12 @@ export { PngExportError, PNG_SKIPPED_EFFECT_KINDS, type PngExportCode, type PngD
 export type { DocxPngFontFace, DocxPngOptions, DocxPngTarget } from '../layout/render/png';
 /** @internal */
 export type { DocxCommandEchoContext, DocxCommandKind, DocxCommandFrame, DocxFrameReservations, DocxCommandPageIdentity, DocxCommandPayloads, DocxCommandSelection, DocxEditState, DocxEchoGlyphLine, DocxEchoGlyphSet, DocxEchoRect, DocxEchoTransform, DocxNavigationIntent, DocxSelectionPointIntent, DocxWorkerEditSession, DocxCommandConnection, DocxCommandInitReply, } from './residentCommandProtocol';
+export type { DocxTableStyleBorder, DocxTableStyleOption, DocxTableStyleRegion, DocxTableStyleRegionName } from './tableStyleOptions';
+/** @internal */
+export type { DocxTableLook } from './residentCommandProtocol';
+export { inheritedTableLook, isBuiltinTableStyle, tableStyleOptions } from './tableStyleOptions';
+/** @internal */
+export { tableLookFlags } from './tableParagraphFormatting';
 /** @internal */
 export type { DocxEngineWorkerHostModule, DocxEngineWorkerRequest, DocxEngineWorkerResponse, } from './residentEngineWorkerProtocol';
 export * from './layoutMeta';
@@ -582,6 +589,8 @@ export interface YrsCommentInfo {
     parentId: string | null;
     /** The body as it was given to {@link YrsSession.addComment} or `setComment`. */
     body: unknown;
+    /** An edit gave the comment other ranges than the ones it had. */
+    placed?: true;
 }
 /**
  * Target of {@link YrsSession.acceptChange} / {@link YrsSession.rejectChange}:
@@ -870,6 +879,10 @@ export interface YrsTablePropertiesPatch {
     /** Title and description for screen readers. */
     caption?: string | null;
     description?: string | null;
+    /** A style of the document or a built-in one of Word; `null` leaves the table without a style. */
+    styleId?: string | null;
+    /** The parts of the table that the table style formats on their own. */
+    look?: Partial<DocxTableLook>;
 }
 /** Undo grouping for tracked local transactions. */
 export type YrsUndoCaptureMode = 'auto' | 'manual';

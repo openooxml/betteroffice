@@ -2567,7 +2567,11 @@ impl<'a> Exporter<'a> {
         let Some(map) = map else {
             return Some(self.unsupported_block(ctx, "embed", chunk));
         };
-        let payload = payload_of(map, txn);
+        let payload = if kind == "table" {
+            crate::embed_payload(map, txn).into_iter().collect()
+        } else {
+            payload_of(map, txn)
+        };
         match kind.as_str() {
             "table" => {
                 let index = *table_index;

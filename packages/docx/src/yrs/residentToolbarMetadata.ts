@@ -4,12 +4,15 @@ import type { StyleDefinitions } from '../types/styles';
 import { createStyleResolver } from '../styles/styleResolver';
 import { resolveThemeFont } from '../utils/fontResolver';
 import { resolveParagraphStyleOptions, type ResolvedStyleOption } from '../utils/stylePreview';
+import { tableStyleOptions, type DocxTableStyleOption } from './tableStyleOptions';
 
 export interface DocxToolbarMetadata {
   styles: ResolvedStyleOption[];
   fontFamilies: string[];
   /** The font of a paragraph that names no style. */
   defaultText?: { fontFamily: string; fontSizePt: number };
+  /** The styles the table menu offers; without it the menu has none. */
+  tableStyles?: DocxTableStyleOption[];
 }
 
 function defaultText(styles: StyleDefinitions | undefined, theme: Theme | undefined): DocxToolbarMetadata['defaultText'] {
@@ -30,7 +33,8 @@ export function readResidentToolbarMetadata(hostJson: string): DocxToolbarMetada
   };
   if (host.envelope?.wireVersion !== 1 || !Array.isArray(host.referencedFonts) || !host.referencedFonts.every(font => typeof font === 'string')) throw new TypeError('Invalid toolbar metadata');
   const { styles, theme } = host.envelope.document.package;
-  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...new Set(host.referencedFonts)].sort(), defaultText: defaultText(styles, theme) };
+  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...new Set(host.referencedFonts)].sort(), defaultText: defaultText(styles, theme),
+    tableStyles: tableStyleOptions(styles, theme) };
 }
 
 const FONT_KEYS = new Set(['fontFamily', 'listMarkerFontFamily', 'markerFontFamily']);
@@ -79,5 +83,5 @@ export function readParsedToolbarMetadata(document: Document): DocxToolbarMetada
     }
   }
   const { styles, theme } = document.package;
-  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...fonts].sort(), defaultText: defaultText(styles, theme) };
+  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...fonts].sort(), defaultText: defaultText(styles, theme), tableStyles: tableStyleOptions(styles, theme) };
 }

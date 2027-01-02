@@ -714,13 +714,23 @@
       "plainTable2": "一般表格 2",
       "plainTable3": "一般表格 3",
       "plainTable4": "一般表格 4",
-      "gridTable1Light": "格線表格 1 淺色",
+      "gridTable1Light": "格線表格 1 淺色 輔色 1",
       "gridTable4Accent1": "格線表格 4 輔色 1",
-      "gridTable5Dark": "格線表格 5 深色",
+      "gridTable5Dark": "格線表格 5 深色 輔色 1",
       "listTable3Accent2": "清單表格 3 輔色 2",
       "listTable4Accent3": "清單表格 4 輔色 3",
       "gridTable4Accent5": "格線表格 4 輔色 5",
-      "gridTable4Accent6": "格線表格 4 輔色 6"
+      "gridTable4Accent6": "格線表格 4 輔色 6",
+      "clear": "清除樣式"
+    },
+    "styleOptions": {
+      "title": "表格樣式選項",
+      "headerRow": "標題列",
+      "totalRow": "合計列",
+      "bandedRows": "帶狀列",
+      "firstColumn": "首欄",
+      "lastColumn": "末欄",
+      "bandedColumns": "帶狀欄"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "主機應用程式尚未允許此外掛程式使用此命令。",
       "unsupportedPolicy": "此命令需要使用者在該外掛程式自己的介面中進行操作。",
       "pluginUnavailable": "外掛程式已不再作用中。",
-      "aborted": "外掛程式動作在命令執行前已取消。"
+      "aborted": "外掛程式動作在命令執行前已取消。",
+      "unknownTableStyle": "此文件沒有該表格樣式。",
+      "tableStyleShared": "其他人可以編輯文件時，無法變更表格樣式。"
     }
   },
   "plugins": {

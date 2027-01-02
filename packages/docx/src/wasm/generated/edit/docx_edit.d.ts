@@ -1612,6 +1612,11 @@ export class EditSession {
      */
     table_has_header_row(table_json: string): boolean;
     /**
+     * Every style option of the table `table_json` ([`TableLocator`]) names, as JSON of its
+     * `w:tblLook` flags, by its own look or else that of its style.
+     */
+    table_look(table_json: string): string;
+    /**
      * The `payload` of the story's `table_index`-th table embed, as
      * `story_segments` gives it, or `None` when the story has no such
      * table. Errors on an unknown story.
@@ -1738,6 +1743,11 @@ export class RunInheritance {
  * [`build_display_list_value`] and keep the typed result.
  */
 export function build_display_list_json(input: string): string;
+
+/**
+ * The table styles Word offers in every document, as [`builtin_table_styles::builtin_table_styles_json`].
+ */
+export function builtinTableStyles(): string;
 
 /**
  * Drop every registered measurement font (ids restart at 0). Callers must
@@ -2051,6 +2061,7 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
     readonly build_display_list_json: (a: number, b: number) => [number, number, number, number];
+    readonly builtinTableStyles: () => [number, number];
     readonly clear_measure_fonts: () => [number, number];
     readonly close_display_list: (a: number) => void;
     readonly compare_docx_native: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -2319,6 +2330,7 @@ export interface InitOutput {
     readonly editsession_style_languages_json: (a: number) => [number, number];
     readonly editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
+    readonly editsession_table_look: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;

@@ -14,6 +14,7 @@ import { MaterialSymbol } from './MaterialSymbol';
 import { cn } from '../../lib/utils';
 import { sortAtCursor, type TableSortTarget } from '../../commands/tableSort';
 import type { TableAction } from './TableToolbar';
+import { TableStyleGallery, type TableStyleGalleryProps } from './TableStyleGallery';
 import { useFixedDropdown } from '../../hooks/useFixedDropdown';
 import { useTranslation } from '../../i18n';
 
@@ -33,6 +34,7 @@ export interface TableMoreDropdownProps {
     cellVerticalAlign?: 'top' | 'center' | 'bottom';
     /** What sorting by the current column starts from. */
     sort?: TableSortTarget | null;
+    styles?: TableStyleGalleryProps['table'] | null;
   } | null;
 }
 
@@ -334,6 +336,13 @@ export function TableMoreDropdown({
           {menuItem('sort', 'swap_vert', t('table.sort.more'), { type: 'openTableSort' })}
 
           <div style={separatorStyles} role="separator" />
+
+          {tableContext?.styles?.tableLook && (
+            <>
+              <TableStyleGallery table={tableContext.styles} onAction={handleAction} actionState={actionState} />
+              <div style={separatorStyles} role="separator" />
+            </>
+          )}
 
           {/* Other options */}
           {menuItem('headerRow', 'table_rows', t('tableAdvanced.toggleHeaderRow'), {

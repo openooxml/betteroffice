@@ -151,7 +151,7 @@ describe('a table that crossing undos emptied', () => {
     it(`${kind}: every replica and a late joiner project it as an unavailable table the caret cannot enter`, async () => {
       const { a, b, late } = await crossingUndos(kind, false);
       for (const target of [a, b, late]) {
-        expect(payloadKeys(target)).toEqual([]);
+        expect(payloadKeys(target)).not.toContain('rows');
         const projection = createYrsPositionProjection(target, 'body')!;
         const [table] = projection.allTables();
         expect(table).toMatchObject({ unavailable: true, nodeSize: 2, rowCount: 0, cells: [] });
@@ -296,7 +296,7 @@ describe('every save scans the reachable tables', () => {
     a.deleteTable({ story: 'body', tableIndex: 0 });
     expect(await savedXml(a)).not.toContain('<w:tbl>');
     expect(a.undo()).toBe(true);
-    expect(payloadKeys(a)).toEqual([]);
+    expect(payloadKeys(a)).not.toContain('rows');
     expectCodedRefusal(await caughtAsync(() => saveYrsDocx(a, { updateModifiedDate: false })));
   });
 
@@ -325,7 +325,7 @@ describe('every save scans the reachable tables', () => {
       const inner = (row: number, column: number): YrsCellLoc => ({ story: outerCell, tableIndex: 0, row, column });
       crossing(a, b, (target) => target.insertRow(inner(0, 0), 'below'), (target) => target.setColumnWidth(inner(0, 0), 2000));
       crossing(a, b, (target) => target.insertRow(at(0, 0), 'below'), (target) => target.setColumnWidth(at(0, 0), 2000));
-      expect(payloadKeys(a)).toEqual([]);
+      expect(payloadKeys(a)).not.toContain('rows');
       return { a, b, outerCell };
     };
 
@@ -345,7 +345,7 @@ describe('every save scans the reachable tables', () => {
     for (const target of [redone.a, redone.b]) {
       expect(payloadKeys(target)).toEqual(['tblPr', 'grid', 'rows']);
       const inner = target.tablePayload(redone.outerCell, 0) ?? {};
-      expect(['tblPr', 'grid', 'rows'].filter((key) => key in inner)).toEqual([]);
+      expect(inner).not.toHaveProperty('rows');
       expectCodedRefusal(await caughtAsync(() => saveYrsDocx(target, { updateModifiedDate: false })));
     }
     redone.a.deleteTable({ story: redone.outerCell, tableIndex: 0 });

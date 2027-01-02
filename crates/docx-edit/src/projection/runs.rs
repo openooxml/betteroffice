@@ -38,6 +38,7 @@ const SOURCE_PROPERTIES: &[&str] = &[
     "language",
     "fontFamily",
     "snapToGrid",
+    "color",
 ];
 const BOOLEAN_MARKS: &[&str] = &[
     "bold",
@@ -308,16 +309,17 @@ fn written(
     relative(attrs, &direct(attrs), &direct(inherited), source, theme)
 }
 
-/// What an export writes for a run with `attrs` in the paragraph of pilcrow `paragraph`, a
-/// paragraph without saved run boundaries.
+/// What an export writes for a run with `attrs` in the paragraph of pilcrow `paragraph`, whose
+/// saved run boundaries give it the formatting `source`.
 pub(super) fn written_in(
     paragraph: &Attrs,
     attrs: &Properties,
     inherited: &Properties,
+    source: Option<&TextFormatting>,
     theme: &Theme,
 ) -> Result<Option<TextFormatting>, ProjectionError> {
     let authored = AuthoredRuns::new(None, paragraph)?;
-    written(attrs, inherited, authored.mark.as_ref(), theme)
+    written(attrs, inherited, source.or(authored.mark.as_ref()), theme)
 }
 
 pub(super) fn inline(run: Run) -> ParagraphContent {

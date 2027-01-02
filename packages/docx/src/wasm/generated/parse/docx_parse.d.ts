@@ -8,6 +8,11 @@
 export function build_display_list_json(input: string): string;
 
 /**
+ * The table styles Word offers in every document, as [`builtin_table_styles::builtin_table_styles_json`].
+ */
+export function builtinTableStyles(): string;
+
+/**
  * Drop every registered measurement font (ids restart at 0). Callers must
  * re-register before the next `measure_paragraph_json`.
  */
@@ -207,6 +212,7 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
     readonly build_display_list_json: (a: number, b: number) => [number, number, number, number];
+    readonly builtinTableStyles: () => [number, number];
     readonly clear_measure_fonts: () => [number, number];
     readonly close_display_list: (a: number) => void;
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];

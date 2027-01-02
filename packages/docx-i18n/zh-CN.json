@@ -714,13 +714,23 @@
       "plainTable2": "简明表格 2",
       "plainTable3": "简明表格 3",
       "plainTable4": "简明表格 4",
-      "gridTable1Light": "浅色网格表 1",
+      "gridTable1Light": "浅色网格表 1 强调色 1",
       "gridTable4Accent1": "网格表 4 强调色 1",
-      "gridTable5Dark": "深色网格表 5",
+      "gridTable5Dark": "深色网格表 5 强调色 1",
       "listTable3Accent2": "列表表格 3 强调色 2",
       "listTable4Accent3": "列表表格 4 强调色 3",
       "gridTable4Accent5": "网格表 4 强调色 5",
-      "gridTable4Accent6": "网格表 4 强调色 6"
+      "gridTable4Accent6": "网格表 4 强调色 6",
+      "clear": "清除样式"
+    },
+    "styleOptions": {
+      "title": "表格样式选项",
+      "headerRow": "标题行",
+      "totalRow": "汇总行",
+      "bandedRows": "镶边行",
+      "firstColumn": "第一列",
+      "lastColumn": "最后一列",
+      "bandedColumns": "镶边列"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "宿主应用未允许此插件使用此命令。",
       "unsupportedPolicy": "此命令需要用户在该插件自己的界面中进行操作。",
       "pluginUnavailable": "插件已不再处于活动状态。",
-      "aborted": "插件操作在命令运行前已取消。"
+      "aborted": "插件操作在命令运行前已取消。",
+      "unknownTableStyle": "此文档中没有该表格样式。",
+      "tableStyleShared": "其他人可以编辑文档时，无法更改表格样式。"
     }
   },
   "plugins": {

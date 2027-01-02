@@ -620,8 +620,8 @@ function choose(path: string[]) {
 }
 
 describe('overflow coverage', () => {
-  function mountDefault(children?: React.ReactNode) {
-    const harness = testBinding();
+  function mountDefault(children?: React.ReactNode, context?: Parameters<typeof testBinding>[0]) {
+    const harness = testBinding(context);
     const controller = createDocxCommandController();
     controller.attach(harness.binding);
     render(
@@ -917,6 +917,25 @@ describe('overflow coverage', () => {
       args: { rows: 3, columns: 4 },
       ordered: true,
     });
+  });
+
+  test('table styles move into More with their previews and options', async () => {
+    const style = (styleId: string, name: string) => ({ styleId, name, builtin: false, regions: { firstRow: { fill: '4472C4' } } });
+    const harness = mountDefault(<ToolbarCommand id="tableAction" />, {
+      tableActions: new Set(['applyTableStyle', 'tableProperties']),
+      table: { isInTable: true, tableStyleId: 'Order', tableStyles: [style('Order', 'Order table'), style('TableGrid', 'Table Grid')],
+        tableLook: { firstRow: true, lastRow: false, firstColumn: false, lastColumn: false, noHBand: false, noVBand: true } },
+    });
+    const tree = menuTree(openWithKeyboard());
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    const shown = (path: string[]) => find(tree, path).children!.filter((node) => node.label)
+      .map((node) => [node.label, node.item.getAttribute('aria-checked'), node.item.querySelector('rect[fill="#4472C4"]') !== null]);
+    expect(shown(['Table', 'Table Styles'])).toEqual([['Order table', 'true', true], ['Table Grid', 'false', true], ['Clear style', null, false]]);
+    expect(shown(['Table', 'Table style options']).map(([label, on]) => [label, on])).toEqual([['Header row', 'true'], ['Total row', 'false'],
+      ['Banded rows', 'true'], ['First column', 'false'], ['Last column', 'false'], ['Banded columns', 'false']]);
+    choose(['Table', 'Table style options', 'Total row']);
+    await act(async () => {});
+    expect(harness.calls.at(-1)?.args).toEqual({ type: 'tableProperties', props: { look: { lastRow: true } } });
   });
 
   test('the Insert menu moves into More with its submenus', async () => {

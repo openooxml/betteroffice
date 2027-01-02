@@ -1,8 +1,11 @@
-//! Document and table styles for text in unseeded cells.
+//! Document and table styles for the text of cells the seed did not write, or wrote with another
+//! table style, rendered as reopening the export renders it.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use docx_parse::formatting::TextFormatting;
 use serde_json::{Map, Value};
 use yrs::Any;
 use yrs::types::Attrs;
@@ -66,6 +69,8 @@ fn present(value: &Any) -> bool {
 #[derive(Debug)]
 pub(crate) struct CellText {
     pub(super) story: String,
+    /// The seed wrote the story, with another table style.
+    seeded: bool,
     style: CellTextStyle,
     theme: docx_parse::Theme,
     table_styled: bool,
@@ -81,6 +86,7 @@ impl CellText {
     ) -> Self {
         Self {
             story: String::new(),
+            seeded: false,
             style,
             theme: theme.cloned().unwrap_or_default(),
             table_styled,
@@ -88,9 +94,16 @@ impl CellText {
         }
     }
 
-    pub(super) fn enter(&mut self, story: String, cell: (Option<Value>, Option<Value>)) {
+    /// Enters the cell of `story`, whose text was seeded in `seeded_story` if it was.
+    pub(super) fn enter(
+        &mut self,
+        story: String,
+        seeded_story: Option<&str>,
+        cell: (Option<Value>, Option<Value>),
+    ) {
         self.story = story;
-        self.style.set_cell(cell);
+        self.seeded = seeded_story.is_some();
+        self.style.set_cell(seeded_story, cell);
     }
 
     fn carried_wins(&self) -> bool {
@@ -103,6 +116,9 @@ pub(super) struct CellParagraph {
     live: BTreeMap<String, Any>,
     style: Option<String>,
     values: BTreeMap<String, Any>,
+    /// The text and formatting of the runs the seed read, and the first one not passed yet.
+    source_runs: Vec<(String, Option<TextFormatting>)>,
+    next_source: Cell<usize>,
 }
 
 impl CellParagraph {
@@ -110,7 +126,7 @@ impl CellParagraph {
     pub(super) fn new(cell: &CellText, live: BTreeMap<String, Any>) -> Option<Self> {
         let inherited = cell
             .style
-            .exported_paragraph_inheritance(live.get("pStyle").and_then(any_str));
+            .exported_paragraph_inheritance(live.get("pStyle").and_then(any_str), cell.seeded);
         let written = crate::projection::written_paragraph_formatting(&live, inherited)
             .ok()?
             .map(serde_json::to_value)
@@ -143,6 +159,11 @@ impl CellParagraph {
         let mut values = live.clone();
         values.retain(|key, _| !resolved(key.as_str()));
         values.extend(seeded.into_iter().filter(|(key, _)| resolved(key.as_str())));
+        let source_runs = if cell.seeded {
+            source_runs(&live)?
+        } else {
+            Vec::new()
+        };
         if cell.carried_wins() {
             let live_defaults = live.get("defaultTextFormatting").and_then(any_map);
             if live_defaults.is_some() || !written_keys.iter().any(|key| key == "runProperties") {
@@ -168,6 +189,8 @@ impl CellParagraph {
             live,
             style,
             values,
+            source_runs,
+            next_source: Cell::new(0),
         })
     }
 
@@ -176,11 +199,36 @@ impl CellParagraph {
         self.values
     }
 
-    /// Seeded run attributes, or in a new cell the live ones plus the seeded size and font. Kept
-    /// out of `walk_story_chunks`, whose frame repeats for every nesting level.
+    /// The formatting the seed read for `text`, the paragraph's next piece of live text.
+    fn source_formatting(&self, text: &str) -> Option<&TextFormatting> {
+        let from = self.next_source.get();
+        let found = from
+            + self.source_runs[from..].iter().position(|(run, _)| {
+                !run.is_empty() && (run.contains(text) || text.starts_with(run))
+            })?;
+        let mut next = found;
+        let mut rest = text;
+        while let Some((run, _)) = self.source_runs.get(next)
+            && let Some(after) = rest.strip_prefix(run.as_str())
+        {
+            rest = after;
+            next += 1;
+        }
+        self.next_source.set(next);
+        self.source_runs[found].1.as_ref()
+    }
+
+    /// Seeded run attributes for `text`, or in a new cell the live ones plus the seeded size and
+    /// font. The number of a linked page reference has no text of its own. Kept out of
+    /// `walk_story_chunks`, whose frame repeats for every nesting level.
     #[inline(never)]
-    pub(super) fn run_attrs(&self, cell: &CellText, attributes: Option<&Attrs>) -> Option<Attrs> {
-        if self.live.contains_key("_originalRunBoundaries") {
+    pub(super) fn run_attrs(
+        &self,
+        cell: &CellText,
+        text: Option<&str>,
+        attributes: Option<&Attrs>,
+    ) -> Option<Attrs> {
+        if (!cell.seeded || text.is_none()) && self.live.contains_key("_originalRunBoundaries") {
             return None;
         }
         let live: Map<String, Value> = attributes
@@ -206,19 +254,24 @@ impl CellParagraph {
         {
             underline.remove("inheritedHyperlink");
         }
+        let written = crate::projection::written_run_formatting(
+            &self.live,
+            &live,
+            &inherited,
+            text.and_then(|text| self.source_formatting(text)),
+            &cell.theme,
+        )
+        .ok()?
+        .map(serde_json::to_value)
+        .transpose()
+        .ok()?
+        .unwrap_or_else(|| Value::Object(Map::new()));
         let carried = |key: &str| {
             attributes
                 .into_iter()
                 .flatten()
                 .any(|(name, value)| name.as_ref() == key && present(value))
         };
-        let written =
-            crate::projection::written_run_formatting(&self.live, &live, &inherited, &cell.theme)
-                .ok()?
-                .map(serde_json::to_value)
-                .transpose()
-                .ok()?
-                .unwrap_or_else(|| Value::Object(Map::new()));
         let seeded = cell.style.run_attrs(self.style.as_deref(), written).ok()?;
         if cell.carried_wins() {
             let mut result: Attrs = attributes
@@ -249,4 +302,23 @@ impl CellParagraph {
         );
         Some(result)
     }
+}
+
+fn source_runs(paragraph: &BTreeMap<String, Any>) -> Option<Vec<(String, Option<TextFormatting>)>> {
+    let Some(Any::Array(runs)) = paragraph.get("_originalRunBoundaries") else {
+        return Some(Vec::new());
+    };
+    runs.iter()
+        .map(|run| {
+            let run = super::any_map(run)?;
+            let formatting = run
+                .get("formatting")
+                .and_then(any_json)
+                .filter(|formatting| !formatting.is_null())
+                .map(serde_json::from_value)
+                .transpose()
+                .ok()?;
+            Some((run.get("text").and_then(any_str)?.to_owned(), formatting))
+        })
+        .collect()
 }

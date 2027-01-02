@@ -274,6 +274,7 @@ export declare class EditSession {
   set_table_properties(tableJson: string, patchJson: string): string
   set_table_header_rows(tableJson: string, count: number): string
   table_has_header_row(tableJson: string): boolean
+  table_look(tableJson: string): string
   table_rows_sharing_ranges(tableJson: string): Uint32Array
   reorder_rows(tableJson: string, order: Uint32Array): string
   set_table_width(tableJson: string, widthTwips: number): string
@@ -336,6 +337,8 @@ export declare class RunInheritance {
 }
 
 export declare function build_display_list_json(input: string): string
+
+export declare function builtinTableStyles(): string
 
 export declare function clear_measure_fonts(): void
 

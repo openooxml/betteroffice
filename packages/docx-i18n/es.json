@@ -714,13 +714,23 @@
       "plainTable2": "Tabla simple 2",
       "plainTable3": "Tabla simple 3",
       "plainTable4": "Tabla simple 4",
-      "gridTable1Light": "Tabla con cuadrícula 1 clara",
+      "gridTable1Light": "Tabla con cuadrícula 1 clara, Énfasis 1",
       "gridTable4Accent1": "Tabla con cuadrícula 4, Énfasis 1",
-      "gridTable5Dark": "Tabla con cuadrícula 5 oscura",
+      "gridTable5Dark": "Tabla con cuadrícula 5 oscura, Énfasis 1",
       "listTable3Accent2": "Tabla con lista 3, Énfasis 2",
       "listTable4Accent3": "Tabla con lista 4, Énfasis 3",
       "gridTable4Accent5": "Tabla con cuadrícula 4, Énfasis 5",
-      "gridTable4Accent6": "Tabla con cuadrícula 4, Énfasis 6"
+      "gridTable4Accent6": "Tabla con cuadrícula 4, Énfasis 6",
+      "clear": "Borrar estilo"
+    },
+    "styleOptions": {
+      "title": "Opciones de estilo de tabla",
+      "headerRow": "Fila de encabezado",
+      "totalRow": "Fila de totales",
+      "bandedRows": "Filas con bandas",
+      "firstColumn": "Primera columna",
+      "lastColumn": "Última columna",
+      "bandedColumns": "Columnas con bandas"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "La aplicación host no ha permitido que este complemento use este comando.",
       "unsupportedPolicy": "Este comando requiere una acción del usuario en la interfaz del propio complemento.",
       "pluginUnavailable": "El complemento ya no está activo.",
-      "aborted": "La acción del complemento se canceló antes de que se ejecutara el comando."
+      "aborted": "La acción del complemento se canceló antes de que se ejecutara el comando.",
+      "unknownTableStyle": "Este documento no tiene ese estilo de tabla.",
+      "tableStyleShared": "No se pueden cambiar los estilos de tabla mientras otras personas puedan editar el documento."
     }
   },
   "plugins": {

@@ -714,13 +714,23 @@
       "plainTable2": "Tabella semplice 2",
       "plainTable3": "Tabella semplice 3",
       "plainTable4": "Tabella semplice 4",
-      "gridTable1Light": "Tabella griglia 1 chiara",
+      "gridTable1Light": "Tabella griglia 1 chiara accento 1",
       "gridTable4Accent1": "Tabella griglia 4 accento 1",
-      "gridTable5Dark": "Tabella griglia 5 scura",
+      "gridTable5Dark": "Tabella griglia 5 scura accento 1",
       "listTable3Accent2": "Tabella elenco 3 accento 2",
       "listTable4Accent3": "Tabella elenco 4 accento 3",
       "gridTable4Accent5": "Tabella griglia 4 accento 5",
-      "gridTable4Accent6": "Tabella griglia 4 accento 6"
+      "gridTable4Accent6": "Tabella griglia 4 accento 6",
+      "clear": "Cancella stile"
+    },
+    "styleOptions": {
+      "title": "Opzioni stile tabella",
+      "headerRow": "Riga di intestazione",
+      "totalRow": "Riga totale",
+      "bandedRows": "Righe alternate evidenziate",
+      "firstColumn": "Prima colonna",
+      "lastColumn": "Ultima colonna",
+      "bandedColumns": "Colonne alternate evidenziate"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "L'applicazione host non ha consentito a questo plug-in di usare questo comando.",
       "unsupportedPolicy": "Questo comando richiede un'azione dell'utente nell'interfaccia del plug-in stesso.",
       "pluginUnavailable": "Il plug-in non è più attivo.",
-      "aborted": "L'azione del plug-in è stata annullata prima dell'esecuzione del comando."
+      "aborted": "L'azione del plug-in è stata annullata prima dell'esecuzione del comando.",
+      "unknownTableStyle": "Questo documento non contiene questo stile di tabella.",
+      "tableStyleShared": "Non è possibile modificare gli stili di tabella mentre altri possono modificare il documento."
     }
   },
   "plugins": {

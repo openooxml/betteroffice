@@ -7,7 +7,6 @@ import { equationRefusal, shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEdit
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
-import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
 import { normalizeFontFamilies } from '@betteroffice/docx/utils/fontOptions';
 import { DEFAULT_FONTS } from '../../ui/FontPicker';
 import { DEFAULT_STYLES } from '../../ui/StylePicker';
@@ -18,7 +17,7 @@ import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { DocxCommandSelection, DocxDocumentRead, DocxDocumentReadValues } from '@betteroffice/docx/yrs';
 import { createDocxCommandController, DocxCommandAdmissionError, type DocxCommandBinding } from '../../../commands/createDocxCommandStore';
 import type { DocxCommandEnvironment } from '../../../commands/evaluate';
-import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform } from '../../../commands/types';
+import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform, DocxTableAction } from '../../../commands/types';
 import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { paintedRowHeight } from './tableResize';
@@ -80,7 +79,7 @@ export interface WorkerCommentDraft { binding: PeerlessEditSessionBinding; selec
 export type WorkerCommentAction = { kind: 'add'; draft: WorkerCommentDraft; text: string } | { kind: 'reply'; id: number; text: string } |
   { kind: 'changeReply'; id: number; text: string } | { kind: 'resolve' | 'reopen' | 'delete'; id: number };
 
-interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'readOnly' | 'allowHostProposals' | 'onDocumentChange' | 'onSelectionChange' | 'onCommentsChange' | 'onCommentAdd' | 'onCommentResolve' | 'onCommentDelete' | 'onCommentReply' | 'onError' | 'onSave' | 'showFileOpen' | 'showHelpMenu' | 'author' | 'onModeChange' | 'fontFamilies' | 'onFontsLoaded' | 'onFirstPagePainted' | 'onReady' | 'onMemoryPressure' | 'memoryBudget'> {
+interface Options extends Pick<DocxEditorProps, 'i18n' | 'collaboration' | 'theme' | 'mode' | 'readOnly' | 'allowHostProposals' | 'onDocumentChange' | 'onSelectionChange' | 'onCommentsChange' | 'onCommentAdd' | 'onCommentResolve' | 'onCommentDelete' | 'onCommentReply' | 'onError' | 'onSave' | 'showFileOpen' | 'showHelpMenu' | 'author' | 'onModeChange' | 'fontFamilies' | 'onFontsLoaded' | 'onFirstPagePainted' | 'onReady' | 'onMemoryPressure' | 'memoryBudget'> {
   measurementFontProvider?: DocxEditorProps['measurementFontProvider'];
   reviewTimeoutMs?: number;
   openTimeoutMs?: number;
@@ -277,6 +276,8 @@ export function createPeerlessShellController(initial: Options) {
           ?? (paragraphText?.fontFamily ? null : defaultText?.fontFamily) : null) ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? (caret ? defaultText?.fontSizePt : null) ?? null } : null,
       table: view?.editState?.tableContext ? { isInTable: true, ...view.editState.tableContext,
+        ...(metadata?.binding === binding ? { tableStyles: metadata.value.tableStyles } : {}),
+        ...(options.collaboration ? { sharedTableStyle: true } : {}),
         table: { attrs: { justification: view.editState.tableContext.justification } } } : null,
       image: options.image !== undefined ? options.image : options.imagePropertiesAvailable ? { wrap: null } : null, ...revisionEnvironment(view),
       styles: workerStyleOptions(metadata && metadata.binding === binding && metadata.version === view?.version ? metadata.value.styles : [], translate), fonts: [
@@ -707,9 +708,8 @@ export function createPeerlessShellController(initial: Options) {
             return submit({ kind: 'setTableBorders', payload: { borders } });
           }
           case 'applyTableStyle': {
-            const preset = getBuiltinTableStyle((args as { styleId: string }).styleId);
-            if (!preset?.tableBorders) return { ok: true, status: 'noop' };
-            return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
+            const { styleId } = args as { styleId: string | null };
+            return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: { styleId } } });
           }
           case 'autoFitContents':
             return tellRefused(await onShownTable(args as DocxCommandArgs['tableAction'], (at) => submit({ kind: 'autoFitTable', payload: at })));
@@ -723,7 +723,7 @@ export function createPeerlessShellController(initial: Options) {
             return { ok: true, status: 'opened' };
           }
           case 'tableProperties': {
-            const { props } = args as Extract<DocxCommandArgs['tableAction'], { type: 'tableProperties' }>;
+            const { props } = args as Extract<DocxTableAction, { type: 'tableProperties' }>;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
           }
           case 'rowHeight': {

@@ -14,14 +14,23 @@ export type RegionEdges =[top: boolean, bottom: boolean, left: boolean, right: b
 
 type NamedLookFlag = Exclude<keyof TableLook, 'value'>;
 
-const NAMED_LOOK_FLAGS: readonly NamedLookFlag[] = [
-  'firstRow',
-  'lastRow',
-  'firstColumn',
-  'lastColumn',
-  'noHBand',
-  'noVBand',
+/** The named flags of `w:tblLook` with their bits in its legacy hex value. */
+const NAMED_LOOK_FLAGS: ReadonlyArray<readonly [NamedLookFlag, number]> = [
+  ['firstRow', 0x20],
+  ['lastRow', 0x40],
+  ['firstColumn', 0x80],
+  ['lastColumn', 0x100],
+  ['noHBand', 0x200],
+  ['noVBand', 0x400],
 ];
+
+/** Every flag of `look`; a table without one has Word's default `04A0`. */
+export function tableLookFlags(look: TableLook | undefined): Record<NamedLookFlag, boolean> {
+  const named = NAMED_LOOK_FLAGS.some(([key]) => typeof look?.[key] === 'boolean');
+  const bits = Number.parseInt(look?.value ?? (look ? '0' : '04A0'), 16);
+  return Object.fromEntries(NAMED_LOOK_FLAGS.map(([key, bit]) =>
+    [key, named ? look?.[key] === true : (bits & bit) !== 0])) as Record<NamedLookFlag, boolean>;
+}
 
 export function tableCellParagraphFormatting(
   table: Table,
@@ -151,16 +160,8 @@ function tableStyleRegions(
   columns: number,
   rowspan = 1
 ): Array<[string, RegionEdges]> {
-  const look = table.formatting?.look ?? style.tblPr?.look;
-  const named = NAMED_LOOK_FLAGS.some((key) => typeof look?.[key] === 'boolean');
-  const flag = (key: NamedLookFlag, mask: number) =>
-    named
-      ? look?.[key] === true
-      : (Number.parseInt(look?.value ?? (look ? '0' : '04A0'), 16) & mask) !== 0;
-  const firstRow = flag('firstRow', 0x20);
-  const lastRow = flag('lastRow', 0x40);
-  const firstColumn = flag('firstColumn', 0x80);
-  const lastColumn = flag('lastColumn', 0x100);
+  const { firstRow, lastRow, firstColumn, lastColumn, noHBand, noVBand } =
+    tableLookFlags(table.formatting?.look ?? style.tblPr?.look);
   const gridBefore = table.rows[rowIndex].formatting?.gridBefore ?? 0;
   startColumn += gridBefore;
   endColumn += gridBefore;
@@ -177,7 +178,7 @@ function tableStyleRegions(
   const right = endColumn === columns;
   const bandOf = (position: number, size: number) => Math.floor(position / size);
   const regions: Array<[string, RegionEdges]> = [['wholeTable', [top, bottom, left, right]]];
-  if (!flag('noHBand', 0x200) && !atFirstRow && !atLastRow && rowBandSize > 0) {
+  if (!noHBand && !atFirstRow && !atLastRow && rowBandSize > 0) {
     const position = Math.max(0, rowIndex - Number(!!firstRow));
     const band = bandOf(position, rowBandSize);
     const bodyEnd = table.rows.length - Number(!!lastRow);
@@ -193,7 +194,7 @@ function tableStyleRegions(
       ],
     ]);
   }
-  if (!flag('noVBand', 0x400) && !atFirstColumn && !atLastColumn && columnBandSize > 0) {
+  if (!noVBand && !atFirstColumn && !atLastColumn && columnBandSize > 0) {
     const position = Math.max(0, startColumn - Number(!!firstColumn));
     const band = bandOf(position, columnBandSize);
     const last = Math.max(0, endColumn - Number(!!firstColumn) - 1);

@@ -11,7 +11,7 @@ import type { DisplayListQueries, DisplayListRegionHit } from '@betteroffice/doc
 import type { YrsSession } from '@betteroffice/docx/yrs';
 import { AlignmentButtons } from '../../ui/AlignmentButtons';
 import { MenuDropdown } from '../../ui/MenuDropdown';
-import { TableStyleGallery } from '../../ui/TableStyleGallery';
+import { TableMoreDropdown } from '../../ui/TableMoreDropdown';
 import { FootnotePropertiesDialog } from '../../dialogs/FootnotePropertiesDialog';
 import { CommentCard } from '../../sidebar/CommentCard';
 import { useEscapeKey } from '../../../hooks/useEscapeKey';
@@ -656,19 +656,18 @@ describe('closing an open part with Escape', () => {
     input.remove();
   });
 
-  test('lets the table style gallery consume Escape without closing the part', () => {
+  test('lets the table menu consume Escape without closing the part', () => {
     let closed = 0;
     const view = render(
-      createElement(EscapeTableStyleHarness, { onEscape: () => (closed += 1) })
+      createElement(EscapeTableMenuHarness, { onEscape: () => (closed += 1) })
     );
     const trigger = view.container.querySelector('button');
     expect(trigger).not.toBeNull();
     act(() => trigger!.click());
 
-    expect(view.container.querySelector('[data-docx-escape-layer]')).not.toBeNull();
-    dispatchEscape(trigger!);
+    dispatchEscape(view.getByRole('menu'));
 
-    expect(view.container.querySelector('[data-docx-escape-layer]')).toBeNull();
+    expect(view.queryByRole('menu')).toBeNull();
     expect(closed).toBe(0);
   });
 
@@ -769,9 +768,9 @@ function EscapeAlignmentHarness({ onEscape }: { onEscape: () => void }) {
   return createElement(AlignmentButtons);
 }
 
-function EscapeTableStyleHarness({ onEscape }: { onEscape: () => void }) {
+function EscapeTableMenuHarness({ onEscape }: { onEscape: () => void }) {
   useEscapeKey(true, onEscape);
-  return createElement(TableStyleGallery, { onAction: () => {} });
+  return createElement(TableMoreDropdown, { onAction: () => {} });
 }
 
 function EscapeFootnotePropertiesHarness({

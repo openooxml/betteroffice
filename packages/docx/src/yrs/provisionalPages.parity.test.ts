@@ -50,7 +50,10 @@ beforeAll(async () => {
       export const decodePackedFontFace = (...args) => testHarness.decodePackedFontFace(...args);
     `,
     '../docx/wasm': 'export const preloadOpcWasm = () => testHarness.preloadOpcWasm();',
-    '../docx/parseWasm': 'export const preloadParseWasm = () => testHarness.preloadParseWasm();',
+    '../docx/parseWasm': `
+      export const preloadParseWasm = () => testHarness.preloadParseWasm();
+      export const builtinTableStylesWire = () => '[]';
+    `,
     './residentSaveWarmup': 'export const warmResidentSave = async () => {};',
     '../wasm/loadWasmAsset': 'export const WASM32_MEMORY_LIMIT_BYTES = 2 ** 32; export const wasmModuleMemories = () => [];',
   };
@@ -81,7 +84,7 @@ beforeAll(async () => {
           loader: 'js',
         }));
         build.onResolve({ filter: /.*/ }, ({ path, importer }) =>
-          importer.endsWith('/residentEngineWorker.ts') && path in modules
+          /\/(?:residentEngineWorker|tableStyleOptions)\.ts$/.test(importer) && path in modules
             ? { path, namespace: 'worker-test' }
             : undefined
         );

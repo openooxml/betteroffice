@@ -101,6 +101,7 @@ test('a comment on two places has one mark and both ranges, also when a line is 
   const visible = (bytes: Uint8Array) => documentXml(bytes).replace(HIDDEN, '');
   const count = (bytes: Uint8Array) => [START, END].map((mark) => visible(bytes).split(mark).length - 1);
   expect([marks(saved)[2], count(saved)]).toEqual([1, [2, 2]]);
+  expect(documentXml(saved)).toContain(run('hidden'));
   const again = await WAYS['the library']!(saved, type('last'));
   expect([marks(again)[2], count(again)]).toEqual([1, [2, 2]]);
 }, TIMEOUT);

@@ -38,6 +38,7 @@ pub mod sort;
 
 pub mod block;
 pub mod borders;
+pub mod builtin_table_styles;
 pub mod canonical;
 pub mod chart;
 pub mod comments;
@@ -435,6 +436,13 @@ fn s13_js_error(message: String) -> JsValue {
 #[cfg(feature = "tiff")]
 pub fn decode_tiff_png_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
     ooxml_drawingml::media::decode_tiff_png(data).map_err(|error| error.to_string())
+}
+
+/// The table styles Word offers in every document, as [`builtin_table_styles::builtin_table_styles_json`].
+#[cfg(feature = "wasm")]
+#[wasm_bindgen(js_name = builtinTableStyles)]
+pub fn builtin_table_styles_wasm() -> String {
+    builtin_table_styles::builtin_table_styles_json()
 }
 
 /// Decodes TIFF bytes to PNG bytes for browsers without a TIFF decoder.

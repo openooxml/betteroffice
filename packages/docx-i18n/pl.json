@@ -714,13 +714,23 @@
       "plainTable2": "Tabela zwykła 2",
       "plainTable3": "Tabela zwykła 3",
       "plainTable4": "Tabela zwykła 4",
-      "gridTable1Light": "Tabela z siatką 1 — jasna",
+      "gridTable1Light": "Tabela z siatką 1 — jasna, akcent 1",
       "gridTable4Accent1": "Tabela z siatką 4 — akcent 1",
-      "gridTable5Dark": "Tabela z siatką 5 — ciemna",
+      "gridTable5Dark": "Tabela z siatką 5 — ciemna, akcent 1",
       "listTable3Accent2": "Tabela listowa 3 — akcent 2",
       "listTable4Accent3": "Tabela listowa 4 — akcent 3",
       "gridTable4Accent5": "Tabela z siatką 4 — akcent 5",
-      "gridTable4Accent6": "Tabela z siatką 4 — akcent 6"
+      "gridTable4Accent6": "Tabela z siatką 4 — akcent 6",
+      "clear": "Wyczyść styl"
+    },
+    "styleOptions": {
+      "title": "Opcje stylu tabeli",
+      "headerRow": "Wiersz nagłówka",
+      "totalRow": "Wiersz sumy",
+      "bandedRows": "Wiersze naprzemienne",
+      "firstColumn": "Pierwsza kolumna",
+      "lastColumn": "Ostatnia kolumna",
+      "bandedColumns": "Kolumny naprzemienne"
     }
   },
   "tableAdvanced": {
@@ -948,7 +958,9 @@
       "permissionDenied": "Aplikacja hosta nie zezwoliła tej wtyczce na użycie tego polecenia.",
       "unsupportedPolicy": "To polecenie wymaga działania użytkownika we własnym interfejsie wtyczki.",
       "pluginUnavailable": "Wtyczka nie jest już aktywna.",
-      "aborted": "Działanie wtyczki zostało anulowane przed wykonaniem polecenia."
+      "aborted": "Działanie wtyczki zostało anulowane przed wykonaniem polecenia.",
+      "unknownTableStyle": "Ten dokument nie ma takiego stylu tabeli.",
+      "tableStyleShared": "Nie można zmienić stylu tabeli, gdy dokument mogą edytować inne osoby."
     }
   },
   "plugins": {

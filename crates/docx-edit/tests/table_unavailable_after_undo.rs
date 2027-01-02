@@ -157,11 +157,7 @@ fn crossing_undos_leave_a_table_every_replica_and_a_late_joiner_lay_out_without(
         let run = run(case, false);
         let late = joined(&run.a.doc().encode_state_as_update_v1(), 70);
         for (name, engine) in [("A", &run.a), ("B", &run.b), ("late", &late)] {
-            assert_eq!(
-                keys(engine),
-                [false; 3],
-                "{case} {name}: the table lost its payload"
-            );
+            assert!(!keys(engine)[2], "{case} {name}: the table lost its rows");
             let text = laid_out_text(engine, &run.request);
             assert!(text.contains("Before the table"), "{case} {name}");
             assert!(text.contains("After the table"), "{case} {name}");
@@ -247,11 +243,7 @@ fn the_second_undoer_redo_restores_the_table_and_the_first_undoer_redo_does_not(
         let mut run = run(case, false);
         run.undo_a.redo();
         exchange(&run.a, &run.b);
-        assert_eq!(
-            keys(&run.a),
-            [false; 3],
-            "{case}: A's redo leaves it unavailable"
-        );
+        assert!(!keys(&run.a)[2], "{case}: A's redo leaves it unavailable");
         run.undo_b.redo();
         exchange(&run.a, &run.b);
         for (name, engine) in [("A", &run.a), ("B", &run.b)] {

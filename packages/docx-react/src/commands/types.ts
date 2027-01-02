@@ -1,7 +1,7 @@
 import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { ParagraphAlignment } from '@betteroffice/docx/types/document';
-import type { DocxEditRefusal, DocxShapeChange, ShapeDraft } from '@betteroffice/docx/yrs';
+import type { DocxEditRefusal, DocxShapeChange, DocxTableStyleOption, ShapeDraft } from '@betteroffice/docx/yrs';
 import type {
   CommandReason,
   CommandState,
@@ -81,6 +81,7 @@ export type DocxTableAction =
         /** Title and description for screen readers. */
         caption?: string | null;
         description?: string | null;
+        look?: Partial<DocxTableLook>;
       };
     }
   | { type: 'openTableProperties' }
@@ -92,7 +93,8 @@ export type DocxTableAction =
       rows: 'all' | 'selected';
     }
   | { type: 'openTableSort' }
-  | { type: 'applyTableStyle'; styleId: string };
+  /** A style of `tableStyles`; `null` leaves the table without a style. */
+  | { type: 'applyTableStyle'; styleId: string | null };
 
 /**
  * A direct text color: RGB hex, or a theme color optionally lightened
@@ -148,6 +150,27 @@ export type DocxTableValue = {
   cellDiagonals?: { down: boolean; up: boolean };
   /** How the text of the cell runs, as the file names it. Left out when it runs as usual. */
   cellTextDirection?: string;
+  /** Id of the table style; `null` for none of its own. */
+  tableStyleId?: string | null;
+  /** The parts of the table that the table style formats on their own. */
+  tableLook?: DocxTableLook;
+  /** The table styles the document can use, each with what a preview draws. */
+  tableStyles?: readonly DocxTableStyleOption[];
+};
+
+/**
+ * Which parts of a table its style formats on their own.
+ * @experimental
+ */
+export type DocxTableLook = {
+  firstRow: boolean;
+  lastRow: boolean;
+  firstColumn: boolean;
+  lastColumn: boolean;
+  /** Off while rows are banded. */
+  noHBand: boolean;
+  /** Off while columns are banded. */
+  noVBand: boolean;
 };
 
 /**
@@ -342,6 +365,7 @@ export type DocxCommandDisabledCode =
   | 'table-required'
   | 'multiple-cells-required'
   | 'cannot-split-cell'
+  | 'table-style-shared'
   | 'last-row'
   | 'last-column'
   | 'revision-required'

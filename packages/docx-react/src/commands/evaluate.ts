@@ -3,6 +3,7 @@ import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { ParagraphAlignment } from '@betteroffice/docx/types/document';
 import type { YrsSelectionContext, YrsTriState } from '@betteroffice/docx/yrs';
 import type { TableContextInfo } from '../components/DocxEditor/types';
+import { changesTableStyle } from './tableStyles';
 import { EDITING_MODES, type EditorMode } from '../components/DocxEditor/internals/editing-modes';
 import type {
   CommandReason,
@@ -88,6 +89,7 @@ const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
   'table-required': 'commands.reasons.tableRequired',
   'multiple-cells-required': 'commands.reasons.multipleCellsRequired',
   'cannot-split-cell': 'commands.reasons.cannotSplitCell',
+  'table-style-shared': 'commands.reasons.tableStyleShared',
   'last-row': 'commands.reasons.lastRow',
   'last-column': 'commands.reasons.lastColumn',
   'revision-required': 'commands.reasons.revisionRequired',
@@ -463,7 +465,7 @@ function validTableAction(value: unknown): boolean {
     case 'columnWidth':
       return finite(value.width) && value.width > 0;
     case 'applyTableStyle':
-      return nonEmpty(value.styleId);
+      return value.styleId === null || nonEmpty(value.styleId);
     default:
       return true;
   }
@@ -488,6 +490,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   if (!SUGGESTING_TABLE_ACTIONS.has(key) && env.mode === 'suggesting') {
     return 'suggesting-unsupported';
   }
+  if (action && table.sharedTableStyle && changesTableStyle(action)) return 'table-style-shared';
   switch (key) {
     case 'deleteRow':
       return (table.rowCount ?? 0) <= 1 ? 'last-row' : null;
@@ -740,6 +743,9 @@ function evaluate<K extends DocxCommandId>(
                   ...(table.cellVerticalAlign ? { cellVerticalAlign: table.cellVerticalAlign } : {}),
                   ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                   ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
+                  ...(table.tableStyleId === undefined ? {} : { tableStyleId: table.tableStyleId }),
+                  ...(table.tableLook === undefined ? {} : { tableLook: table.tableLook }),
+                  ...(table.tableStyles === undefined ? {} : { tableStyles: table.tableStyles }),
                 }
               : null
             : undefined,
