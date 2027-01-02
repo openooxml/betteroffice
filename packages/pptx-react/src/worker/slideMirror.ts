@@ -1,5 +1,5 @@
 import type { ShapeAltText, SlideDisplayList, SlidePrimitive, TextLanguage, TextLink, TextLinkTarget } from '@betteroffice/pptx';
-import { sanitizeHref } from '../../../../shared/safeHref';
+import { sanitizeHref } from '@betteroffice/shared/safeHref';
 
 export interface SlideMirrorSegment {
   text: string;

@@ -5,13 +5,13 @@ import {
   isMacPlatform,
   parseChord,
   type ChordLabels,
-} from '../../../../shared/keyboard/chords';
+} from '@betteroffice/shared/keyboard/chords';
 import {
   resolveShortcuts,
   type ResolvedShortcuts,
   type ShortcutBinding,
   type ShortcutDefault,
-} from '../../../../shared/keyboard/resolve';
+} from '@betteroffice/shared/keyboard/resolve';
 import {
   DOCX_COMMAND_DESCRIPTORS,
   isDocxCommandId,

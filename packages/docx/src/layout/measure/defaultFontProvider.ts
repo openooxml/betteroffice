@@ -1,9 +1,9 @@
 /** Lazy default-font provider resolution. @packageDocumentation */
 
 import type { BundledFontLoader, BundledFontProvider } from './fontRegistry';
-import type { FontDecoder } from '../../../../../shared/office-session/fontDecoder';
-import { importFonts } from '../../../../../shared/office-session/fontModules';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../shared/fontCdnDiagnostics';
+import type { FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
 import { decodeFontFace } from '../../wasm/fontDecoder';
 
 export const IMPLICIT_FONT_COVERAGE = '@betteroffice/fonts/coverage';

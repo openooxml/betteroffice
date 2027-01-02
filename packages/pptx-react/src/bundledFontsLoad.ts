@@ -1,9 +1,9 @@
 import { BUNDLED_FONTS, createFontProvider, loadBundledFontBytes, type BundledFontFace, type FontDecoder } from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
 import { preparePresentationFontDecoder } from '@betteroffice/pptx/worker';
-import type { BundledFontPolicy } from '../../../shared/pptxDefaultFonts';
-import { versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
-import { fontPolicyAllowsFace } from '../../../shared/pptxBundledFontPolicy';
+import type { BundledFontPolicy } from '@betteroffice/shared/pptxDefaultFonts';
+import { versionedBundledRoot } from '@betteroffice/shared/pptxMissingFontPack';
+import { fontPolicyAllowsFace } from '@betteroffice/shared/pptxBundledFontPolicy';
 import type { PptxBundledFont } from './bundledFonts';
 import { untilAborted } from './fontOptionsFaces';
 

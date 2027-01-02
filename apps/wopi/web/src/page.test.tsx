@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
 import { CollaborationError } from "../../../../packages/docx/src/collaboration/types";
-import type { EditorApi, EditorProps, PreparedFile } from "../../../../shared/editor-host/Editor";
+import type { EditorApi, EditorProps, PreparedFile } from "@betteroffice/shared/editor-host/Editor";
 import { SessionApi } from "./api";
 import { parseWopiConfig } from "./config";
 import { PostMessageBridge } from "./postMessage";
@@ -30,7 +30,7 @@ let attachGeneration: number | null = null;
 let acknowledge = true;
 let readOnlyRelay = false;
 const prepareFile = mock(async (bytes: Uint8Array, format: PreparedFile["format"]) => ({ bytes, format }));
-mock.module("../../../../shared/editor-host/Editor", () => ({
+mock.module("@betteroffice/shared/editor-host/Editor", () => ({
   prepareFile,
   default: (props: EditorProps) => {
     useEffect(() => {

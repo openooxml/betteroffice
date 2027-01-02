@@ -1,6 +1,6 @@
 import type { BundledFontScript } from '@betteroffice/fonts';
-import { importFonts } from '../../../../shared/office-session/fontModules';
-import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
+import type { DefaultFontFace } from '@betteroffice/shared/pptxDefaultFonts';
 
 function hasFamily(bytes: ArrayBuffer, family: string): boolean {
   const view = new DataView(bytes);

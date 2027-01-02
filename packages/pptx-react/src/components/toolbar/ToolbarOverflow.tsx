@@ -13,19 +13,19 @@ import { createPortal } from 'react-dom';
 import {
   OverflowMenu,
   type OverflowMenuEntry,
-} from '../../../../../shared/react-toolbar/OverflowMenu';
-import { loadedMenuPrompt } from '../../../../../shared/react-toolbar/menuListLoader';
-import type { MenuPromptRequest } from '../../../../../shared/react-toolbar/MenuPrompt';
+} from '@betteroffice/shared/react-toolbar/OverflowMenu';
+import { loadedMenuPrompt } from '@betteroffice/shared/react-toolbar/menuListLoader';
+import type { MenuPromptRequest } from '@betteroffice/shared/react-toolbar/MenuPrompt';
 import {
   inheritedToolbarTokens,
   toolbarButtonStyle,
   toolbarMenuStyle,
   toolbarRailStyle,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import {
   representsUnit,
   useToolbarOverflow,
-} from '../../../../../shared/react-toolbar/useToolbarOverflow';
+} from '@betteroffice/shared/react-toolbar/useToolbarOverflow';
 import { pptxCommandController } from '../../commands/createPptxCommandStore';
 import { useCommandChromeRef, usePptxCommands } from '../../commands/hooks';
 import { useTranslation } from '../../i18n';

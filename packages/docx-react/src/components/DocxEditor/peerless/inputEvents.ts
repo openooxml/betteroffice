@@ -1,5 +1,5 @@
 import type { DocxCommandPayloads } from '@betteroffice/docx/yrs';
-import { docxInputText } from '../../../../../../shared/docxText';
+import { docxInputText } from '@betteroffice/shared/docxText';
 import type { PeerlessSelectionIntent } from './selection';
 
 /** @internal Relative mutation payloads omit main-side selection positions. */

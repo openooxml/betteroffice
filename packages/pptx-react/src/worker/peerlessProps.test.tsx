@@ -4,8 +4,8 @@ import { act, render, waitFor } from '@testing-library/react';
 import { Suspense } from 'react';
 import { PptxEditor, type PptxAsyncEditorProps } from '../PptxEditor';
 import { peerlessSessionOpener } from './usePeerlessPresentation';
-import { fontFaceLoader, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
-import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
+import { fontFaceLoader, type FontFaceLoading } from '@betteroffice/shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
 
 for (const snapshot of [false, true]) {
   test(`document changes report committed versions with snapshot=${snapshot}`, async () => {

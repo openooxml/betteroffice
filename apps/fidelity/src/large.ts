@@ -1,5 +1,5 @@
 import { parseCompactNumbered, type NumberedColumns } from '../../../scripts/office-quality/numbered-data.mjs';
-import { parseLargeSetSummary } from '../../../shared/large-set';
+import { parseLargeSetSummary } from '@betteroffice/shared/large-set';
 import { h } from './charts';
 import { renderLargeSet } from './large-set';
 import { numberedDocumentIdentity } from './numbered-document';

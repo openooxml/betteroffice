@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { engineKind } from '../wasm/engine';
-import { sessionWasmFactory, type WasmTestWorker } from '../../../../shared/office-session/testing/wasmWorker';
-import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
-import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
-import type { ClientMessage } from '../../../../shared/office-session/protocol';
-import type { FontPolicy } from '../../../../shared/pptxDefaultFonts';
+import { sessionWasmFactory, type WasmTestWorker } from '@betteroffice/shared/office-session/testing/wasmWorker';
+import type { ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import type { FontPolicy } from '@betteroffice/shared/pptxDefaultFonts';
+import { OFFICE_SESSION_SILENCE_MS } from '@betteroffice/shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import type { PresentationCommandOpenOptions } from './commandProtocol';
 
 type Client = typeof import('./commandSession');
@@ -321,3 +321,4 @@ test('transfers copies of document, font views, fallback fonts, updates and expl
     expect(new Uint8Array(wasm)).toEqual(new Uint8Array([16, 17, 18]));
   } finally { capture.mockRestore(); await session.dispose(); }
 });
+

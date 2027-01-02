@@ -1,6 +1,6 @@
-import { createCommandHost } from '../../../../shared/office-session/commands/host';
-import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
-import { isTransferResult, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
+import { createCommandHost } from '@betteroffice/shared/office-session/commands/host';
+import { isCommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
+import { isTransferResult, transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
 import type {
   DocxCommandApplyContext,
   DocxCommandAck,

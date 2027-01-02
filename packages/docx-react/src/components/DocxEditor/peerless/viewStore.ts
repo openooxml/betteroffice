@@ -1,4 +1,4 @@
-import type { EditSessionState } from '../../../../../../shared/office-session/commands/types';
+import type { EditSessionState } from '@betteroffice/shared/office-session/commands/types';
 import type { DisplayPage } from '@betteroffice/docx/layout/render';
 import type {
   DocxCommandFrame,

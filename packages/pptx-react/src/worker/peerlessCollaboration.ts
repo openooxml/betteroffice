@@ -1,7 +1,7 @@
 import { type AsyncCollaborationReplica } from '@betteroffice/pptx';
 import { attachCollaborationPipe } from '@betteroffice/pptx/collaboration';
 import { presentationCollaborationPipes } from '@betteroffice/pptx/worker';
-import { REPLICA_RETIRED } from '../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const retirements = new WeakMap<AsyncCollaborationReplica, () => void>();

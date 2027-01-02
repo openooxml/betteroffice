@@ -1,7 +1,7 @@
-import { workerFontAssets } from '../../../shared/office-session/optionalFontPacks';
-import { readWasmSync } from '../../../shared/office-session/readWasmAsset';
+import { workerFontAssets } from '@betteroffice/shared/office-session/optionalFontPacks';
+import { readWasmSync } from '@betteroffice/shared/office-session/readWasmAsset';
 
-export { setWorkerFontAssets, workerFontAssets } from '../../../shared/office-session/optionalFontPacks';
+export { setWorkerFontAssets, workerFontAssets } from '@betteroffice/shared/office-session/optionalFontPacks';
 
 export async function bundledDecoderUrl(): Promise<URL | undefined> {
   const href = (await workerFontAssets('decoder'))?.urls?.['fontpack.wasm'];

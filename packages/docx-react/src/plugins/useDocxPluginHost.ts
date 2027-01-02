@@ -31,8 +31,8 @@ import {
   type ResidentEngineWorkerClient,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
-import { createSelectionSettle } from '../../../../shared/plugin-host/selectionSettle';
-import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
+import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { resolvedLocale } from '../i18n/LocaleContext';
 import type { DocxCommandController } from '../commands/createDocxCommandStore';
 import type { EditorMode } from '../components/DocxEditor/internals/editing-modes';

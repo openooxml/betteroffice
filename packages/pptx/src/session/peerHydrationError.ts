@@ -1,4 +1,4 @@
-import { withEngineLoadReason } from '../../../../shared/office-session/engineLoad';
+import { withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
 
 export class PptxPeerHydrationError extends Error {
   readonly refusal: { code: string };

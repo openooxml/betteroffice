@@ -1,4 +1,4 @@
-import { PngExportError, type PngDiagnostic } from '../../../../../shared/office-session/pngExportError';
+import { PngExportError, type PngDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import type { BundledFontProvider } from '../measure';
 import type { DisplayPage } from './displayList';
 

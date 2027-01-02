@@ -1,4 +1,4 @@
-import { isTiff } from '../../../../shared/media';
+import { isTiff } from '@betteroffice/shared/media';
 import type { CanvasImageResolver } from './canvas';
 import { decodeBrowserPresentationImage } from './browserImage';
 

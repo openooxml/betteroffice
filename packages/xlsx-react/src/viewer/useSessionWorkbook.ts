@@ -1,4 +1,4 @@
-import { withEngineLoadReason } from '../../../../shared/office-session/engineLoad';
+import { withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
 import type { NavigationContext, NavigationOptions } from '../selectionData';
 import { createSelectionDataNavigation, selectionFrameContains, selectionHidden, selectionMerges } from '../selectionData';
 import { openWorkbookSession, rangeRect, selectionAt } from '@betteroffice/xlsx';

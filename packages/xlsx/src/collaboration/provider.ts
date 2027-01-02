@@ -3,9 +3,9 @@ import {
   DOCUMENT_TOO_LARGE,
   connectionRecovery,
   createErrorNormalizer,
-} from '../../../../shared/collaboration-errors';
-import { PipedCollaboration } from '../../../../shared/collaboration-pipe/main';
-import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+} from '@betteroffice/shared/collaboration-errors';
+import { PipedCollaboration } from '@betteroffice/shared/collaboration-pipe/main';
+import type { PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 import {
   decodeAwarenessUpdate,
   decodeMessages,

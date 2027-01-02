@@ -27,7 +27,7 @@ import {
 } from './KeyboardShortcutsDialog/data';
 import { localizeKeys, ShortcutItem } from './KeyboardShortcutsDialog/ShortcutItem';
 import { DocxCommandContext } from '../../commands/DocxCommandProvider';
-import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 export { formatKeys as formatShortcutKeys } from './KeyboardShortcutsDialog/ShortcutItem';
 
 // ============================================================================

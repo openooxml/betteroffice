@@ -1,8 +1,8 @@
 import type { MouseEvent } from 'react';
 import type { SlideDisplayList, SlidePrimitive, TextBoxPrimitive, TextLinkTarget } from '@betteroffice/pptx';
 import { hitGeometry } from '@betteroffice/pptx/worker';
-import { lineLetters, mixedLetters, RIGHT_TO_LEFT } from '../../../../shared/pptxLineLetters';
-import { sanitizeHref } from '../../../../shared/safeHref';
+import { lineLetters, mixedLetters, RIGHT_TO_LEFT } from '@betteroffice/shared/pptxLineLetters';
+import { sanitizeHref } from '@betteroffice/shared/safeHref';
 import { localPoint, type SlidePoint } from '../interactions';
 import { pluginGeometryIndex } from '../plugins/geometry';
 import type { PptxLink } from '../PptxEditor';

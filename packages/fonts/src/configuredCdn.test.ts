@@ -11,8 +11,8 @@ import cjk from '../../fonts-cjk/assets/manifest.json';
 import { decodeFontFace, type FontDecoder } from './decode';
 import * as fontCdn from './fontCdn';
 import { createFontRuntime } from './fontRuntime';
-import type { FontCdnDiagnostic } from '../../../shared/fontCdnDiagnostics';
-import { createPageFontPackResponder } from '../../../shared/office-session/fontPackSource';
+import type { FontCdnDiagnostic } from '@betteroffice/shared/fontCdnDiagnostics';
+import { createPageFontPackResponder } from '@betteroffice/shared/office-session/fontPackSource';
 import { fontAssetResponse, withBrowserFontGlobals } from './fontAssets.test-support';
 import { openProgressiveFace, openSlicedFace, sliceSourceOf } from './progressive-entry';
 import { parseSkeleton } from './slices';
@@ -20,9 +20,9 @@ import { writeFontCdnTree } from '../../../scripts/fonts/cdn-tree';
 import {
   getFontCdnConfiguration, getPageRemoteFontProvider, implicitFontCdnBases, setFontCdnConfiguration,
   setPageRemoteFontProvider, type FontCdnConfiguration,
-} from '../../../shared/office-session/fontCdnRuntime';
-import { createFontPackResponder, createWorkerFontPacks, type FontPackRequest } from '../../../shared/office-session/optionalFontPacks';
-import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+} from '@betteroffice/shared/office-session/fontCdnRuntime';
+import { createFontPackResponder, createWorkerFontPacks, type FontPackRequest } from '@betteroffice/shared/office-session/optionalFontPacks';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { setWorkerFontAssets } from './workerAssets';
 import * as worker from './worker';
 

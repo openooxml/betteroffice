@@ -1,6 +1,6 @@
 import { ImageResponse } from "next/og";
 import { OG_SIZE, authorNames, blogPosts, formatDate } from "../../../../lib/blog";
-import { ogCard } from "../../../../../../shared/site/og-card";
+import { ogCard } from "@betteroffice/shared/site/og-card";
 
 export const dynamic = "force-static";
 

@@ -1,7 +1,7 @@
 import { afterAll, expect, mock, test } from 'bun:test';
 import { createPluginClients } from './createPluginClients';
 import { UNAVAILABLE_DOCX_COMMANDS } from '../commands/createDocxCommandStore';
-import type { PluginInvocation } from '../../../../shared/plugin-host/runtime';
+import type { PluginInvocation } from '@betteroffice/shared/plugin-host/runtime';
 import type { DocxPluginSnapshot, DocxPluginGrant } from './types';
 import { createPeerlessShellController, DocxEditorNotReadyError } from '../components/DocxEditor/peerless/shellController';
 import { createPeerlessViewStore } from '../components/DocxEditor/peerless/viewStore';

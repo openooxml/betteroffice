@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-import type { ShortcutIssue } from '../../../../shared/keyboard/resolve';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 import { pickChord, type XlsxCommandController } from './createXlsxCommandStore';
 import { normalizeChord } from './descriptors';
-import { targetFrom } from '../../../../shared/react-toolbar/treeEvents';
+import { targetFrom } from '@betteroffice/shared/react-toolbar/treeEvents';
 import { pluginEventStore } from './pluginEvents';
 import type { XlsxShortcuts } from './shortcuts';
 import type { XlsxCommandId } from './types';

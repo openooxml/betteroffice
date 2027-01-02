@@ -1,4 +1,4 @@
-import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
+import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
 import type { AsyncCollaborationReplica, CollaborationReplica, PptxPresenceCursor, PptxPresencePeer } from './types';
 
 const pipes = new WeakMap<object, CollaborationPipeChannel<PptxPresenceCursor, PptxPresencePeer>>();

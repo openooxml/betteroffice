@@ -1,4 +1,4 @@
-import { normalizeChord, parseChord } from '../../../../shared/keyboard/format';
+import { normalizeChord, parseChord } from '@betteroffice/shared/keyboard/format';
 
 /** Keys the text input and slide surface move or edit with, whatever the modifiers. */
 const INPUT_KEYS: ReadonlySet<string> = new Set([

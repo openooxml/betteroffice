@@ -1,6 +1,6 @@
 import type { CommandKind, ProfiledKind } from '../packages/pptx/src/wasm/editMessages';
 import type { XlsxFontFace } from '../packages/xlsx/src/wasm/pngTarget';
-import type { PngUnavailablePicture } from '../shared/office-session/pngExportError';
+import type { PngUnavailablePicture } from '@betteroffice/shared/office-session/pngExportError';
 
 /** What a native binding has beyond the wasm engine it replaces: top-level functions and instance members per class. */
 export interface NativeExtras {

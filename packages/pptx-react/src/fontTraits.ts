@@ -1,1 +1,1 @@
-export { readFontTraits } from '../../../shared/fontTraits';
+export { readFontTraits } from '@betteroffice/shared/fontTraits';

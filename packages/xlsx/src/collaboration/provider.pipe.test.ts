@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
-import { roomFullError } from '../../../../shared/collaboration-errors';
-import type { PipeOp, PipeOutput } from '../../../../shared/collaboration-pipe/protocol';
-import { createCollaborationPipeHost, type PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+import { roomFullError } from '@betteroffice/shared/collaboration-errors';
+import type { PipeOp, PipeOutput } from '@betteroffice/shared/collaboration-pipe/protocol';
+import { createCollaborationPipeHost, type PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 import { attachCollaborationPipe, createAsyncCollaborationReplica } from './asyncReplica';
 import { validAwarenessCursor } from './awareness';
 import { CollaborationProvider, providerArrival, providerLeave } from './provider';

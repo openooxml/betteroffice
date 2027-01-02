@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { ToolbarSymbol } from '../../../../../shared/react-toolbar/icons';
+import { ToolbarSymbol } from '@betteroffice/shared/react-toolbar/icons';
 import {
   addPhotoAlternate,
   add,
@@ -29,7 +29,7 @@ import {
   undo,
   verticalAlignCenter,
   wrapText,
-} from '../../../../../shared/react-toolbar/symbols';
+} from '@betteroffice/shared/react-toolbar/symbols';
 
 const SYMBOLS = {
   search,

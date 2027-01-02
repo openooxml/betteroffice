@@ -6,13 +6,13 @@ import { FontOptionsError, normalizeFontOptions, type FontOptions } from './font
 import { loadPackedFontBytes, readPackedFontBytes, isBaseLatinFont, isLatinFont, packFor, sliceDecoder, sliceRefOf } from './packed';
 import type { SliceLocation } from './progressive';
 import { checkInstalledPacks } from './packDiagnostics';
-import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '../../../shared/fontCdnDiagnostics';
-import type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
+import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnDiagnostic, type FontCdnReporter } from '@betteroffice/shared/fontCdnDiagnostics';
+import type { FontPackDiagnostic } from '@betteroffice/shared/fontPackDiagnostics';
 import {
   checkImplicitSliceCooldown, fontCdnAssetUrl, fontCdnCacheKey, implicitAssetCooldown, implicitFontRequest,
   type FontCdnConfiguration, type FontRequestPolicy,
 } from './fontCdn';
-import type { FontAssetKind } from '../../../shared/office-session/optionalFontPacks';
+import type { FontAssetKind } from '@betteroffice/shared/office-session/optionalFontPacks';
 
 export interface FontAssetOptions {
   /**
@@ -465,4 +465,4 @@ export function createFontRuntime(lookup: FontPackLookup, {
   return { bundledFaceInstalled, isMissingFontAddon, loadBundledFontBytes, registerBundledFontFace, createFontProvider, decodeFontFaceOutsideEngine, checkFontPacks };
 }
 
-export type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
+export type { FontPackDiagnostic } from '@betteroffice/shared/fontPackDiagnostics';

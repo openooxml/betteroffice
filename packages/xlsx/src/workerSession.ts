@@ -8,8 +8,8 @@ export { workbookSessionRecovery, WorkbookRecoveryReplayError } from './session/
 export type { WorkbookSessionRecovery } from './session/clientRecovery';
 export { createWorkbookEditSession } from './session/editSession';
 export { WorkbookPngUnavailableError } from './session/methods';
-export { PngExportError } from '../../../shared/office-session/pngExportError';
-export type { PngExportCode } from '../../../shared/office-session/pngExportError';
+export { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+export type { PngExportCode } from '@betteroffice/shared/office-session/pngExportError';
 export type { SaveResult, SaveWarning, SaveWarningCode } from './saveWarnings';
 export type { XlsxFontFace, XlsxPngFont, XlsxPngOptions, XlsxPngTarget, XlsxRangeAddress, XlsxSheetRef } from './wasm/pngTarget';
 export type { WorkbookEditSession } from './session/editSession';

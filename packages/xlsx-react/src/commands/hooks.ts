@@ -2,7 +2,7 @@ import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
 import { useTranslation } from '../i18n';
 import { xlsxCommandController, type XlsxChromeContext } from './createXlsxCommandStore';
 import { commandLabelKey, formatChord, isPluginCommandId } from './descriptors';
-import { ariaChord } from '../../../../shared/keyboard/chords';
+import { ariaChord } from '@betteroffice/shared/keyboard/chords';
 import { chordLabels, storeAriaShortcut, storeShortcutLabel } from './shortcuts';
 import { XlsxCommandContext } from './XlsxCommandProvider';
 import type {

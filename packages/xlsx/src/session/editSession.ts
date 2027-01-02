@@ -1,8 +1,8 @@
-import { createWorkerEditSession } from '../../../../shared/office-session/commands/session';
+import { createWorkerEditSession } from '@betteroffice/shared/office-session/commands/session';
 import type {
   EchoHooks, EditSession, FrameEnvelope, RecoveryHooks, WorkerEditSessionOptions,
-} from '../../../../shared/office-session/commands/types';
-import { SessionFailure } from '../../../../shared/office-session/types';
+} from '@betteroffice/shared/office-session/commands/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import {
   validateWorkbookCommandEnvelope,
   type CommandIdentity, type WorkbookAck, type WorkbookCommand, type WorkbookCommandFrame,

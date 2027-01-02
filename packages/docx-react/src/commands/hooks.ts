@@ -3,7 +3,7 @@ import { useTranslation } from '../i18n';
 import { docxCommandController, type DocxChromeContext } from './createDocxCommandStore';
 import { DocxCommandContext } from './DocxCommandProvider';
 import { formatChord, isPluginCommandId } from './descriptors';
-import { ariaChord } from '../../../../shared/keyboard/chords';
+import { ariaChord } from '@betteroffice/shared/keyboard/chords';
 import { chordLabels, storeAriaShortcut, storeShortcutLabel } from './shortcuts';
 import type {
   DocxCommandArgs,

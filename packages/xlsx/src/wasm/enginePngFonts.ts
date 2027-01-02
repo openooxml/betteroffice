@@ -1,8 +1,8 @@
 import type { BundledFontFace, BundledFontScript } from '@betteroffice/fonts';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../shared/fontCdnDiagnostics';
-import { importFonts } from '../../../../shared/office-session/fontModules';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { pngFontKey, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { pngFontKey, type PngFontFace, type PngRunFont } from '@betteroffice/shared/office-session/pngFonts';
 import type { SheetFontRequest } from '../render/png';
 import { untilAborted } from '../render/untilAborted';
 import { decodeFontFace } from './loader';

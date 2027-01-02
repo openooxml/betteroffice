@@ -11,7 +11,7 @@ import { ToolbarCommandButton } from '../components/toolbar/ToolbarCommand';
 import { workbookSessionOpener, ViewerSession } from './useSessionWorkbook';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '@betteroffice/xlsx/collaboration';
 import { testSessionCommands } from '../commands/testing';
-import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
+import { markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();

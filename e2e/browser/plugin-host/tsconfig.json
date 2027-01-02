@@ -73,7 +73,8 @@
       ],
       "@betteroffice/pptx-i18n/*": [
         "../../../packages/pptx-i18n/src/*"
-      ]
+      ],
+      "@betteroffice/shared/*": ["../../../shared/*"]
     }
   },
   "include": [

@@ -1,13 +1,13 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { withinTestBudget } from '../../../../shared/office-session/testing/loadBudget';
-import { isClientMessage, isHostMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
+import { isClientMessage, isHostMessage, type ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import {
   defaultFontInstaller, fontFaceLoader, type DefaultFontInstallation, type DefaultFontPayload, type FontFaceLoading,
-} from '../../../../shared/pptxDefaultFonts';
-import type { FontFaceRequest } from '../../../../shared/fontFaceRequest';
+} from '@betteroffice/shared/pptxDefaultFonts';
+import type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
 import * as progressive from '@betteroffice/fonts/progressive';
 import type { PptxFontFace } from '../types';
 import { upgradeExportFaces } from '../wasm/exportFaces';

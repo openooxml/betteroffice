@@ -1,8 +1,8 @@
 import wasmInit, { font_preflight, engineKind } from './enginePreflight';
 import { wasmAssetUrl } from './assetPreflight';
-import { createPreflightState, type FontPreflight, type PreflightWasmInput } from '../../../../shared/office-session/fontPreflight';
+import { createPreflightState, type FontPreflight, type PreflightWasmInput } from '@betteroffice/shared/office-session/fontPreflight';
 
-export type { FontPreflight, FontPreflightFace } from '../../../../shared/office-session/fontPreflight';
+export type { FontPreflight, FontPreflightFace } from '@betteroffice/shared/office-session/fontPreflight';
 
 export const preflightWasmState = createPreflightState({
   assetUrl: wasmAssetUrl,

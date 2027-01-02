@@ -1,10 +1,10 @@
 import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
-import { ConnectionEnded } from '../../../shared/ConnectionEnded';
-import { applySharedState, isSharedStateRefusal } from '../../../shared/office-session/sharedState';
-import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
+import { applySharedState, isSharedStateRefusal } from '@betteroffice/shared/office-session/sharedState';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
-import { isEngineTrap } from '../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import {
   anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectedBlock, selectionDataRequest, selectionHidden, selectionMerges,
   workbookSelectionMerges,
@@ -99,9 +99,9 @@ import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './commands/refusalCause';
 import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
-import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
-import { leavesEditor, useCommandShortcuts } from './commands/useCommandShortcuts';
+import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
+import { useCommandShortcuts, leavesEditor } from './commands/useCommandShortcuts';
 import { useSaveRequest } from './commands/useSaveRequest';
 import { useXlsxCommandBinding, type XlsxEditorBridge } from './commands/useXlsxCommands';
 import { isSheetProtectedError } from './commands/workerInputErrors';
@@ -115,7 +115,7 @@ import {
   toolbarRailStyle,
   toolbarSeparatorStyle,
   toolbarTheme,
-} from '../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import { ToolbarIcon } from './components/ui/ToolbarIcon';
 import { ToolbarButtonBase } from './components/ui/ToolbarPrimitives';
 import {
@@ -3620,3 +3620,4 @@ function ProposalsButton() {
     </ToolbarButtonBase>
   );
 }
+

@@ -24,7 +24,7 @@ import type { Document } from '../types/document';
 import { wasmModuleMemories } from '../wasm/loadWasmAsset';
 import { preloadDocxEngine } from './preloadDocxEngine';
 import { engineKind } from '../wasm/engineEdit';
-import { ENGINE_SILENCE_MS } from '../../../../shared/office-session/engineLoad';
+import { ENGINE_SILENCE_MS } from '@betteroffice/shared/office-session/engineLoad';
 
 class FakeWorker implements ResidentEngineWorkerPort {
   static instances: FakeWorker[] = [];

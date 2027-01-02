@@ -9,8 +9,8 @@ import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import { useTranslation } from '../i18n';
 import type { TranslationKey } from '@betteroffice/docx-i18n';
-import { ContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { ContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 
 // ============================================================================
 // TYPES

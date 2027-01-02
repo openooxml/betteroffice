@@ -1,7 +1,7 @@
 import { test, expect, type Page } from 'playwright/test';
 import { selectionClock } from './selection-clock';
 import JSZip from 'jszip';
-import { placeFloating } from '../../../shared/plugin-host/floatingPlacement';
+import { placeFloating } from '@betteroffice/shared/plugin-host/floatingPlacement';
 
 type ProbeRect = { x: number; y: number; width: number; height: number };
 type ProbeEvent = { type: string; focused?: boolean; source?: string; viewport?: ProbeRect | null };

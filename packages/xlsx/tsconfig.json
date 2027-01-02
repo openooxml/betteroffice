@@ -20,7 +20,8 @@
     "types": ["bun", "node"],
     "paths": {
       "#session-worker": ["./src/session/sessionWorker.node.ts"],
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@betteroffice/shared/*": ["../../shared/*"]
     }
   },
   "include": ["src"],

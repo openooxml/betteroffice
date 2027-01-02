@@ -1,4 +1,4 @@
-import { pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import { Component, type ReactNode } from 'react';
 import { DocxCommandContext } from '../commands/DocxCommandProvider';
 import type { DocxPluginActivation, DocxPluginHost } from './createDocxPluginHost';

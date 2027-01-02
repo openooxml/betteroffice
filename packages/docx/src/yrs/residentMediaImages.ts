@@ -1,5 +1,5 @@
-import { keepQuarterTurn, storedBlob } from '../../../../shared/cameraTag';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { keepQuarterTurn, storedBlob } from '@betteroffice/shared/cameraTag';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 
 /** The pixels of a picture as the file stores them; its box alone turns them. */
 export async function fetchStoredBitmap(url: string): Promise<ImageBitmap> {

@@ -1,4 +1,4 @@
-import { largeSetRows, parseLargeSetSummary } from "../../../shared/large-set";
+import { largeSetRows, parseLargeSetSummary } from "@betteroffice/shared/large-set";
 
 // the benchmark summary the Benchmarks action writes into the repository README;
 // values stay the exact strings it published and are only parsed to size chart bars

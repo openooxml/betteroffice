@@ -18,8 +18,8 @@ import { coalesceInputDrafts, holdInputForCoalescing } from '../peerless/inputCo
 import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
-import type { CommandTicket, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
-import { useDocumentEffect } from '../../../../../../shared/documentEffect';
+import type { CommandTicket, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
+import { useDocumentEffect } from '@betteroffice/shared/documentEffect';
 
 const MAX_DEFERRED_COMMANDS = 32;
 

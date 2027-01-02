@@ -1,10 +1,10 @@
 import { sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { PresentationCommandFrame } from '@betteroffice/pptx/worker';
-import { applyPatch } from '../../../../shared/office-session/render/applyPatch';
-import { pptxRasterOwnership, type PptxRenderReply, type PptxWorkerRenderClient } from '../../../../shared/office-session/render/pptxWorkerRender';
+import { applyPatch } from '@betteroffice/shared/office-session/render/applyPatch';
+import { pptxRasterOwnership, type PptxRenderReply, type PptxWorkerRenderClient } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import { createCommandFrameImages, createCommandFramePainter, type CommandFramePainterOptions } from './commandFramePainter';
 import { commandFrameCanvasVersion, hardReferences, invalidateCommandFrameCanvas, rasters, lease, retainCommandFrameRaster, type CommandFrameLease, type CommandFrameRaster } from './commandFrameRasters';
-import { slideRasterCache, type RasterEntry } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { slideRasterCache, type RasterEntry } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import type { PeerlessConfirmedFrame, PeerlessPaintCheckpoint, PeerlessViewSnapshot } from './peerlessViewStore';
 
 type ContentReply = Exclude<PptxRenderReply, { kind: 'unsupported' | 'prerender' | 'font-generation' }>;

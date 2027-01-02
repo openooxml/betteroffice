@@ -1,4 +1,4 @@
-import { MAX_COLLABORATION_FRAME_BYTES } from '../../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES } from '@betteroffice/shared/collaboration-limits';
 import type { AwarenessCursor } from './types';
 
 export const DEFAULT_MAX_FRAME_BYTES = MAX_COLLABORATION_FRAME_BYTES;

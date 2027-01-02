@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import type { PptxStoryText } from '../edits';
 import * as wasm from '../wasm/loader';
 import { registerPresentationCommandHandlers } from './commandHost';

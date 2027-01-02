@@ -1,10 +1,10 @@
 import { configureFontCdn } from '@betteroffice/fonts';
 import { expect, spyOn, test } from 'bun:test';
 import { withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { isClientMessage, type ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import type { PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { collaborationPipeFor } from '../collaboration/asyncReplica';
 import { CollaborationProvider } from '../collaboration/provider';
 import { encodeSyncStep2, encodeUpdate } from '../collaboration/protocol';

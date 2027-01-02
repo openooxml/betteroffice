@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { PasteFormattingOption } from './clipboardFragmentTransforms';
-import { happenedIn } from '../../../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 /** @internal Client coordinates of the end of the pasted range. */
 export interface PasteOptionsAnchor {

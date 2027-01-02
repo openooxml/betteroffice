@@ -5,7 +5,7 @@ import {
   INITIAL_SYNC_LIMIT,
   connectionRecovery,
   createErrorNormalizer,
-} from '../../../../shared/collaboration-errors';
+} from '@betteroffice/shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -53,8 +53,8 @@ import {
   type CollaborationTransportEvent,
 } from './types';
 import { asyncReplicaFor, collaborationPipeFor } from './asyncReplica';
-import { PipedCollaboration } from '../../../../shared/collaboration-pipe/main';
-import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+import { PipedCollaboration } from '@betteroffice/shared/collaboration-pipe/main';
+import type { PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 
 const DEFAULT_MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_SYNC_BYTES = 64 * 1024 * 1024;

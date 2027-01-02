@@ -1,7 +1,7 @@
 import { parentPort } from 'node:worker_threads';
 import { stubBrowser } from '../../../docx/src/yrs/renderPngTestSupport';
-import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { SessionScope } from '../../../../shared/office-session/transport';
+import { setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { SessionScope } from '@betteroffice/shared/office-session/transport';
 
 const port = parentPort!;
 const optionalPackEntry = /[/\\](fonts-(?:latin|intl|cjk))[/\\]dist[/\\]index\.js$/;

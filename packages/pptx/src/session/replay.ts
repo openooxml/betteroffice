@@ -1,5 +1,5 @@
-import type { MethodPolicies } from '../../../../shared/office-session/types';
-import type { SessionClient } from '../../../../shared/office-session/client';
+import type { MethodPolicies } from '@betteroffice/shared/office-session/types';
+import type { SessionClient } from '@betteroffice/shared/office-session/client';
 import type { PresentationEditorConnection } from './client';
 import type {
   PresentationReplayEnvelope, PresentationReplayOp, PresentationReplayReply,

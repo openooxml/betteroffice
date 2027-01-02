@@ -1,9 +1,9 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { describe, expect, spyOn, test } from 'bun:test';
-import * as pluginRuntime from '../../../../shared/plugin-host/runtime';
+import * as pluginRuntime from '@betteroffice/shared/plugin-host/runtime';
 import type { ResidentProposalReply, YrsSession } from '@betteroffice/docx/yrs';
 import { selectionClock } from '../../../../e2e/browser/plugin-host/selection-clock';
-import { createSelectionSettle } from '../../../../shared/plugin-host/selectionSettle';
+import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
 import { registerWorkerProposalAuthority } from '../components/DocxEditor/internals/workerProposalAuthority';
 import { createDocxPluginHost, type DocxPluginHostAccess } from './createDocxPluginHost';
 import { defineDocxPlugin } from './defineDocxPlugin';

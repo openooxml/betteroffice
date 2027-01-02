@@ -1,8 +1,8 @@
 import { metafileImageBytes } from '../render/browserImage';
-import { transferable, type TransferResult } from '../../../../shared/office-session/protocol';
-import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
-import { mixedLetters } from '../../../../shared/pptxLineLetters';
-import { graphemeBoundaries } from '../../../../shared/textSelection';
+import { transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { MAX_TIFF_BYTES, isTiff } from '@betteroffice/shared/media';
+import { mixedLetters } from '@betteroffice/shared/pptxLineLetters';
+import { graphemeBoundaries } from '@betteroffice/shared/textSelection';
 import type { ShapeRect, SlideDisplayList, SlidePrimitive } from '../types';
 import {
   decodeTiffImage, presentationDisplayList, presentationShapeRectPreview, type PresentationHandle,

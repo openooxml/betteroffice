@@ -1,4 +1,4 @@
-import { isWorkerEngineTrap } from '../../../../../shared/office-session/trap';
+import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
 /**
  * Synchronous query facade over one built DisplayList, backed by the Rust
  * hit-testing module (`crates/docx-layout/src/hit.rs`).

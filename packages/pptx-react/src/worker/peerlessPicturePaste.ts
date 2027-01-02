@@ -1,4 +1,4 @@
-import { clipboardPictureFiles, readClipboardPictures, type PictureRefusal } from '../../../../shared/clipboard-picture';
+import { clipboardPictureFiles, readClipboardPictures, type PictureRefusal } from '@betteroffice/shared/clipboard-picture';
 import type { PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { PptxCommandAdmissionError } from '../commands/createPptxCommandStore';
 import { peerlessPendingSlideId } from './peerlessNavigation';

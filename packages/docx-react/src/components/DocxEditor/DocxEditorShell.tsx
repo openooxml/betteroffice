@@ -1,5 +1,5 @@
-import { ConnectionEnded } from '../../../../../shared/ConnectionEnded';
-import { usePluginGestures } from '../../../../../shared/plugin-host/usePluginGestures';
+import { ConnectionEnded } from '@betteroffice/shared/ConnectionEnded';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { SectionProperties, TabStop } from '@betteroffice/docx/types/document';

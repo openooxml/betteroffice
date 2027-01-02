@@ -7,8 +7,8 @@ import { CoEdit } from "./components/CoEdit";
 import { CopyButton } from "./components/CopyButton";
 import { FormatGlyph } from "./components/FormatGlyph";
 import { HeroBackdrop } from "./components/HeroBackdrop";
-import { Logo } from "../../../shared/site/Logo";
-import { btnPrimary, btnGhost } from "../../../shared/site/classes";
+import { Logo } from "@betteroffice/shared/site/Logo";
+import { btnPrimary, btnGhost } from "@betteroffice/shared/site/classes";
 import { UsedBy } from "./components/UsedBy";
 import {
   AGENT_EVALS,

@@ -13,11 +13,11 @@ import {
   OverflowMenu,
   type OverflowMenuEntry,
   type OverflowMenuHandle,
-} from '../../../../../shared/react-toolbar/OverflowMenu';
+} from '@betteroffice/shared/react-toolbar/OverflowMenu';
 import {
   representsUnit,
   useToolbarOverflow,
-} from '../../../../../shared/react-toolbar/useToolbarOverflow';
+} from '@betteroffice/shared/react-toolbar/useToolbarOverflow';
 import { docxCommandController } from '../../commands/createDocxCommandStore';
 import { useDocxCommands } from '../../commands/hooks';
 import { useTranslation } from '../../i18n';

@@ -1,4 +1,4 @@
-import type { PngRunFont } from '../../../../shared/office-session/pngFonts';
+import type { PngRunFont } from '@betteroffice/shared/office-session/pngFonts';
 import type { WorkbookHandle } from './loader';
 import type { XlsxPngOptions, XlsxPngTarget } from './pngTarget';
 

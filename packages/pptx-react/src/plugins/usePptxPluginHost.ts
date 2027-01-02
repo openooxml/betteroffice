@@ -10,7 +10,7 @@ import {
 import type { RefObject } from 'react';
 import type { PresentationHandle, SlideDisplayList } from '@betteroffice/pptx';
 import { resolvedLocale } from '../i18n/LocaleContext';
-import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import type { TFunction } from '@betteroffice/pptx-i18n';
 import type { PptxCommandController } from '../commands/createPptxCommandStore';
 import { subscribeShortcuts } from '../commands/shortcutTable';

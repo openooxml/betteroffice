@@ -17,7 +17,7 @@ import {
 } from '../../index';
 import { createXlsxCommandController } from '../../commands/createXlsxCommandStore';
 import { testBinding } from '../../commands/testing';
-import { loadMenuList } from '../../../../../shared/react-toolbar/menuListLoader';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
 

@@ -48,6 +48,7 @@
     "@betteroffice/fonts-latin": "workspace:*"
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@opennextjs/cloudflare": "^1.20.12",
     "@types/node": "^26.1.0",
     "@types/react": "^19.2.17",
