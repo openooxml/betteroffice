@@ -284,6 +284,58 @@ describe('editor command binding', () => {
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
+  for (const [id, args] of [['insertLink', null], ['insertEquation', { omml: '<m:oMath/>' }], ['paragraphSpacingDialog', null], ['fontSize', { points: 14 }]] as const) {
+    test(`${id} goes on with the chosen word when a colleague typed right behind it meanwhile, and with no other`, async () => {
+      const { session, paraId } = await newSession();
+      const colleague = await createYrsSession({ clientId: 4712 });
+      try {
+        const editor = mount(session);
+        for (const [back, whole] of [[false, false], [true, false], [false, true]] as const) {
+          const [from, to] = [0, 5].map((offset) => ({ story: 'body', paraId, offset }));
+          session.setSelection(back ? to! : from!, back ? from! : to!);
+          const open = editor.hook.result.current.commands.controller.defer(id, args as never, 'selection');
+          colleague.loadState(session.encodeState());
+          if (whole) colleague.deleteRange({ story: 'body', start: from!, end: to! });
+          else colleague.insertText(to!, 'XY');
+          session.applyUpdate(colleague.encodeStateAsUpdate(session.encodeStateVector()));
+          const write = mock(() => ({ ok: true as const, status: 'executed' as const }));
+          if (whole) session.setSelection(to!);
+          expect(code(await open.complete(write))).toBe(whole ? 'target-changed' : 'executed');
+          expect(write).toHaveBeenCalledTimes(whole ? 0 : 1);
+        }
+      } finally { colleague.destroy(); }
+    });
+  }
+
+  test('a dialog goes on with the chosen word when a program took letters out of it and that was undone meanwhile', async () => {
+    const { session, paraId } = await newSession();
+    const editor = mount(session);
+    const [from, letter, to] = [0, 1, 5].map((offset) => ({ story: 'body', paraId, offset }));
+    session.setSelection(from!, to!);
+    session.addUndoBoundary();
+    session.deleteRange({ story: 'body', start: from!, end: letter! });
+    session.addUndoBoundary();
+    const open = editor.hook.result.current.commands.controller.defer('insertLink', null, 'selection');
+    session.undo();
+    expect(code(await open.complete(() => ({ ok: true as const, status: 'executed' as const })))).toBe('executed');
+  });
+
+  test('a dialog opened over what a program left of a word does not go on with that after the undo', async () => {
+    const { session, paraId } = await newSession();
+    const editor = mount(session);
+    const [from, letter, to] = [0, 1, 5].map((offset) => ({ story: 'body', paraId, offset }));
+    session.setSelection(from!, to!);
+    session.addUndoBoundary();
+    session.deleteRange({ story: 'body', start: from!, end: letter! });
+    session.addUndoBoundary();
+    const open = editor.hook.result.current.commands.controller.defer('insertLink', null, 'selection');
+    session.undo();
+    session.setSelection(letter!, to!);
+    const write = mock(() => ({ ok: true as const, status: 'executed' as const }));
+    expect(code(await open.complete(write))).toBe('target-changed');
+    expect(write).not.toHaveBeenCalled();
+  });
+
   test('paragraph spacing dialog refuses completion after the target changes', async () => {
     const { session } = await newSession();
     const editor = mount(session);
@@ -979,6 +1031,13 @@ describe('editor command bridge', () => {
     session.insertText({ story: 'body', paraId, offset: 0 }, '>> ');
     const pos = bridge.imagePosition(second)!;
     expect(pos).toBe(7);
+    const colleague = await createYrsSession({ clientId: 4711 });
+    try {
+      colleague.loadState(session.encodeState());
+      colleague.insertText({ story: 'body', paraId, offset: 7 }, 'XY');
+      session.applyUpdate(colleague.encodeStateAsUpdate(session.encodeStateVector()));
+    } finally { colleague.destroy(); }
+    expect(bridge.imagePosition(second)).toBe(7);
 
     session.setImageGeometryAt(toLoc(pos)!, {
       widthEmu: 1,

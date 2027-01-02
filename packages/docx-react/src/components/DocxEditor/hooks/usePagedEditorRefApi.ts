@@ -4,11 +4,12 @@ import { useEffect, useImperativeHandle, useRef } from 'react';
 import type { Layout } from '@betteroffice/docx/layout/pagination';
 import type { Document } from '@betteroffice/docx/types/document';
 import type { ScrollToParaIdOptions } from '@betteroffice/docx/utils';
+import { keepSelection, keptSelection } from '@betteroffice/docx/yrs';
 import type {
   YrsInputPositionMap,
+  YrsKeptSelection,
   YrsLoc,
   YrsSession,
-  YrsStickyPosition,
 } from '@betteroffice/docx/yrs';
 
 import type { YrsInputRef } from '../YrsInput';
@@ -36,7 +37,7 @@ export interface PagedEditorSelectedImage {
 }
 
 /** Sticky positions before and after one image, which follow it through later edits. */
-export type PagedEditorImageHandle = readonly [YrsStickyPosition, YrsStickyPosition];
+export type PagedEditorImageHandle = YrsKeptSelection;
 
 /**
  * Ordered command entry points for editor chrome. Immediate methods act on
@@ -641,17 +642,12 @@ export function usePagedEditorCommandBridge(options: UsePagedEditorCommandBridge
         const session = current.session;
         if (!session || current.getPositionProjection()?.nodeAt(pos)?.kind !== 'image') return null;
         const at = current.displayPositionToLoc(pos);
-        return at
-          ? [
-              session.encodeStickyPosition(at),
-              session.encodeStickyPosition({ ...at, offset: at.offset + 1 }),
-            ]
-          : null;
+        if (!at) return null;
+        return keepSelection(session, at, { ...at, offset: at.offset + 1 });
       },
-      imagePosition([before, after]) {
+      imagePosition(handle) {
         const current = latest.current;
-        const start = current.session?.resolveStickyPosition(before);
-        const end = current.session?.resolveStickyPosition(after);
+        const { anchor: start, head: end } = (current.session && keptSelection(current.session, handle)) ?? {};
         if (!start || !end || start.paraId !== end.paraId || end.offset !== start.offset + 1) {
           return null;
         }

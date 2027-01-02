@@ -1,12 +1,20 @@
 use serde_json::json;
-use yrs::Assoc;
+use yrs::updates::decoder::Decode;
+use yrs::{Assoc, ReadTxn, StateVector, StickyIndex, Transact, Transaction};
 
 use super::args::{IndexedLoc, attrs_value, index_loc, loc_index, tri_state_value};
 use super::{
     EditSessionCore, EngineError, EngineResult, LocalCellPoint, LocalCellSelection, LocalSelection,
+    RangeEnds, Since,
 };
 use crate::presence::{encode_sticky, resolve_sticky_selection};
+use crate::sticky_positions::Later;
 use crate::{EditTextView, Loc, LocRange, StoryRange, TableRange};
+
+fn state_vector(doc: &yrs::Doc) -> EngineResult<StateVector> {
+    let txn = doc.try_transact().map_err(EngineError::message)?;
+    Ok(txn.state_vector())
+}
 
 impl EditSessionCore {
     /// Stores this peer's anchor and head as sticky positions, replacing any
@@ -37,6 +45,7 @@ impl EditSessionCore {
         requested: &IndexedLoc,
         receipt: &crate::Receipt,
     ) -> EngineResult<()> {
+        self.forget_emptied();
         let Some(range) = receipt.range.as_ref() else {
             return Ok(());
         };
@@ -52,19 +61,24 @@ impl EditSessionCore {
         self.select_indexes(story, end, end)
     }
 
+    /// Marks the selected caret as all that is left of a range that other peers
+    /// deleted, where the range was kept outside this session.
+    pub fn mark_selection_emptied(&self) {
+        if let Some(selection) = self.selection.borrow_mut().as_mut() {
+            selection.emptied = selection.since.is_none();
+        }
+    }
+
+    /// Only [`Self::merge_remote`] marks a selection as emptied, and every act of one's own ends
+    /// that. What a program writes through this session is none.
+    pub(crate) fn forget_emptied(&self) {
+        if let Some(selection) = self.selection.borrow_mut().as_mut() {
+            selection.emptied = false;
+        }
+    }
+
     fn select_indexes(&self, story: &str, anchor_index: u32, head_index: u32) -> EngineResult<()> {
-        let doc = self.engine.doc();
-        let anchor = doc
-            .cached_sticky_index(story, anchor_index, Assoc::After)
-            .map_err(EngineError::message)?
-            .ok_or_else(|| EngineError::message("selection anchor could not be made sticky"))?;
-        let head = if anchor_index == head_index {
-            anchor.clone()
-        } else {
-            doc.cached_sticky_index(story, head_index, Assoc::After)
-                .map_err(EngineError::message)?
-                .ok_or_else(|| EngineError::message("selection head could not be made sticky"))?
-        };
+        let (anchor, head, since) = self.sticky_ends(story, anchor_index, head_index)?;
         self.engine.set_resident_caret_head(
             (story == "body" || story.starts_with("body:"))
                 .then(|| (story.to_owned(), head.clone())),
@@ -72,10 +86,237 @@ impl EditSessionCore {
         *self.selection.borrow_mut() = Some(LocalSelection {
             story: story.to_owned(),
             anchor,
+            origin: head.clone(),
             head,
+            since,
+            emptied: false,
         });
         self.undo.select_story(story);
         Ok(())
+    }
+
+    /// The sticky anchor and head of a selection, each on the unit after it, and
+    /// for a range what tells the units that came later.
+    fn sticky_ends(
+        &self,
+        story: &str,
+        anchor_index: u32,
+        head_index: u32,
+    ) -> EngineResult<(StickyIndex, StickyIndex, Option<Since>)> {
+        let doc = self.engine.doc();
+        let anchor = doc
+            .cached_sticky_index(story, anchor_index, Assoc::After)
+            .map_err(EngineError::message)?
+            .ok_or_else(|| EngineError::message("selection anchor could not be made sticky"))?;
+        if anchor_index == head_index {
+            return Ok((anchor.clone(), anchor, None));
+        }
+        let head = doc
+            .cached_sticky_index(story, head_index, Assoc::After)
+            .map_err(EngineError::message)?
+            .ok_or_else(|| EngineError::message("selection head could not be made sticky"))?;
+        let doc = doc.yrs_doc();
+        let since = Since {
+            age: self.arrivals.borrow_mut().next(),
+            clock: state_vector(doc)?.get(&doc.client_id()),
+        };
+        Ok((anchor, head, Some(since)))
+    }
+
+    /// Where a range stands that was chosen before all that came `since`, as
+    /// [`EditingDoc::range_left`](crate::EditingDoc::range_left) tells. Where no update came since,
+    /// what is missing was deleted here: that is not told.
+    fn range_ends(
+        &self,
+        story: &str,
+        anchor: &StickyIndex,
+        head: &StickyIndex,
+        since: Since,
+    ) -> Result<RangeEnds, String> {
+        let doc = self.engine.doc();
+        let (at_anchor, at_head) = doc.resolve_cached_sticky_selection(story, anchor, head)?;
+        let arrivals = self.arrivals.borrow();
+        let range = (at_anchor.min(at_head), at_anchor.max(at_head));
+        let others = anchor != head && arrivals.any_since(since.age);
+        let (from, to) = if others && range.0 < range.1 {
+            let own = doc.yrs_doc().client_id();
+            let known = |txn: &Transaction| {
+                let now = txn.state_vector();
+                now.iter()
+                    .map(|(client, clock)| {
+                        let before = match *client == own {
+                            true => Some(since.clock),
+                            false => arrivals.since(since.age, *client),
+                        };
+                        (*client, before.unwrap_or(*clock))
+                    })
+                    .collect()
+            };
+            doc.range_left(story, range, known, |id| {
+                if id.client == own {
+                    return (id.clock >= since.clock).then_some(Later::Here);
+                }
+                let came = arrivals.since(since.age, id.client)?;
+                (id.clock >= came).then_some(Later::Elsewhere)
+            })?
+        } else {
+            range
+        };
+        let (anchor, head) = match (from == to, at_anchor < at_head) {
+            (true, _) => (at_head, at_head),
+            (_, true) => (from, to),
+            (_, false) => (to, from),
+        };
+        Ok(RangeEnds {
+            anchor,
+            head,
+            emptied: others && from == to,
+            cut: (from, to) != range,
+        })
+    }
+
+    /// Where `selection` stands now.
+    fn standing(&self, selection: &LocalSelection) -> EngineResult<RangeEnds> {
+        let LocalSelection {
+            story,
+            anchor,
+            head,
+            ..
+        } = selection;
+        match selection.since {
+            Some(since) => self.range_ends(story, anchor, head, since),
+            None => self
+                .engine
+                .doc()
+                .resolve_cached_sticky_selection(story, anchor, head)
+                .map(|(anchor, head)| RangeEnds {
+                    anchor,
+                    head,
+                    emptied: false,
+                    cut: false,
+                }),
+        }
+        .map_err(EngineError::message)
+    }
+
+    /// Where the anchor and head of `selection` stand now.
+    pub(crate) fn selection_ends(&self, selection: &LocalSelection) -> EngineResult<(u32, u32)> {
+        self.standing(selection)
+            .map(|ends| (ends.anchor, ends.head))
+    }
+
+    /// Runs `merge`, which applies an update of another peer, and keeps what came with it. A range
+    /// keeps its two positions, but for one that others wrote at an edge of: that is set anew.
+    /// Where nothing is left of it, it becomes a caret that is marked as `emptied`, where the head
+    /// stood that it was made with.
+    pub(crate) fn merge_remote<T>(
+        &self,
+        merge: impl FnOnce() -> EngineResult<T>,
+    ) -> EngineResult<T> {
+        let doc = self.engine.doc();
+        let before = (state_vector(doc.yrs_doc())?, doc.committed_epoch());
+        let held = self.selection.borrow().as_ref().is_some_and(|selection| {
+            selection.since.is_some()
+                && self
+                    .selection_ends(selection)
+                    .is_ok_and(|(anchor, head)| anchor != head)
+        });
+        let merged = merge();
+        if doc.committed_epoch() == before.1 {
+            return merged;
+        }
+        self.arrivals
+            .borrow_mut()
+            .add(&before.0, &state_vector(doc.yrs_doc())?);
+        if held
+            && let Some(selection) = self.selection.borrow_mut().as_mut()
+            && let Ok(mut ends) = self.standing(selection)
+            && (ends.emptied || ends.cut)
+        {
+            if ends.emptied {
+                let made = doc.cached_sticky_offset(&selection.story, &selection.origin);
+                ends.head = made.ok().flatten().unwrap_or(ends.head);
+                ends.anchor = ends.head;
+                (selection.since, selection.emptied) = (None, true);
+            }
+            if let Ok((anchor, head)) = self.sticky_range(&selection.story, ends) {
+                (selection.anchor, selection.head) = (anchor, head);
+            }
+        }
+        merged
+    }
+
+    fn sticky_range(
+        &self,
+        story: &str,
+        ends: RangeEnds,
+    ) -> EngineResult<(StickyIndex, StickyIndex)> {
+        let at = |index| {
+            self.engine
+                .doc()
+                .cached_sticky_index(story, index, Assoc::After)
+                .map_err(EngineError::message)?
+                .ok_or_else(|| EngineError::message("selection end could not be made sticky"))
+        };
+        Ok((at(ends.anchor)?, at(ends.head)?))
+    }
+
+    /// The selection from anchor to head as [`EditSessionCore::encoded_selection`]
+    /// gives this peer's own, without selecting it, and for a range with two
+    /// numbers `since` that tell what came later. Resolve it with
+    /// [`EditSessionCore::resolve_sticky_selection`] of this session.
+    pub fn encode_sticky_selection(
+        &self,
+        story: &str,
+        anchor_para: &str,
+        anchor_offset: u32,
+        head_para: &str,
+        head_offset: u32,
+    ) -> EngineResult<String> {
+        let anchor_index = loc_index(self.engine.doc(), story, anchor_para, anchor_offset)?;
+        let head_index = loc_index(self.engine.doc(), story, head_para, head_offset)?;
+        let (anchor, head, since) = self.sticky_ends(story, anchor_index, head_index)?;
+        Ok(json!({
+            "story": story,
+            "anchor": encode_sticky(&anchor),
+            "head": encode_sticky(&head),
+            "since": since.map(|since| [since.age, since.clock]),
+        })
+        .to_string())
+    }
+
+    /// Where the range that [`EditSessionCore::encode_sticky_selection`] gave
+    /// stands now: `{"anchor":{"story","paraId","offset"},"head":{…},"emptied","cut"}`.
+    /// What other peers put at its edges since then is not part of it.
+    /// `emptied`: nothing of it is left, and both ends are the caret. `cut`: its
+    /// two positions stand for more than is left. Errors on malformed bytes or
+    /// an end that no longer resolves.
+    pub fn resolve_sticky_selection(
+        &self,
+        story: &str,
+        anchor: &[u8],
+        head: &[u8],
+        age: u32,
+        clock: u32,
+    ) -> EngineResult<String> {
+        let decode = |bytes| StickyIndex::decode_v1(bytes).map_err(EngineError::message);
+        let ends = self
+            .range_ends(
+                story,
+                &decode(anchor)?,
+                &decode(head)?,
+                Since { age, clock },
+            )
+            .map_err(EngineError::message)?;
+        let anchor = index_loc(self.engine.doc(), story, ends.anchor)?;
+        let head = index_loc(self.engine.doc(), story, ends.head)?;
+        Ok(json!({
+            "anchor": { "story": story, "paraId": anchor.para_id, "offset": anchor.offset },
+            "head": { "story": story, "paraId": head.para_id, "offset": head.offset },
+            "emptied": ends.emptied,
+            "cut": ends.cut,
+        })
+        .to_string())
     }
 
     /// Encodes one Loc as opaque sticky-position bytes that keep pointing at
@@ -118,20 +359,17 @@ impl EditSessionCore {
 
     /// This peer's current selection as `{"anchor":{"story","paraId","offset"},
     /// "head":{…}}`, or `"null"` before [`EditSessionCore::set_selection`] is
-    /// called. Errors when an endpoint no longer resolves.
+    /// called. `"emptied":true` where another peer deleted all of a range. Errors
+    /// when an endpoint no longer resolves.
     pub fn selection(&self) -> EngineResult<String> {
         let selection = self.selection.borrow();
         let Some(selection) = selection.as_ref() else {
             return Ok("null".to_owned());
         };
-        let (anchor_index, head_index) = self
-            .engine
-            .doc()
-            .resolve_cached_sticky_selection(&selection.story, &selection.anchor, &selection.head)
-            .map_err(EngineError::message)?;
+        let (anchor_index, head_index) = self.selection_ends(selection)?;
         let anchor = index_loc(self.engine.doc(), &selection.story, anchor_index)?;
         let head = index_loc(self.engine.doc(), &selection.story, head_index)?;
-        Ok(json!({
+        let mut ends = json!({
             "anchor": {
                 "story": selection.story,
                 "paraId": anchor.para_id,
@@ -142,8 +380,11 @@ impl EditSessionCore {
                 "paraId": head.para_id,
                 "offset": head.offset,
             }
-        })
-        .to_string())
+        });
+        if selection.emptied {
+            ends["emptied"] = json!(true);
+        }
+        Ok(ends.to_string())
     }
 
     /// This peer's selection in transportable form:
@@ -155,10 +396,16 @@ impl EditSessionCore {
         let Some(selection) = selection.as_ref() else {
             return Ok("null".to_owned());
         };
+        let ends = self.standing(selection).ok().filter(|ends| ends.cut);
+        let left = ends.and_then(|ends| self.sticky_range(&selection.story, ends).ok());
+        let (anchor, head) = match &left {
+            Some((anchor, head)) => (anchor, head),
+            None => (&selection.anchor, &selection.head),
+        };
         Ok(json!({
             "story": selection.story,
-            "anchor": encode_sticky(&selection.anchor),
-            "head": encode_sticky(&selection.head),
+            "anchor": encode_sticky(anchor),
+            "head": encode_sticky(head),
         })
         .to_string())
     }

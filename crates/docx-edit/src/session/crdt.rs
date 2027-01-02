@@ -479,17 +479,21 @@ impl EditSessionCore {
     /// local origin, so this replica's undo manager never claims it. Errors on
     /// a malformed update.
     pub fn apply_update(&self, update: &[u8]) -> EngineResult<()> {
-        self.engine
-            .doc()
-            .apply_update_v1(update)
-            .map_err(EngineError::message)
+        self.merge_remote(|| {
+            self.engine
+                .doc()
+                .apply_update_v1(update)
+                .map_err(EngineError::message)
+        })
     }
 
     pub fn apply_update_chunks(&self, chunks: &[Vec<u8>]) -> EngineResult<()> {
-        self.engine
-            .doc()
-            .apply_update_chunks_v1(chunks)
-            .map_err(EngineError::message)
+        self.merge_remote(|| {
+            self.engine
+                .doc()
+                .apply_update_chunks_v1(chunks)
+                .map_err(EngineError::message)
+        })
     }
 
     /// [`EditSessionCore::apply_update`] plus an inference about where the peer
@@ -499,8 +503,10 @@ impl EditSessionCore {
     /// than one client, ends in a non-text insertion, or inserts nothing.
     /// Errors on a malformed update.
     pub fn apply_update_with_inference(&self, update: &[u8]) -> EngineResult<String> {
-        let inference = apply_update_with_typing_inference(self.engine.doc(), update)
-            .map_err(EngineError::message)?;
+        let inference = self.merge_remote(|| {
+            apply_update_with_typing_inference(self.engine.doc(), update)
+                .map_err(EngineError::message)
+        })?;
         serde_json::to_string(&inference.map(|inference| {
             json!({
                 "clientId": inference.client_id,
@@ -516,6 +522,7 @@ impl EditSessionCore {
     /// The local origin lets the main replica's UndoManager retain ownership of
     /// the edit; remote/collaboration updates must use `apply_update` instead.
     pub fn apply_local_update(&self, update: &[u8]) -> EngineResult<()> {
+        self.forget_emptied();
         self.engine
             .doc()
             .apply_local_update_v1(update)
@@ -528,6 +535,7 @@ impl EditSessionCore {
         update: &[u8],
         sidecar: &[u8],
     ) -> EngineResult<()> {
+        self.forget_emptied();
         self.engine
             .doc()
             .apply_local_update_with_provenance(update, sidecar)

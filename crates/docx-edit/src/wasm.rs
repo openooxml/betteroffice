@@ -1369,6 +1369,49 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// @internal
+    /// The selection from anchor to head as [`EditSession::encoded_selection`]
+    /// gives this peer's own, without selecting it, and for a range with two
+    /// numbers `since` that tell what came later.
+    pub fn encode_sticky_selection(
+        &self,
+        story: &str,
+        anchor_para: &str,
+        anchor_offset: u32,
+        head_para: &str,
+        head_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .encode_sticky_selection(story, anchor_para, anchor_offset, head_para, head_offset)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    /// Marks the selected caret as all that is left of a range that other peers
+    /// deleted, where the range was kept outside this session.
+    pub fn mark_selection_emptied(&self) {
+        self.core.mark_selection_emptied();
+    }
+
+    /// @internal
+    /// Where a range from [`EditSession::encode_sticky_selection`] stands now:
+    /// `{"anchor":{"story","paraId","offset"},"head":{…},"emptied","cut"}`.
+    /// What other peers put at its edges since then is not part of it. `emptied`:
+    /// nothing of it is left, and both ends are the caret. `cut`: its two
+    /// positions stand for more than is left.
+    pub fn resolve_sticky_selection(
+        &self,
+        story: &str,
+        anchor: &[u8],
+        head: &[u8],
+        age: u32,
+        clock: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .resolve_sticky_selection(story, anchor, head, age, clock)
+            .map_err(JsValue::from)
+    }
+
     /// Resolves sticky bytes from [`EditSession::encode_sticky_position`] back
     /// to `{"story","paraId","offset"}`. Errors when the bytes are malformed
     /// or the position no longer resolves in `story`.
