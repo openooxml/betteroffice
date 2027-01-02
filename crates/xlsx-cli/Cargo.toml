@@ -10,7 +10,12 @@ description = "Headless server-rendering CLI for the OpenOOXML xlsx core: .xlsx 
 name = "xlsx"
 path = "src/main.rs"
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
+mimalloc = { version = "0.1.52", optional = true, default-features = false, features = ["v2", "local_dynamic_tls"] }
 betteroffice-xlsx = { workspace = true, features = ["raster"] }
 
 [dev-dependencies]
