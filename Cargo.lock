@@ -265,6 +265,7 @@ dependencies = [
  "serde_json",
  "tiff",
  "weezl",
+ "zmij",
 ]
 
 [[package]]
@@ -491,6 +492,7 @@ dependencies = [
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
+ "hyperfly-core",
  "serde",
  "serde_json",
  "yrs",

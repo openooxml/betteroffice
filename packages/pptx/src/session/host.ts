@@ -9,14 +9,14 @@ import type { MethodHandlers } from '../../../../shared/office-session/types';
 import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { compileSessionWasm } from '../../../../shared/office-session/wasm';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
-import type { PptxFontFace, SlideDisplayList } from '../types';
+import type { PptxFontFace } from '../types';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
 import { presentationContexts } from '../wasm/presentationContext';
 import {
-  decodeTiffImage, initWasm, openPresentation, presentationDisplayListJson, presentationMetadata,
+  decodeTiffImage, initWasm, openPresentation, presentationDisplayList, presentationMetadata,
   openPresentationReplayBaseline, presentationPeerHydration, presentationPeerMetadata,
-  presentationPeerDisplayListJson, registerPresentationPeerFonts, replayPresentation,
+  presentationPeerDisplayList, registerPresentationPeerFonts, replayPresentation,
   type PresentationHandle, type PresentationPeerHandle,
 } from '../wasm/loader';
 import { frameAssetIds } from './frame';
@@ -204,13 +204,13 @@ export function createPresentationSessionHost(
       if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex >= slideCount) {
         throw new RangeError('Slide index is out of range');
       }
-      const json = editor ? presentationPeerDisplayListJson(opened, slideIndex)
-        : presentationDisplayListJson(opened as PresentationHandle, slideIndex);
-      const displayList = encoder.encode(json).buffer;
+      const list = editor ? presentationPeerDisplayList(opened, slideIndex)
+        : presentationDisplayList(opened as PresentationHandle, slideIndex);
+      const displayList = encoder.encode(JSON.stringify(list)).buffer;
       const media: PresentationWireFrame['media'] = [];
       const sources = new Map<string, Uint8Array>();
       let needsMetafiles = false;
-      for (const assetId of frameAssetIds(JSON.parse(json) as SlideDisplayList)) {
+      for (const assetId of frameAssetIds(list)) {
         if (sentMedia.has(assetId)) continue;
         let bytes: Uint8Array;
         try { bytes = opened.mediaBytes(assetId); } catch { continue; }

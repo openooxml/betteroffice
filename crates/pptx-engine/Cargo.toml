@@ -11,13 +11,14 @@ name = "pptx_engine"
 
 [features]
 default = ["metafile-svg"]
-messages = ["pptx-edit/messages", "pptx-render/messages"]
+messages = ["dep:hyperfly-core", "pptx-edit/messages", "pptx-render/messages"]
 metafile-svg = ["pptx-edit/metafile-svg"]
 raster = ["dep:pptx-raster"]
 fonts = ["dep:betteroffice-fonts", "betteroffice-fonts/manager", "pptx-render/font-registration"]
 
 [dependencies]
 betteroffice-fonts = { workspace = true, optional = true }
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive"], optional = true }
 ooxml-drawingml = { workspace = true, features = ["tiff"] }
 pptx-edit = { workspace = true, features = ["engine"] }
 pptx-parse.workspace = true

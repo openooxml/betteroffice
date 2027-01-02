@@ -7,7 +7,7 @@ import initWasm, * as wasm from '../../packages/pptx/src/wasm/generated/pptx_was
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectSavedPartsEqual } from '../native-parity';
 import { expectFontFace, fontCases, fontErrorCases } from '../font-fixtures';
-import { hitTest, hitTestSlide, requestedFontFaces } from '../engine-parity/pptxMessages';
+import { hitTest, hitTestSlide, layoutSlide, previewShapeRect, requestedFontFaces } from '../engine-parity/pptxMessages';
 
 type Engine = Pick<typeof wasm,
   | 'PptxDocument'
@@ -128,13 +128,13 @@ function runScript(engine: Engine) {
     const withKeys = renderer.snapshotWithLayoutKeysJson(doc);
     const slides = (JSON.parse(snapshot) as Snapshot).slides;
     const shape = slides[0]!.shapes[0]!;
-    const preview = renderer.previewShapeRectJson(doc, {
+    const preview = previewShapeRect(renderer, doc, {
       slideId: slides[0]!.id, shapeId: shape.id,
       x: shape.x + 1000, y: shape.y + 2000, width: shape.width + 3000, height: shape.height + 4000,
     });
     expect(normalized(doc.snapshotJson())).toEqual(normalized(snapshot));
     const layouts = slides.map((slide, index) => {
-      const layout = renderer.layoutSlideJson(doc, index);
+      const layout = layoutSlide(renderer, doc, index);
       const hit = hitTest(renderer, 40.5, 40.25);
       const key = renderer.slideLayoutKey(doc, index);
       const active = renderer.setActiveSlide(doc, slide.id, key);
@@ -367,7 +367,7 @@ describe('pptx native engine parity', () => {
         } }))) as { shapeId: string };
         const fontId = renderer.registerFont('Arial', false, false, new Uint8Array(font));
         const layout = () => {
-          const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+          const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
           return list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)
             .flatMap((box) => box.kind === 'textBox' ? box.lines.flatMap((line) => line.runs) : []);
         };
@@ -416,7 +416,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('A😀 hello salut');
@@ -451,7 +451,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('Read third');
@@ -487,7 +487,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('x'.repeat(1_025));
@@ -527,7 +527,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const tables = list.primitives.flatMap((primitive) => primitive.kind === 'table' ? [primitive] : []);
         expect(tables).toHaveLength(1);
         const grid = tables[0]!.grid;
@@ -559,7 +559,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const charts = list.primitives.flatMap((primitive) => primitive.kind === 'chart' ? [primitive] : []);
         expect(charts).toHaveLength(1);
         expect(charts[0]!.data).toEqual({
@@ -759,7 +759,7 @@ describe('pptx native engine parity', () => {
       () => doc.snapshotJson(), () => doc.clientId, () => doc.documentVersion(),
       () => doc.canUndo(), () => doc.encodeStateVector(), () => doc.insertTextJson('{}'),
       () => doc.clearUpdateObservation(), () => doc.saveBytes(),
-      () => renderer.layoutSlideJson(doc, 0), () => renderer.saveBytes(doc),
+      () => layoutSlide(renderer, doc, 0), () => renderer.saveBytes(doc),
       () => renderer.setActiveSlide(doc, 'slide', 'key'),
     ]) {
       const failure = caughtValue(call);
@@ -768,7 +768,7 @@ describe('pptx native engine parity', () => {
     }
     renderer.free();
     for (const call of [
-      () => hitTest(renderer, 0, 0), () => renderer.layoutSlideJson(doc, 0),
+      () => hitTest(renderer, 0, 0), () => layoutSlide(renderer, doc, 0),
       () => renderer.saveBytes(doc), () => renderer.setActiveSlide(doc, 'slide', 'key'),
       () => renderer.registerFont('Arial', false, false, new Uint8Array()),
       () => renderer.setBrowserCoverageFallback(true),
@@ -1006,7 +1006,7 @@ describe('host WOFF2 faces', () => {
         text: 'ABC CBA', style: { fontFamily: 'Synthetic Host', fontSizePt: 18, color: '#000000' },
       } }))) as { shapeId: string };
       const fontId = renderer[register]('Synthetic Host', false, false, font);
-      const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+      const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
       const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)
         .flatMap((box) => box.kind === 'textBox' ? box.lines.flatMap((line) => line.runs) : []);
       return { fontId, runs };

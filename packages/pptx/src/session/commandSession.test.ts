@@ -3561,8 +3561,8 @@ test('pending_shift_click_without_compatible_predecessor_selects_normally', asyn
 });
 
 test('selection_frames_reuse_layout_until_slide_revision_changes', async () => {
-  const original = wasm.presentationDisplayListJson;
-  const layout = spyOn(wasm, 'presentationDisplayListJson').mockImplementation(original);
+  const original = wasm.presentationDisplayList;
+  const layout = spyOn(wasm, 'presentationDisplayList').mockImplementation(original);
   const session = await open(['abc']);
   try {
     const story = (await session.read()).stories[0]!;

@@ -177,22 +177,21 @@ export class PptxRenderer {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * `layoutSlideJson` for an export: hit testing keeps the slide it had.
+     * `layoutSlideMessage` for an export: hit testing keeps the slide it had.
      */
-    exportSlideJson(document: PptxDocument, slide_index: number): string;
+    exportSlideMessage(document: PptxDocument, slide_index: number): Uint8Array;
     hitTestMessage(x: number, y: number): Uint8Array;
     hitTestSlideMessage(document: PptxDocument, id: string, x: number, y: number): Uint8Array;
     layoutProposalDiffSlideByIdJson(document: PptxDocument, id: string, slide_id: string): string;
     layoutProposalDiffSlideJson(document: PptxDocument, id: string, slide_index: number): string;
-    layoutProposalSlideJson(document: PptxDocument, id: string, slide_index: number): string;
-    layoutSlideJson(document: PptxDocument, slide_index: number): string;
+    layoutProposalSlideMessage(document: PptxDocument, id: string, slide_index: number): Uint8Array;
+    layoutSlideMessage(document: PptxDocument, slide_index: number): Uint8Array;
     /**
-     * `layoutSlideJson` with its stages timed, returned as
-     * `{"layout": ..., "profile": {"scopeMs", "layoutMs", "serializeMs"}}`.
+     * The message of `layoutSlideMessage` with the times of its stages.
      */
-    layoutSlideProfiledJson(document: PptxDocument, slide_index: number): string;
+    layoutSlideProfiledMessage(document: PptxDocument, slide_index: number): Uint8Array;
     constructor();
-    previewShapeRectJson(document: PptxDocument, request: ShapeRectPreviewRequest): string;
+    previewShapeRectMessage(document: PptxDocument, request: ShapeRectPreviewRequest): Uint8Array;
     registerFallbackFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     registerFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array): number;
     /**
@@ -368,16 +367,16 @@ export interface InitOutput {
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];
-    readonly pptxrenderer_exportSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxrenderer_exportSlideMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_hitTestMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_hitTestSlideMessage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly pptxrenderer_layoutProposalDiffSlideByIdJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly pptxrenderer_layoutProposalDiffSlideJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly pptxrenderer_layoutProposalSlideJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly pptxrenderer_layoutSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxrenderer_layoutSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxrenderer_layoutProposalSlideMessage: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly pptxrenderer_layoutSlideMessage: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxrenderer_layoutSlideProfiledMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_new: () => number;
-    readonly pptxrenderer_previewShapeRectJson: (a: number, b: number, c: any) => [number, number, number, number];
+    readonly pptxrenderer_previewShapeRectMessage: (a: number, b: number, c: any) => [number, number, number, number];
     readonly pptxrenderer_registerFallbackFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_registerFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_requestedFontFacesMessage: (a: number, b: number, c: number, d: number) => [number, number, number, number];

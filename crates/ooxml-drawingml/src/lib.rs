@@ -5,6 +5,9 @@ pub mod camera;
 #[cfg(feature = "chart")]
 pub mod chart;
 mod color;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub mod digits;
 mod emit;
 mod fmath;
 mod geometry;

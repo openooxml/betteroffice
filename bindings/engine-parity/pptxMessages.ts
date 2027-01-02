@@ -1,4 +1,4 @@
-import type { PptxDocument, PptxRenderer } from '../../packages/pptx/src/wasm/generated/pptx_wasm.js';
+import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from '../../packages/pptx/src/wasm/generated/pptx_wasm.js';
 import * as byMessage from '../../packages/pptx/src/wasm/rendererMessages';
 import * as byText from '../pptx-native/js/renderer';
 
@@ -13,3 +13,15 @@ export const hitTestSlide = (renderer: object, doc: object, slideId: string, x: 
 
 export const requestedFontFaces = (renderer: object, doc: object, slideId?: string): string =>
   JSON.stringify(answers(renderer).requestedFontFaces(renderer as PptxRenderer, doc as PptxDocument, slideId));
+
+export const layoutSlide = (renderer: object, doc: object, index: number): string =>
+  JSON.stringify(answers(renderer).layoutSlide(renderer as PptxRenderer, doc as PptxDocument, index));
+
+export const exportSlide = (renderer: object, doc: object, index: number): string =>
+  JSON.stringify(answers(renderer).exportSlide(renderer as PptxRenderer, doc as PptxDocument, index));
+
+export const layoutProposalSlide = (renderer: object, doc: object, id: string, index: number): string =>
+  JSON.stringify(answers(renderer).layoutProposalSlide(renderer as PptxRenderer, doc as PptxDocument, id, index));
+
+export const previewShapeRect = (renderer: object, doc: object, request: ShapeRectPreviewRequest): string =>
+  JSON.stringify(answers(renderer).previewShapeRect(renderer as PptxRenderer, doc as PptxDocument, request));

@@ -1,7 +1,10 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import JSZip from 'jszip';
 import { fontPreflightFixture } from './__fixtures__/fontPreflight';
-import initWasm, { hitTest, hitTestSlide, PptxDocument, PptxRenderer, requestedFontFaces } from './engine';
+import initWasm, {
+  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces,
+} from './engine';
 
 interface Slide { id: string; shapes: { id: string; textStories: { id: string }[] }[] }
 
@@ -56,3 +59,42 @@ test('faces of a slide that is not there are refused by its name', () => withDec
   try { requestedFontFaces(renderer, doc, 'slide:missing'); } catch (error) { refusal = error; }
   expect(String(refusal)).toContain('slide:missing');
 }));
+
+test('a slide has the digits and the order of its JSON text', () => withDeck((doc, renderer, slide) => {
+  const drawn = layoutSlide(renderer, doc, 0);
+  expect(Object.keys(drawn)).toEqual(['contractVersion', 'width', 'height', 'background', 'primitives']);
+  const box = drawn.primitives.find((primitive) => primitive.kind === 'textBox');
+  expect(box).toMatchObject({ shapeId: slide.shapes[0]!.id, x: 0, y: 0, w: 314.96063, h: 104.98687 });
+  expect(JSON.stringify(exportSlide(renderer, doc, 0))).toBe(JSON.stringify(drawn));
+  const { layout, profile } = layoutSlideProfiled(renderer, doc, 0);
+  expect(JSON.stringify(layout)).toBe(JSON.stringify(drawn));
+  expect(Object.keys(profile)).toEqual(['layoutMs', 'scopeMs', 'serializeMs']);
+}));
+
+test('a drag shows the shape where it is dragged and leaves the slide as it was', () => withDeck((doc, renderer, slide) => {
+  const before = JSON.stringify(layoutSlide(renderer, doc, 0));
+  const shapeId = slide.shapes[0]!.id;
+  const dragged = previewShapeRect(renderer, doc, { slideId: slide.id, shapeId, x: 952_500, y: 9_525, width: 3_000_000, height: 1_000_000 });
+  expect(dragged.primitives.find((primitive) => primitive.kind === 'textBox')).toMatchObject({ shapeId, x: 100, y: 0.99999994 });
+  expect(JSON.stringify(layoutSlide(renderer, doc, 0))).toBe(before);
+}));
+
+test('a path with a number past every limit leaves the rest of its slide', async () => {
+  const zip = await JSZip.loadAsync(deck);
+  const xml = await zip.file('ppt/slides/one.xml')!.async('string');
+  const path = '<a:custGeom><a:pathLst><a:path w="1" h="1"><a:moveTo><a:pt x="1e308" y="0"/></a:moveTo><a:lnTo><a:pt x="1" y="1"/></a:lnTo></a:path></a:pathLst></a:custGeom>';
+  const background = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="336699"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>';
+  zip.file('ppt/slides/one.xml', xml.replace('<p:cSld>', `<p:cSld>${background}`).replace('<p:sp>', '<p:sp useBgFill="1">')
+    .replace('<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>', path));
+  const doc = PptxDocument.openCollaborative(await zip.generateAsync({ type: 'uint8array' }), 7);
+  const renderer = new PptxRenderer();
+  try {
+    const drawn = layoutSlide(renderer, doc, 0);
+    expect(drawn.primitives.some((primitive) => primitive.kind === 'textBox')).toBe(true);
+    const filled = drawn.primitives.find((primitive) => primitive.kind === 'shape');
+    expect(filled?.path[0] as object).toStrictEqual({ type: 'move', x: engineKind === 'native' ? null : 0, y: 0 });
+  } finally {
+    renderer.free();
+    doc.free();
+  }
+});

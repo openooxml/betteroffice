@@ -25,7 +25,7 @@ import {
   type OneEngineOnly,
   type Row,
 } from './harness';
-import { hitTest, hitTestSlide, requestedFontFaces } from './pptxMessages';
+import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, previewShapeRect, requestedFontFaces } from './pptxMessages';
 
 type PptxEngine = typeof wasmPptx & { font_preflight: typeof wasmFontPreflight };
 type Doc = wasmPptx.PptxDocument;
@@ -229,7 +229,7 @@ const editRequest = (doc: Doc) => {
   });
   return json({ expectVersion: doc.documentVersion(), steps: [step(body, 'Draft: '), step(closing, 'Final: ')] });
 };
-const layout = ({ doc, renderer }: Pptx) => renderer.layoutSlideJson(doc, 0);
+const layout = ({ doc, renderer }: Pptx) => layoutSlide(renderer, doc, 0);
 const PEER_FONTS = json([{ family: 'Arial', bold: false, italic: false, fallback: false, fingerprint: createHash('sha256').update(fontBytes).digest('hex') }]);
 const sessionState = (doc: Doc) => ({
   documentVersion: doc.documentVersion(),
@@ -596,13 +596,13 @@ const rows: Row<Pptx>[] = [
       return { result, after: doc.undoCaptureMode() };
     },
   },
-  { method: 'PptxRenderer.layoutSlideJson', call: ({ doc, renderer }) => [0, 1].map((index) => renderer.layoutSlideJson(doc, index)) },
+  { method: 'layoutSlide', call: ({ doc, renderer }) => [0, 1].map((index) => layoutSlide(renderer, doc, index)) },
   {
-    method: 'PptxRenderer.previewShapeRectJson',
+    method: 'previewShapeRect',
     call: ({ doc, renderer }) => {
       const target = shape(doc, 'Body');
       const before = JSON.parse(doc.snapshotJson()) as unknown;
-      const preview = JSON.parse(renderer.previewShapeRectJson(doc, {
+      const preview = JSON.parse(previewShapeRect(renderer, doc, {
         slideId: target.slideId,
         shapeId: target.shapeId,
         x: 685800,
@@ -615,7 +615,17 @@ const rows: Row<Pptx>[] = [
       return { preview, before, after };
     },
   },
-  { method: 'PptxRenderer.exportSlideJson', call: ({ doc, renderer }) => renderer.exportSlideJson(doc, 0) },
+  {
+    method: 'layoutProposalSlide',
+    call: ({ doc, renderer }) => {
+      const target = shape(doc, 'Body');
+      const { id } = JSON.parse(doc.proposeJson(json({ agentId: 'parity-agent', note: 'parity', edits: [
+        { type: 'setShapeRect', slideId: target.slideId, shapeId: target.shapeId, rect: RECT },
+      ] }))) as { id: string };
+      return [0, 1].map((index) => layoutProposalSlide(renderer, doc, id, index));
+    },
+  },
+  { method: 'exportSlide', call: ({ doc, renderer }) => exportSlide(renderer, doc, 0) },
   defineRow({
     method: 'hitTest',
     setup: layout,
@@ -631,8 +641,8 @@ const rows: Row<Pptx>[] = [
   defineRow({
     method: 'PptxRenderer.setActiveSlide',
     setup: ({ doc, renderer }: Pptx) => {
-      renderer.layoutSlideJson(doc, 1);
-      renderer.layoutSlideJson(doc, 0);
+      layoutSlide(renderer, doc, 1);
+      layoutSlide(renderer, doc, 0);
     },
     call: ({ doc, renderer }) => {
       const result = renderer.setActiveSlide(doc, slideId(doc, 1), renderer.slideLayoutKey(doc, 1));
@@ -645,7 +655,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc, renderer }) => {
       const id = renderer.registerFont('Parity Sans', true, false, fontBytes);
       doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', bold: true } }));
-      return { id, after: renderer.layoutSlideJson(doc, 0) };
+      return { id, after: layoutSlide(renderer, doc, 0) };
     },
   },
   {
@@ -654,14 +664,14 @@ const rows: Row<Pptx>[] = [
     call: ({ doc, renderer }) => {
       const id = renderer.registerFallbackFont('Parity Sans', false, true, fontBytes);
       doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', italic: true } }));
-      return { id, after: renderer.layoutSlideJson(doc, 0) };
+      return { id, after: layoutSlide(renderer, doc, 0) };
     },
   },
   {
     method: 'PptxRenderer.setBrowserCoverageFallback',
     call: ({ doc, renderer }) => {
       const result = renderer.setBrowserCoverageFallback(true);
-      return { result, after: renderer.layoutSlideJson(doc, 0) };
+      return { result, after: layoutSlide(renderer, doc, 0) };
     },
   },
 ];
@@ -671,13 +681,13 @@ const TIMINGS = 'profiling twin of a covered call; only its wall-clock timings d
 const exclusions: Exclusion[] = [
   { method: 'PptxDocument.free', reason: 'releases the object; the harness frees every document itself' },
   { method: 'PptxRenderer.free', reason: 'releases the object; the harness frees every renderer itself' },
+  { method: 'layoutSlideProfiled', reason: TIMINGS },
   { method: 'PptxDocument.addTextBoxProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.deleteTextProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.insertSlideProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.insertTextProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.moveShapeProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.undoProfiledJson', reason: TIMINGS },
-  { method: 'PptxRenderer.layoutSlideProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.documentVersion', reason: GOLDEN },
   { method: 'PptxDocument.exportMarkdownJson', reason: GOLDEN },
   { method: 'PptxDocument.exportStructuredJson', reason: GOLDEN },
@@ -692,13 +702,16 @@ const notYetCovered: string[] = [
   'PptxDocument.listProposalsJson', 'PptxDocument.previewProposalJson', 'PptxDocument.proposalSlideStripJson', 'PptxDocument.proposeJson',
   'PptxDocument.rejectProposalJson', 'PptxDocument.resolveCaretAnchorJson', 'PptxDocument.sessionMetadataJson', 'PptxDocument.setCollaborative',
   'PptxDocument.setShapeAdjustJson', 'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
-  'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson', 'PptxRenderer.layoutProposalSlideJson',
+  'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson',
   'decodeFontFace', 'decodeTiffPng',
 ];
 
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS';
 const oneEngineOnly: OneEngineOnly[] = [
-  ...['hitTestJson', 'hitTestSlideJson', 'requestedFontFacesJson'].map((name): OneEngineOnly => (
+  ...[
+    'exportSlideJson', 'hitTestJson', 'hitTestSlideJson', 'layoutProposalSlideJson', 'layoutSlideJson', 'layoutSlideProfiledJson', 'previewShapeRectJson',
+    'requestedFontFacesJson',
+  ].map((name): OneEngineOnly => (
     { name: `PptxRenderer.${name}`, side: 'native', reason: 'BY_DESIGN', note: pptxExtras.members.PptxRenderer.hitTestJson.reason })),
   ...Object.entries(pptxWasmOnly).map(([path, { reason }]): OneEngineOnly => (
     { name: path.replace('.prototype.', '.'), side: 'wasm', reason: 'BY_DESIGN', note: reason })),
@@ -743,7 +756,7 @@ function pptxSurfaces() {
 describe('pptx native and wasm parity table', () => {
   test('every method on both engines is a row, an exclusion or not yet covered', () => {
     const { surface: shared, oneEngine } = pptxSurfaces();
-    const surface = [...shared, 'hitTest', 'hitTestSlide', 'requestedFontFaces'];
+    const surface = [...shared, 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'previewShapeRect', 'requestedFontFaces'];
     const plan = { rows, exclusions, notYetCovered, knownDifferences, oneEngineOnly };
     printParityCounts('pptx', surface, plan);
     expect(coverageProblems(surface, plan)).toEqual([]);
@@ -751,7 +764,7 @@ describe('pptx native and wasm parity table', () => {
   });
 
   test('the not yet covered list only shrinks', () => {
-    expect(notYetCovered.length).toBe(24);
+    expect(notYetCovered.length).toBe(23);
   });
 
   for (const row of rows) {
