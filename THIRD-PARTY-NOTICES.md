@@ -182,7 +182,8 @@ https://github.com/eliahilse/hyperfly.
 Copyright 2025-2026 Elia Hilse
 
 License: Apache-2.0. The upstream notice and licence are included under
-`packages/docx/LICENSES/Apache-2.0-Hyperfly.txt`.
+`packages/docx/LICENSES/Apache-2.0-Hyperfly.txt`, and in the pptx, xlsx and vsdx
+packages, the native packages and the Python packages.
 
 ---
 
