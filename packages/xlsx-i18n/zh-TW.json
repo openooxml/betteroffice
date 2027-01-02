@@ -186,6 +186,7 @@
       "editUnsupportedFill": "無法套用此填滿：它會變更含有連結、附註或規則的儲存格。活頁簿未變更。",
       "editUnsupportedCellPicture": "包含圖片的儲存格會留在原位。",
       "sheetProtected": "此儲存格位於受保護的工作表上。",
+      "structureProtected": "活頁簿的結構受保護，因此無法新增、刪除、移動或重新命名工作表。",
       "hostRefused": "不允許此編輯。",
       "tooManyToCheck": "儲存格過多，外掛程式無法檢查（上限 {limit}）。",
       "hostStarting": "編輯器仍在啟動中。請稍後再試。",

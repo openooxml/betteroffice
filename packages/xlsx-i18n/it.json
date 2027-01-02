@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Questo riempimento non può essere applicato: modificherebbe celle con collegamenti, note o regole. La cartella di lavoro non è cambiata.",
       "editUnsupportedCellPicture": "Le celle con immagini restano dove sono.",
       "sheetProtected": "Questa cella si trova in un foglio protetto.",
+      "structureProtected": "La struttura della cartella di lavoro è protetta, quindi non è possibile aggiungere, eliminare, spostare o rinominare fogli.",
       "hostRefused": "Questa modifica non è consentita.",
       "tooManyToCheck": "Troppe celle da controllare per i plugin (limite {limit}).",
       "hostStarting": "L’editor è ancora in fase di avvio. Riprova tra un momento.",

@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Este relleno no se puede aplicar: cambiaría celdas con vínculos, notas o reglas. El libro no ha cambiado.",
       "editUnsupportedCellPicture": "Las celdas con imágenes se quedan donde están.",
       "sheetProtected": "Esta celda está en una hoja protegida.",
+      "structureProtected": "La estructura del libro está protegida, por lo que no se pueden agregar, eliminar ni mover hojas, ni cambiar su nombre.",
       "hostRefused": "Esta edición no está permitida.",
       "tooManyToCheck": "Demasiadas celdas para que los complementos las comprueben (límite {limit}).",
       "hostStarting": "El editor todavía se está iniciando. Inténtalo de nuevo en un momento.",

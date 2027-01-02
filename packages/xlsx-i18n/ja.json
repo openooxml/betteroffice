@@ -186,6 +186,7 @@
       "editUnsupportedFill": "このフィルは適用できません。リンク、メモ、またはルールのあるセルが変更されます。ブックは変更されていません。",
       "editUnsupportedCellPicture": "画像のあるセルは元の位置に残ります。",
       "sheetProtected": "このセルは保護されたシート上にあります。",
+      "structureProtected": "ブックの構成が保護されているため、シートの追加、削除、移動、名前の変更はできません。",
       "hostRefused": "この編集は許可されていません。",
       "tooManyToCheck": "プラグインが確認できるセル数を超えています（上限 {limit}）。",
       "hostStarting": "エディターはまだ起動中です。しばらくしてからもう一度お試しください。",

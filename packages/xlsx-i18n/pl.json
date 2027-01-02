@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Tego wypełnienia nie można zastosować: zmieniłoby komórki z linkami, notatkami lub regułami. Skoroszyt nie został zmieniony.",
       "editUnsupportedCellPicture": "Komórki z obrazami pozostają na swoim miejscu.",
       "sheetProtected": "Ta komórka znajduje się w chronionym arkuszu.",
+      "structureProtected": "Struktura skoroszytu jest chroniona, więc nie można dodawać, usuwać ani przenosić arkuszy ani zmieniać ich nazw.",
       "hostRefused": "Ta zmiana jest niedozwolona.",
       "tooManyToCheck": "Za dużo komórek do sprawdzenia przez wtyczki (limit {limit}).",
       "hostStarting": "Edytor wciąż się uruchamia. Spróbuj ponownie za chwilę.",

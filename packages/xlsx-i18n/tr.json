@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Bu doldurma uygulanamıyor: bağlantı, not veya kural içeren hücreleri değiştirir. Çalışma kitabı değişmedi.",
       "editUnsupportedCellPicture": "Resim içeren hücreler yerinde kalır.",
       "sheetProtected": "Bu hücre korumalı bir sayfada.",
+      "structureProtected": "Çalışma kitabının yapısı korumalı, bu nedenle sayfa eklenemez, silinemez, taşınamaz veya yeniden adlandırılamaz.",
       "hostRefused": "Bu düzenlemeye izin verilmiyor.",
       "tooManyToCheck": "Eklentilerin denetlemesi için çok fazla hücre var (sınır {limit}).",
       "hostStarting": "Düzenleyici hâlâ başlatılıyor. Birazdan yeniden deneyin.",
