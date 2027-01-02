@@ -72,6 +72,7 @@ export const pptxdocument_undoCaptureMode: (a: number) => [number, number];
 export const pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_version: () => [number, number];
+export const pptxrenderer_exportPdf: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const pptxrenderer_exportSlideMessage: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxrenderer_hitTestMessage: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxrenderer_hitTestSlideMessage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

@@ -3999,7 +3999,6 @@ const oneEngineOnly: OneEngineOnly[] = [
     .map((name): OneEngineOnly => ({ name, side: 'native', reason: 'BY_DESIGN', note: 'the editor reads the whole document; the native package also reads it stage by stage' })),
   { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
-  { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
   ...Object.keys(docxQueryWasmOnly).map((name): OneEngineOnly => ({ name, side: 'wasm', reason: 'BY_DESIGN', note: docxQueryWasmOnly[name]!.reason })),

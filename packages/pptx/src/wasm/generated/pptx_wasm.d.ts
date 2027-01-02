@@ -150,6 +150,10 @@ export class PptxRenderer {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Writes the deck as vector PDF pages: `{ bytes, warnings }`.
+     */
+    exportPdf(document: PptxDocument, options_json: string): any;
+    /**
      * `layoutSlideMessage` for an export: hit testing keeps the slide it had.
      */
     exportSlideMessage(document: PptxDocument, slide_index: number): Uint8Array;
@@ -292,6 +296,7 @@ export interface InitOutput {
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];
+    readonly pptxrenderer_exportPdf: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly pptxrenderer_exportSlideMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_hitTestMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_hitTestSlideMessage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

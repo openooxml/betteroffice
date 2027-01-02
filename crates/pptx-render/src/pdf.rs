@@ -23,10 +23,12 @@ use crate::{RenderError, RenderedSlide};
 
 mod arrows;
 mod pictures;
+mod session;
 #[doc(hidden)]
 pub use ooxml_pdf::ImageSource;
 #[doc(hidden)]
 pub use pictures::SlidePictures;
+pub use session::{PdfExport, PdfExportError, PdfOptions, export_session_pdf};
 
 const PT: f32 = 72.0 / 96.0;
 const BROWSER_FONT_ID: u32 = u32::MAX;

@@ -21,12 +21,12 @@ crate-type = ["cdylib", "rlib"]
 wasm-opt = ["-O3"]
 
 [features]
-pdf = ["docx-layout/pdf"]
+pdf = ["docx-layout/pdf", "dep:ooxml-pdf"]
 base-latin = ["docx-layout/base-latin"]
 # The JS/wasm session boundary (src/wasm.rs). Off by default so native builds
 # and `cargo test` never pull the wasm-bindgen stack; wasm-pack builds pass
 # `--features wasm` (driven by scripts/build-docx-wasm.ts).
-wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:betteroffice-fonts", "ooxml-opc/wasm", "docx-parse/wasm"]
+wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:betteroffice-fonts", "ooxml-opc/wasm", "docx-parse/wasm", "pdf"]
 # Installs the counting global allocator behind the `wasm_*_bytes` exports in a
 # wasm32 build. Only the package's own wasm build enables it, since a binary
 # can have one global allocator.
@@ -54,6 +54,7 @@ memchr = "2"
 ooxml-diff.workspace = true
 ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-text.workspace = true
 ryu-js = "1"
 serde = { version = "1", features = ["derive", "rc"] }

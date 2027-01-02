@@ -1380,7 +1380,7 @@ function openPresentationInternal(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
-  if (engineKind === 'native') {
+  {
     type PdfResult = Awaited<ReturnType<NonNullable<PresentationHandle['exportPdf']>>>;
     handle.exportPdf = async (optionsJson) => wasmCall(() => {
       const exporter = new PptxRenderer() as PptxRenderer & {

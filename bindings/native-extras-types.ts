@@ -102,7 +102,6 @@ export interface PptxNativeExtras {
       previewShapeRectJson(document: unknown, request: object): string;
       snapshotWithLayoutKeysJson(document: unknown): string;
       registerDefaultFonts(document: unknown, slide: number): void;
-      exportPdf(document: unknown, optionsJson: string): PptxPdfResult;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;
     };
   };
@@ -146,7 +145,6 @@ export interface DocxNativeExtras {
     EditSession: {
       renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
       renderPngTargetReport(displayListJson: string, targetJson: string, optionsJson: string): { png: Uint8Array; pictures: PngUnavailablePicture[]; skippedEffects: string[] };
-      exportPdf(displayListJson: string, optionsJson: string): DocxPdfResult;
     };
   };
 }

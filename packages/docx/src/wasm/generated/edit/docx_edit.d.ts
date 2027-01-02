@@ -510,6 +510,10 @@ export class EditSession {
      */
     equal_row_heights(table_json: string, first_row: number, last_row: number): string | undefined;
     /**
+     * Display-list JSON in, vector PDF report out: `{ bytes, warnings }`.
+     */
+    exportPdf(display_list_json: string, options_json: string): any;
+    /**
      * [`EditSession::export_structured_json`] rendered as Markdown from the same read:
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
      * `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
@@ -2132,6 +2136,7 @@ export interface InitOutput {
     readonly editsession_ensure_list_definition: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_ensure_list_definition_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_equal_row_heights: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_exportPdf: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_export_markdown_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_export_snapshot_with_private_fonts_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_export_structured_json: (a: number, b: number, c: number) => [number, number, number, number];
