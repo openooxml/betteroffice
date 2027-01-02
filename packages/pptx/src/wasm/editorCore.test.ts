@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { exportPptxStructured, initWasm, openPresentation, renderPptxMarkdown } from '../index';
+import { expectNestedGroups } from './__fixtures__/nestedGroups';
 import { sessionWasmAssetUrl, wasmAssetUrl } from './asset';
 import { engineKind } from './engine';
 
@@ -24,6 +25,8 @@ describe.skipIf(engineKind === 'native')('editor core', () => {
     deck = pptx;
     font = face;
   });
+
+  test('groups nest as deep as the editor allows, and a deeper deck leaves the engine as it was', expectNestedGroups, 30_000);
 
   test('opens, lays out, edits and saves', () => {
     const handle = openPresentation(deck, { clientId: 9301, fonts: [{ family: 'Liberation Sans', bytes: font }] });
