@@ -1726,7 +1726,9 @@ mod tests {
         let bare = Update::decode_v1(&hostile);
         assert!(matches!(
             bare,
-            Err(yrs::encoding::read::Error::UnexpectedValue)
+            Err(yrs::encoding::read::Error::Malformed(
+                yrs::encoding::read::MalformedKind::Utf8
+            ))
         ));
 
         let bytes = test_fixtures::editing_docx(
