@@ -992,6 +992,9 @@ pub(crate) fn adopt_pilcrow(
     for key in existing {
         survivor.remove(txn, &key);
     }
+    if let Some(line) = crate::map_string(survivor, txn, PARA_ID).filter(|_| keeps) {
+        doc.mark_joined(&line, donor_para_id);
+    }
     if !keeps {
         survivor.insert(txn, PARA_ID, donor_para_id);
     }

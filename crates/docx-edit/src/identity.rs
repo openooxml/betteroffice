@@ -8827,11 +8827,32 @@ fn written_as(
         return Some(S13WrittenParagraph::Source(ordinal));
     }
     let ahead = units[..at].iter().rposition(|unit| !made(unit));
-    let anchor = match ahead {
-        Some(ahead) => SpliceAnchor::After(ordinal(&units[ahead])?),
-        None => SpliceAnchor::Before(ordinal(units[at..].iter().find(|unit| !made(unit))?)?),
+    let from = ahead.map_or(0, |ahead| ahead + 1);
+    // The first part of a paragraph that closes a section goes right in front of the rest, and what
+    // is new behind it too.
+    let parted = units[at..]
+        .iter()
+        .find(|unit| !made(unit) || unit.has_blocks());
+    let parted = parted
+        .filter(|rest| !made(rest) && !rest.has_blocks())
+        .and_then(|rest| {
+            let whole = rest.key.as_deref()?;
+            let part = |unit: &UnitState| {
+                let key = unit.key.as_deref().and_then(|key| key.strip_prefix(whole));
+                key.is_some_and(|new| new.starts_with('~'))
+            };
+            let first = units[from..=at].iter().position(part)?;
+            Some((from + first, ordinal(rest)?))
+        });
+    let (from, anchor) = match (parted, ahead) {
+        (Some((first, rest)), _) => (first, SpliceAnchor::Before(rest)),
+        (None, Some(ahead)) => (from, SpliceAnchor::After(ordinal(&units[ahead])?)),
+        (None, None) => {
+            let next = units[at..].iter().find(|unit| !made(unit))?;
+            (from, SpliceAnchor::Before(ordinal(next)?))
+        }
     };
-    let between = &units[ahead.map_or(0, |ahead| ahead + 1)..at];
+    let between = &units[from..at];
     if unit.has_blocks() || between.iter().any(|unit| unit.has_blocks()) {
         return None;
     }

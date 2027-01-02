@@ -527,17 +527,27 @@ impl EditingDoc {
             key == PPR_CHANGE
                 && matches!(changes, Any::Array(changes) if changes.iter().any(super::alters_section))
         });
-        let section = super::has_section_mark(&orig_map, txn)
-            && !(second_half_empty && section_changes)
-            && self.splits_section_end(
-                txn,
-                (&at.story, &story),
-                (&original, &orig_map),
-                (at.index, orig_index),
-            );
+        let parts =
+            super::has_section_mark(&orig_map, txn) && !(second_half_empty && section_changes);
+        let opens = matches!(
+            orig_map.get(txn, "pageBreakBeforeRun"),
+            Some(Out::Any(Any::Bool(true)))
+        );
+        // The paragraph joined with this one is there again, as after an undo.
+        let front = (parts && !opens && !ctx.is_suggesting())
+            .then(|| self.joined_front(txn, &original))
+            .flatten();
+        let section = parts
+            && (front.is_some()
+                || self.splits_section_end(
+                    txn,
+                    (&at.story, &story),
+                    (&original, &orig_map),
+                    (at.index, orig_index),
+                ));
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
-            format!("{original}~{fresh}")
+            front.unwrap_or_else(|| format!("{original}~{fresh}"))
         } else {
             fresh
         };

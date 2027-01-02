@@ -167,6 +167,9 @@ pub(crate) struct Provenance {
     /// program deletes a whole paragraph, with the key of theirs. One without words reads like one
     /// that was joined with the next, and nothing in the document tells them apart.
     deleted: BTreeMap<(u64, u32), String>,
+    /// By the key of a paragraph that closes a section, that of the one joined with it last, which
+    /// Enter gives back to its first part.
+    joined: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -1907,6 +1910,22 @@ impl EditingDoc {
         *stage.metadata.lock().unwrap() = Some(source);
         *lock_provenance(&stage.provenance) = self.provenance_snapshot();
         true
+    }
+
+    /// Keeps that the paragraph `front` was joined with `line`, which closes a section.
+    pub(crate) fn mark_joined(&self, line: &str, front: &str) {
+        let mut proof = lock_provenance(&self.provenance);
+        proof.joined.insert(line.to_owned(), front.to_owned());
+    }
+
+    /// The key of the paragraph this session joined with `line` last, if none has it any more.
+    pub(crate) fn joined_front<T: ReadTxn>(&self, txn: &T, line: &str) -> Option<String> {
+        let front = lock_provenance(&self.provenance)
+            .joined
+            .get(line)
+            .cloned()?;
+        let keys = crate::identity::paragraph_key_counts(txn);
+        (!keys.contains_key(&front)).then_some(front)
     }
 
     /// Keeps which paragraphs a batch deleted as a whole.

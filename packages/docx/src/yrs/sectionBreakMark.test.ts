@@ -915,6 +915,49 @@ for (const [who, accepts, saves] of [['one person alone', 0, 0], ['one of two, w
   }, 30_000);
 }
 
+/** What goes from the file unless the line that holds it is written from its own source. */
+const HELD_IN_FRONT: Record<string, [line: string, kept: string]> = {
+  ...Object.fromEntries(Object.entries(SUGGESTED).map(([name, [suggested, kept]]) => [`${name} somebody suggests`, [text('See') + INSERTED(suggested), kept]])),
+  'words of a change nobody decided on': [`${text('See')}<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Hid</w:t></w:r></w14:conflictIns>`, '>Hid<'],
+  'a link': [`<w:hyperlink w:anchor="c">${text('See')}</w:hyperlink>`, `<w:hyperlink w:anchor="c">${text('See')}`],
+  'a position tab': [`${text('See')}<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>`, '<w:ptab '],
+  'a text effect': ONLY_SOURCE['a text effect'] as unknown as [string, string],
+  'custom XML': ONLY_SOURCE['custom XML'] as unknown as [string, string],
+};
+for (const [name, [front, kept]] of Object.entries(HELD_IN_FRONT)) for (const [where, place] of [['at its head', 0], ['where the two met', 1], ['at its end', 2]] as const)
+for (const after of ['', 'saved by somebody else', 'joined again', 'undone', 'undone, the join too'] as const) for (const last of ['', 'Second']) for (const one of [true, false]) {
+  if (one && after.startsWith('saved')) continue;
+  // Words of both lines in one are written by the document, whichever line held what.
+  if (last && (place !== 1 || after === 'joined again' || after === 'undone')) continue;
+  // Enter at the head leaves the words in the line behind, which the document writes too.
+  if (place === 0 && !after.startsWith('undone') && after !== 'joined again' && !/suggests$|^a link$/.test(name)) continue;
+  (one ? test : shared)(`${name} stays, and one section end, when a line joined with ${last ? 'a section\'s last line' : 'an empty last line of a section'} is parted with Enter ${where}${after && `, ${after}`}, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last && text(last)));
+    const file = await opened.generateAsync({ type: 'uint8array' });
+    const [session, other] = [one ? await alone() : await createYrsSession(), await createYrsSession()];
+    try {
+      session.openDocx(file, true);
+      other.openDocx(file, false);
+      const width = () => session.paragraphSpans('body')[1]!.length, met = width();
+      session.addUndoBoundary();
+      session.mergeParagraphs('body', '10000005');
+      session.addUndoBoundary();
+      const { firstParaId } = session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[1]!.paraId, offset: [0, met, width()][place]! });
+      if (after === 'joined again') session.mergeParagraphs('body', firstParaId);
+      if (after.startsWith('undone')) expect(session.undo()).toBe(true);
+      if (after.endsWith('too')) expect(session.undo()).toBe(true);
+      other.applyUpdate(session.encodeState());
+      const keys = session.paragraphs('body').map(({ paraId }) => paraId);
+      expect(new Set(keys).size).toBe(keys.length);
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(after.startsWith('saved') ? other : session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved.split(kept)).toHaveLength(2);
+      expect(saved.split(section(1300, 'rId7', 3))).toHaveLength(2);
+      expect(keys).toHaveLength(after === 'joined again' || after === 'undone' ? 4 : 5);
+    } finally { session.destroy(); other.destroy(); }
+  }, 30_000);
+}
+
 shared("the end of a table of contents goes to the entry before it when its line's suggested deletion is accepted, whatever else changed in the last line of the section", async () => {
   const session = await createYrsSession();
   try {
