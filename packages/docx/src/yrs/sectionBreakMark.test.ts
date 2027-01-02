@@ -89,6 +89,13 @@ const rows: Array<[string, Edit, string[], [string, string]?]> = [
   ['a suggested Enter accepted', s => { const { revisionId } = s.splitParagraph(at(3), author); s.acceptChange({ revisionId: revisionId! }); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
   ['a suggested Enter rejected', s => { const { revisionId } = s.splitParagraph(at(3), author); s.rejectChange({ revisionId: revisionId! }); }, ['First', `Second${FIRST}`, ...rest]],
   ['a suggested Enter left open', s => { s.splitParagraph(at(3), author); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
+  // The record of the change holds the section as well, in both halves.
+  ...[0, 3, 6].flatMap(offset => (['rejectChange', 'acceptChange'] as const).map((decide): [string, Edit, string[]] =>
+    [`a suggested alignment ${decide === 'rejectChange' ? 'rejected' : 'accepted'} after Enter behind ${offset} letters`, s => {
+      s.setParagraphAttrs({ story: 'body', start: at(0), end: at(0) }, { alignment: 'center' }, author);
+      s.splitParagraph(at(offset));
+      for (let [change] = s.listRevisions(); change; [change] = s.listRevisions()) s[decide]({ revisionId: change.revisionId });
+    }, ['First', 'Second'.slice(0, offset), `${'Second'.slice(offset)}${FIRST}`, ...rest]])),
   ['Backspace in front of the closing line', s => { s.mergeParagraphs('body', '10000001'); }, [`FirstSecond${FIRST}`, ...rest]],
   ['Backspace in front of the closing line after one behind a table', s => { s.mergeParagraphs('body', '10000005'); }, ['First', 'table', `FifthSecond${FIRST}`, ...rest], [table + line(5, 'Fifth'), '']],
   ['Backspace in front of the closing line after one behind a content control', s => { s.mergeParagraphs('body', '10000005'); }, ['First', 'Cell', `FifthSecond${FIRST}`, ...rest], [`<w:sdt><w:sdtPr><w:id w:val="44"/></w:sdtPr><w:sdtContent>${line(9, 'Cell')}</w:sdtContent></w:sdt>${line(5, 'Fifth')}`, '']],
