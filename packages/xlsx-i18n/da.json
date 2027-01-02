@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Denne udfyldning kan ikke anvendes: Den ville ændre celler med links, noter eller regler. Projektmappen er uændret.",
       "editUnsupportedCellPicture": "Celler med billeder bliver, hvor de er.",
       "sheetProtected": "Denne celle er på et beskyttet ark.",
+      "structureProtected": "Projektmappens struktur er beskyttet, så ark kan ikke tilføjes, slettes, flyttes eller omdøbes.",
       "hostRefused": "Denne ændring er ikke tilladt.",
       "tooManyToCheck": "For mange celler til at plugins kan kontrollere dem (grænse {limit}).",
       "hostStarting": "Editoren starter stadig. Prøv igen om et øjeblik.",

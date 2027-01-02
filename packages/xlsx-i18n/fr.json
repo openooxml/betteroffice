@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Cette recopie ne peut pas être appliquée : elle modifierait des cellules avec des liens, des notes ou des règles. Le classeur n’a pas changé.",
       "editUnsupportedCellPicture": "Les cellules contenant des images restent à leur place.",
       "sheetProtected": "Cette cellule se trouve sur une feuille protégée.",
+      "structureProtected": "La structure du classeur est protégée, vous ne pouvez donc pas ajouter, supprimer, déplacer ni renommer de feuilles.",
       "hostRefused": "Cette modification n’est pas autorisée.",
       "tooManyToCheck": "Trop de cellules à vérifier pour les plugins (limite {limit}).",
       "hostStarting": "L’éditeur est encore en cours de démarrage. Réessayez dans un instant.",

@@ -186,6 +186,7 @@
       "editUnsupportedFill": "无法应用此填充：它会更改包含链接、批注或规则的单元格。工作簿未更改。",
       "editUnsupportedCellPicture": "包含图片的单元格会保留在原位。",
       "sheetProtected": "此单元格位于受保护的工作表上。",
+      "structureProtected": "工作簿的结构受保护，因此无法添加、删除、移动或重命名工作表。",
       "hostRefused": "不允许此编辑。",
       "tooManyToCheck": "单元格过多，插件无法检查（上限 {limit}）。",
       "hostStarting": "编辑器仍在启动。请稍后再试。",
