@@ -505,6 +505,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-opc",
+ "hyperfly-core",
  "libm",
  "proptest",
  "quick-xml",

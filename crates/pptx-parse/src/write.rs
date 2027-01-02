@@ -217,7 +217,9 @@ pub struct InheritedTransform {
     pub flip_vertical: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableStructure {
     pub generation: String,
@@ -228,7 +230,9 @@ pub struct TableStructure {
     pub rows: Vec<TableRowSource>,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableRowSource {
     pub source_row: usize,
