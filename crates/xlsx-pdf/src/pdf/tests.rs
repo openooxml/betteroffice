@@ -1,12 +1,41 @@
 use super::*;
 use image::ImageFormat;
 use std::io::Cursor;
-use crate::tests::text_command;
-use skrifa::MetadataProvider;
-use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
     GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PatternType,
 };
+
+fn text_command(text: &str, x: f32, y: f32, font_size: f32, clip: DlRect) -> DrawCmd {
+    DrawCmd::Text {
+        x,
+        y,
+        text: text.into(),
+        font_size,
+        color: "#000000".into(),
+        clip,
+        align: xlsx_render::Align::Left,
+        bold: false,
+        italic: false,
+        underline: false,
+        underline_style: None,
+        strike: false,
+        highlight: None,
+        dashed_underline: false,
+        font_family: None,
+        number_format: None,
+        ghost: false,
+        chart: false,
+        rotation_deg: None,
+        rotation_box: None,
+        rotation_valign: None,
+        stacked: false,
+        rtl: false,
+        reading_order: None,
+        explicit_align: false,
+        wrap: None,
+        runs: Vec::new(),
+    }
+}
 
 fn sample_png() -> Vec<u8> {
     vec![
