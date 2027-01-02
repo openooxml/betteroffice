@@ -5,6 +5,7 @@ import type { HitTestResult, LayoutProfile, ProfiledLayout, SlideDisplayList } f
 import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from './generated/pptx_wasm.js';
 import { answerReader } from './messages';
 import schemas from './rendererMessages.json';
+import type { SentSlide } from './sentSlide';
 
 const faces = answerReader<RequestedFontFace[]>(schemas.faces);
 const hit = answerReader<HitTestResult | null>(schemas.hit);
@@ -23,6 +24,19 @@ export const hitTestSlide = (renderer: PptxRenderer, doc: PptxDocument, slideId:
 
 export const layoutSlide = (renderer: PptxRenderer, doc: PptxDocument, index: number): SlideDisplayList =>
   slide(renderer.layoutSlideMessage(doc, index));
+
+export function layoutSlideToSend(renderer: PptxRenderer, doc: PptxDocument, index: number): SentSlide {
+  const sent = renderer.layoutSlideMessage(doc, index) as Uint8Array<ArrayBuffer>;
+  return { sent, pictures: renderer.shownPictures() };
+}
+
+const OBJECT = '{'.charCodeAt(0);
+
+/** Reads a slide that either engine sent: the native one sends JSON text. */
+export function readSentSlide(sent: ArrayBuffer): SlideDisplayList {
+  const bytes = new Uint8Array(sent);
+  return bytes[0] === OBJECT ? JSON.parse(new TextDecoder().decode(bytes)) as SlideDisplayList : slide(bytes);
+}
 
 /** `layoutSlide` for an export: hit testing keeps the slide it had. */
 export const exportSlide = (renderer: PptxRenderer, doc: PptxDocument, index: number): SlideDisplayList =>

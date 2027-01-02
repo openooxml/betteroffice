@@ -25,3 +25,9 @@ export const layoutProposalSlide = (renderer: object, doc: object, id: string, i
 
 export const previewShapeRect = (renderer: object, doc: object, request: ShapeRectPreviewRequest): string =>
   JSON.stringify(answers(renderer).previewShapeRect(renderer as PptxRenderer, doc as PptxDocument, request));
+
+/** The slide as another thread reads it, and the names of its pictures. */
+export const layoutSlideToSend = (renderer: object, doc: object, index: number): string => {
+  const { sent, pictures } = answers(renderer).layoutSlideToSend(renderer as PptxRenderer, doc as PptxDocument, index);
+  return JSON.stringify([byMessage.readSentSlide(sent.buffer), pictures]);
+};

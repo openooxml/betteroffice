@@ -117,6 +117,12 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
+    /// The pictures on the slide laid out last, by the names `mediaBytes` takes.
+    #[wasm_bindgen(js_name = shownPictures)]
+    pub fn shown_pictures(&self) -> Vec<String> {
+        self.inner.shown_pictures()
+    }
+
     /// `layoutSlideMessage` for an export: hit testing keeps the slide it had.
     #[wasm_bindgen(js_name = exportSlideMessage)]
     pub fn export_slide_message(

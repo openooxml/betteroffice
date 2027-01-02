@@ -12,6 +12,7 @@ import initWasmModule, {
   layoutProposalSlide,
   layoutSlide,
   layoutSlideProfiled,
+  layoutSlideToSend,
   parsePptxJson,
   parsePptxJsonWithoutMedia,
   PptxDocument,
@@ -23,6 +24,7 @@ import initWasmModule, {
   runProfiledCommand,
 } from './engine';
 import type { InitInput } from './generated/pptx_wasm.js';
+import type { SentSlide } from './sentSlide';
 import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { engineStartError } from '../../../../shared/office-session/engineSupport';
@@ -452,7 +454,7 @@ type PeerInternals = {
   adopt(): void;
   hydration(): string;
   metadata(): PresentationMetadata;
-  displayList(slideIndex: number): SlideDisplayList;
+  slideToSend(slideIndex: number): SentSlide;
   replay(envelope: PresentationReplayEnvelope, captured?: (reply: PresentationReplayReply) => void): PresentationReplayReply;
 };
 const peerInternals = new WeakMap<PresentationPeerHandle, PeerInternals>();
@@ -506,8 +508,8 @@ export function presentationPeerMetadata(handle: PresentationPeerHandle): Presen
 }
 
 /** @internal */
-export function presentationPeerDisplayList(handle: PresentationPeerHandle, slideIndex: number): SlideDisplayList {
-  return peerInternal(handle).displayList(slideIndex);
+export function presentationPeerSlideToSend(handle: PresentationPeerHandle, slideIndex: number): SentSlide {
+  return peerInternal(handle).slideToSend(slideIndex);
 }
 
 /** @internal */
@@ -577,6 +579,13 @@ export function presentationDisplayList(handle: PresentationHandle, slideIndex: 
   const context = presentationContexts.get(handle);
   if (!context) throw new Error('Presentation display list is unavailable');
   return context.wasmCall(() => layoutSlide(context.renderer, context.doc, slideIndex));
+}
+
+/** @internal */
+export function presentationSlideToSend(handle: PresentationHandle, slideIndex: number): SentSlide {
+  const context = presentationContexts.get(handle);
+  if (!context) throw new Error('Presentation display list is unavailable');
+  return context.wasmCall(() => layoutSlideToSend(context.renderer, context.doc, slideIndex));
 }
 
 /** @internal Renders one tentative shape rectangle without changing the presentation. */
@@ -1423,9 +1432,9 @@ function openPresentationInternal(
         requireStage('ready');
         return jsonWasmCall(() => (doc as SessionMetadataDocument).sessionMetadataJson());
       },
-      displayList(slideIndex) {
+      slideToSend(slideIndex) {
         requireStage('ready');
-        return wasmCall(() => layoutSlide(renderer, doc, slideIndex));
+        return wasmCall(() => layoutSlideToSend(renderer, doc, slideIndex));
       },
       async registerFonts() {
         try {

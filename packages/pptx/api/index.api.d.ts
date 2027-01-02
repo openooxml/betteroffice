@@ -3529,6 +3529,10 @@ export class PptxRenderer {
      * Enables browser metrics for uncovered characters. Off by default.
      */
     setBrowserCoverageFallback(enabled: boolean): void;
+    /**
+     * The pictures on the slide laid out last, by the names `mediaBytes` takes.
+     */
+    shownPictures(): string[];
     slideLayoutKey(document: PptxDocument, slide_index: number): string;
     snapshotWithLayoutKeysJson(document: PptxDocument): string;
 }
@@ -3659,6 +3663,7 @@ export interface InitOutput {
     readonly pptxrenderer_saveBytes: (a: number, b: number) => [number, number, number, number];
     readonly pptxrenderer_setActiveSlide: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly pptxrenderer_setBrowserCoverageFallback: (a: number, b: number) => void;
+    readonly pptxrenderer_shownPictures: (a: number) => [number, number];
     readonly pptxrenderer_slideLayoutKey: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxrenderer_snapshotWithLayoutKeysJson: (a: number, b: number) => [number, number, number, number];
     readonly renderPptxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -3689,6 +3694,7 @@ export default function __wbg_init (module_or_path?: { module_or_path: InitInput
 
 // ---- wasm/loader.d.ts ----
 import type { InitInput } from './generated/pptx_wasm.js';
+import type { SentSlide } from './sentSlide';
 import { type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PptxPngOptions, PptxPngTarget } from './pngOptions';
 export type { PptxPngOptions, PptxPngTarget } from './pngOptions';
@@ -4012,7 +4018,7 @@ export declare function presentationPeerHydration(handle: PresentationPeerHandle
 /** @internal */
 export declare function presentationPeerMetadata(handle: PresentationPeerHandle): PresentationMetadata;
 /** @internal */
-export declare function presentationPeerDisplayList(handle: PresentationPeerHandle, slideIndex: number): SlideDisplayList;
+export declare function presentationPeerSlideToSend(handle: PresentationPeerHandle, slideIndex: number): SentSlide;
 /** @internal */
 export declare function replayPresentation(handle: PresentationPeerHandle, envelope: PresentationReplayEnvelope, captured?: (reply: PresentationReplayReply) => void): PresentationReplayReply;
 type PresentationMetadata = {
@@ -4046,6 +4052,8 @@ export declare function presentationReplaceText(handle: PresentationHandle, stor
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @internal */
 export declare function presentationDisplayList(handle: PresentationHandle, slideIndex: number): SlideDisplayList;
+/** @internal */
+export declare function presentationSlideToSend(handle: PresentationHandle, slideIndex: number): SentSlide;
 /** @internal Renders one tentative shape rectangle without changing the presentation. */
 export declare function presentationShapeRectPreview(handle: PresentationHandle, slideId: string, shapeId: string, rect: ShapeRect): SlideDisplayList;
 export declare function isProposalsAvailable(): boolean;
@@ -4105,3 +4113,10 @@ export declare const preflightWasmState: {
 export declare function preloadPreflightWasm(input?: PreflightWasmInput): Promise<void>;
 /** Font faces for a zero-based slide index. Defaults to the first slide. */
 export declare function fontPreflight(bytes: Uint8Array, activeSlide?: number): Promise<FontPreflight>;
+
+// ---- wasm/sentSlide.d.ts ----
+/** A drawn slide as another thread gets it, for `readSentSlide`, and the names of its pictures. */
+export interface SentSlide {
+    sent: Uint8Array<ArrayBuffer>;
+    pictures: readonly string[];
+}

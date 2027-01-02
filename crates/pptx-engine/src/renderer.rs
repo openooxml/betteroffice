@@ -362,6 +362,18 @@ impl Renderer {
             .and_then(|cached| cached.rendered.hit_test(x, y))
     }
 
+    /// The pictures on the slide laid out last.
+    pub fn shown_pictures(&self) -> Vec<String> {
+        self.last_slide
+            .as_ref()
+            .and_then(|id| self.rendered.get(id))
+            .map(|cached| cached.rendered.display_list.asset_ids())
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn hit_test_json(&self, x: f32, y: f32) -> Result<String, EngineError> {
         serde_json::to_string(&self.hit_test(x, y)).map_err(engine_error)
     }

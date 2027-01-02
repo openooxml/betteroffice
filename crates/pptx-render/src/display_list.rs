@@ -97,6 +97,29 @@ impl SurfaceDisplayList {
         }
         self.primitives.iter().any(has_glyphs)
     }
+
+    /// The pictures at any depth in the display list, each once and in the order they are drawn.
+    pub fn asset_ids(&self) -> Vec<&str> {
+        fn collect<'a>(primitives: &'a [Primitive], ids: &mut Vec<&'a str>) {
+            for primitive in primitives {
+                match primitive {
+                    Primitive::Image {
+                        asset_id: Some(id), ..
+                    } if !id.is_empty() && !ids.contains(&id.as_str()) => ids.push(id),
+                    Primitive::Chart { primitives, .. } | Primitive::Table { primitives, .. } => {
+                        collect(primitives, ids);
+                    }
+                    Primitive::Shape { .. }
+                    | Primitive::TextBox { .. }
+                    | Primitive::Image { .. }
+                    | Primitive::Placeholder { .. } => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        collect(&self.primitives, &mut ids);
+        ids
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -840,6 +863,41 @@ mod tests {
         let json = serde_json::to_string(&list).expect("serialize display list");
         assert!(!json.contains("transform"));
         assert!(json.contains("contractVersion"));
+    }
+
+    #[test]
+    fn pictures_are_named_once_at_any_depth_in_the_order_they_are_drawn() {
+        let image = |asset: serde_json::Value| {
+            serde_json::json!({
+                "kind": "image", "objectId": 1, "name": "", "x": 0, "y": 0, "w": 1, "h": 1,
+                "assetId": asset
+            })
+        };
+        let container = |kind: &str, children: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "kind": kind, "objectId": 2, "name": "Container", "label": "Container",
+                "x": 0, "y": 0, "w": 10, "h": 10, "primitives": children
+            })
+        };
+        let inner = container("table", vec![image("b".into()), image("a".into())]);
+        let list = SurfaceDisplayList {
+            contract_version: CONTRACT_VERSION,
+            width: 10.0,
+            height: 10.0,
+            background: None,
+            primitives: serde_json::from_value(serde_json::json!([
+                image("c".into()),
+                image(serde_json::Value::Null),
+                container("chart", vec![inner]),
+                image("".into()),
+                image("c".into()),
+                image("d".into())
+            ]))
+            .unwrap(),
+            alt_text: BTreeMap::new(),
+            title_shape: None,
+        };
+        assert_eq!(list.asset_ids(), ["c", "b", "a", "d"]);
     }
 
     #[test]

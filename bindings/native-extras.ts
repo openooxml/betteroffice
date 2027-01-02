@@ -144,6 +144,7 @@ export const pptxWasmOnly = {
   'PptxRenderer.prototype.requestedFontFacesMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.layoutSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.exportSlideMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.shownPictures': ANSWER_MESSAGE,
   'PptxRenderer.prototype.layoutSlideProfiledMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.layoutProposalSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.previewShapeRectMessage': ANSWER_MESSAGE,
