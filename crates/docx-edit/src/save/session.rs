@@ -401,7 +401,8 @@ impl EditingDoc {
 
     /// Saves the session over its source package: unchanged parts and paragraphs keep their
     /// source bytes, edited body paragraphs are spliced in, and an unedited session returns them.
-    /// A saved edit writes each content control that holds text alone as one paragraph.
+    /// A saved edit writes each content control that holds text alone as one paragraph, and what does
+    /// not belong into it around the control.
     pub fn save_docx_with_options(
         &self,
         options: &SessionSaveOptions,

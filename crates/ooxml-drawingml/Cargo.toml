@@ -17,6 +17,8 @@ name = "ooxml_drawingml"
 [features]
 default = []
 chart = []
+# The numbers of a display list in a message. Not part of the public API.
+messages = ["dep:zmij"]
 png = ["dep:flate2", "dep:crc32fast"]
 # The typed conversion the DOCX crates share. Not part of the public API.
 tape = []
@@ -33,6 +35,7 @@ crc32fast = { version = "1", optional = true }
 flate2 = { version = "1", optional = true }
 tiff = { version = "0.11", default-features = false, features = ["lzw", "deflate"], optional = true }
 weezl = { version = "0.1", optional = true }
+zmij = { version = "1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libm.workspace = true

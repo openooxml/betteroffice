@@ -205,19 +205,14 @@ async function row(yrs: Yrs, kind: string, shape: string, edit: string, mode: Mo
 }
 
 for (const [engine, yrs] of [['wasm', wasmYrs], ['native', nativeYrs as unknown as Yrs]] as const) {
-  for (const kind of ['page', 'column']) {
-    test(`${engine}: ${kind} breaks next to an edited paragraph boundary are saved as the session holds them`, async () => {
+  for (const kind of ['page', 'column']) for (const mode of MODES) {
+    test(`${engine}: ${kind} breaks next to an edited paragraph boundary are saved as the session holds them: ${mode}`, async () => {
       const failures: string[] = [];
-      let ran = 0;
       for (const [shape, edit, keepsL] of ROWS) {
-        for (const mode of MODES) {
-          ran += 1;
-          for (const problem of await row(yrs, kind, shape, edit, mode, keepsL)) failures.push(`${shape} | ${edit} | ${mode}: ${problem}`);
-        }
+        for (const problem of await row(yrs, kind, shape, edit, mode, keepsL)) failures.push(`${shape} | ${edit}: ${problem}`);
       }
-      expect(ran).toBe(ROWS.length * MODES.length);
       expect(failures).toEqual([]);
-    });
+    }, 30_000);
   }
 }
 

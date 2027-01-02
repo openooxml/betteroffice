@@ -199,16 +199,16 @@ test('queued_drag_precedes_typing', async () => {
 });
 
 test('expanded_focus_wrapped_affinity', async () => {
-  const original = wasm.presentationDisplayListJson;
-  const wrapped = spyOn(wasm, 'presentationDisplayListJson').mockImplementation((...args) => {
-    const list = JSON.parse(original(...args));
-    const box = list.primitives.find((primitive: TextBoxPrimitive) => primitive.kind === 'textBox') as TextBoxPrimitive;
+  const original = wasm.presentationDisplayList;
+  const wrapped = spyOn(wasm, 'presentationDisplayList').mockImplementation((...args) => {
+    const list = original(...args);
+    const box = list.primitives.find((primitive) => primitive.kind === 'textBox') as TextBoxPrimitive;
     const first = box.lines[0]!;
     box.lines = [{ ...first, end: 5, caretStops: first.caretStops.filter((stop) => stop.position <= 5) },
       { ...first, start: 5, y: first.y + first.height,
         caretStops: first.caretStops.filter((stop) => stop.position >= 5) },
       ...box.lines.slice(1).map((line) => ({ ...line, y: line.y + first.height }))];
-    return JSON.stringify(list);
+    return list;
   });
   restorers.push(() => wrapped.mockRestore());
   const { stage, canvas, input, point } = await open();

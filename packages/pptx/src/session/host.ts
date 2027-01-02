@@ -14,12 +14,11 @@ import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
 import { presentationContexts } from '../wasm/presentationContext';
 import {
-  decodeTiffImage, initWasm, openPresentation, presentationDisplayListJson, presentationMetadata,
+  decodeTiffImage, initWasm, openPresentation, presentationMetadata, presentationSlideToSend,
   openPresentationReplayBaseline, presentationPeerHydration, presentationPeerMetadata,
-  presentationPeerDisplayListJson, registerPresentationPeerFonts, replayPresentation,
+  presentationPeerSlideToSend, registerPresentationPeerFonts, replayPresentation,
   type PresentationHandle, type PresentationPeerHandle,
 } from '../wasm/loader';
-import { frameAssetIds } from './frame';
 import { createMetafileSvg } from './metafileSvg';
 import { pngExportReply } from './pngExportReply';
 import { registerPresentationCommandHandlers } from './commandHost';
@@ -84,7 +83,6 @@ export function createPresentationSessionHost(
   let dirty = false;
   let epoch = 0;
   let metadataCache: { version: string; value: ReturnType<typeof presentationMetadata> } | undefined;
-  const encoder = new TextEncoder();
   const sentMedia = new Set<string>();
   const svgDecoder = createCommandSvgDecoder((request) =>
     transport.post({ protocol: 1, kind: 'event', name: 'svg-decode', payload: request }, [request.bytes]));
@@ -204,13 +202,12 @@ export function createPresentationSessionHost(
       if (!Number.isInteger(slideIndex) || slideIndex < 0 || slideIndex >= slideCount) {
         throw new RangeError('Slide index is out of range');
       }
-      const json = editor ? presentationPeerDisplayListJson(opened, slideIndex)
-        : presentationDisplayListJson(opened as PresentationHandle, slideIndex);
-      const displayList = encoder.encode(json).buffer;
+      const { pictures, sent: { buffer: displayList } } = editor ? presentationPeerSlideToSend(opened, slideIndex)
+        : presentationSlideToSend(opened as PresentationHandle, slideIndex);
       const media: PresentationWireFrame['media'] = [];
       const sources = new Map<string, Uint8Array>();
       let needsMetafiles = false;
-      for (const assetId of frameAssetIds(JSON.parse(json) as SlideDisplayList)) {
+      for (const assetId of pictures) {
         if (sentMedia.has(assetId)) continue;
         let bytes: Uint8Array;
         try { bytes = opened.mediaBytes(assetId); } catch { continue; }

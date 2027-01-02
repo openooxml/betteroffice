@@ -69,7 +69,7 @@ const MAX_ADJUSTMENT_INDEX: usize = 32;
 const MAX_PENDING_PICTURE_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(any(feature = "engine", test))]
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, hyperfly_core::typed::Encode)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SlideMetadata {
     id: String,
@@ -82,7 +82,7 @@ pub(crate) struct SlideMetadata {
 }
 
 #[cfg(any(feature = "engine", test))]
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, hyperfly_core::typed::Encode)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LayoutMetadata {
     part_path: String,
@@ -92,7 +92,7 @@ pub(crate) struct LayoutMetadata {
 }
 
 #[cfg(any(feature = "engine", test))]
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, hyperfly_core::typed::Encode)]
 pub(crate) struct DeckMetadata {
     slides: Vec<SlideMetadata>,
     layouts: Vec<LayoutMetadata>,
@@ -455,6 +455,35 @@ pub(crate) struct PublishedDeck {
     last_picture: u64,
 }
 
+/// Which state a published change makes out of which.
+#[cfg(any(feature = "engine", test))]
+#[derive(Serialize, hyperfly_core::typed::Encode)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChangeHead {
+    state: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<u64>,
+    slide_ids: Vec<String>,
+    changed: Vec<String>,
+    pictures: Vec<u64>,
+    /// Picture texts the reader does not hold, each as `[id, text]`.
+    added: Vec<[AddedPicture; 2]>,
+}
+
+#[cfg(any(feature = "engine", test))]
+#[derive(Serialize, hyperfly_core::typed::Encode)]
+#[serde(untagged)]
+enum AddedPicture {
+    Id(u64),
+    Text(String),
+}
+
+#[cfg(any(feature = "engine", test))]
+pub(crate) enum ChangePart<'a> {
+    Deck(&'a DeckSnapshot),
+    Slide(Box<SlideSnapshot>),
+}
+
 impl DeckSession {
     pub fn snapshot(&self) -> EditResult<DeckSnapshot> {
         snapshot_doc(&self.doc, &self.package)
@@ -463,10 +492,10 @@ impl DeckSession {
     /// The deck with only this slide, without unsaved picture texts; with none when it does not
     /// show such a slide.
     #[cfg(any(feature = "engine", test))]
-    pub(crate) fn slide_snapshot_json(&self, slide_id: &str) -> EditResult<String> {
+    pub(crate) fn slide_snapshot(&self, slide_id: &str) -> EditResult<DeckSnapshot> {
         let mut ids = live_slide_ids(&self.doc.transact())?;
         ids.retain(|id| id == slide_id);
-        change_json(&snapshot_selected_slides(
+        snapshot_selected_slides(
             &self.doc,
             &self.package,
             &ids,
@@ -474,25 +503,28 @@ impl DeckSession {
                 media: Some(&mut |_: &str, _: Arc<str>| String::new()),
                 ..Default::default()
             },
-        )?)
+        )
     }
 
-    /// The deck as a change to `published`, one JSON value per line: which state it makes out of
-    /// which, the deck without its slides, then each slide the reader does not hold as it is now.
+    /// The deck as a change to `published`, one JSON value per line: its head, the deck without
+    /// its slides, then each slide the reader does not hold as it is now.
     #[cfg(any(feature = "engine", test))]
-    pub(crate) fn publish_change(&self, published: &mut PublishedDeck) -> EditResult<String> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Head<'a> {
-            state: u64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            base: Option<u64>,
-            slide_ids: &'a [String],
-            changed: Vec<&'a String>,
-            pictures: Vec<u64>,
-            added: Vec<(u64, &'a str)>,
-        }
+    pub(crate) fn publish_change_json(&self, published: &mut PublishedDeck) -> EditResult<String> {
+        let (head, parts) = self.publish_change(published, |part| match part {
+            ChangePart::Deck(deck) => change_json(deck),
+            ChangePart::Slide(slide) => change_json(&slide),
+        })?;
+        Ok(format!("{}\n{}", change_json(&head)?, parts.join("\n")))
+    }
 
+    /// The deck as a change to `published`, and its parts as `write` makes them: the deck without
+    /// its slides, then each slide the reader does not hold as it is now.
+    #[cfg(any(feature = "engine", test))]
+    pub(crate) fn publish_change<T>(
+        &self,
+        published: &mut PublishedDeck,
+        write: impl Fn(ChangePart<'_>) -> EditResult<T>,
+    ) -> EditResult<(ChangeHead, Vec<T>)> {
         let unpublished = self.unpublished_slides()?;
         let txn = self.doc.transact();
         let slides = required_map(&txn, SLIDES)?;
@@ -501,7 +533,8 @@ impl DeckSession {
         let slide_ids = live_slide_ids(&txn)?;
         let mut last_picture = published.last_picture;
         let mut changed = Vec::new();
-        let mut lines = change_json(&snapshot_with_slides(&txn, &self.package, Vec::new())?)?;
+        let deck = snapshot_with_slides(&txn, &self.package, Vec::new())?;
+        let mut parts = vec![write(ChangePart::Deck(&deck))?];
         for id in &slide_ids {
             let held = published.slides.get(id);
             if held.is_some() && unpublished.as_ref().is_some_and(|ids| !ids.contains(id)) {
@@ -533,8 +566,7 @@ impl DeckSession {
                     ..Default::default()
                 },
             )?;
-            lines.push('\n');
-            lines.push_str(&change_json(&slide)?);
+            parts.push(write(ChangePart::Slide(Box::new(slide)))?);
             changed.push((id, pictures));
         }
         let base = (published.state > 0).then_some(published.state);
@@ -546,23 +578,23 @@ impl DeckSession {
             .into_iter()
             .map(|(id, pictures)| {
                 published.slides.insert(id.clone(), pictures);
-                id
+                id.clone()
             })
             .collect();
         self.mark_published();
         let pictures = || published.slides.values().flat_map(BTreeMap::values);
-        let head = change_json(&Head {
+        let head = ChangeHead {
             state: published.state,
             base,
-            slide_ids: &slide_ids,
             changed,
             pictures: pictures().map(|(id, _)| *id).collect(),
             added: pictures()
                 .filter(|(id, _)| *id > sent_pictures)
-                .map(|(id, text)| (*id, text.as_ref()))
+                .map(|(id, text)| [AddedPicture::Id(*id), AddedPicture::Text(text.to_string())])
                 .collect(),
-        })?;
-        Ok(format!("{head}\n{lines}"))
+            slide_ids,
+        };
+        Ok((head, parts))
     }
 
     #[cfg(any(feature = "engine", test))]
@@ -5529,12 +5561,13 @@ mod tests {
                     }
                 }
             }
-            let text = session.publish_change(&mut self.published).unwrap();
+            let text = session.publish_change_json(&mut self.published).unwrap();
             let mut lines = text
                 .lines()
                 .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
             let head = lines.next().unwrap();
             let mut deck = lines.next().unwrap();
+            assert_eq!(deck["slides"], serde_json::json!([]));
             assert_eq!(head["base"].as_u64().unwrap_or(0), self.state);
             self.state = head["state"].as_u64().unwrap();
             for added in head["added"].as_array().unwrap() {
@@ -5594,7 +5627,7 @@ mod tests {
             .id
             .clone();
         let picture = insert_png(&session, b"abc");
-        let selection = session.slide_snapshot_json(&picture.slide_id).unwrap();
+        let selection = change_json(&session.slide_snapshot(&picture.slide_id).unwrap()).unwrap();
         assert!(!selection.contains("YWJj"));
         let inserted = reader.read(&session);
         let id = reader.picture(&picture).unwrap();
@@ -5613,7 +5646,14 @@ mod tests {
         session
             .remove_shape(&context, &picture.slide_id, &picture.shape_id)
             .unwrap();
-        assert_eq!(reader.read(&session)["pictures"], serde_json::json!([]));
+        let refused = session.publish_change(&mut reader.published, |part| match part {
+            ChangePart::Deck(_) => Ok(()),
+            ChangePart::Slide(_) => Err(EditError::Json("full".into())),
+        });
+        assert!(refused.is_err());
+        let removed = reader.read(&session);
+        assert_eq!(removed["changed"], serde_json::json!([picture.slide_id]));
+        assert_eq!(removed["pictures"], serde_json::json!([]));
         assert_eq!(reader.picture(&picture), None);
         assert_eq!(reader.read(&session)["changed"], serde_json::json!([]));
     }
@@ -5711,7 +5751,7 @@ mod tests {
             }
         }
         let read = |session: &DeckSession, id: &str| -> serde_json::Value {
-            serde_json::from_str(&session.slide_snapshot_json(id).unwrap()).unwrap()
+            serde_json::to_value(session.slide_snapshot(id).unwrap()).unwrap()
         };
         let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
         let session = DeckSession::open(deck, 101).unwrap();

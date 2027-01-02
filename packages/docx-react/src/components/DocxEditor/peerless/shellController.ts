@@ -1562,7 +1562,10 @@ export function createPeerlessShellController(initial: Options) {
     }
     return result;
   };
+  let openText: (() => Promise<void>) | null = null;
   const save = async (mode: 'manual' | 'autosave') => {
+    // An automatic save leaves the text somebody is typing in a field where it is.
+    if (mode === 'manual') await openText?.();
     const current = await flushComments();
     let info: DocxEditorSaveInfo | undefined;
     const result = await options.save?.(report => { info = report; });
@@ -1714,6 +1717,8 @@ export function createPeerlessShellController(initial: Options) {
   return {
     commands, ref, read, readAt, query, applyQuery, submit, replaceMatches, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
     autosave: () => save('autosave'),
+    /** Has `write` write the text that stands in an open field ahead of each manual save, until the returned function is called. */
+    onManualSave: (write: () => Promise<void>) => { openText = write; return () => { if (openText === write) openText = null; }; },
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,
     commentComposer(open: boolean) {

@@ -1,7 +1,7 @@
 //! The entries that make a part belong to the package: its content type and its relationship
 //! from the main document.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::section_patch::{Node, insert_child, nodes};
 use super::xml_writer::escape_xml;
@@ -117,6 +117,18 @@ pub(super) fn story_parts(xml: &str, document: &str) -> Vec<String> {
         stories.extend(path.filter(|path| !stories.contains(path)));
     }
     stories
+}
+
+/// What each relationship in `xml` points at, by its ID.
+pub(super) fn targets(xml: &str) -> HashMap<String, String> {
+    let mut targets = HashMap::new();
+    for node in nodes(xml, &BTreeMap::new()).iter().flatten() {
+        let value = |name| unescaped(xml, attribute(&node.tag, name)?);
+        if let (Some(id), Some(target)) = (value("Id"), value("Target")) {
+            targets.insert(id, target);
+        }
+    }
+    targets
 }
 
 /// `path` as spelled in `parts` when it is there.

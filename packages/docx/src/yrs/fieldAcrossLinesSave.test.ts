@@ -306,9 +306,9 @@ describe('a field that Word put in with Track Changes on and that stands in seve
         expect(file.replace(/[[\]]/g, ''), file).toContain('/Tw}XNext/');
       }
     });
-    it(`loses no word and breaks no field in random documents somebody types in: ${how}`, async () => {
+    for (const first of [1, 16, 31, 46]) it(`loses no word and breaks no field in random documents somebody types in, ${first} to ${first + 14}: ${how}`, async () => {
       let stayed = 0;
-      for (let seed = 1; seed <= 60; seed += 1) {
+      for (let seed = first; seed < first + 15; seed += 1) {
         let state = (seed * 2654435761 + (alone ? 977 : 131)) >>> 0, letter = 0;
         const below = (count: number) => {
           for (const by of [13, -17, 5]) state = (state ^ (by > 0 ? state << by : state >>> -by)) >>> 0;
@@ -350,7 +350,7 @@ describe('a field that Word put in with Track Changes on and that stands in seve
           }
         }
       }
-      expect(stayed).toBeGreaterThan(45);
+      expect(stayed).toBeGreaterThan(11);
     });
   }
 });

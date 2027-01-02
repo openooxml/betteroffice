@@ -14,7 +14,7 @@ import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
-import { partOf, replaceModelSaveMember } from '../docx/modelSave';
+import { holdsPassages, partOf, replaceModelSaveMember } from '../docx/modelSave';
 import { serializeSectionProperties } from '../docx/serializer';
 import type { Comment, Paragraph, Watermark } from '../types/content';
 import type { BlockContent, Document, ParagraphContent, SectionProperties } from '../types/document';
@@ -867,9 +867,14 @@ export async function writeSessionSaveInternal(
   engineProgress();
   const refuse = (message: string) => new DocxSectionError('unsupported', message);
   const opened = skipMutations === 'check' && !options.commentDeletion ? materialized() : null;
-  const beside = opened ? sectionsBeside(output, opened, capture.identities) : undefined;
+  let beside = opened ? sectionsBeside(output, opened, capture.identities) : undefined;
   // Lines of the source bring its sections, which have to be told to be written as they are now.
   let keepsBody = beside ? beside.told || (sectionPlan === undefined && !beside.changed) : sectionPlan === undefined && (skipMutations !== 'check' || !!options.commentDeletion);
+  // Where its sections cannot be set in the lines of an edited text with passages that only some people may edit, it is written from the document.
+  if ((sectionPlan || beside?.changed) && !capture.plan.patchedParts.some(({ part }) => part === bodyPart) && holdsPassages(sourceBuffer, bodyPart)) {
+    beside = undefined;
+    keepsBody = sectionPlan === undefined;
+  }
   const defined = session.createdListDefinitions?.() ?? [];
   const references = defined.length ? createdListReferences(output) : undefined;
   const inUse = references

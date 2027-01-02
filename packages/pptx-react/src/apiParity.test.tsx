@@ -542,13 +542,15 @@ for (const route of ['worker', 'in-thread'] as const) {
             if (!(caught instanceof Error)) throw caught;
             error = caught;
           }
+          if (label === 'array rect') expect(error?.message).toBe(engineKind === 'native' ? undefined : 'rect must be an object');
           const start = commands?.length ?? 0;
           const operation = Reflect.apply(access.addPicture, access, args);
           if (label === columnCase) {
             if (!error) throw new Error('Expected the direct picture draft to fail parsing');
             const message = error.message.replace(/(\bcolumn )(\d+)$/, (_match, prefix, column) =>
               prefix + (Number(column) - '"extra":true,'.length));
-            expect(message).not.toBe(error.message);
+            if (engineKind === 'native') expect(message).not.toBe(error.message);
+            else expect(message).toBe('name must be text');
             await expectDirectError(operation, error, message);
           } else if (error) await expectDirectError(operation, error);
           else expect(await operation).toEqual(receipt);

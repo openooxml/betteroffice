@@ -465,6 +465,7 @@
         "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.4.2",
         "@types/node": "^26.0.0",
+        "hyperfly": "1.1.2",
         "tsup": "^8.5.1",
         "typescript": "^6.0.3",
       },

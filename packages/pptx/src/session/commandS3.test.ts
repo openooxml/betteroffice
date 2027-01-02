@@ -39,7 +39,7 @@ function selection(story: PptxStoryText, anchor = 0, focus = anchor): Presentati
     anchor, focus, affinity: 'downstream', canResize: true };
 }
 
-async function open(bytes?: Uint8Array) {
+async function open(bytes?: Uint8Array, prepare?: (handle: wasm.PresentationHandle) => void, options?: { readOnly?: boolean }) {
   const pair = createInProcessPair();
   const registration = registerPresentationCommandHandlers({ initWasm: async () => {
     await wasm.initWasm(await readFile(new URL('../wasm/generated/pptx_wasm_bg.wasm', import.meta.url)));
@@ -48,6 +48,7 @@ async function open(bytes?: Uint8Array) {
   const original = wasm.openPresentation;
   const opened = spyOn(wasm, 'openPresentation').mockImplementation((...args) => {
     handle = original(...args);
+    prepare?.(handle);
     return handle;
   });
   createSessionHost<PresentationCommandMethods, PresentationCommandEvents, null>(pair.host, {
@@ -58,10 +59,10 @@ async function open(bytes?: Uint8Array) {
   try {
     const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
     const state = await rpc.call.openCommandEditor(new Uint8Array(bytes ?? await deck(['alpha'])).buffer,
-      { ...identity, fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font).buffer }] });
+      { ...identity, ...options, fonts: [{ family: 'Liberation Sans', bytes: new Uint8Array(font).buffer }] });
     const result = (await rpc.call.readEditor({ ...identity, seq: 0 })).result;
     if (!result.ok) throw new Error(result.failure.message);
-    return { state, story: result.stories[0]!, stories: result.stories, handle: () => handle!,
+    return { state, story: result.stories[0]!, stories: result.stories, handle: () => handle!, rpc,
       command(state: PresentationCommandAck, seq: number, intent: unknown, afterSeq?: number) {
         return rpc.call.command({ ...identity, seq, basis: { epoch: state.epoch, version: state.version },
           ...(afterSeq === undefined ? {} : { afterSeq }), ...(intent as PresentationCommandIntent) } as PresentationCommandEnvelope);
@@ -467,7 +468,7 @@ test('font_size_steps_above_400_are_monotonic_and_share_validation_bound', async
 test('typing_does_not_add_a_full_slide_formatting_pass', async () => {
   const session = await open();
   const layout = spyOn(session.handle(), 'layoutSlide');
-  const frames = spyOn(wasm, 'presentationDisplayListJson');
+  const frames = spyOn(wasm, 'presentationDisplayList');
   try {
     const selected = await session.command(session.state, 1, { kind: 'setSelection', payload: {
       ...input, selection: selection(session.story, 2) } });
@@ -482,30 +483,90 @@ test('typing_does_not_add_a_full_slide_formatting_pass', async () => {
   } finally { layout.mockRestore(); frames.mockRestore(); await session.dispose(); }
 });
 
+/** The formatting of the shown slide's texts is asked for in the first timer after an opening. */
+const shown = () => new Promise((next) => setTimeout(next));
+
+/** Holds that timer, the only one that is set without a delay, until it is let go. */
+function holdShown(): { release(): void; restore(): void } {
+  const real = globalThis.setTimeout;
+  let held: (() => void) | undefined;
+  const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, delay?: number, ...given: unknown[]) => {
+    if (delay !== undefined || held) return real(run, delay, ...given);
+    held = run;
+    return 0;
+  }) as unknown as typeof setTimeout);
+  return { release() { expect(held).toBeDefined(); held!(); }, restore: () => timers.mockRestore() };
+}
+
 test('formatting_projection_invalidates_only_the_changed_story', async () => {
   const session = await open(await deck(['alpha', 'beta']));
+  await shown();
   const formatting = spyOn(wasm, 'presentationStoryFormatting');
   try {
     const selected = await session.command(session.state, 1, { kind: 'setSelection', payload: {
       ...input, selection: selection(session.story, 2) } });
-    expect(formatting).toHaveBeenCalledTimes(1);
+    expect(formatting).toHaveBeenCalledTimes(0);
     const repeated = await session.command(selected, 2, { kind: 'setSelection', payload: {
       ...input, selection: selection(session.story, 3) } });
-    expect(formatting).toHaveBeenCalledTimes(1);
+    expect(formatting).toHaveBeenCalledTimes(0);
     const other = await session.command(repeated, 3, { kind: 'formatText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(session.stories[1]!, 0, 4) }, patch: { fontSizePt: 36 } } });
-    expect(formatting).toHaveBeenCalledTimes(2);
+    expect(formatting).toHaveBeenCalledTimes(1);
     const returned = await session.command(other, 4, { kind: 'setSelection', payload: {
       ...input, selection: selection(session.story, 3) } });
-    expect(formatting).toHaveBeenCalledTimes(2);
+    expect(formatting).toHaveBeenCalledTimes(1);
     const typed = await session.command(returned, 5, { kind: 'insertText', payload: { ...input,
       at: { source: 'afterSeq', seq: 4 }, text: 'Z' } }, 4);
-    expect(formatting).toHaveBeenCalledTimes(3);
+    expect(formatting).toHaveBeenCalledTimes(2);
     expect(typed.editState.toolbar.formatting?.fontSizePt).toBe(24);
     await session.command(typed, 6, { kind: 'formatText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(session.story, 0, 6) }, patch: { fontSizePt: 48 } } });
-    expect(formatting).toHaveBeenCalledTimes(4);
+    expect(formatting).toHaveBeenCalledTimes(3);
   } finally { formatting.mockRestore(); await session.dispose(); }
+});
+
+test.each([['before', false], ['after', true]])('a text that a colleague formats %s its formatting is asked for ahead shows theirs', async (_, late) => {
+  const bytes = await deck(['alpha', 'beta']);
+  const asked = spyOn(wasm, 'presentationStoryFormatting');
+  const ahead = holdShown();
+  const session = await open(bytes).catch((error) => { ahead.restore(); asked.mockRestore(); throw error; });
+  const ours = session.handle();
+  const colleague = wasm.openPresentation(bytes, { clientId: 9, initialUpdate: ours.encodeStateAsUpdate() });
+  try {
+    if (late) ahead.release();
+    expect(asked).toHaveBeenCalledTimes(late ? 1 : 0);
+    colleague.formatText(session.story.storyId, 0, 5, { fontSizePt: 48, italic: true });
+    const update = new Uint8Array(colleague.encodeDiff(ours.encodeStateVector())).buffer;
+    const remote = await session.command(session.state, 1, { kind: 'applyRemoteUpdate', payload: { ...input, undoGroup: 'remote', bytes: update } });
+    expect(remote.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    if (!late) ahead.release();
+    const selected = await session.command(remote, 2, { kind: 'setSelection', payload: { ...input, selection: selection(session.story, 5) } });
+    expect(asked).toHaveBeenCalledTimes(late ? 2 : 1);
+    expect(selected.editState.toolbar.formatting).toMatchObject({ fontSizePt: 48, italic: true });
+    const typed = await session.command(selected, 3, { kind: 'insertText', payload: { ...input, at: { source: 'afterSeq', seq: 2 }, text: 'Z' } }, 2);
+    expect(typed.editState.toolbar.formatting).toMatchObject({ fontSizePt: 48, italic: true });
+  } finally { ahead.restore(); asked.mockRestore(); colleague.dispose(); await session.dispose(); }
+});
+
+test('a text changed at once after the opening shows its own formatting', async () => {
+  const ahead = holdShown();
+  const session = await open(await deck(['alpha', 'beta'])).catch((error) => { ahead.restore(); throw error; });
+  try {
+    const changed = await session.command(session.state, 1, { kind: 'formatText', payload: { ...input,
+      at: { source: 'confirmed', selection: selection(session.story, 0, 5) }, patch: { fontSizePt: 36 } } });
+    ahead.release();
+    const selected = await session.command(changed, 2, { kind: 'setSelection', payload: { ...input, selection: selection(session.story, 2) } });
+    expect(selected.editState.toolbar.formatting).toMatchObject({ fontSizePt: 36 });
+  } finally { ahead.restore(); await session.dispose(); }
+});
+
+test('nothing is asked for ahead of somebody who may only read', async () => {
+  const asked = spyOn(wasm, 'presentationStoryFormatting');
+  const session = await open(undefined, undefined, { readOnly: true });
+  try {
+    await shown();
+    expect(asked).not.toHaveBeenCalled();
+  } finally { asked.mockRestore(); await session.dispose(); }
 });
 
 test('undefined_format_patch_preserves_marks_and_validates_keys', async () => {
@@ -679,4 +740,69 @@ test('strike_turned_on_at_the_caret_inside_a_no_strike_run_types_its_own_struck_
     expect(struck[0]).toContain('strike="sngStrike"');
     expect(after.filter((run) => run.includes('strike="noStrike"'))).toHaveLength(2);
   } finally { await session.dispose(); }
+});
+
+/** The deck with texts in a group in a group, in a table and in a table of that group. */
+async function nestedTexts(): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(await deck(['alpha', 'beta']));
+  const path = 'ppt/slides/slide1.xml';
+  const frame = (tag: string) => `<${tag}><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>${tag === 'a:xfrm' ? '<a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/>' : ''}</${tag}>`;
+  const body = (text: string) => `<a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p>`;
+  const named = (kind: string, id: number, more = '') => `<p:${kind}><p:cNvPr id="${id}" name="N${id}"/>${more}<p:nvPr/></p:${kind}>`;
+  const shape = (id: number, text: string) => `<p:sp>${named('nvSpPr', id, '<p:cNvSpPr/>')}<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr><p:txBody>${body(text)}</p:txBody></p:sp>`;
+  const table = (id: number, cells: string[]) => `<p:graphicFrame>${named('nvGraphicFramePr', id, '<p:cNvGraphicFramePr/>')}${frame('p:xfrm')}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${cells.map(() => '<a:gridCol w="457200"/>').join('')}</a:tblGrid><a:tr h="457200">${cells.map((text) => `<a:tc><a:txBody>${body(text)}</a:txBody><a:tcPr/></a:tc>`).join('')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+  const group = (id: number, inside: string) => `<p:grpSp>${named('nvGrpSpPr', id, '<p:cNvGrpSpPr/>')}<p:grpSpPr>${frame('a:xfrm')}</p:grpSpPr>${inside}</p:grpSp>`;
+  const xml = await zip.file(path)!.async('string');
+  zip.file(path, xml.replace('</p:spTree>', `${group(50, shape(51, 'one deep') + group(52, shape(53, 'two deep') + table(54, ['cell in group'])))}${table(55, ['cell', 'next cell'])}</p:spTree>`));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test.each([['from what was read', false], ['from the engine when they were not in it', true]])('an opening has every text of a slide %s', async (_, hidden) => {
+  const asked: string[] = [];
+  const session = await open(await nestedTexts(), (handle) => {
+    const { story, readCommandContent } = handle;
+    handle.story = (id) => { asked.push(id); return story(id); };
+    handle.readCommandContent = (request) => {
+      const content = readCommandContent(request);
+      return hidden && content.ok ? { ...content, slides: content.slides.map((slide) => ({ ...slide, shapes: [] })) } : content;
+    };
+  });
+  try {
+    expect(session.stories.map(({ text }) => text)).toEqual(expect.arrayContaining(['alpha', 'one deep', 'two deep', 'cell', 'next cell', 'beta']));
+    expect(asked.sort()).toEqual(hidden ? session.stories.map(({ storyId }) => storyId).sort() : []);
+    let state = session.state as PresentationCommandAck;
+    let seq = 0;
+    for (const story of session.stories) {
+      state = await session.command(state, seq += 1, { kind: 'insertText', payload: { ...input,
+        at: { source: 'confirmed', selection: selection(story, story.text.length) }, text: '!' } });
+      expect(state.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect(session.handle().story(story.storyId).paragraphs.map(({ runs }) => runs.map(({ text }) => text).join('')).join('\n')).toBe(`${story.text}!`);
+    }
+  } finally { await session.dispose(); }
+});
+
+test('an engine that stops while nobody waits is told to whoever asks next', async () => {
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  const formatting = spyOn(wasm, 'presentationStoryFormatting').mockImplementation(() => { throw trap; });
+  let session: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    await expect((async () => {
+      session = await open();
+      await shown();
+      formatting.mockRestore();
+      await session.command(session.state, 1, { kind: 'insertText', payload: { ...input,
+        at: { source: 'confirmed', selection: selection(session.story) }, text: 'Z' } });
+    })()).rejects.toMatchObject({ name: 'SessionFailure', code: 'trap', message: trap.message });
+  } finally { formatting.mockRestore(); await session?.dispose(); }
+});
+
+test('a text whose formatting the engine refuses ahead is typed into as before', async () => {
+  const formatting = spyOn(wasm, 'presentationStoryFormatting').mockImplementationOnce(() => { throw new Error('no formatting'); });
+  const session = await open();
+  try {
+    await shown();
+    const typed = await session.command(session.state, 1, { kind: 'insertText', payload: { ...input,
+      at: { source: 'confirmed', selection: selection(session.story) }, text: 'Z' } });
+    expect(typed.outcomes).toEqual([{ seq: 1, status: 'applied', committed: true }]);
+  } finally { formatting.mockRestore(); await session.dispose(); }
 });

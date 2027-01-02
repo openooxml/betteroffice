@@ -17,7 +17,7 @@ use crate::shape::Shape;
 use crate::xml::parse_javascript_integer_prefix;
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::{S13SpliceAnchor, S13SplicedPart};
+use super::paragraph_ids::{S13SpliceAnchor, S13SplicedPart, S13StayedUnits};
 use super::paragraph_patch::NamespaceScopes;
 use super::s13::element_span;
 use super::table_splice::ChangedTables;
@@ -3991,6 +3991,12 @@ fn keeps_unusual_spots(
         )
 }
 
+/// The source paragraphs that hold nothing of another one, and of which nothing went to another one.
+fn own_lines(part: &S13SplicedPart) -> BTreeMap<u32, &S13StayedUnits> {
+    let alone = part.stayed.iter().filter(|line| line.alone());
+    alone.map(|line| (line.ordinal, line)).collect()
+}
+
 /// Whether beside a table written anew a line may keep what was deleted from it, or markup of a
 /// line that went. Where that can be, the part is written whole.
 fn lines_keep_lost(
@@ -4474,7 +4480,9 @@ fn splice_story_part_inner(
     if !part.table_patches.is_empty() && super::permissions::has_markers(&output) {
         // These are written short, or with their marks, without a plan for the table too.
         let placed = !whole && lines_alone || row_plan;
-        let opened = super::permissions::opened(&source, &output, recorded, placed, &merged, &lost);
+        let own = own_lines(part);
+        let opened =
+            super::permissions::opened(&source, &output, recorded, placed, &own, &merged, &lost);
         let mut opened = match opened {
             Some(opened) => opened,
             // Without the plan for the tables the same text is written, with all its markers. One that
@@ -5144,14 +5152,15 @@ pub(crate) fn splice_source_direct(
     let restructured = !part.table_patches.is_empty() || !rows.edits.is_empty();
     let (mut anew, mut loose) = (false, BTreeSet::new());
     if restructured {
-        // Any other reason to refuse a changed table alone holds here as well, and which words a
-        // passage only some may edit holds beside a changed row is not known.
+        // Any other reason to refuse a changed table alone holds here as well. Which words a passage
+        // only some may edit holds beside a row changed without a plan for its table is not known.
         anew = part.table_patches.iter().any(|table| table.whole)
             || !super::table_splice::only_rows_change(&tables);
         let written = &recorded.written;
         if marks_agree_between(source, serialized, &spans, written, &inserted)?
             || anew && lines_keep_lost(source, &spans, written, [&changed, &removed], &inserted)
-            || super::permissions::has_markers(source)
+            || part.table_patches.iter().all(|table| table.row_plan)
+                && super::permissions::has_markers(source)
         {
             return None;
         }
@@ -5269,8 +5278,15 @@ pub(crate) fn splice_source_direct(
         }
         rendered.extend(edited.iter().cloned());
     }
-    let tables =
-        super::table_splice::patch_tables(&tables, &rendered, &removed, None, Some(&loose))?;
+    let beside_lines = tables.permissions_beside_lines();
+    let merged = tables.merged_rows();
+    let tables = super::table_splice::patch_tables(
+        &tables,
+        &rendered,
+        &removed,
+        beside_lines.as_ref(),
+        Some(&loose),
+    )?;
     if !rows.inserted.is_disjoint(&tables.inserted) {
         return None;
     }
@@ -5314,7 +5330,7 @@ pub(crate) fn splice_source_direct(
     if !unique_ranges(&source, fragments.iter().copied())? {
         return None;
     }
-    let written = fragments.concat();
+    let mut written = fragments.concat();
     if restructured {
         let moved = !recorded.moved_field_ends.is_empty();
         if moved && !keeps_field_characters(&source, &written)
@@ -5322,6 +5338,18 @@ pub(crate) fn splice_source_direct(
         {
             return None;
         }
+    }
+    if !part.table_patches.is_empty() && super::permissions::has_markers(&source) {
+        // The marks of joined lines are placed first, as what is judged here has to stay out.
+        let joined = super::permissions::marks_at_joints(&source, part, recorded, &written);
+        written = joined.unwrap_or(written);
+        let (own, none) = (own_lines(part), BTreeSet::new());
+        let mut opened =
+            super::permissions::opened(&source, &written, recorded, false, &own, &merged, &none)?;
+        if !part.table_patches.iter().any(|table| table.whole) {
+            opened.extend(beside_lines.unwrap_or_default());
+        }
+        written = super::permissions::without(&written, &opened)?;
     }
     replace_reasons.extend(tables.reasons);
     Some(written)

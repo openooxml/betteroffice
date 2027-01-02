@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::sync::Arc;
 
-use ooxml_drawingml::json::to_text;
+use ooxml_drawingml::json::{from_text, to_text};
 use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 #[cfg(feature = "engine")]
@@ -27,6 +27,7 @@ use crate::{
     TextRunSnapshot, TextStyle, TextStylePatch,
 };
 
+mod empty_style;
 mod source_paragraphs;
 
 const UNDERLINE_TYPES: [&str; 18] = [
@@ -292,11 +293,7 @@ fn seed_linked_story(
         }
         if fields.iter().any(Option::is_some) {
             fields.reverse();
-            marker.insert(
-                txn,
-                links::EMPTY_FIELDS,
-                serde_json::to_string(&fields).unwrap(),
-            );
+            marker.insert(txn, links::EMPTY_FIELDS, to_text(&fields));
         }
     }
     Ok(())
@@ -2307,8 +2304,7 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
                 {
                     runs.push(TextRunSnapshot {
                         text: String::new(),
-                        style: serde_json::from_str(&json)
-                            .map_err(|error| EditError::InvalidState(error.to_string()))?,
+                        style: from_text(&json).map_err(EditError::InvalidState)?,
                     });
                 }
                 paragraphs.push(ParagraphSnapshot {

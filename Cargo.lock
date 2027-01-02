@@ -265,6 +265,7 @@ dependencies = [
  "serde_json",
  "tiff",
  "weezl",
+ "zmij",
 ]
 
 [[package]]
@@ -469,6 +470,7 @@ dependencies = [
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-pptx-parse",
+ "hyperfly-core",
  "js-sys",
  "serde",
  "serde_json",
@@ -490,6 +492,7 @@ dependencies = [
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
  "betteroffice-pptx-render",
+ "hyperfly-core",
  "serde",
  "serde_json",
  "yrs",
@@ -502,6 +505,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-opc",
+ "hyperfly-core",
  "libm",
  "proptest",
  "quick-xml",
@@ -538,6 +542,7 @@ dependencies = [
  "betteroffice-opc",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
+ "hyperfly-core",
  "libc",
  "libm",
  "serde",
@@ -2933,7 +2938,7 @@ dependencies = [
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=1bef88b99037fdd05488d788fe68bf79d8845246#1bef88b99037fdd05488d788fe68bf79d8845246"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=e570e195acfb05803e5f413326c2ba98759a4171#e570e195acfb05803e5f413326c2ba98759a4171"
 dependencies = [
  "arc-swap",
  "async-lock",

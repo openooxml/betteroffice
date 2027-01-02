@@ -6,6 +6,7 @@ use std::ops::Range;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
 use crate::serializer::context::RecordedParagraphs;
+use crate::serializer::paragraph_ids::S13StayedUnits;
 use crate::serializer::splice::{paragraph_span, recorded_entries};
 
 struct Reach {
@@ -106,6 +107,11 @@ fn open_part(xml: &str, id: &str, reached: bool) -> Option<(Vec<char>, Range<usi
     Some((line.text, part))
 }
 
+/// Whether the line `xml` holds an end of the permission `id`.
+fn holds_end(xml: &str, id: &str) -> bool {
+    super::read(xml).is_some_and(|line| line.markers.iter().any(|at| at.id == id))
+}
+
 /// Whether the text that stayed in front of an edit of a line and behind it is open only where it
 /// was.
 fn keeps_shut(
@@ -125,14 +131,16 @@ fn keeps_shut(
 
 /// The permissions of `output` that open more than in `source`. Each line one reaches has to
 /// stand as it did there, open at least as far, or be new and empty. Where the marks were
-/// `placed` with a changed line, only the text that stayed in it is asked. That does not go for a
-/// passage for some columns in the `merged` rows, where it may reach what another cell held, nor
-/// for the `lost` ones, which that text does not hold.
+/// `placed` with a changed line, only the text that stayed in it is asked; where a permission
+/// reached one of its `own`, which hold nothing of another line, each character of it. That does
+/// not go for a passage for some columns in the `merged` rows, where it may reach what another cell
+/// held, nor for the `lost` ones, which that text does not hold.
 pub(crate) fn opened(
     source: &str,
     output: &str,
     recorded: &RecordedParagraphs,
     placed: bool,
+    own: &BTreeMap<u32, &S13StayedUnits>,
     merged: &[Range<usize>],
     lost: &BTreeSet<String>,
 ) -> Option<BTreeSet<String>> {
@@ -173,7 +181,8 @@ pub(crate) fn opened(
                 .filter(|reach| in_columns(&reach.columns, source_cells.get(&was.start)))
                 .find_map(|reach| within(&reach.span, was))
         };
-        let placed = placed && !lost.contains(id);
+        let stays = !lost.contains(id);
+        let placed = placed && stays;
         for Reach { span, columns } in reaches {
             let may_reach =
                 |row: &dyn Fn(&Range<usize>) -> bool| columns.is_some() && merged.iter().any(row);
@@ -193,13 +202,18 @@ pub(crate) fn opened(
                     let was = before(was)?;
                     return Some(was.start <= open.start && open.end <= was.end);
                 }
-                let before = open_part(&source[was.clone()], id, before(was).is_some());
-                let edit = before.zip(open_part(xml, id, true));
-                Some(
-                    placed
-                        && !may_reach(&|row| row.contains(&was.start))
-                        && edit.is_none_or(|(was, now)| keeps_shut(was, now)),
-                )
+                if may_reach(&|row| row.contains(&was.start)) {
+                    return Some(false);
+                }
+                let line = &source[was.clone()];
+                let reached = before(was).is_some();
+                if placed {
+                    let edit = open_part(line, id, reached).zip(open_part(xml, id, true));
+                    return Some(edit.is_none_or(|(was, now)| keeps_shut(was, now)));
+                }
+                let held = reached || columns.is_none() && holds_end(line, id);
+                let units = own.get(ordinal).filter(|_| stays && held)?;
+                super::by_letter::stays_shut(line, xml, id, units)
             };
             let first = written.partition_point(|(line, _)| line.end <= span.start);
             let mut reached =

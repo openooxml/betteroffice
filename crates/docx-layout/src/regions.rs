@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::display_list::{PageBordersIn, WatermarkIn, optional_field};
 use crate::footnotes::NoteLayoutInput;
 use crate::measure_blocks::MeasurementConfig;
 use crate::types::{
-    ColumnLayout, HeaderFooterRefs, Input, Layout, LayoutBlock, NoteAreaContract, PageMargins, Size,
+    ColumnLayout, HeaderFooterRefs, Input, Layout, LayoutBlock, LayoutNumber, NoteAreaContract,
+    PageMargins, Size,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -19,17 +21,41 @@ pub struct DocumentRegions {
     pub headers_footers: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_areas: Option<Vec<NoteAreaContract>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub watermark: Option<WatermarkIn>,
     /// Each header part's own watermark, by relationship id.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub header_watermarks: BTreeMap<String, Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "header_watermarks"
+    )]
+    pub header_watermarks: BTreeMap<String, WatermarkIn>,
     #[serde(default)]
     pub note_settings: NoteSettings,
     #[serde(default)]
     pub even_and_odd_headers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<AuthoredRegionSettings>,
+}
+
+fn header_watermarks<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<BTreeMap<String, WatermarkIn>, D::Error> {
+    #[derive(Deserialize)]
+    struct Mark(
+        #[serde(deserialize_with = "crate::display_list::optional_object")] Option<WatermarkIn>,
+    );
+
+    let marks: Option<BTreeMap<String, Mark>> = crate::display_list::optional_object(reader)?;
+    Ok(marks
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(id, Mark(mark))| mark.map(|mark| (id, mark)))
+        .collect())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -51,10 +77,18 @@ pub struct RegionSection {
     pub header_distance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer_distance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_borders: Option<Box<PageBordersIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub watermark: Option<WatermarkIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical_align: Option<String>,
     #[serde(default)]
@@ -69,11 +103,89 @@ pub struct RegionSection {
     pub section_start: Option<crate::types::SectionBreakType>,
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AuthoredCompatibilityFlags {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub adjust_line_height_in_table: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub allow_space_of_same_style_in_table: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub balance_single_byte_double_byte_width: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub compatibility_mode: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub do_not_expand_shift_return: Option<Option<bool>>,
+    #[serde(rename = "doNotUseHTMLParagraphAutoSpacing")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub do_not_use_html_paragraph_auto_spacing: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub no_leading: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub suppress_sp_bf_after_pg_brk: Option<Option<bool>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub use_word97_line_break_rules: Option<Option<bool>>,
+}
+
+#[doc(hidden)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DocumentGrid {
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub char_space: Option<Option<LayoutNumber>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub line_pitch: Option<Option<LayoutNumber>>,
+    #[serde(rename = "type")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_field"
+    )]
+    pub grid_type: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthoredRegionSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compatibility_flags: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub compatibility_flags: Option<AuthoredCompatibilityFlags>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote_pr: Option<NoteProperties>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,8 +197,12 @@ pub struct AuthoredRegionSettings {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthoredSectionProperties {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc_grid: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub doc_grid: Option<DocumentGrid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_width: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,10 +251,18 @@ pub struct AuthoredSectionProperties {
     pub even_and_odd_headers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_numbering: Option<PageNumbering>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_borders: Option<Box<PageBordersIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub watermark: Option<WatermarkIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote_pr: Option<NoteProperties>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,20 +381,7 @@ impl DocumentRegions {
 
     /// One paragraph-spacing line, in pixels.
     pub fn paragraph_spacing_line_px(&self, section_index: usize) -> f64 {
-        self.sections
-            .get(section_index)
-            .or_else(|| self.sections.last())
-            .and_then(|section| section.properties.as_ref())
-            .and_then(|properties| properties.doc_grid.as_ref())
-            .filter(|grid| {
-                matches!(
-                    grid.get("type").and_then(Value::as_str),
-                    Some("lines" | "linesAndChars" | "snapToChars")
-                )
-            })
-            .and_then(|grid| grid.get("linePitch").and_then(Value::as_f64))
-            .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
-            .map_or(16.0, twips_to_pixels)
+        self.doc_grid_snap_pitch_px(section_index).unwrap_or(16.0)
     }
 
     /// Document-grid snap pitch in pixels for line-height snapping
@@ -288,11 +399,11 @@ impl DocumentRegions {
             .and_then(|properties| properties.doc_grid.as_ref())
             .filter(|grid| {
                 matches!(
-                    grid.get("type").and_then(Value::as_str),
+                    grid.grid_type.as_ref().and_then(Option::as_deref),
                     Some("lines" | "linesAndChars" | "snapToChars")
                 )
             })
-            .and_then(|grid| grid.get("linePitch").and_then(Value::as_f64))
+            .and_then(|grid| grid.line_pitch.flatten().map(LayoutNumber::as_f64))
             .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
             .map(twips_to_pixels)
     }
@@ -449,10 +560,24 @@ pub struct RegionLayoutInput {
     pub regions: DocumentRegions,
     #[serde(default)]
     pub notes: NoteLayoutInput,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "region_measurement")]
     pub measurement: MeasurementConfig,
     #[serde(default)]
     pub render_env: Value,
+}
+
+fn region_measurement<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<MeasurementConfig, D::Error> {
+    let mut measurement = MeasurementConfig::deserialize(reader)?;
+    if let Some(compat) = measurement.compat.as_object_mut() {
+        for key in ["noLeading", "doNotExpandShiftReturn"] {
+            if compat.get(key).is_some_and(|flag| !flag.is_boolean()) {
+                compat.remove(key);
+            }
+        }
+    }
+    Ok(measurement)
 }
 
 impl RegionLayoutInput {
@@ -467,28 +592,25 @@ impl RegionLayoutInput {
         Option<String>,
     ) {
         self.regions.normalize_authored();
-        let mode = self
+        let flags = self
             .regions
             .settings
             .as_ref()
-            .and_then(|settings| settings.compatibility_flags.as_ref())
-            .and_then(|compat| compat.get("compatibilityMode"))
-            .or_else(|| self.measurement.compat.get("compatibilityMode"))
-            .cloned()
-            .unwrap_or(serde_json::json!(12));
+            .and_then(|settings| settings.compatibility_flags.as_ref());
         if !self.measurement.compat.is_object() {
             self.measurement.compat = serde_json::json!({});
         }
+        let mode = flags
+            .and_then(|flags| flags.compatibility_mode)
+            .map(|mode| serde_json::json!(mode))
+            .or_else(|| self.measurement.compat.get("compatibilityMode").cloned())
+            .unwrap_or(Value::from(12));
         self.measurement.compat["compatibilityMode"] = mode;
-        if let Some(compatibility) = self
-            .regions
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.compatibility_flags.as_ref())
+        if let Some(flags) = flags
             && let Some(env) = self.render_env.as_object_mut()
         {
             env.entry("compatibilityFlags")
-                .or_insert_with(|| compatibility.clone());
+                .or_insert_with(|| serde_json::json!(flags));
         }
         (
             Input {
@@ -698,9 +820,7 @@ fn apply_document_regions_with(
                     number as i64,
                     numbering.format.as_deref().unwrap_or("decimal"),
                 ));
-                page.page_numbering = serde_json::to_string(&numbering)
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok());
+                page.page_numbering = Some(numbering.clone());
             } else if number != u64::from(page.number) {
                 page.section_page_number = Some(number);
                 page.page_label = Some(number.to_string());
@@ -1161,6 +1281,168 @@ mod tests {
     }
 
     #[test]
+    fn null_mode_blocks_measurement_fallback_and_preserves_render_overrides() {
+        let split = |flags: Value, env: Value| {
+            let input: RegionLayoutInput = serde_json::from_value(json!({
+                "regions": {"settings": {"compatibilityFlags": flags}},
+                "measurement": {"compat": {"compatibilityMode": 15}},
+                "renderEnv": env
+            }))
+            .unwrap();
+            let (_, _, _, measurement, env, _) = input.split();
+            (measurement.compat["compatibilityMode"].clone(), env)
+        };
+        let flags = json!({
+            "adjustLineHeightInTable": false, "allowSpaceOfSameStyleInTable": true,
+            "balanceSingleByteDoubleByteWidth": true, "doNotExpandShiftReturn": false,
+            "doNotUseHTMLParagraphAutoSpacing": true, "noLeading": null,
+            "suppressSpBfAfterPgBrk": false, "useWord97LineBreakRules": true
+        });
+        assert_eq!(
+            split(flags.clone(), json!({})),
+            (json!(15), json!({"compatibilityFlags": flags}))
+        );
+        let flags = json!({"compatibilityMode": null});
+        assert_eq!(
+            split(flags.clone(), json!({})),
+            (Value::Null, json!({"compatibilityFlags": flags}))
+        );
+        for env in [
+            json!({"compatibilityFlags": null}),
+            json!({"compatibilityFlags": {"compatibilityMode": 14}}),
+        ] {
+            assert_eq!(split(flags.clone(), env.clone()), (Value::Null, env));
+        }
+    }
+
+    #[test]
+    fn grid_pitch_drives_spacing_and_snapping_together() {
+        for (grid, expected) in [
+            (
+                json!({"type": "lines", "linePitch": 360, "charSpace": -1}),
+                Some(24.0),
+            ),
+            (
+                json!({"type": "linesAndChars", "linePitch": 450.0}),
+                Some(30.0),
+            ),
+            (json!({"type": "snapToChars", "linePitch": 300}), Some(20.0)),
+            (json!({"type": "default", "linePitch": 360}), None),
+            (json!({"linePitch": 360}), None),
+            (json!({"type": "lines", "linePitch": -0.0}), None),
+            (json!({"type": "lines", "linePitch": -1}), None),
+            (json!({"type": "lines", "linePitch": null}), None),
+        ] {
+            let regions: DocumentRegions = serde_json::from_value(json!({
+                "sections": [{"properties": {"docGrid": grid}}]
+            }))
+            .unwrap();
+            assert_eq!(regions.doc_grid_snap_pitch_px(3), expected);
+            assert_eq!(
+                regions.paragraph_spacing_line_px(3),
+                expected.unwrap_or(16.0)
+            );
+            assert_eq!(json!(regions)["sections"][0]["properties"]["docGrid"], grid);
+        }
+    }
+
+    #[test]
+    fn one_unreadable_value_leaves_those_beside_it() {
+        let regions: DocumentRegions = serde_json::from_value(json!({
+            "sections": [{"properties": {"docGrid": {"type": "lines", "linePitch": 360, "charSpace": "0"}}}],
+            "settings": {"compatibilityFlags": {"compatibilityMode": 15, "noLeading": "yes"}}
+        }))
+        .unwrap();
+        assert_eq!(regions.doc_grid_snap_pitch_px(0), Some(24.0));
+        assert_eq!(
+            json!(regions)["settings"]["compatibilityFlags"],
+            json!({"compatibilityMode": 15})
+        );
+    }
+
+    #[test]
+    fn page_furniture_keeps_order_nulls_and_number_spelling() {
+        let borders = json!({
+            "display": "allPages", "offsetFrom": "page", "zOrder": "back", "left": null,
+            "top": {"style": "double", "size": 6, "space": -0.0, "shadow": true, "frame": false,
+                "color": {"rgb": "112233", "auto": false, "themeTint": "11", "themeShade": "22",
+                    "themeColor": "accent2", "transforms": [{"kind": "lumMod", "value": 1.0}]}}
+        });
+        for mark in [
+            json!({"kind": "text", "text": "אב", "color": null, "decorative": false, "fontSize": 36,
+                "heightEmu": 457200, "widthEmu": 1828800,
+                "box": {"widthPt": 180, "heightPt": 40.0, "horizontal": "left", "vertical": null}}),
+            json!({"kind": "picture", "dataUrl": "data:image/png;base64,AA==", "relId": "rId3",
+                "contentType": "image/png", "data": {"0": 0}, "mediaPath": "word/media/img.png",
+                "widthEmu": 180000, "heightEmu": 90000.0, "scale": 1.0, "washout": true}),
+        ] {
+            let mut regions: DocumentRegions = serde_json::from_value(json!({
+                "sections": [{"properties": {"watermark": mark, "pageBorders": borders,
+                    "pageNumbering": {"format": "lowerRoman", "start": 4.0,
+                        "chapterStyle": 1, "chapterSeparator": "period"}}}],
+                "watermark": {"kind": "text", "text": "fallback"},
+                "headerWatermarks": {"r1": mark}
+            }))
+            .unwrap();
+            regions.normalize_authored();
+            let mut layout = Layout {
+                page_size: Size {
+                    w: 816.0,
+                    h: 1056.0,
+                },
+                pages: vec![page(1, 0)],
+                columns: None,
+                headers: None,
+                footers: None,
+                page_gap: None,
+                partial: false,
+                cached_page_totals: false,
+            };
+            apply_document_regions(&mut layout, &regions);
+            let written = serde_json::to_string(&layout.pages[0]).unwrap();
+            assert!(
+                written.contains(&format!(r#""pageBorders":{borders}"#)),
+                "{written}"
+            );
+            assert!(
+                written.contains(&format!(r#""watermark":{mark}"#)),
+                "{written}"
+            );
+            assert!(written.contains(r#""pageNumbering":{"format":"lowerRoman","start":4}"#));
+            assert_eq!(layout.pages[0].page_label.as_deref(), Some("iv"));
+            assert_eq!(
+                serde_json::to_string(&regions.header_watermarks["r1"]).unwrap(),
+                mark.to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_region_fields_leave_their_neighbors_intact() {
+        let regions: DocumentRegions = serde_json::from_value(json!({
+            "settings": {"compatibilityFlags": [], "evenAndOddHeaders": true},
+            "sections": [{"pageBorders": false, "properties": {"docGrid": 1, "pageWidth": 9000}}],
+            "watermark": {"kind": "other"},
+            "headerWatermarks": {
+                "r1": null, "r2": {"kind": "text", "text": null},
+                "r3": {"kind": "text", "box": {"widthPt": 10}},
+                "r4": {"kind": "text", "text": "Draft"}
+            }
+        }))
+        .unwrap();
+        let settings = regions.settings.unwrap();
+        assert!(settings.compatibility_flags.is_none());
+        assert_eq!(settings.even_and_odd_headers, Some(true));
+        assert!(regions.sections[0].page_borders.is_none());
+        let properties = regions.sections[0].properties.as_ref().unwrap();
+        assert!(properties.doc_grid.is_none());
+        assert_eq!(properties.page_width, Some(9000.0));
+        assert!(regions.watermark.is_none());
+        assert_eq!(regions.header_watermarks.len(), 1);
+        assert!(regions.header_watermarks["r4"].is_text());
+    }
+
+    #[test]
     fn section_geometry_populates_options_and_breaks() {
         let request: RegionLayoutInput = serde_json::from_value(json!({
             "measured": [{
@@ -1348,7 +1630,11 @@ mod tests {
             section.note_settings.footnote_columns = Some(index as u64 + 2);
             let grid_type = ["lines", "linesAndChars", "snapToChars"][index];
             section.properties = Some(AuthoredSectionProperties {
-                doc_grid: Some(json!({"type": grid_type, "linePitch": 300 + index * 150})),
+                doc_grid: Some(DocumentGrid {
+                    grid_type: Some(Some(grid_type.into())),
+                    line_pitch: Some(Some(LayoutNumber::Unsigned((300 + index * 150) as u64))),
+                    ..Default::default()
+                }),
                 ..AuthoredSectionProperties::default()
             });
             section.page_numbering = Some(PageNumbering {
@@ -1406,7 +1692,11 @@ mod tests {
         let regions = DocumentRegions {
             sections: vec![RegionSection {
                 properties: Some(AuthoredSectionProperties {
-                    doc_grid: Some(json!({"type": "lines", "linePitch": 360})),
+                    doc_grid: Some(DocumentGrid {
+                        grid_type: Some(Some("lines".into())),
+                        line_pitch: Some(Some(LayoutNumber::Unsigned(360))),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
                 ..Default::default()

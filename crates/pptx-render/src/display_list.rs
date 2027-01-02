@@ -1,4 +1,6 @@
 use ooxml_drawingml::GeometryPathCommand;
+#[cfg(feature = "messages")]
+use ooxml_drawingml::digits::{Digits, DigitsByName};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -35,10 +37,13 @@ impl Serialize for ProposalDiffSlide {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceDisplayList {
     pub contract_version: u32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub width: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub height: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Paint>,
@@ -54,6 +59,7 @@ pub struct SurfaceDisplayList {
 
 /// What `p:cNvPr` says about a shape for assistive technology.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeAltText {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,9 +97,33 @@ impl SurfaceDisplayList {
         }
         self.primitives.iter().any(has_glyphs)
     }
+
+    /// The pictures at any depth in the display list, each once and in the order they are drawn.
+    pub fn asset_ids(&self) -> Vec<&str> {
+        fn collect<'a>(primitives: &'a [Primitive], ids: &mut Vec<&'a str>) {
+            for primitive in primitives {
+                match primitive {
+                    Primitive::Image {
+                        asset_id: Some(id), ..
+                    } if !id.is_empty() && !ids.contains(&id.as_str()) => ids.push(id),
+                    Primitive::Chart { primitives, .. } | Primitive::Table { primitives, .. } => {
+                        collect(primitives, ids);
+                    }
+                    Primitive::Shape { .. }
+                    | Primitive::TextBox { .. }
+                    | Primitive::Image { .. }
+                    | Primitive::Placeholder { .. } => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        collect(&self.primitives, &mut ids);
+        ids
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -106,12 +136,14 @@ pub enum Paint {
     Gradient {
         gradient_type: GradientType,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         angle_deg: Option<f32>,
         stops: Vec<GradientStop>,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub enum GradientType {
     Linear,
@@ -121,14 +153,17 @@ pub enum GradientType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct GradientStop {
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub position: f32,
     pub color: String,
 }
 
 /// Bitmap effects with resolved colours.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -136,14 +171,18 @@ pub struct GradientStop {
 )]
 pub enum ImageEffect {
     BiLevel {
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         threshold: f32,
     },
     Grayscale,
     Alpha {
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         amount: f32,
     },
     Luminance {
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         brightness: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         contrast: f32,
     },
     Duotone {
@@ -170,10 +209,12 @@ fn use_alpha_is_default(value: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct Stroke {
     /// Solid colour or first gradient stop.
     pub color: String,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub width: f32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub dashed: bool,
@@ -191,29 +232,38 @@ pub struct Stroke {
 
 /// End dimensions in CSS pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct StrokeEnd {
     pub kind: String,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub width: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub length: f32,
 }
 
 /// An `a:outerShdw`: a blurred copy of what the primitive paints, offset and tinted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct Shadow {
     pub color: String,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub blur: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub dx: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub dy: f32,
     /// `sx`/`sy`. The anchor `algn` names is already folded into `dx`/`dy`, so a backend
     /// scales about the surface origin and then translates.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub scale_x: f32,
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub scale_y: f32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<ShadowPath>,
@@ -221,6 +271,7 @@ pub struct Shadow {
 
 /// Paths composited before a layered preset's shadow is blurred.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct ShadowPath {
     pub path: Vec<GeometryPathCommand>,
@@ -238,9 +289,11 @@ fn is_unit_scale(value: &f32) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub rotation_deg: f32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub flip_h: bool,
@@ -250,15 +303,20 @@ pub struct Transform {
 
 /// Source fractions discarded by `a:srcRect`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct ImageCrop {
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub left: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub top: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub right: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub bottom: f32,
 }
 
@@ -302,22 +360,31 @@ impl ImageCrop {
 
 /// Bitmap destination within the picture frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 pub struct ImageDestination {
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub y: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub w: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub h: f32,
 }
 
 /// `a:blipFill/a:tile`, as the fractions the picture repeats at.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct ImageTile {
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub scale_x: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub scale_y: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -329,9 +396,13 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_id: Option<String>,
         name: String,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         geometry: String,
         path: Vec<GeometryPathCommand>,
@@ -342,6 +413,7 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "is_false")]
         even_odd: bool,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(feature = "messages", hyperfly(via = "DigitsByName"))]
         adjust_values: BTreeMap<String, f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill: Option<Paint>,
@@ -357,9 +429,13 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_id: Option<String>,
         name: String,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asset_id: Option<String>,
@@ -398,9 +474,13 @@ pub enum Primitive {
         #[doc(hidden)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder_prompt: Option<String>,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         anchor: TextAnchor,
         paragraphs: Vec<TextParagraph>,
@@ -416,9 +496,13 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_id: Option<String>,
         name: String,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -432,9 +516,13 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_id: Option<String>,
         name: String,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         label: String,
         primitives: Vec<Primitive>,
@@ -451,9 +539,13 @@ pub enum Primitive {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shape_id: Option<String>,
         name: String,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         x: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         y: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         w: f32,
+        #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
         h: f32,
         label: String,
         primitives: Vec<Primitive>,
@@ -466,6 +558,7 @@ pub enum Primitive {
 
 /// The row and column structure of a table, for assistive technology.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TableGrid {
     pub rows: u32,
@@ -476,6 +569,7 @@ pub struct TableGrid {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TableGridCell {
     pub row: u32,
@@ -490,6 +584,7 @@ pub struct TableGridCell {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub enum TableHeader {
     /// The cell heads its column, from the table's header row.
@@ -499,6 +594,7 @@ pub enum TableHeader {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub enum TextAnchor {
     Top,
@@ -507,6 +603,7 @@ pub enum TextAnchor {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TextParagraph {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -521,6 +618,7 @@ pub struct TextParagraph {
 
 /// UTF-16 offsets into the paragraph's concatenated run text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TextLanguage {
     pub start: u32,
@@ -530,6 +628,7 @@ pub struct TextLanguage {
 
 /// UTF-16 offsets into the paragraph's concatenated run text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TextLink {
     pub start: u32,
@@ -538,6 +637,7 @@ pub struct TextLink {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TextLinkTarget {
     Url { href: String },
@@ -546,6 +646,7 @@ pub enum TextLinkTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub enum TextAlign {
     Left,
@@ -555,10 +656,12 @@ pub enum TextAlign {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct TextRun {
     pub text: String,
     pub font_family: String,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub font_size_pt: f32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bold: bool,
@@ -570,14 +673,21 @@ pub struct TextRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct PositionedTextLine {
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub column_offset: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub y: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub width: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub height: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub baseline: f32,
     pub start: u32,
     pub end: u32,
@@ -586,22 +696,28 @@ pub struct PositionedTextLine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct CaretStop {
     pub position: u32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct PositionedTextRun {
     pub text: String,
     pub start: u32,
     pub end: u32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub width: f32,
     pub font_id: u32,
     pub font_family: String,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub font_size_px: f32,
     pub bold: bool,
     pub italic: bool,
@@ -611,9 +727,11 @@ pub struct PositionedTextRun {
     pub color: String,
     /// Tracking between clusters in pixels.
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub letter_spacing_px: f32,
     /// Pixels this run's baseline sits above the line's; negative is subscript.
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub baseline_offset_px: f32,
     /// Whether layout shaped the run with kerning; `false` below the run's `kern` threshold.
     #[serde(default = "kerned_by_default", skip_serializing_if = "is_kerned")]
@@ -622,13 +740,18 @@ pub struct PositionedTextRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(rename_all = "camelCase")]
 pub struct PositionedGlyph {
     pub glyph_id: u32,
     pub cluster: u32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub advance: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub x_offset: f32,
+    #[cfg_attr(feature = "messages", hyperfly(via = "Digits"))]
     pub y_offset: f32,
 }
 
@@ -740,6 +863,41 @@ mod tests {
         let json = serde_json::to_string(&list).expect("serialize display list");
         assert!(!json.contains("transform"));
         assert!(json.contains("contractVersion"));
+    }
+
+    #[test]
+    fn pictures_are_named_once_at_any_depth_in_the_order_they_are_drawn() {
+        let image = |asset: serde_json::Value| {
+            serde_json::json!({
+                "kind": "image", "objectId": 1, "name": "", "x": 0, "y": 0, "w": 1, "h": 1,
+                "assetId": asset
+            })
+        };
+        let container = |kind: &str, children: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "kind": kind, "objectId": 2, "name": "Container", "label": "Container",
+                "x": 0, "y": 0, "w": 10, "h": 10, "primitives": children
+            })
+        };
+        let inner = container("table", vec![image("b".into()), image("a".into())]);
+        let list = SurfaceDisplayList {
+            contract_version: CONTRACT_VERSION,
+            width: 10.0,
+            height: 10.0,
+            background: None,
+            primitives: serde_json::from_value(serde_json::json!([
+                image("c".into()),
+                image(serde_json::Value::Null),
+                container("chart", vec![inner]),
+                image("".into()),
+                image("c".into()),
+                image("d".into())
+            ]))
+            .unwrap(),
+            alt_text: BTreeMap::new(),
+            title_shape: None,
+        };
+        assert_eq!(list.asset_ids(), ["c", "b", "a", "d"]);
     }
 
     #[test]

@@ -247,6 +247,18 @@ impl Clock for CaptureClock {
     }
 }
 
+/// Stands in for the method of [`Doc`] with this name, which only this workspace's version of yrs
+/// has. The registry's version drops the offset inside an item while it follows redone links: there
+/// snapshot splitting preserves it, without authoring document changes.
+#[allow(dead_code)]
+trait KeepsRedoneOffsets {
+    fn keeps_redone_offsets(&self) -> bool {
+        false
+    }
+}
+
+impl KeepsRedoneOffsets for Doc {}
+
 /// The contract-shaped undo surface over yrs [`yrs::undo::UndoManager`].
 pub struct DocUndoManager {
     inner: yrs::undo::UndoManager<AnchorHistory>,
@@ -731,15 +743,15 @@ impl DocUndoManager {
         else {
             return;
         };
-        // Yrs 0.27 drops intra-item offsets while following redone links. Snapshot
-        // splitting preserves those offsets without authoring document changes.
-        for remembered in boundaries {
-            let deleted = held(&remembered, &txn);
-            if deleted.is_empty() {
-                continue;
+        if !self.doc.keeps_redone_offsets() {
+            for remembered in boundaries {
+                let deleted = held(&remembered, &txn);
+                if deleted.is_empty() {
+                    continue;
+                }
+                let snapshot = Snapshot::new(Default::default(), deleted);
+                text.diff_range(&mut txn, Some(&snapshot), None, |_| ());
             }
-            let snapshot = Snapshot::new(Default::default(), deleted);
-            text.diff_range(&mut txn, Some(&snapshot), None, |_| ());
         }
         let mut boundaries = anchor_boundaries(&txn);
         for (story, sticky) in anchored_positions(&txn) {
@@ -1724,6 +1736,33 @@ mod tests {
             }
         }
         panic!("the two go on answering each other");
+    }
+
+    #[test]
+    fn a_letter_behind_a_commented_emoji_stays_there_after_an_undo() {
+        // The emoji stands at 4..6.
+        for (from, to) in [(0, 6), (1, 6), (4, 6), (4, 10)] {
+            let (one, other) = (EditingDoc::new(10), EditingDoc::new(11));
+            one.create_story(BODY, "one 😀 two", "Normal", "left")
+                .unwrap();
+            let mut undo = one.undo_manager();
+            one.add_comment(&[StoryRange::new(BODY, from, to)], "Ada", "", Any::Null)
+                .unwrap();
+            append(&one, BODY, "!");
+            agree(&one, &other);
+            assert!(undo.undo());
+            let behind = Position::new(BODY, 8);
+            one.insert_text(&EditCtx::local("", ""), behind, "x", FormatPolicy::Inherit)
+                .unwrap();
+            agree(&one, &other);
+            let opened = EditingDoc::new(12);
+            opened
+                .apply_update_v1(&one.encode_state_as_update_v1())
+                .unwrap();
+            for doc in [&one, &other, &opened] {
+                assert_eq!(doc.paragraphs(BODY).unwrap()[0].text, "one 😀 txwo");
+            }
+        }
     }
 
     fn enter(doc: &EditingDoc, at: u32, now: &AtomicU64) {

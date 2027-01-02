@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use serde::Serialize;
 
-use crate::display_list::border_paints;
+use crate::display_list::{WatermarkIn, border_paints};
 use crate::measure_blocks::{
     MeasurementConfig, extent_height, measure_blocks_without_table_compat_shift, measure_paragraph,
 };
@@ -115,7 +115,7 @@ pub struct HeaderFooterVariant {
     pub field_widths: Vec<HeaderFooterFieldWidths>,
     /// The header part's own watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<serde_json::Value>,
+    pub watermark: Option<WatermarkIn>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -135,7 +135,7 @@ pub struct HeaderFooterPayload {
     pub even_and_odd_sections: Vec<usize>,
     pub variants: Vec<HeaderFooterVariant>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<serde_json::Value>,
+    pub watermark: Option<WatermarkIn>,
     /// Some header part carries its own text watermark.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub header_watermarks: bool,

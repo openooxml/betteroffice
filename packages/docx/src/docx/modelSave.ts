@@ -558,3 +558,10 @@ export function partOf(file: ArrayBuffer, path: string): Uint8Array | undefined 
   if (directory && !member) return undefined;
   return (member && readModelSaveMember(new DataView(file), member)) ?? unzipContainer(new Uint8Array(file))[path];
 }
+
+/** Whether one part of a file may hold passages that only some people may edit. @internal */
+export function holdsPassages(file: ArrayBuffer, path: string): boolean {
+  const bytes = partOf(file, path);
+  // Without its zeros the name of a mark reads the same in UTF-16.
+  return !bytes || /\bperm(?:Start|End)\b/.test(new TextDecoder().decode(bytes.subarray(0, 4).includes(0) ? bytes.filter(Boolean) : bytes));
+}

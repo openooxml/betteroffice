@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::display_list::{
-    DisplayPage, DocAttrs, ImagePrimitive, Primitive, ShapePrimitive, TextRunPrimitive,
+    DisplayPage, ImagePrimitive, ModernEffects, Primitive, ShapePrimitive, TextRunPrimitive,
 };
 
 /// A kind of effect a PNG export can leave off a page.
@@ -498,7 +498,7 @@ impl<'a> Subject<'a> {
                 emphasis_mark: run.emphasis_mark.as_deref(),
                 text_effect: run.text_effect.is_some(),
                 shadow: run.text_shadow.as_deref(),
-                modern: modern_effects(&run.attrs),
+                modern: run.attrs.modern_effects.as_deref(),
                 leader_glyphs: run.attrs.leader_glyphs.is_some(),
             }),
             Primitive::GlyphRun(run) => Subject::Run(Run {
@@ -507,7 +507,7 @@ impl<'a> Subject<'a> {
                 emphasis_mark: run.emphasis_mark.as_deref(),
                 text_effect: run.text_effect.is_some(),
                 shadow: run.text_shadow.as_deref(),
-                modern: modern_effects(&run.attrs),
+                modern: run.attrs.modern_effects.as_deref(),
                 leader_glyphs: run.attrs.leader_glyphs.is_some(),
             }),
             Primitive::Shape(_) | Primitive::Image(_) if unavailable => Subject::Silent,
@@ -551,7 +551,7 @@ struct Run<'a> {
     emphasis_mark: Option<&'a str>,
     text_effect: bool,
     shadow: Option<&'a str>,
-    modern: Option<&'a Value>,
+    modern: Option<&'a ModernEffects>,
     leader_glyphs: bool,
 }
 
@@ -595,15 +595,15 @@ impl Run<'_> {
 
     fn paints(&self, paint: Paint) -> bool {
         let modern = self.modern;
-        let outline = modern.and_then(|modern| modern.get("textOutline"));
-        let fills = modern.and_then(fill_kind) != Some("none");
+        let outline = modern.and_then(ModernEffects::outline);
+        let fills = modern.and_then(ModernEffects::fill_kind) != Some("none");
         match paint {
             Paint::Always => true,
             Paint::FillOrModernOutline => {
-                let hollow = truthy(outline.and_then(|outline| outline.get("noFill")));
-                fills || (truthy(outline) && !hollow)
+                let hollow = outline.is_some_and(|outline| outline.no_fill == Some(Some(true)));
+                fills || (outline.is_some() && !hollow)
             }
-            Paint::FillOrOutline => fills || self.outline || truthy(outline),
+            Paint::FillOrOutline => fills || self.outline || outline.is_some(),
             Paint::FillOutlineOrMarks(marks) => {
                 let marked = self.emphasis_mark.is_some_and(|mark| listed(marks, mark));
                 self.paints(Paint::FillOrOutline) || marked
@@ -631,30 +631,26 @@ impl Run<'_> {
 
 impl Modern {
     /// Whether this path leaves out part of the modern effects it draws.
-    fn drops(&self, modern: &Value, run: &Run<'_>) -> bool {
-        let glow = truthy(modern.get("glow"));
-        let outline = modern.get("textOutline");
-        let hollow = truthy(outline.and_then(|outline| outline.get("noFill")));
-        let shadow_hidden = glow && truthy(modern.get("shadow")) && !self.shadow_beside_glow;
+    fn drops(&self, modern: &ModernEffects, run: &Run<'_>) -> bool {
+        let hollow = modern
+            .outline()
+            .is_some_and(|outline| outline.no_fill == Some(Some(true)));
+        let shadow_hidden = modern.glow.as_ref().is_some_and(Option::is_some)
+            && modern.shadow.as_ref().is_some_and(Option::is_some)
+            && !self.shadow_beside_glow;
         let outline_dropped = hollow && !self.outline_without_fill;
-        let painted_fill = matches!(fill_kind(modern), Some("solid" | "gradient"));
+        let painted_fill = matches!(modern.fill_kind(), Some("solid" | "gradient"));
         let fill_hidden = painted_fill && run.outline && !self.fill_beside_classic_outline;
-        let reflected = truthy(modern.get("reflection"));
+        let reflected = modern.reflection.as_ref().is_some_and(Option::is_some);
         let reflection_hidden = reflected && !run.paints(self.reflection_painted);
         let unpainted = glow_or_shadow(modern) && !run.paints(self.glow_and_shadow_painted);
         shadow_hidden || outline_dropped || fill_hidden || reflection_hidden || unpainted
     }
 }
 
-fn fill_kind(modern: &Value) -> Option<&str> {
-    modern
-        .get("textFill")
-        .and_then(|fill| fill.get("kind"))
-        .and_then(Value::as_str)
-}
-
-fn glow_or_shadow(modern: &Value) -> bool {
-    truthy(modern.get("glow")) || truthy(modern.get("shadow"))
+fn glow_or_shadow(modern: &ModernEffects) -> bool {
+    modern.glow.as_ref().is_some_and(Option::is_some)
+        || modern.shadow.as_ref().is_some_and(Option::is_some)
 }
 
 /// The path a text run paints on: its tab leader in place of its text, or its text.
@@ -667,22 +663,6 @@ fn text_path(run: &TextRunPrimitive) -> RunPath {
         RunPath::Text
     } else {
         RunPath::Leader
-    }
-}
-
-fn modern_effects(attrs: &DocAttrs) -> Option<&Value> {
-    let modern = attrs.modern_effects.as_deref()?;
-    truthy(Some(modern)).then_some(modern)
-}
-
-/// A JSON value as a JavaScript condition reads it.
-fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(_) | Value::Object(_)) => true,
     }
 }
 

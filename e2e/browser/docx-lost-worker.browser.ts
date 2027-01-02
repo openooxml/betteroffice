@@ -249,8 +249,8 @@ for (const marked of [false, true]) {
       await input(page).press('ControlOrMeta+Home');
       await input(page).press('ControlOrMeta+Shift+ArrowRight');
     }
-    await press(page, 'ControlOrMeta+z');
-    await expect(mirror(page)).not.toContainText('zzz');
+    // What is typed with a pause in between is taken back in more than one step.
+    do await press(page, 'ControlOrMeta+z'); while ((await mirror(page).textContent())?.includes('z'));
     await press(page, 'ControlOrMeta+Home');
     await press(page, 'End');
     await type(page, ' bbb');

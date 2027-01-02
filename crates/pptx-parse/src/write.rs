@@ -217,23 +217,29 @@ pub struct InheritedTransform {
     pub flip_vertical: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableStructure {
     pub generation: String,
     pub story_keys: Vec<String>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub grid: Vec<i64>,
     pub columns: Vec<usize>,
     pub copied_columns: Vec<bool>,
     pub rows: Vec<TableRowSource>,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableRowSource {
     pub source_row: usize,
     pub copied: bool,
     pub copied_cells: Vec<bool>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub cells: Vec<[usize; 2]>,
 }

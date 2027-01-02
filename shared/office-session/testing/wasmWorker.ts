@@ -48,7 +48,7 @@ export async function sessionWasmFactory<Client>(clientPath: string, workerPath:
               export const openPresentationReplayBaseline = () => { throw new Error('openPresentationReplayBaseline is not stubbed'); };
               export const presentationPeerHydration = () => { throw new Error('presentationPeerHydration is not stubbed'); };
               export const presentationPeerMetadata = () => { throw new Error('presentationPeerMetadata is not stubbed'); };
-              export const presentationPeerDisplayListJson = () => { throw new Error('presentationPeerDisplayListJson is not stubbed'); };
+              export const presentationPeerSlideToSend = () => { throw new Error('presentationPeerSlideToSend is not stubbed'); };
               export const registerPresentationPeerFonts = () => { throw new Error('registerPresentationPeerFonts is not stubbed'); };
               export const replayPresentation = () => { throw new Error('replayPresentation is not stubbed'); };
               export const initWasm = (source) => testHarness.initialize(source);
@@ -70,7 +70,8 @@ export async function sessionWasmFactory<Client>(clientPath: string, workerPath:
                 }
                 return { font: (bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)).slice().buffer };
               };
-              export const presentationDisplayListJson = () => { throw new Error('presentationDisplayListJson is not stubbed'); };
+              export const presentationDisplayList = () => { throw new Error('presentationDisplayList is not stubbed'); };
+              export const presentationSlideToSend = () => { throw new Error('presentationSlideToSend is not stubbed'); };
               export const presentationShapeRectPreview = () => { throw new Error('presentationShapeRectPreview is not stubbed'); };
               export const presentationMetadata = () => ({ slides: [], size: { width: 0, height: 0 } });
               export const inspectPresentationLayouts = () => [];

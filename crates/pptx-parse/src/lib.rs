@@ -27,6 +27,8 @@ mod write;
 mod xml;
 
 pub use builtin_table_styles::builtin_table_style;
+#[doc(hidden)]
+pub use comments::PageNumber;
 pub use comments::{
     Comment, CommentAuthor, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
     CommentsWrite,

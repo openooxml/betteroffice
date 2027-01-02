@@ -690,6 +690,7 @@ jobs:
           cargo test --locked -p betteroffice-pptx-render --features pdf --lib pdf::
           cargo test --locked -p betteroffice-pptx --no-default-features --features pdf --test pdf
           cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
+          cargo test -p betteroffice-pptx-edit -p betteroffice-pptx-engine --features betteroffice-pptx-edit/messages,betteroffice-pptx-engine/messages --lib messages::
           cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
           cargo test -p betteroffice-vsdx-edit --features wasm
           cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
@@ -1181,7 +1182,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: docx
+          - shard: docx-1
+            limit: 45
+          - shard: docx-2
             limit: 45
           - shard: xlsx
             limit: 30
@@ -1321,9 +1324,13 @@ jobs:
         run: |
           bun test --isolate --preload ./scripts/native-engine-preload.ts packages/pptx/ packages/pptx-i18n/ packages/pptx-react/
 
-      - name: Test the docx packages on the native engine
-        if: matrix.shard == 'docx'
-        run: bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/
+      - name: Test the first half of the docx packages on the native engine
+        if: matrix.shard == 'docx-1'
+        run: bun test --isolate --shard=1/2 --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/
+
+      - name: Test the second half of the docx packages on the native engine
+        if: matrix.shard == 'docx-2'
+        run: bun test --isolate --shard=2/2 --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/
 
       - name: Test the agents package on the native engine
         if: matrix.shard == 'pptx'

@@ -17,7 +17,9 @@ pub use ooxml_drawingml::chart::{
 };
 
 /// Shape elements counted by source ordinals.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ShapeElements {
     WithConnectors,
@@ -36,7 +38,7 @@ impl ShapeElements {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PptxPackage {
     pub presentation: Presentation,
@@ -265,7 +267,7 @@ pub(crate) struct PackagePart {
     pub bytes: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Presentation {
     pub part_path: String,
@@ -295,7 +297,7 @@ fn is_default_first_slide_num(value: &i32) -> bool {
     *value == default_first_slide_num()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideReference {
     pub id: u32,
@@ -303,7 +305,7 @@ pub struct SlideReference {
     pub part_path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Slide {
     pub part_path: String,
@@ -332,7 +334,7 @@ pub struct Slide {
     pub transition: Option<Box<crate::SlideTransition>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderFooterSettings {
     pub slide_number: bool,
@@ -341,7 +343,7 @@ pub struct HeaderFooterSettings {
     pub header: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideLayout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,7 +364,7 @@ pub struct SlideLayout {
     pub color_map_override: Option<ColorMap>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideMaster {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,7 +385,7 @@ pub struct SlideMaster {
     pub color_map: ColorMap,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemePart {
     pub part_path: String,
@@ -397,7 +399,7 @@ pub struct ThemePart {
 }
 
 /// A chart part resolved against one referenced presentation theme.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPart {
     pub part_path: String,
@@ -405,7 +407,7 @@ pub struct ChartPart {
     pub chart: ChartSpace,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaPart {
     pub part_path: String,
@@ -414,6 +416,7 @@ pub struct MediaPart {
         serialize_with = "serialize_media_bytes",
         deserialize_with = "deserialize_media_bytes"
     )]
+    #[hyperfly(via = "hyperfly_core::typed::Bytes")]
     pub bytes: Vec<u8>,
 }
 
@@ -449,7 +452,7 @@ where
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -480,7 +483,7 @@ pub struct ShapeClick {
     pub action: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBase {
     pub id: u32,
@@ -497,23 +500,31 @@ pub struct ShapeBase {
     pub transform: ShapeTransform,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTransform {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub rotation_deg: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_x: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_y: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_width: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_height: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Placeholder {
     pub placeholder_type: Option<String>,
@@ -553,7 +564,7 @@ fn normalize_placeholder_type(value: Option<&str>) -> &str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Shape {
     #[serde(flatten)]
@@ -585,7 +596,7 @@ pub struct Shape {
 }
 
 /// An `a:blipFill` on a shape: the image, and the box it stretches into.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureFill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -607,7 +618,7 @@ pub struct PictureFill {
 
 /// `a:blipFill/a:tile`. The offset, alignment and flip it can also carry are
 /// not read: every tile in the corpus starts at the top left, unflipped.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureTile {
     /// `@sx` and `@sy` as a fraction, 1.0 for the picture's own size.
@@ -615,7 +626,7 @@ pub struct PictureTile {
     pub scale_y: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomGeometryPath {
     pub commands: Vec<GeometryPathCommand>,
@@ -625,7 +636,7 @@ pub struct CustomGeometryPath {
     pub no_stroke: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Picture {
     #[serde(flatten)]
@@ -670,7 +681,7 @@ fn is_preset_geometry(value: &bool) -> bool {
 }
 
 /// Bitmap effects with unresolved colours.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BlipEffect {
     /// `a:biLevel`: luminance below `threshold` becomes black, the rest white.
@@ -707,7 +718,9 @@ fn use_alpha_is_default(value: &bool) -> bool {
     *value
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct PictureCrop {
     pub left: i32,
     pub top: i32,
@@ -721,7 +734,7 @@ impl PictureCrop {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphicFrame {
     #[serde(flatten)]
@@ -756,7 +769,7 @@ impl GraphicFrame {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -784,7 +797,7 @@ pub enum GraphicFrameData {
 }
 
 /// One `ppt/diagrams/drawing#.xml`: the shapes a SmartArt graphic resolves to.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramDrawing {
     pub part_path: String,
@@ -793,7 +806,7 @@ pub struct DiagramDrawing {
     pub shapes: Vec<ShapeNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupShape {
     #[serde(flatten)]
@@ -802,11 +815,12 @@ pub struct GroupShape {
 }
 
 /// An `a:tbl`: its column grid, table-wide properties and rows.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     /// `a:gridCol/@w`, in EMU.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub grid: Vec<i64>,
     #[serde(default, skip_serializing_if = "TableProperties::is_default")]
     pub properties: TableProperties,
@@ -815,11 +829,12 @@ pub struct Table {
         serialize_with = "serialize_table_rows",
         deserialize_with = "deserialize_table_rows"
     )]
+    #[hyperfly(via = "TableRows")]
     pub rows: Vec<TableRow>,
 }
 
 /// `a:tblPr`: which style parts apply, and the style they come from.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TableProperties {
     pub first_row: bool,
@@ -838,23 +853,31 @@ impl TableProperties {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRow {
     /// `a:tr/@h`, in EMU, a minimum rather than a fixed height.
     #[serde(default)]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub cells: Vec<TableCell>,
 }
 
 impl TableRow {
+    fn from_texts(texts: Vec<TextBody>) -> Self {
+        Self {
+            height: 0,
+            cells: texts.into_iter().map(TableCell::from_text).collect(),
+        }
+    }
+
     fn is_text_only(&self) -> bool {
         self.height == 0 && self.cells.iter().all(TableCell::is_text_only)
     }
 }
 
 /// An `a:tc`, with its `a:tcPr` anchoring and margins folded into `text`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCell {
     pub text: TextBody,
@@ -903,7 +926,7 @@ impl Default for TableCell {
 }
 
 /// `a:tcPr/a:lnL`, `a:lnT`, `a:lnR` and `a:lnB`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TableCellBorders {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -969,15 +992,44 @@ where
         .into_iter()
         .map(|row| match row {
             Row::Modern(row) => row,
-            Row::Legacy(cells) => TableRow {
-                height: 0,
-                cells: cells.into_iter().map(TableCell::from_text).collect(),
-            },
+            Row::Legacy(cells) => TableRow::from_texts(cells),
         })
         .collect())
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Table rows as their JSON holds them: bare lists of cell texts when no row holds more.
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub(crate) struct TableRows(Vec<TableRowForm>);
+
+#[derive(Clone, hyperfly_core::typed::Typed)]
+#[serde(untagged)]
+enum TableRowForm {
+    Texts(Vec<TextBody>),
+    Row(TableRow),
+}
+
+impl From<Vec<TableRow>> for TableRows {
+    fn from(rows: Vec<TableRow>) -> Self {
+        let texts = rows.iter().all(TableRow::is_text_only);
+        let form = |row: TableRow| match texts {
+            true => TableRowForm::Texts(row.cells.into_iter().map(|cell| cell.text).collect()),
+            false => TableRowForm::Row(row),
+        };
+        Self(rows.into_iter().map(form).collect())
+    }
+}
+
+impl From<TableRows> for Vec<TableRow> {
+    fn from(rows: TableRows) -> Self {
+        let row = |form| match form {
+            TableRowForm::Row(row) => row,
+            TableRowForm::Texts(texts) => TableRow::from_texts(texts),
+        };
+        rows.0.into_iter().map(row).collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextBody {
     pub anchor: Option<String>,
@@ -985,6 +1037,7 @@ pub struct TextBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num_col: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub spc_col: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtl_col: Option<bool>,
@@ -1004,9 +1057,13 @@ pub struct TextBody {
     pub vertical_overflow: Option<TextOverflow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_overflow: Option<TextOverflow>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_left: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_top: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_right: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_bottom: Option<i64>,
     /// List properties by outline level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1016,7 +1073,9 @@ pub struct TextBody {
     pub paragraphs: Vec<TextParagraph>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TextOverflow {
     Overflow,
@@ -1024,7 +1083,7 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -1039,7 +1098,7 @@ pub enum TextAutofit {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextParagraph {
     pub properties: ParagraphProperties,
@@ -1048,7 +1107,7 @@ pub struct TextParagraph {
 }
 
 /// A spacing height, as a share of the text size or in points.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -1059,14 +1118,17 @@ pub enum LineSpacing {
     Points { value: f64 },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphProperties {
     pub alignment: Option<String>,
     pub level: u32,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub margin_left: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub margin_right: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub indent: Option<i64>,
     pub bullet: Option<Bullet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1083,10 +1145,12 @@ pub struct ParagraphProperties {
     pub bullet_size: Option<BulletSize>,
     /// `a:pPr/@defTabSz` in EMU: the pitch of the implicit tab stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub default_tab_size: Option<i64>,
     /// `a:pPr/a:tabLst` positions in EMU. A declared empty list clears the
     /// stops the list style would otherwise contribute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub tab_stops: Option<Vec<i64>>,
     /// `a:pPr/@rtl`: the paragraph reads right to left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1094,21 +1158,21 @@ pub struct ParagraphProperties {
     pub default_run: Option<RunProperties>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum BulletFont {
     FollowText,
     Typeface(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum BulletColor {
     FollowText,
     Color(ColorValue),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum BulletSize {
     FollowText,
@@ -1120,7 +1184,7 @@ fn first_number() -> u32 {
     1
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -1152,7 +1216,7 @@ pub fn changed_marker_font(own: Option<&Bullet>, bullet: &Bullet) -> Option<&'st
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRun {
     pub text: String,
@@ -1164,7 +1228,9 @@ pub struct TextRun {
 
 /// `a:rPr/@cap`: how a run is cased when drawn. Display only — the stored text
 /// keeps the author's casing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TextCaps {
     None,
@@ -1191,7 +1257,7 @@ impl TextCaps {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProperties {
     pub font_size_pt: Option<f64>,
@@ -1230,7 +1296,7 @@ pub struct RunProperties {
     pub effects: Option<ShapeEffects>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextStyleSet {
     pub title: Vec<ParagraphProperties>,

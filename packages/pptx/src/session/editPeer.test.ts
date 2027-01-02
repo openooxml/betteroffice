@@ -7,7 +7,7 @@ import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-sess
 import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { initWasm, openPresentation, presentationMetadata, PresentationPeerError, type PresentationHandle } from '../wasm/loader';
-import { engineKind, PptxDocument, PptxRenderer } from '../wasm/engine';
+import { deckSnapshot, engineKind, PptxDocument, PptxRenderer, runCommand } from '../wasm/engine';
 import { createPresentationEditorSession } from './editorSession';
 import { createPresentationSessionHost } from './host';
 import type { PptxWorkerEditorOperation } from './replay';
@@ -108,7 +108,7 @@ async function equal(context: Awaited<ReturnType<typeof setup>>) {
   await owner.flush();
   expect(peerDoc.documentVersion()).toBe(workerDoc.documentVersion());
   expect(peerDoc.clientId).toBe(workerDoc.clientId);
-  expect(JSON.parse(peerDoc.snapshotJson())).toEqual(JSON.parse(workerDoc.snapshotJson()));
+  expect(deckSnapshot(peerDoc)).toEqual(deckSnapshot(workerDoc));
   expect(JSON.parse(peerDoc.readContentJson('{}'))).toEqual(JSON.parse(workerDoc.readContentJson('{}')));
   expect(JSON.parse(peerDoc.listProposalsJson())).toEqual(JSON.parse(workerDoc.listProposalsJson()));
   expect(peerDoc.canUndo()).toBe(workerDoc.canUndo());
@@ -122,8 +122,8 @@ async function equal(context: Awaited<ReturnType<typeof setup>>) {
     expect(frame.version).toBe(access.version());
     expect(frame.displayList).toEqual(access.layoutSlide(index));
     for (const shape of slide.shapes) for (const story of shape.textStories) {
-      expect(peerDoc.storyJson(JSON.stringify({ storyId: story.id })))
-        .toBe(workerDoc.storyJson(JSON.stringify({ storyId: story.id })));
+      expect(JSON.stringify(runCommand(peerDoc, 'story', { storyId: story.id })))
+        .toBe(JSON.stringify(runCommand(workerDoc, 'story', { storyId: story.id })));
     }
   }
 }

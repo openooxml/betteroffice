@@ -92,7 +92,7 @@ pub struct HeadersFootersIn {
     header_distance: Option<f64>,
     #[serde(default)]
     footer_distance: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::display_list::optional_object")]
     pub(crate) watermark: Option<WatermarkIn>,
     #[serde(default)]
     header_watermarks: bool,
@@ -125,7 +125,7 @@ struct HfVariantIn {
     /// Per-page resolved PAGE/NUMPAGES field widths.
     #[serde(default)]
     field_widths: Vec<FieldWidthsIn>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::display_list::optional_object")]
     watermark: Option<WatermarkIn>,
 }
 
@@ -544,7 +544,7 @@ pub(crate) fn page_watermark<'a>(
     page: &'a PageIn,
     page_index: usize,
 ) -> Option<&'a WatermarkIn> {
-    let text = |watermark: &WatermarkIn| matches!(watermark, WatermarkIn::Text(_));
+    let text = WatermarkIn::is_text;
     let per_header = hf.header_watermarks
         || hf
             .variants

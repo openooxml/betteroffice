@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { docxQueryWasmOnly, docxWasmOnly } from "../bindings/native-extras";
+import { docxQueryWasmOnly, docxWasmOnly, pptxWasmOnly } from "../bindings/native-extras";
 
 export interface ParamInfo {
   type: string;
@@ -79,7 +79,7 @@ export const FORMATS: Record<string, FormatConfig> = {
   pptx: {
     wasm: "packages/pptx/src/wasm/generated/pptx_wasm.d.ts",
     native: "bindings/pptx-native/index.d.ts",
-    pending: [],
+    pending: Object.keys(pptxWasmOnly).map((path) => path.replace(".prototype.", ".")),
   },
   "pptx-metafile": {
     wasm: "packages/pptx/src/wasm/generated/metafile_svg_wasm.d.ts",

@@ -17,12 +17,14 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 engine = []
+messages = ["engine"]
 metafile-svg = ["ooxml-metafile/svg"]
-wasm = ["engine", "dep:js-sys", "dep:wasm-bindgen"]
+wasm = ["messages", "dep:js-sys", "dep:wasm-bindgen"]
 test-counters = ["engine"]
 
 [dependencies]
 base64 = "0.22"
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive"] }
 js-sys = { version = "0.3", optional = true }
 ooxml-drawingml.workspace = true
 ooxml-diff.workspace = true
