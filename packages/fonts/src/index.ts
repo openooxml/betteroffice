@@ -13,6 +13,10 @@ export * from './manifest';
 export type { FontDecoder } from './decode';
 export type { BundledFontLoader, BundledFontSource } from './provider';
 export type { ProgressiveFontFace, SliceLocation } from './progressive';
+export {
+  warmUpBundledFonts,
+  type WarmUpFontRequest, type WarmUpOptions, type WarmUpResult,
+} from './warmUp';
 export type { FontAssetOptions, FontPackDiagnostic } from './fontRuntime';
 
 async function importIntlAssetUrls(): Promise<FontAssetUrls | undefined> {

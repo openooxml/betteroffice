@@ -68,6 +68,25 @@ configureFonts({
 });
 ```
 
+## Warming the bundled packs
+
+The renderer asks for a face when the document needs it, which is after the document has been parsed
+and laid out: on a first load the faces are the last bytes on the wire and the first paint waits for
+them. If you own the provider, call `warmUpBundledFonts` as soon as you have it.
+
+```ts
+import { createFontProvider, warmUpBundledFonts } from '@betteroffice/fonts';
+
+const fontSource = createFontProvider({ fontSource: { bundled: { baseUrl: '/fonts/' } } });
+void warmUpBundledFonts(fontSource); // starts now, resolves before or during the first open
+```
+
+Pass `fontSource` to the editor as usual. By default it warms the four families a Word document
+inherits from the default theme; pass `families` with the families your templates use, and `strict`
+to surface the first failure instead of collecting it. Warming fetches from the provider itself, so
+the bytes land in the same caches the renderer reads — a `preload` or `fetch` of the pack files from
+your page does not have that effect, because the loader does not reuse it.
+
 ## Node.js, Bun and Deno
 
 `@betteroffice/docx` and `@betteroffice/pptx` depend on the font manager `@betteroffice/fonts`,
