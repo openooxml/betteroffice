@@ -846,3 +846,39 @@ fn a_colleague_typing_meanwhile_keeps_the_text_and_one_undo_leaves_it() {
         assert!(shown.contains("Oh, a zebra runs") && shown.contains("a zebra runs far"));
     }
 }
+
+#[test]
+fn text_is_replaced_in_a_document_that_ends_in_a_break_while_a_colleague_types() {
+    let word = run("a zebra");
+    for kind in ["page", "column"] {
+        let end = format!(r#"<w:r><w:br w:type="{kind}"/></w:r>"#);
+        for last in [&end, &format!("{word}{end}"), &format!("{word}{end}{word}")] {
+            for suggest in [false, true] {
+                let (here, there) = (open(&[para(&word), para(last)].concat()), session(8));
+                there.apply_update(&here.encode_state()).unwrap();
+                let before = content(&here);
+                let targets = places(&here, "zebra");
+                let count_of_targets = targets.len();
+                let done = replace(&here, targets, "tiger", suggest);
+                assert_eq!(done["replaced"], json!(count_of_targets), "{last}: {done}");
+                let (line, _) = shown_lines(&there).pop().unwrap();
+                there
+                    .insert_text("body", &line, 0, "Oh, ", None, None)
+                    .unwrap();
+                let (mine, theirs) = (here.encode_state(), there.encode_state());
+                here.apply_update(&theirs).unwrap();
+                there.apply_update(&mine).unwrap();
+                assert_eq!(content(&here), content(&there));
+                let (shown, _) = texts(&here);
+                assert_eq!(count(&shown, "tiger"), count_of_targets);
+                assert_eq!(count(&shown, "Oh, "), 1);
+                let breaks = |content: &[Value]| {
+                    count(&json!(content).to_string(), &format!("\"{kind}Break\""))
+                };
+                assert_eq!(breaks(&content(&here)), breaks(&before));
+                assert!(breaks(&before) > 0 && here.undo());
+                assert_eq!(count(&texts(&here).0, "zebra"), count_of_targets);
+            }
+        }
+    }
+}

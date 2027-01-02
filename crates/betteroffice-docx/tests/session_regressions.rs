@@ -340,6 +340,12 @@ fn checkpoint_base(doc: &EditingDoc) -> Vec<u8> {
     base
 }
 
+fn document_xml(package: &[u8]) -> String {
+    let mut parts = parts_of(package).into_iter();
+    let (_, xml) = parts.find(|(name, _)| name == "word/document.xml").unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
 fn section_blocks(document: &Document) -> Vec<Vec<BlockContent>> {
     document
         .sections()
@@ -505,18 +511,15 @@ fn mf04_section_blocks_match_the_reopened_document() {
 
     let source = package(&format!("{PRIMARY}{idless_page_break}"));
     let mut document = Document::open(&source).unwrap();
-    let version = document.version();
-    let application = document.apply_edits(&append_request(&document));
-    assert!(
-        matches!(
-            &application,
-            Ok(Err(refusal)) if matches!(refusal.failure.code, EditFailureCode::Unsupported)
-        ),
-        "{application:?}",
-    );
-    assert_eq!(document.version(), version);
-    let reopened = Document::open(&document.save().unwrap()).unwrap();
-    assert_eq!(reopened.body(), Document::open(&source).unwrap().body());
+    append(&mut document);
+    let saved = document.save().unwrap();
+    let mut reopened = Document::open(&saved).unwrap();
+    assert_eq!(section_blocks(&document), section_blocks(&reopened));
+    let expected = |text: &str| document_xml(&source).replacen("Alpha", text, 1);
+    assert_eq!(document_xml(&saved), expected("Alpha appended"));
+    append(&mut reopened);
+    let saved = reopened.save().unwrap();
+    assert_eq!(document_xml(&saved), expected("Alpha appended appended"));
 
     let text_box = concat!(
         r#"<w:p w14:paraId="1A000060"><w:r><w:drawing>"#,
@@ -573,19 +576,15 @@ fn mf04_section_blocks_match_the_reopened_document() {
 }
 
 #[test]
-fn text_in_a_control_that_ends_in_a_table_or_a_control_is_edited_and_saved() {
+fn text_in_a_control_that_ends_in_no_paragraph_is_edited_and_saved() {
     let inner = r#"<w:p w14:paraId="1A000002"><w:r><w:t>Inner</w:t></w:r></w:p>"#;
     let control =
         |content: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>");
     let table = format!(
         "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>"
     );
-    let page_break = r#"<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>After</w:t></w:r></w:p>"#;
-    for (end, is_edited) in [
-        (table.as_str(), true),
-        (&control(inner), true),
-        (page_break, false),
-    ] {
+    let page_break = r#"<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    for end in [&table, &control(inner), page_break] {
         let source = package(&format!(
             "{}{AFTER_TABLE}",
             control(&format!("{PRIMARY}{end}"))
@@ -598,7 +597,6 @@ fn text_in_a_control_that_ends_in_a_table_or_a_control_is_edited_and_saved() {
                 .unwrap()
                 .unwrap()
         };
-        let target = json!({ "kind": "paragraph", "story": "body:sdt0", "paraId": "1A000001" });
 
         let paragraph = document.apply_edits(&edit(json!({
             "op": "insertParagraphs", "at": "end", "paragraphs": [{ "text": "Bravo" }],
@@ -608,22 +606,15 @@ fn text_in_a_control_that_ends_in_a_table_or_a_control_is_edited_and_saved() {
         assert_eq!(document.version(), version);
 
         let text = document.apply_edits(&edit(json!({
-            "op": "insertText", "target": target, "at": "end", "text": " appended",
+            "op": "insertText", "at": "end", "text": " appended",
+            "target": { "kind": "paragraph", "story": "body:sdt0", "paraId": "1A000001" },
         })));
-        assert_eq!(matches!(text, Ok(Ok(_))), is_edited, "{end}: {text:?}");
+        assert!(matches!(text, Ok(Ok(_))), "{end}: {text:?}");
         let saved = document.save().unwrap();
         let reopened = Document::open(&saved).unwrap();
         assert_eq!(section_blocks(&document), section_blocks(&reopened));
-        let xml = |bytes: &[u8]| {
-            let parts = parts_of(bytes).into_iter();
-            let mut parts = parts.filter(|(name, _)| name == "word/document.xml");
-            String::from_utf8(parts.next().unwrap().1).unwrap()
-        };
-        let expected = match is_edited {
-            true => xml(&source).replace("Alpha", "Alpha appended"),
-            false => xml(&source),
-        };
-        assert_eq!(xml(&saved), expected);
+        let expected = document_xml(&source).replacen("Alpha", "Alpha appended", 1);
+        assert_eq!(document_xml(&saved), expected);
     }
 }
 
