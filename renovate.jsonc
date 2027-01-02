@@ -1,0 +1,157 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+
+  // Preset layer only. Every behaviour that matters to this repo is set
+  // explicitly below, so a preset change cannot silently move the embargo.
+  "extends": ["config:recommended"],
+
+  // ---- Schedule -------------------------------------------------------
+  // Copenhagen: "before 4am" local (UTC+1 in winter) closes at 03:00 UTC,
+  // i.e. 17 minutes before the daily release cron, so a Renovate run can
+  // never race the release train for the lockfiles.
+  "timezone": "Europe/Copenhagen",
+  "schedule": ["before 4am"],
+
+  // ---- The 14-day embargo ---------------------------------------------
+  // One number for npm (bun manager), crates (cargo), GitHub Actions and
+  // the rust toolchain. Bun's own cooldown lives in bunfig.toml and stays
+  // at 7 days on purpose: it is the floor security patches must clear.
+  "minimumReleaseAge": "14 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  // Required because CI runs on `pull_request` only: Renovate branches get no
+  // CI, so with prCreation=not-pending the stability-days check would never
+  // turn green and no PR would ever open.
+  "internalChecksAsSuccess": true,
+  // Branch first, PR once the embargo has elapsed. Embargoed updates stay
+  // visible on the Dependency Dashboard instead of as red PRs.
+  "prCreation": "not-pending",
+
+  // ---- PR volume ------------------------------------------------------
+  // Each PR here costs a long multi-job CI run (rust, rust-features,
+  // native-*, render-parity), so volume is a cost control.
+  "prConcurrentLimit": 6,
+  "prHourlyLimit": 2,
+  "rebaseWhen": "conflicted",
+  "separateMajorMinor": true,
+
+  // Nothing merges itself until these gates have run clean for weeks.
+  "automerge": false,
+  "dependencyDashboard": true,
+
+  // ---- Security -------------------------------------------------------
+  // Independent of GitHub's Dependabot alerts; covers npm and crate.
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    // Null is the documented default; written out so nobody "fixes" it later
+    // by inheriting the 14-day hold into security fixes.
+    "minimumReleaseAge": null,
+    "prCreation": "immediate",
+    "vulnerabilityFixStrategy": "lowest",
+    "labels": ["security"],
+    // 0 = no cap. Security PRs skip prConcurrentLimit by design.
+    "prConcurrentLimit": 0
+  },
+
+  // ---- Lockfile hygiene ----------------------------------------------
+  // Covers bun.lock and all four Cargo.lock files. lockFileMaintenance is NOT
+  // covered by minimumReleaseAge; for bun it is delegated to `bun install`,
+  // which still applies bunfig.toml's 7 days.
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 4am on the first day of the month"],
+    "commitMessageAction": "Refresh",
+    "groupName": "lock file maintenance"
+  },
+
+  // The bun manager extracts every package.json it can find, including the
+  // generated platform manifests under bindings/*/npm/** (each carries an
+  // `engines.node` range the release tooling regenerates) and the wasm-pack
+  // output under target/. Excluding them keeps the first run from opening
+  // two dozen meaningless `engines` PRs.
+  "ignorePaths": ["target/**", "bindings/*/npm/**", "**/dist/**", "**/node_modules/**"],
+
+  "packageRules": [
+    // (1) bun: exact versions.
+    {
+      "description": "Pin exact versions in the bun workspaces",
+      "matchManagers": ["bun"],
+      "rangeStrategy": "pin"
+    },
+
+    // (2) One npm PR per week, minor+patch only.
+    {
+      "description": "Group js minor+patch so one CI run covers them",
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "js-minor-patch",
+      "labels": ["dependencies", "js"]
+    },
+
+    // (3) cargo: lockfile-only bumps, one PR per week.
+    {
+      "description": "Cargo minor+patch as lockfile-only updates, grouped",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "rangeStrategy": "update-lockfile",
+      "groupName": "cargo-minor-patch",
+      "labels": ["dependencies", "rust"]
+    },
+
+    // (4) cargo majors never share a PR: they change behaviour and need
+    // a human reading the changelog per crate.
+    {
+      "description": "One PR per crate major",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["major"],
+      "groupName": "cargo-major-{{{depName}}}",
+      "labels": ["dependencies", "rust", "major"],
+      "dependencyDashboardApproval": true
+    },
+
+    // (5) Actions: one PR, and pin every `uses:` to a commit SHA.
+    {
+      "description": "Group and digest-pin GitHub Actions",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "pinDigests": true,
+      "labels": ["dependencies", "ci"]
+    },
+
+    // (6) Toolchains move together: rust-toolchain.toml + any bin version file.
+    {
+      "description": "Group toolchain bumps",
+      "matchManagers": ["rust-toolchain", "bun-version"],
+      "groupName": "toolchains",
+      "labels": ["dependencies", "toolchain"],
+      "dependencyDashboardApproval": true
+    },
+
+    // (7) fumadocs exception, carried over from dependabot.yml.
+    //     apps/docs pins fumadocs-core@16.10.7, fumadocs-mdx@15.0.13 and
+    //     fumadocs-ui (= npm:@fumadocs/base-ui@16.10.7) against next@16.4.1.
+    //     The three ship in lockstep and the MDX runtime in fumadocs-mdx 15
+    //     is built for fumadocs-core 16, so a straight bump breaks the docs
+    //     typecheck. Bump them by hand, together, with a docs build.
+    {
+      "description": "fumadocs trio + alias held for Next 16 / MDX compatibility",
+      "matchPackageNames": [
+        "fumadocs-core",
+        "fumadocs-mdx",
+        "fumadocs-ui",
+        "@fumadocs/base-ui"
+      ],
+      "enabled": false
+    },
+
+    // (8) Keep `engines` bumps off the weekly js PR and on the dashboard
+    //     instead, so a Node floor change is a decision.
+    {
+      "description": "engines.node needs approval, not a silent group bump",
+      "matchDepTypes": ["engines"],
+      "groupName": "node engine floor",
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

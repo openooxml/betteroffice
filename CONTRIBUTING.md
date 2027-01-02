@@ -80,6 +80,10 @@ A run that fails while still waiting for approval executed nothing, and its fail
 
 You cannot approve a run from your pull request. Once your latest commit's runs are approved and pass, you can ignore older runs that were never approved or that expired.
 
+## Dependency updates
+
+Routine dependency updates are opened by Renovate from `renovate.jsonc`, with a 14-day embargo on new releases and an exemption for security fixes. See [docs/dependency-updates.md](docs/dependency-updates.md) for the rules, the grouping and the fumadocs exception.
+
 ## Translations
 
 Editor UI text lives in `packages/docx-i18n`, `packages/xlsx-i18n` and `packages/pptx-i18n`. `en.json` is the source; PPTX also uses `proposals/en.json` for lazy review messages. Every other locale file has the combined English keys, placeholders and the plural categories of its language. A new key needs a translation in every locale file of that package. Use the Office terms in `shared/i18n-glossary/<locale>.json`. React code never renders literal text: use `t()` (allowed exceptions go in `scripts/hardcoded-ui-strings.allowlist.json` with a reason). Check with:
