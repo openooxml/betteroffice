@@ -153,6 +153,29 @@ test('a change stays in its field when a table loses a row in the same save', as
   }
 });
 
+test('a change stays in its field beside a table of contents that was put in as a change', async () => {
+  const change = (id: number, held: string) => `<w:ins ${stamp(id)}>${held}</w:ins>`;
+  const begin = `${change(20, mark('begin') + run('<w:instrText xml:space="preserve"> TOC \\h </w:instrText>'))}${mark('separate')}`;
+  const list = (number: string) => `<w:p>${begin}${change(21, text('One') + TAB)}${field('PAGEREF _Toc2 \\h', number)}</w:p><w:p>${change(22, text('Two'))}${change(23, mark('end'))}</w:p><w:p>${text('Last')}</w:p>`;
+  const source = documentOf(`<w:p>${LINES['a reference']}</w:p>${list(text('3'))}`);
+  const updated = documentOf(`<w:p>${text('First')}</w:p>${list(inserted(27, '3') + deleted(28, '4'))}`);
+  for (const open of Object.values(WAYS)) {
+    const joined = await open(source);
+    const [first, next] = joined.session.paragraphs('body');
+    // The field counts as one letter beside the text.
+    joined.session.deleteRange({ story: 'body', start: { paraId: first!.paraId, offset: first!.text.length + 1 }, end: { paraId: next!.paraId, offset: 0 } });
+    const file = await joined.saved();
+    expect([0, 1].map((index) => says(file, index))).toEqual([says(source, 0) + says(source, 1), says(source, 2)]);
+    for (const [bytes, kept] of [[source, says(source, 1)], [updated, '{ PAGEREF _Toc2 \\h |[+3][-4]}']] as const) {
+      const typed = await open(bytes);
+      typed.session.insertText({ story: 'body', paraId: typed.session.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
+      const entry = says(await typed.saved(), 1);
+      expect(entry).toStartWith('X');
+      expect(entry).toContain(kept);
+    }
+  }
+});
+
 test('a locked line joined to one with such a link stays locked', async () => {
   const link = `<w:hyperlink w:anchor="_Toc1">${text('page ')}${PAGE}</w:hyperlink>`;
   const source = documentOf(`<w:permStart w:id="1" w:edGrp="everyone"/><w:p>${text('See ')}${link}</w:p><w:permEnd w:id="1"/><w:p>${text('Locked')}</w:p><w:p>${text('Last')}</w:p>`);
