@@ -1,11 +1,20 @@
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'tsup';
-import { nativeEnginePlugin } from '../../../scripts/native-engine';
-import { buildWorkerStubs } from '../../../scripts/worker-stub';
+import { defineConfig } from 'tsdown';
+import { nativeEngineEsbuildPlugin, nativeEnginePlugin } from '../../../scripts/native-engine.ts';
+import { buildWorkerStubs } from '../../../scripts/worker-stub.ts';
 
 const dist = '../dist';
-const external = ['node:*', '@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin', '#session-worker'];
+const fonts = ['@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin'];
+// fonts/remote is bundled on purpose (noExternal below); every other subpath stays external.
+const external = [
+  'node:*',
+  /^@betteroffice\/fonts$/,
+  /^@betteroffice\/fonts\/(?!remote$).+$/,
+  /^@betteroffice\/fonts-(cjk|intl|latin)(\/|$)/,
+  '#session-worker',
+];
+export const esbuildExternal = ['node:*', ...fonts.flatMap((name) => [name, name + '/*']), '#session-worker'];
 
 export default defineConfig([
   {
@@ -52,27 +61,18 @@ export default defineConfig([
     outDir: dist,
     tsconfig: '../../../packages/docx/tsconfig.json',
     format: ['esm'],
-    shims: true,
-    dts: {
-      compilerOptions: {
-        paths: { '#session-worker': [fileURLToPath(new URL('../../../packages/docx/src/yrs/sessionWorker.node.ts', import.meta.url))] },
-      },
-    },
-    splitting: true,
+    dts: { sourcemap: false },
     sourcemap: false,
     clean: true,
     treeshake: true,
     minify: true,
-    injectStyle: false,
     external,
     noExternal: ['@betteroffice/fonts/remote'],
-    esbuildPlugins: [nativeEnginePlugin('docx')],
-    esbuildOptions(options) {
-      options.chunkNames = 'chunk-[hash]';
-    },
+    plugins: [nativeEnginePlugin('docx')],
+    outputOptions: { chunkFileNames: 'chunk-[hash].mjs' },
     onSuccess: async () => {
       await writeFile('../dist/browser.js', 'throw new Error("use @betteroffice/docx in browsers");\n');
-      await buildWorkerStubs('docx', dist, { plugins: [nativeEnginePlugin('docx')], external: [...external, '@betteroffice/fonts/*'] });
+      await buildWorkerStubs('docx', dist, { plugins: [nativeEngineEsbuildPlugin('docx')], external: esbuildExternal });
       await writeFile('../dist/docxWorker.node.mjs', "import './yrs/docxWorker.node.mjs';\n");
     },
   },

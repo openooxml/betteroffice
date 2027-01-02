@@ -194,15 +194,15 @@ describe("api-surface", () => {
     }
   });
 
-  test("docx checks every sub-path its package exports, from the source tsup builds it from", () => {
+  test("docx checks every sub-path its package exports, from the source tsdown builds it from", () => {
     const docx = join(import.meta.dir, "..", "packages/docx");
     const manifest = JSON.parse(readFileSync(join(docx, "package.json"), "utf8")) as { exports: Record<string, unknown> };
-    const tsup = readFileSync(join(docx, "tsup.config.ts"), "utf8");
+    const tsdown = readFileSync(join(docx, "tsdown.config.ts"), "utf8");
     expect(Object.keys(FORMATS.docx.entries).sort()).toEqual(Object.keys(manifest.exports).sort());
     for (const source of Object.values(FORMATS.docx.entries)) {
       expect(existsSync(join(docx, source))).toBe(true);
       const built = source.replace(/^src\//, "").replace(/\.ts$/, "");
-      expect(tsup).toMatch(new RegExp(`['"]?${built.replace(/[/.]/g, "\\$&")}['"]?: '${source.replace(/[/.]/g, "\\$&")}'`));
+      expect(tsdown).toMatch(new RegExp(`['"]?${built.replace(/[/.]/g, "\\$&")}['"]?: '${source.replace(/[/.]/g, "\\$&")}'`));
     }
   });
 

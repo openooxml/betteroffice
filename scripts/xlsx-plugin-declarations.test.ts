@@ -147,7 +147,7 @@ test.skipIf(declarationMode === 'skip')('the XLSX plugin API and the demo plugin
       mkdirSync(destination, { recursive: true });
       writeFileSync(join(destination, 'package.json'), JSON.stringify(manifest));
       if (declarationMode === 'prebuilt') cpSync(join(source, 'dist'), join(destination, 'dist'), { recursive: true });
-      else run(['x', 'tsup', '--out-dir', join(destination, 'dist')], source);
+      else run(['x', 'tsdown', '--out-dir', join(destination, 'dist')], source);
     }
     for (const name of LINKED) {
       const target = join(directory, 'node_modules', name);

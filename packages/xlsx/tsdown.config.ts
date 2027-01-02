@@ -1,9 +1,9 @@
-import { defineConfig } from 'tsup';
 import { copyFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { buildWorkerStubs } from '../../scripts/worker-stub';
+import { defineConfig } from 'tsdown';
+import { buildWorkerStubs } from '../../scripts/worker-stub.ts';
 
-export default defineConfig((options) => ({
+export default defineConfig((inline) => ({
   entry: {
     index: 'src/index.ts',
     'wasm-preflight': 'src/wasm/preflight.ts',
@@ -16,30 +16,22 @@ export default defineConfig((options) => ({
     'sessionWorker.missing': 'src/session/sessionWorker.missing.ts',
   },
   format: ['esm'],
-  dts: true,
-  splitting: true,
+  dts: { sourcemap: false },
+  fixedExtension: false,
   external: ['#session-worker'],
   sourcemap: false,
   clean: true,
   treeshake: true,
   minify: true,
-  esbuildOptions(options) {
-    options.chunkNames = 'chunk-[hash]';
-  },
+  outputOptions: { chunkFileNames: 'chunk-[hash].js' },
   onSuccess: async () => {
-    const out = options.outDir ?? 'dist';
+    const out = inline.outDir ?? 'dist';
     await buildWorkerStubs('xlsx', out, { browserFonts: true });
     await rename(join(out, 'xlsxSessionWorker.node.js'), join(out, 'xlsxSessionWorker.node.mjs'));
     await mkdir(join(out, 'generated'), { recursive: true });
     await mkdir(join(out, 'generated/preflight'), { recursive: true });
     await copyFile('src/wasm/generated/preflight/xlsx_preflight_bg.wasm', join(out, 'generated/preflight/xlsx_preflight_bg.wasm'));
-    await copyFile(
-      'src/wasm/generated/xlsx_wasm_bg.wasm',
-      join(out, 'generated/xlsx_wasm_bg.wasm')
-    );
-    await copyFile(
-      'src/wasm/generated/xlsx_wasm_lean_bg.wasm',
-      join(out, 'generated/xlsx_wasm_lean_bg.wasm')
-    );
+    await copyFile('src/wasm/generated/xlsx_wasm_bg.wasm', join(out, 'generated/xlsx_wasm_bg.wasm'));
+    await copyFile('src/wasm/generated/xlsx_wasm_lean_bg.wasm', join(out, 'generated/xlsx_wasm_lean_bg.wasm'));
   },
 }));

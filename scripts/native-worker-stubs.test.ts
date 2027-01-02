@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { build } from 'esbuild';
-import { nativeEnginePlugin } from './native-engine';
+import { nativeEngineEsbuildPlugin } from './native-engine';
 import { validateNativeWorker } from './worker-entry-check.mjs';
 import type { WorkerStub } from './worker-stub';
 
@@ -34,8 +34,8 @@ async function entryKeys(config: string): Promise<string[]> {
 
 for (const format of formats) {
   test(`${format}-native builds the same entries as ${format}`, async () => {
-    const wasm = await entryKeys(`packages/${format}/tsup.config.ts`);
-    const native = await entryKeys(`bindings/${format}-native/js/tsup.config.ts`);
+    const wasm = await entryKeys(`packages/${format}/tsdown.config.ts`);
+    const native = await entryKeys(`bindings/${format}-native/js/tsdown.config.ts`);
     expect(native).toEqual(wasm);
   });
 
@@ -44,9 +44,9 @@ for (const format of formats) {
     expect(workerStubs).toBeFunction();
     const out = join(directory, `${format}-native`);
     const stubs = workerStubs!(format, out);
-    const config = (await import(join(root, `bindings/${format}-native/js/tsup.config.ts`))).default;
-    const external: string[] = [...[config].flat()[0].external, '@betteroffice/fonts', '@betteroffice/fonts/*'];
-    await buildWorkerStubs!(format, out, { plugins: [nativeEnginePlugin(format)], external });
+    const { esbuildExternal } = await import(join(root, `bindings/${format}-native/js/tsdown.config.ts`));
+    const external: string[] = esbuildExternal;
+    await buildWorkerStubs!(format, out, { plugins: [nativeEngineEsbuildPlugin(format)], external });
     const failures: string[] = [];
     for (const stub of stubs) {
       const contents = await readFile(stub.outfile, 'utf8');

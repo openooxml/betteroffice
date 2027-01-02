@@ -246,7 +246,7 @@
     "LICENSES"
   ],
   "scripts": {
-    "build": "bun ../../scripts/build-docx-wasm.ts && NODE_OPTIONS=--max-old-space-size=8192 tsup && bun scripts/copy-assets.ts",
+    "build": "bun ../../scripts/build-docx-wasm.ts && NODE_OPTIONS=--max-old-space-size=8192 tsdown && bun scripts/copy-assets.ts",
     "typecheck": "tsc --noEmit",
     "build:wasm": "bun ../../scripts/build-docx-wasm.ts"
   },
@@ -255,7 +255,6 @@
   },
   "devDependencies": {
     "hyperfly": "1.1.2",
-    "tsup": "^8.0.1",
     "typescript": "^6.0.3",
     "@types/bun": "^1.0.0",
     "@types/node": "^26.0.0"

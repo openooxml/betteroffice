@@ -312,7 +312,7 @@ test('rehydrates the sync PNG export error with and without a signal', async () 
 test('declares worker fonts and uses the browser worker font bundling', async () => {
   const [manifest, config] = await Promise.all([
     readFile(new URL('../../package.json', import.meta.url), 'utf8'),
-    readFile(new URL('../../tsup.config.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../../tsdown.config.ts', import.meta.url), 'utf8'),
   ]);
   expect(JSON.parse(manifest).dependencies).toMatchObject({ '@betteroffice/fonts': 'workspace:^' });
   expect(config).toMatch(/buildWorkerStubs\('vsdx', out, \{ browserFonts: true \}\)/);

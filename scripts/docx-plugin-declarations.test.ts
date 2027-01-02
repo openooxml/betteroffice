@@ -187,7 +187,7 @@ test.skipIf(declarationMode === 'skip')('the DOCX plugin API and the demo consum
       mkdirSync(destination, { recursive: true });
       writeFileSync(join(destination, 'package.json'), JSON.stringify(manifest));
       if (declarationMode === 'prebuilt') cpSync(join(source, 'dist'), join(destination, 'dist'), { recursive: true });
-      else run(['x', 'tsup', '--out-dir', join(destination, 'dist')], source);
+      else run(['x', 'tsdown', '--out-dir', join(destination, 'dist')], source);
     }
     for (const name of LINKED) {
       const target = join(directory, 'node_modules', name);
@@ -246,7 +246,7 @@ test.skipIf(declarationMode === 'skip')('the built mini toolbar subpath shares t
     if (declarationMode === 'prebuilt') cpSync(join(source, 'dist'), built, { recursive: true });
     else {
       const steps = manifest.scripts.build!.split('&&').map((step) => step.trim().split(/\s+/));
-      for (const step of steps.filter(([tool]) => tool === 'tsup')) run(['x', ...step, '--out-dir', built], source);
+      for (const step of steps.filter(([tool]) => tool === 'tsdown')) run(['x', ...step, '--out-dir', built], source);
     }
 
     expect(JSON.stringify(manifest.exports)).not.toContain('"require"');
