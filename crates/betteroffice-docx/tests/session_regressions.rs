@@ -573,6 +573,61 @@ fn mf04_section_blocks_match_the_reopened_document() {
 }
 
 #[test]
+fn text_in_a_control_that_ends_in_a_table_or_a_control_is_edited_and_saved() {
+    let inner = r#"<w:p w14:paraId="1A000002"><w:r><w:t>Inner</w:t></w:r></w:p>"#;
+    let control =
+        |content: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>");
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>"
+    );
+    let page_break = r#"<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>After</w:t></w:r></w:p>"#;
+    for (end, is_edited) in [
+        (table.as_str(), true),
+        (&control(inner), true),
+        (page_break, false),
+    ] {
+        let source = package(&format!(
+            "{}{AFTER_TABLE}",
+            control(&format!("{PRIMARY}{end}"))
+        ));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let edit = |step: Value| {
+            let request = json!({ "expectVersion": version.as_str(), "steps": [step] });
+            EditRequest::from_json(&request.to_string())
+                .unwrap()
+                .unwrap()
+        };
+        let target = json!({ "kind": "paragraph", "story": "body:sdt0", "paraId": "1A000001" });
+
+        let paragraph = document.apply_edits(&edit(json!({
+            "op": "insertParagraphs", "at": "end", "paragraphs": [{ "text": "Bravo" }],
+            "target": { "story": "body:sdt0", "paraId": "1A000001" },
+        })));
+        assert!(!matches!(paragraph, Ok(Ok(_))), "{end}: {paragraph:?}");
+        assert_eq!(document.version(), version);
+
+        let text = document.apply_edits(&edit(json!({
+            "op": "insertText", "target": target, "at": "end", "text": " appended",
+        })));
+        assert_eq!(matches!(text, Ok(Ok(_))), is_edited, "{end}: {text:?}");
+        let saved = document.save().unwrap();
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(section_blocks(&document), section_blocks(&reopened));
+        let xml = |bytes: &[u8]| {
+            let parts = parts_of(bytes).into_iter();
+            let mut parts = parts.filter(|(name, _)| name == "word/document.xml");
+            String::from_utf8(parts.next().unwrap().1).unwrap()
+        };
+        let expected = match is_edited {
+            true => xml(&source).replace("Alpha", "Alpha appended"),
+            false => xml(&source),
+        };
+        assert_eq!(xml(&saved), expected);
+    }
+}
+
+#[test]
 fn mf05_session_key_cannot_use_another_paragraphs_plain_text_guard() {
     let source = package(concat!(
         r#"<w:p w14:paraId="1A2B3C4D"><w:r><w:t>Plain</w:t></w:r></w:p>"#,

@@ -34,8 +34,8 @@ use crate::target::{
     TextRange, TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
-    EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
-    deterministic, story_ref,
+    EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, SegmentContent, StoryRange,
+    StorySegment, UndoSession, deterministic, story_ref,
 };
 
 const MAX_STEPS: usize = 128;
@@ -4878,12 +4878,17 @@ fn stale(version: DocumentVersion) -> EditRefusal {
     )
 }
 
-/// Whether the last unit of `story_id` is a paragraph mark. Contents that end in a table or another
-/// control have none.
-fn ends_in_mark<T: ReadTxn>(txn: &T, story_id: &str) -> Option<bool> {
-    let story = story_ref(txn, story_id).ok()?;
-    let last = crate::pilcrows(&story, txn).last().map(|(index, _)| *index);
-    Some(last.is_some_and(|index| index + 1 == yrs::Text::len(&story, txn)))
+/// The tables and controls that stand behind the last paragraph mark of `story_id`, where nothing
+/// else does.
+fn block_end<T: ReadTxn>(doc: &EditingDoc, txn: &T, story_id: &str) -> Option<Vec<StorySegment>> {
+    let mut segments = doc.story_segments_in(txn, story_id).ok()?;
+    let is_mark = |segment: &StorySegment| matches!(segment.content, SegmentContent::Pilcrow(_));
+    let end = segments.split_off(segments.iter().rposition(is_mark)? + 1);
+    let is_block = |segment: &StorySegment| {
+        matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. }
+            if matches!(kind.as_str(), "table" | "blockSdt"))
+    };
+    (!end.is_empty() && end.iter().all(is_block)).then_some(end)
 }
 
 /// Checks the staged stories are well formed and the minted paragraph ids are unique.
@@ -4893,7 +4898,7 @@ fn validate_stage(
     executed: &[Option<Executed>],
     changed_stories: &[String],
 ) -> Result<(), EditFailure> {
-    let (before, txn) = (before.yrs_doc().transact(), stage.yrs_doc().transact());
+    let (before_txn, txn) = (before.yrs_doc().transact(), stage.yrs_doc().transact());
     let malformed = |message: String| failure(EditFailureCode::Unsupported, message, None);
     let mut ids: Vec<String> = Vec::new();
     for story_id in changed_stories {
@@ -4903,9 +4908,13 @@ fn validate_stage(
             )));
         };
         let pilcrows = crate::pilcrows(&story, &txn);
-        if ends_in_mark(&txn, story_id) != Some(true)
-            && ends_in_mark(&before, story_id) != Some(false)
-        {
+        let len = yrs::Text::len(&story, &txn);
+        let ends_in_mark = pilcrows.last().is_some_and(|(index, _)| index + 1 == len);
+        let keeps_its_end = || {
+            let end = block_end(stage, &txn, story_id);
+            end.is_some() && end == block_end(before, &before_txn, story_id)
+        };
+        if !ends_in_mark && !keeps_its_end() {
             return Err(malformed(format!(
                 "story {story_id:?} would no longer end in a paragraph mark"
             )));
