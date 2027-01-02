@@ -21,7 +21,6 @@ export const xlsxExtras = {
   },
   members: {
     XlsxDocument: {
-      exportPdf: { reason: 'prints worksheets with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
       renderPngTargetReport: { reason: 'renderPngTarget plus the pictures it leaves out, for the native PNG diagnostics', backs: 'renderPng' },
     },

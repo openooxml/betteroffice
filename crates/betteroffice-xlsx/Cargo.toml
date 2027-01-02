@@ -18,7 +18,7 @@ fonts-latin = ["fonts", "betteroffice-fonts/fonts-latin"]
 fonts-intl = ["fonts", "betteroffice-fonts/fonts-intl"]
 fonts-cjk = ["fonts", "betteroffice-fonts/fonts-cjk"]
 raster = ["dep:xlsx-raster"]
-pdf = ["fonts", "raster", "xlsx-raster/pdf", "dep:ooxml-pdf"]
+pdf = ["fonts", "dep:xlsx-pdf", "dep:ooxml-pdf"]
 fuzzing = []
 test-counters = ["xlsx-calc/test-counters"]
 unstable-track-moves = ["xlsx-ops/unstable-track-moves"]
@@ -36,6 +36,7 @@ xlsx-calc.workspace = true
 xlsx-ops.workspace = true
 xlsx-render.workspace = true
 xlsx-raster = { workspace = true, optional = true }
+xlsx-pdf = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"

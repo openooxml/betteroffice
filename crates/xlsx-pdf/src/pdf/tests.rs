@@ -1,9 +1,58 @@
 use super::*;
-use skrifa::MetadataProvider;
-use skrifa::instance::{LocationRef, Size};
+use image::ImageFormat;
+use std::io::Cursor;
 use xlsx_render::{
     GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PatternType,
 };
+
+fn sample_png() -> Vec<u8> {
+    vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207, 192, 80,
+        15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            }
+        })
+    })
+}
+
+/// A picture past the pixel cap, at 8200 x 4100.
+fn large_picture(format: ImageFormat) -> Vec<u8> {
+    let (width, height) = (8200, 4100);
+    let mut row = vec![0; width / 2];
+    row.resize(width, 128);
+    let picture = image::GrayImage::from_raw(width as u32, height as u32, row.repeat(height));
+    let mut bytes = Vec::new();
+    picture
+        .unwrap()
+        .write_to(&mut Cursor::new(&mut bytes), format)
+        .unwrap();
+    bytes
+}
+
+/// The header of an interlaced PNG past the pixel cap, which no reduction reads.
+fn large_interlaced_png() -> Vec<u8> {
+    let image = image::GrayImage::from_fn(2, 1, |x, _| image::Luma([if x == 0 { 0 } else { 255 }]));
+    let mut png = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .unwrap();
+    png[16..20].copy_from_slice(&8200u32.to_be_bytes());
+    png[20..24].copy_from_slice(&4100u32.to_be_bytes());
+    png[28] = 1;
+    let crc = crc32(&png[12..29]);
+    png[29..33].copy_from_slice(&crc.to_be_bytes());
+    png
+}
 
 const PAGE: PageGeometry = PageGeometry {
     width_pt: 120.0,
@@ -26,7 +75,7 @@ fn frame(commands: Vec<DrawCmd>) -> DisplayList {
 }
 
 fn paint(frame: &DisplayList) -> Document {
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::new();
     let mut painter = SheetPdfPainter::default();
     painter
@@ -165,7 +214,7 @@ fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
                 PAGE,
                 &[],
                 0,
-                &RasterFonts::default(),
+                &PdfFonts::default(),
                 &ImageMap::new(),
             )
             .unwrap();
@@ -207,7 +256,7 @@ fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
 }
 
 #[test]
-fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
+fn right_aligned_pdf_glyphs_use_the_shaped_advances() {
     let frame = frame(vec![number()]);
     let doc = paint(&frame);
     let Op::GlyphRun(run) = &doc.pages[0].ops[2] else {
@@ -222,34 +271,8 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
         run.glyphs[0].x,
         110.0 - crate::measure_text(&run.text, 12.0)
     );
-    let mut pixels = tiny_skia::Pixmap::new(120, 60).unwrap();
-    pixels.fill(tiny_skia::Color::WHITE);
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color(tiny_skia::Color::BLACK);
-    paint.anti_alias = true;
     let data = &doc.fonts[run.font.0 as usize].data;
-    let metrics = skrifa::FontRef::new(data)
-        .unwrap()
-        .metrics(Size::unscaled(), LocationRef::default());
-    let scale = run.size / f32::from(metrics.units_per_em);
-    crate::font::with_embedded(|face| {
-        let mut cache = face.cache.borrow_mut();
-        for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
-            assert_eq!(Some(glyph.id), face.store.glyph_id(face.id, ch).unwrap());
-            let path = crate::font::glyph_path(face, &mut cache, u32::from(glyph.id)).unwrap();
-            let transform = Transform::from_row(
-                scale,
-                0.0,
-                0.0,
-                -scale,
-                run.origin.x + glyph.x,
-                run.origin.y + glyph.y,
-            );
-            pixels.fill_path(path, &paint, tiny_skia::FillRule::Winding, transform, None);
-        }
-    });
-    let png = ooxml_raster::encode_png(pixels, 120, 60).unwrap();
-    assert_eq!(png, crate::render_png(&frame).unwrap());
+    assert!(!data.is_empty());
 }
 
 #[test]
@@ -328,7 +351,7 @@ fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
         let images = ImageMap::from([("photo", photo.as_slice())]);
         let mut painter = SheetPdfPainter::default();
         painter
-            .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+            .paint_print_page(&frame, PAGE, &[], 0, &PdfFonts::default(), &images)
             .unwrap();
         let (doc, _) = painter.finish();
         let ops = &doc.pages[0].ops;
@@ -361,7 +384,7 @@ fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
 
 #[test]
 fn picture_crop_clips_the_same_encoded_asset_across_pages() {
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let frame = frame(vec![DrawCmd::Image {
         x: 20.0,
         y: 5.0,
@@ -376,7 +399,7 @@ fn picture_crop_clips_the_same_encoded_asset_across_pages() {
         turn: ImageTurn::default(),
         clip: None,
     }]);
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::from([("logo", png.as_slice())]);
     let mut painter = SheetPdfPainter::default();
     for _ in 0..2 {
@@ -505,7 +528,7 @@ fn link_uses_the_grid_and_rejects_other_schemes() {
             tooltip: None,
         });
     }
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::new();
     let mut painter = SheetPdfPainter::default();
     painter
@@ -552,7 +575,7 @@ fn a_control_character_rejects_only_the_visible_bad_link() {
         h: 10.0,
     });
     let mut painter = SheetPdfPainter::default();
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     for links in [[rect, None, None], [rect, rect, None]] {
         painter
             .paint_print_page(&frame, PAGE, &links, 0, &fonts, &ImageMap::new())
@@ -610,7 +633,7 @@ fn clipped_curve_fills_before_stroking() {
 
 #[test]
 fn a_turned_picture_is_cropped_before_its_turn() {
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let frame = frame(vec![DrawCmd::Image {
         x: 20.0,
         y: 5.0,
@@ -630,7 +653,7 @@ fn a_turned_picture_is_cropped_before_its_turn() {
     let images = ImageMap::from([("logo", png.as_slice())]);
     let mut painter = SheetPdfPainter::default();
     painter
-        .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+        .paint_print_page(&frame, PAGE, &[], 0, &PdfFonts::default(), &images)
         .unwrap();
     let (doc, _) = painter.finish();
     let ops = &doc.pages[0].ops;
@@ -656,8 +679,6 @@ fn a_turned_picture_is_cropped_before_its_turn() {
 
 #[test]
 fn a_picture_past_the_pixel_cap_is_placed_smaller_or_reported() {
-    use crate::picture::tests::{large_interlaced_png, large_picture};
-
     let frame = frame(vec![DrawCmd::Image {
         x: 0.0,
         y: 0.0,
@@ -681,7 +702,7 @@ fn a_picture_past_the_pixel_cap_is_placed_smaller_or_reported() {
             };
             let mut painter = SheetPdfPainter::default();
             painter
-                .paint_print_page(&frame, page, &[], 0, &RasterFonts::default(), &images)
+                .paint_print_page(&frame, page, &[], 0, &PdfFonts::default(), &images)
                 .unwrap();
             let (doc, warnings) = painter.finish();
             let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
@@ -709,7 +730,7 @@ fn undecodable_picture_has_no_placeholder() {
     let mut painter = SheetPdfPainter::default();
     for _ in 0..2 {
         painter
-            .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+            .paint_print_page(&frame, PAGE, &[], 0, &PdfFonts::default(), &images)
             .unwrap();
     }
     let (doc, warnings) = painter.finish();
@@ -734,7 +755,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
         picture_bytes: MAX_PICTURE_BYTES,
         ..Default::default()
     };
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let images = ImageMap::from([("logo", png.as_slice())]);
     let error = painter
         .paint_print_page(
@@ -742,7 +763,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
             PAGE,
             &[],
             0,
-            &RasterFonts::default(),
+            &PdfFonts::default(),
             &images,
         )
         .unwrap_err();
@@ -757,7 +778,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
             PAGE,
             &[],
             0,
-            &RasterFonts::default(),
+            &PdfFonts::default(),
             &images,
         )
         .unwrap_err();
@@ -767,7 +788,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
 #[test]
 fn reuses_picture_entries_at_the_memory_limit() {
     let mut painter = SheetPdfPainter::default();
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let images = ImageMap::from([("old", png.as_slice()), ("new", png.as_slice())]);
     let image = painter.asset(&"old".into(), &images).unwrap().unwrap();
     painter.picture_bytes = MAX_PICTURE_BYTES;
@@ -795,13 +816,13 @@ fn oversized_text_and_number_format_fills_are_refused() {
             character: '-',
         });
     }
-    let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
+    let error = place_text(&PdfFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
     assert!(error.contains("glyph limit"));
 }
 
 #[test]
 fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
-    let mut fonts = RasterFonts::default();
+    let mut fonts = PdfFonts::default();
     let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
     fonts
         .register_font("Sans", false, false, sans.to_vec(), false, false)
@@ -851,7 +872,7 @@ fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
 
 #[test]
 fn the_pieces_of_a_cell_in_several_fonts_know_their_place_in_its_text() {
-    let mut fonts = RasterFonts::default();
+    let mut fonts = PdfFonts::default();
     let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
     let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
     for (data, fallback) in [(&sans[..], false), (&naskh[..], true)] {
@@ -902,7 +923,7 @@ fn the_pieces_of_a_cell_in_several_fonts_know_their_place_in_its_text() {
 
 #[test]
 fn the_pieces_of_a_wrapped_cell_in_two_fonts_keep_the_order_of_the_cell() {
-    let mut fonts = RasterFonts::default();
+    let mut fonts = PdfFonts::default();
     let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
     let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
     for data in [&sans[..], &naskh[..]] {

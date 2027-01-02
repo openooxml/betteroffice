@@ -38,6 +38,7 @@ pub(crate) fn base_drawn(text: &str, pieces: &[TextPiece]) -> bool {
 }
 
 /// The stand-ins for runs `supplied` does not cover, which the embedded face draws; strict refuses them.
+#[allow(dead_code)]
 pub(crate) fn embedded_report(
     display: &DisplayList,
     policy: FontPolicy,

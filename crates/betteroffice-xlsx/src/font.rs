@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, MutexGuard, PoisonError};
+#[cfg(feature = "raster")]
+use std::sync::MutexGuard;
+use std::sync::{Arc, PoisonError};
 
 use std::collections::BTreeMap;
 
@@ -7,11 +9,18 @@ use betteroffice_fonts::{
     FaceError, FontPolicy, FontSubstitution, LastResortOffice, SubstitutionReason,
     resolve_metric_compat_family,
 };
+#[cfg(feature = "pdf")]
+use xlsx_pdf::PdfFonts;
+#[cfg(feature = "raster")]
 use xlsx_raster::RasterFonts;
 use xlsx_render::{DisplayList, DrawCmd};
 
-use crate::embedded_report::{EMBEDDED_FAMILY, base_drawn, embedded_report, primary_family};
-use crate::{Error, PngFontFace, Result, Workbook};
+#[cfg(feature = "raster")]
+use crate::PngFontFace;
+#[cfg(feature = "raster")]
+use crate::embedded_report::embedded_report;
+use crate::embedded_report::{EMBEDDED_FAMILY, base_drawn, primary_family};
+use crate::{Error, Result, Workbook};
 
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_FACES: usize = 256;
@@ -26,7 +35,22 @@ struct ApplicationFont {
 }
 
 impl ApplicationFont {
+    #[cfg(feature = "raster")]
     fn register(&self, fonts: &mut RasterFonts) -> Result<()> {
+        fonts
+            .register_shared_font(
+                &self.family,
+                self.bold,
+                self.italic,
+                Arc::clone(&self.data),
+                self.bold,
+                self.italic,
+            )
+            .map_err(Error::Raster)
+    }
+
+    #[cfg(feature = "pdf")]
+    fn register_pdf(&self, fonts: &mut PdfFonts) -> Result<()> {
         fonts
             .register_shared_font(
                 &self.family,
@@ -42,7 +66,10 @@ impl ApplicationFont {
 
 #[derive(Default)]
 pub(crate) struct FontRegistry {
+    #[cfg(feature = "raster")]
     fonts: RasterFonts,
+    #[cfg(feature = "pdf")]
+    pdf_fonts: PdfFonts,
     application: Vec<ApplicationFont>,
     source: HashMap<SourceKey, Arc<[u8]>>,
     resolved: HashSet<(String, bool, bool, Vec<String>)>,
@@ -105,23 +132,36 @@ impl Workbook {
             bold,
             italic,
         };
+        #[cfg(feature = "raster")]
         let mut fonts = RasterFonts::default();
+        #[cfg(feature = "pdf")]
+        let mut pdf_fonts = PdfFonts::default();
         for font in registry
             .application
             .iter()
             .chain(std::iter::once(&definition))
         {
+            #[cfg(feature = "raster")]
             font.register(&mut fonts)?;
+            #[cfg(feature = "pdf")]
+            font.register_pdf(&mut pdf_fonts)?;
         }
         registry.application.push(definition);
-        registry.fonts = fonts;
+        #[cfg(feature = "raster")]
+        {
+            registry.fonts = fonts;
+        }
+        #[cfg(feature = "pdf")]
+        {
+            registry.pdf_fonts = pdf_fonts;
+        }
         registry.source.clear();
         registry.resolved.clear();
         registry.stand_ins.clear();
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(feature = "raster", test))]
     pub(crate) fn raster_fonts(
         &self,
         display: &DisplayList,
@@ -129,6 +169,7 @@ impl Workbook {
         self.raster_fonts_with(display, FontPolicy::Fallback)
     }
 
+    #[cfg(feature = "raster")]
     pub(crate) fn raster_fonts_with(
         &self,
         display: &DisplayList,
@@ -263,7 +304,7 @@ impl Workbook {
             }
         }
         for face in faces {
-            if registry.fonts.registration_count() >= MAX_FONT_REGISTRATIONS {
+            if registry.active_registration_count() >= MAX_FONT_REGISTRATIONS {
                 break;
             }
             let cache_key = (
@@ -275,7 +316,7 @@ impl Workbook {
             let data = if let Some(data) = registry.source.get(&cache_key) {
                 Arc::clone(data)
             } else {
-                if registry.fonts.face_count() >= MAX_FONT_FACES {
+                if registry.active_face_count() >= MAX_FONT_FACES {
                     continue;
                 }
                 let bytes = face.load()?;
@@ -285,7 +326,6 @@ impl Workbook {
                 Arc::from(bytes)
             };
             if registry
-                .fonts
                 .register_shared_font(
                     family,
                     bold,
@@ -296,10 +336,6 @@ impl Workbook {
                 )
                 .is_ok()
             {
-                let data = registry
-                    .fonts
-                    .shared_font_data(&data)
-                    .expect("registered font");
                 registry.source.entry(cache_key).or_insert(data);
             }
         }
@@ -315,12 +351,21 @@ impl Workbook {
             .unwrap_or_else(PoisonError::into_inner)
             .application
             .clone();
+        #[cfg(feature = "raster")]
         let mut fonts = RasterFonts::default();
+        #[cfg(feature = "pdf")]
+        let mut pdf_fonts = PdfFonts::default();
         for font in &application {
+            #[cfg(feature = "raster")]
             font.register(&mut fonts)?;
+            #[cfg(feature = "pdf")]
+            font.register_pdf(&mut pdf_fonts)?;
         }
         Ok(FontRegistry {
+            #[cfg(feature = "raster")]
             fonts,
+            #[cfg(feature = "pdf")]
+            pdf_fonts,
             application,
             ..FontRegistry::default()
         })
@@ -328,6 +373,7 @@ impl Workbook {
 }
 
 /// The family a run can take a supplied face for: its own name, or a chart's first named family.
+#[cfg(feature = "raster")]
 fn suppliable_family(family: &str, chart: bool) -> Option<&str> {
     const GENERIC: [&str; 9] = [
         "serif",
@@ -351,6 +397,7 @@ fn suppliable_family(family: &str, chart: bool) -> Option<&str> {
 }
 
 /// The supplied face for a font: its family, dropping bold before italic, the last of equal faces winning.
+#[cfg(feature = "raster")]
 fn supplied_face<'a, 'b>(
     faces: &'b [PngFontFace<'a>],
     family: &str,
@@ -375,6 +422,7 @@ fn supplied_face<'a, 'b>(
 }
 
 /// The fonts for an export given `faces`: those alone, as the canvas export paints without the bundled faces.
+#[cfg(feature = "raster")]
 pub(crate) fn supplied_fonts(
     display: &DisplayList,
     faces: &[PngFontFace<'_>],
@@ -427,6 +475,7 @@ pub(crate) fn supplied_fonts(
 }
 
 /// The stand-ins for an export that paints with `faces` alone; strict refuses a run none covers.
+#[cfg(feature = "raster")]
 pub(crate) fn supplied_report(
     display: &DisplayList,
     faces: &[PngFontFace<'_>],
@@ -445,10 +494,80 @@ impl FontRegistry {
         !self.application.is_empty()
     }
 
+    #[cfg(feature = "raster")]
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
     }
 
+    #[cfg(feature = "pdf")]
+    pub(crate) fn pdf_fonts(&self) -> &PdfFonts {
+        &self.pdf_fonts
+    }
+
+    fn active_registration_count(&self) -> usize {
+        #[cfg(feature = "raster")]
+        {
+            return self.fonts.registration_count();
+        }
+        #[cfg(all(feature = "pdf", not(feature = "raster")))]
+        {
+            return self.pdf_fonts.registration_count();
+        }
+        #[allow(unreachable_code)]
+        0
+    }
+
+    fn active_face_count(&self) -> usize {
+        #[cfg(feature = "raster")]
+        {
+            return self.fonts.face_count();
+        }
+        #[cfg(all(feature = "pdf", not(feature = "raster")))]
+        {
+            return self.pdf_fonts.face_count();
+        }
+        #[allow(unreachable_code)]
+        0
+    }
+
+    fn register_shared_font(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        data: Arc<[u8]>,
+        face_bold: bool,
+        face_italic: bool,
+    ) -> std::result::Result<(), String> {
+        #[cfg(feature = "raster")]
+        let result = self.fonts.register_shared_font(
+            family,
+            bold,
+            italic,
+            Arc::clone(&data),
+            face_bold,
+            face_italic,
+        );
+        #[cfg(all(feature = "pdf", not(feature = "raster")))]
+        let result = self.pdf_fonts.register_shared_font(
+            family,
+            bold,
+            italic,
+            data,
+            face_bold,
+            face_italic,
+        );
+        #[cfg(all(feature = "raster", feature = "pdf"))]
+        let result = result.and(self.pdf_fonts.register_shared_font(
+            family,
+            bold,
+            italic,
+            data,
+            face_bold,
+            face_italic,
+        ));
+        result
+    }
     /// The stand-ins the last resolved display list drew, one per requested family and stand-in.
     pub(crate) fn substitutions(&self) -> Vec<FontSubstitution> {
         let mut merged: BTreeMap<(String, String), FontSubstitution> = BTreeMap::new();
@@ -468,9 +587,10 @@ impl FontRegistry {
         }
         merged.into_values().collect()
     }
+
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "raster"))]
 mod tests {
     #[test]
     fn supplied_faces_match_as_the_canvas_export_does() {
