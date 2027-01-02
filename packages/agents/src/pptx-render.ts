@@ -1,6 +1,6 @@
 import { loadCanvas } from '#agents-engines';
 import { engineFor } from './handle-engine';
-import JSZip from 'jszip';
+import { readZip } from './zip';
 import { imageSize } from 'image-size';
 import { createFontProvider, resolveGlyphFallbackFace, type BundledFontSource } from '@betteroffice/fonts';
 import type { PresentationHandle, CanvasImageResolver, PptxFontFace, ShapeSnapshot, SlideSnapshot } from '@betteroffice/pptx';
@@ -83,14 +83,13 @@ export interface PptxThemeFonts { major: string[]; minor: string[] }
 /** Reads the theme's Latin faces. */
 export async function pptxThemeFonts(bytes: Uint8Array): Promise<PptxThemeFonts> {
   const fonts = { major: new Set<string>(), minor: new Set<string>() };
-  let zip: JSZip;
-  try { zip = await JSZip.loadAsync(bytes); } catch { return { major: [], minor: [] }; }
-  for (const file of Object.values(zip.files)) {
-    if (file.dir || !/^ppt\/theme\/[^/]+\.xml$/.test(file.name)) continue;
-    const size = (file as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
-    if (size !== undefined && size > 16 * 1024 * 1024) continue;
+  let zip: Awaited<ReturnType<typeof readZip>>;
+  try {
+    zip = await readZip(bytes, (name, size) => /^ppt\/theme\/[^/]+\.xml$/.test(name) && size.uncompressed <= 16 * 1024 * 1024);
+  } catch { return { major: [], minor: [] }; }
+  for (const part of zip.parts.values()) {
     let xml: string;
-    try { xml = await file.async('string'); } catch { continue; }
+    try { xml = part.text(); } catch { continue; }
     xml = xml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g, '');
     const stack: { local: string; kind?: 'major' | 'minor' }[] = [];
     const found = { major: false, minor: false };
