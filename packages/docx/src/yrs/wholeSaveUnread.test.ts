@@ -171,7 +171,7 @@ describe('a document whose notes are in parts of other names is saved twice as o
           for (const step of steps) {
             document = yrsToDocument(session, step(session, document) ?? document);
             document.originalBuffer = await saveEditorDocument(session, document, [], record);
-            lines.push(ownLine(document.originalBuffer, place));
+            lines.push(ownLine(document.originalBuffer, place, alone));
           }
           return { lines, dropped: record.structureDropped ?? [] };
         };
