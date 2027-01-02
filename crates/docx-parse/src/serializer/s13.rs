@@ -3435,7 +3435,7 @@ fn record_kept(
     dropped: Vec<String>,
 ) {
     context.count_kept_unchanged(part);
-    if !context.wants_kept_paragraph() {
+    if !context.wants_kept_paragraph(part) {
         return;
     }
     let KeptSource { xml, occurrences } = source;
@@ -3522,6 +3522,18 @@ fn serialize_header_footer_parts(
     Ok(())
 }
 
+/// The ids of the relationships in `xml`, in either kind of quotes and under any prefix.
+fn listed_relationship_ids(xml: &str) -> HashSet<String> {
+    use crate::paragraph_identity::{attribute, tags, unescaped};
+
+    tags(xml)
+        .unwrap_or_default()
+        .iter()
+        .filter(|tag| !tag.end && tag.name.rsplit(':').next() == Some("Relationship"))
+        .filter_map(|tag| unescaped(xml, attribute(tag, "Id")?))
+        .collect()
+}
+
 fn ensure_header_footer_parts(
     relationships: &IndexMap<String, Relationship>,
     package: &mut Package,
@@ -3574,8 +3586,11 @@ fn ensure_header_footer_parts(
 
     let path = "word/_rels/document.xml.rels";
     let mut relationships = read_rels_or_stub(package, path)?;
+    let listed = listed_relationship_ids(&relationships.xml);
     for (relationship_id, relationship_type, target, _) in parts {
-        if relationships.xml_contains(&format!("Id=\"{relationship_id}\"")) {
+        if listed.contains(relationship_id)
+            || relationships.xml_contains(&format!("Id=\"{relationship_id}\""))
+        {
             continue;
         }
         relationships.push_new(relationship_id.to_owned(), relationship_type, target, None);
@@ -6276,6 +6291,14 @@ mod tests {
 
     mod paragraph_patch_tests {
         include!("paragraph_patch/s13_tests.rs");
+    }
+
+    #[test]
+    fn relationship_ids_are_read_in_either_quotes_and_under_any_prefix() {
+        let xml = "<p:Relationships xmlns:p='u'><!-- <Relationship Id='gone'/> --><p:Relationship Id='a'/><Relationship Id=\"b\"/><Relationship  Id = 'c&amp;d'></Relationship></p:Relationships>";
+        let mut ids: Vec<_> = listed_relationship_ids(xml).into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "c&d"]);
     }
 
     fn determinism() -> serde_json::Value {

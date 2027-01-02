@@ -252,6 +252,8 @@ async function bootstrap(opened: Opened): Promise<void> {
 
 class Replica {
   readonly dirtyStories = new DirtyProjectionStories();
+  // The worker is given a document that names every part, so its saves start from the opened file.
+  private readonly record = { full: false, complete: true };
 
   constructor(
     readonly session: YrsSession,
@@ -279,7 +281,7 @@ class Replica {
       this.dirtyStories.projectionOptions()
     );
     this.base = projected;
-    const buffer = await saveEditorDocument(this.session, projected, comments);
+    const buffer = await saveEditorDocument(this.session, projected, comments, this.record);
     projected.originalBuffer = buffer;
     this.dirtyStories.clear();
     return new Uint8Array(buffer);
@@ -677,9 +679,7 @@ describe('worker save', () => {
     expect(commentMarkers(first, 1)).toEqual(['RangeStart', 'RangeEnd', 'Reference']);
     expect(difference(second, expectedSecond)).toBeNull();
     expect(second).toEqual(expectedSecond);
-    expect(commentMarkers(expectedSecond, 1)).not.toContain('RangeStart');
-    expect(commentMarkers(expectedSecond, 1)).not.toContain('RangeEnd');
-    expect(commentMarkers(second, 1)).toEqual(commentMarkers(expectedSecond, 1));
+    expect(commentMarkers(second, 1)).toEqual(['RangeStart', 'RangeEnd', 'Reference']);
   }, TIMEOUT);
 
   it('matches the editor bytes for a loaded copy header proposal and host margin change', async () => {

@@ -12,6 +12,8 @@ const ANNOTATIONS = new Set([
   'moveToRangeEnd',
 ]);
 const XML_ID = /\bw:id\s*=\s*["'](\d+)["']/g;
+/** The id of a tracked change. */
+const XML_CHANGE_ID = /<w:(?:ins|del|move\w+|cellIns|cellDel|cellMerge|\w+Change)\s[^>]*?\bw:id\s*=\s*["'](\d+)["']/g;
 
 const sessionInfos = new WeakSet<object>();
 let marked = false;
@@ -48,9 +50,10 @@ interface Site {
  * by all its elements, then restores the placeholders. Ids are numbered in
  * document order above every non-comment annotation id the tree holds,
  * skipping any id already in use and wrapping to the lowest free id past 2^31 - 1.
+ * The ids of tracked changes in the XML of `kept`, which the tree may lack, count as well.
  * @internal
  */
-export function withSessionRevisionIds<T>(tree: object, write: () => T): T {
+export function withSessionRevisionIds<T>(tree: object, write: () => T, kept?: () => string[]): T {
   if (!marked) return write();
   const sites: Site[] = [];
   let max = 0;
@@ -87,6 +90,7 @@ export function withSessionRevisionIds<T>(tree: object, write: () => T): T {
   };
   visit(tree, {}, '');
   if (sites.length === 0) return write();
+  for (const xml of kept?.() ?? []) for (const [, id] of xml.matchAll(XML_CHANGE_ID)) note(Number(id));
   let next = max;
   const ids = new Map<unknown, number>();
   for (const { info } of sites) {

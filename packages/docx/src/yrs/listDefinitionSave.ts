@@ -469,6 +469,21 @@ export function forgetSavedListDefinitions(session: YrsSession): void {
   openedIds.delete(session);
 }
 
+interface SavedListIds {
+  given?: ReadonlyMap<string, DocxListDefinitionIds>;
+  opened?: NumberingIds;
+}
+
+/** What the saves of `session` leave for those of another session of the same document: the ids of its created lists and of the package it opened. */
+export const savedListIds = (session: YrsSession): object => ({ given: assigned.get(session), opened: openedIds.get(session) } satisfies SavedListIds);
+
+/** Lets the saves of `session` give its created lists the ids `savedListIds` read. */
+export function restoreSavedListIds(session: YrsSession, ids: object): void {
+  const { given, opened } = ids as SavedListIds;
+  if (given) assigned.set(session, given);
+  if (opened) openedIds.set(session, opened);
+}
+
 /** The ids the numbering part of the package `parts` holds, as this module reads them. */
 function packageNumberingIds(parts: Readonly<Record<string, Uint8Array>>): NumberingIds {
   const scan = scanNumbering(decode(parts[numberingPart(parts).path]) ?? '');

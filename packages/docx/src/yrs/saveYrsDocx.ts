@@ -14,23 +14,27 @@ import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
+import { partOf, replaceModelSaveMember } from '../docx/modelSave';
+import { serializeSectionProperties } from '../docx/serializer';
 import type { Comment, Paragraph, Watermark } from '../types/content';
 import type { BlockContent, Document, ParagraphContent, SectionProperties } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
+import { partsWithStrayCommentMarks } from './commentMarkParts';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import { withAddedFootnotes, withoutUnusedFootnotes } from './addedFootnotes';
 import { modelReferences } from './noteSave';
-import { correctedHeadersFooters, endsInSectionBreak, lackingReferences, listedSections, mainDocument, removedHeadersFooters, withLivingHeadersFooters } from './headerFooterSave';
-import { withoutInheritedReferences } from './inheritedReferences';
+import { correctedHeadersFooters, endsInSectionBreak, lackingReferences, listedSections, mainDocument, mainDocumentPart, removedHeadersFooters, withLivingHeadersFooters } from './headerFooterSave';
+import { openedSections, withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
+import { withSectionsAsNow } from './savedSections';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
 import { breaksInTheirPlaces, breaksUntold, toldBreaks } from './breakPlaces';
 import { savedBreaks, type WrittenAnew } from './savedBreaks';
-import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
+import { fileDigest, keepWrittenFile, sameBytes, writtenFiles } from './writtenFiles';
 import { headerFooterStory, sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
 import type {
@@ -729,6 +733,30 @@ async function sectionSavePlan(
   return { plan: { onlySections, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''), edits: placed }, lossy: lossy(), strict: structural && !contiguous && edits.some(edit => edit.paragraph !== null) };
 }
 
+interface SectionBeside { opened: SectionProperties | undefined; now: SectionProperties | undefined }
+
+/** Every section of `document` beside what it was in the opened `source`, the closing one last, and whether those are all there are. */
+function sectionsBeside(document: Document, source: Readonly<Document>, identities: DocxParagraphIdentitySnapshot): { sections: SectionBeside[]; told: boolean; changed: boolean } {
+  const { closing } = openedSections(source, identities);
+  // The editor names in every section the headers and footers it takes over.
+  const { content, finalSectionProperties: now } = withoutInheritedReferences(document, () => source, identities).package.document;
+  const sections: SectionBeside[] = content.flatMap(block => block.type === 'paragraph' && block.sectionProperties
+    ? [{ opened: closing.get(projectedSessionKey(block) ?? '')?.properties, now: block.sectionProperties }] : []);
+  const told = sections.length === closing.size && sections.every(({ opened }) => opened);
+  sections.push({ opened: source.package.document.finalSectionProperties, now });
+  return { sections, told, changed: sections.some(({ opened, now }) => !sectionPropertiesEqual(now ?? {}, opened ?? {})) };
+}
+
+/** `saved`, whose `part` has the lines of the opened file, with the sections of the document. Undefined where they cannot be told there. */
+async function withSectionsOf(saved: ArrayBuffer, part: string, sections: readonly SectionBeside[]): Promise<ArrayBuffer | undefined> {
+  await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
+  const xml = withSectionsAsNow(new TextDecoder().decode(partOf(saved, part)),
+    sections.map(({ opened, now }) => ({ opened: serializeSectionProperties(opened), now: serializeSectionProperties(now) })));
+  if (xml === undefined) return undefined;
+  const bytes = new TextEncoder().encode(xml);
+  return replaceModelSaveMember(saved, part, bytes) ?? rezipContainer({ ...unzipContainer(new Uint8Array(saved)), [part]: bytes }).slice().buffer;
+}
+
 sectionSavePlanTestSeam.reference = {
   plan: sectionSavePlan, metadata: sectionSaveMetadata, withoutSynthetic: withoutSyntheticParagraphs,
 };
@@ -755,11 +783,28 @@ export async function writeSessionSave(
 ): Promise<DocxSavedDocument> {
   const source = sessionSourcePackage(session)?.buffer;
   const own = source !== undefined && sameBytes(originalBuffer, source);
-  return writeSessionSaveInternal(session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave, own);
+  return keepWrittenFile(session, await writeSessionSaveInternal(
+    session, document, capture, originalBuffer, options, patches, skipMutations, splices, yieldSave, own
+  ));
 }
 
-/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. */
-async function writeSessionSaveInternal(
+/** `reported`, and what the `lines` written anew hold less than their source. */
+function withLostLines(reported: readonly DocxDroppedStructure[], lines: readonly DocxKeptParagraph[]): DocxDroppedStructure[] {
+  const all = new Map(reported.map(entry => [entry.part, { ...entry, paragraphs: [...entry.paragraphs] }]));
+  for (const { part, ordinal, paraId, text, dropped } of lines) {
+    const entry = all.get(part) ?? { part, dropped: [], paragraphs: [] };
+    entry.dropped = [...new Set([...entry.dropped, ...dropped])];
+    if (paraId && !entry.paragraphs.some(paragraph => paragraph.ordinal === ordinal)) entry.paragraphs.push({ ordinal, paraId, text, dropped });
+    all.set(part, entry);
+  }
+  return [...all.values()];
+}
+
+/** The parts a written file holds as in its source, but for the sections of the text. @internal */
+export const untouchedParts = new WeakMap<Uint8Array, ReadonlySet<string>>();
+
+/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. @internal */
+export async function writeSessionSaveInternal(
   session: YrsSession,
   document: Document,
   capture: DocxSessionSave,
@@ -770,7 +815,9 @@ async function writeSessionSaveInternal(
   splices: (part: string) => boolean = patches,
   yieldSave?: () => Promise<void>,
   /** Whether `originalBuffer` is the source, the file the plan names paragraphs of. */
-  own = !options.commentDeletion
+  own = !options.commentDeletion,
+  /** Whether a line of which only the formatting changed is written as it is now even where it loses something the model does not hold. */
+  formatted = false
 ): Promise<DocxSavedDocument> {
   refuseUnavailableTables(session, document);
   let source: { document: ReturnType<typeof sessionMaterializedSource> } | undefined;
@@ -782,7 +829,7 @@ async function writeSessionSaveInternal(
   const openedBuffer = sessionSourcePackage(session)?.buffer;
   const sourceBuffer = openedBuffer ?? originalBuffer;
   const files = writtenFiles(session);
-  const bodyPart = capture.identities.paragraphs.find(identity => identity.session?.story === 'body' && identity.source)?.source?.partUri.replace(/^\//, '') ?? 'word/document.xml';
+  const bodyPart = capture.identities.paragraphs.find(identity => identity.session?.story === 'body' && identity.source)?.source?.partUri.replace(/^\//, '') ?? mainDocumentPart(sourceBuffer);
   const separators = noteSeparatorKeys(document);
   let sourceSeparators: ReturnType<typeof noteSeparatorKeys> | null | undefined;
   const rewritten = (part: string): boolean => {
@@ -819,6 +866,10 @@ async function writeSessionSaveInternal(
   if (yieldSave) await yieldSave();
   engineProgress();
   const refuse = (message: string) => new DocxSectionError('unsupported', message);
+  const opened = skipMutations === 'check' && !options.commentDeletion ? materialized() : null;
+  const beside = opened ? sectionsBeside(output, opened, capture.identities) : undefined;
+  // Lines of the source bring its sections, which have to be told to be written as they are now.
+  let keepsBody = beside ? beside.told || (sectionPlan === undefined && !beside.changed) : sectionPlan === undefined && (skipMutations !== 'check' || !!options.commentDeletion);
   const defined = session.createdListDefinitions?.() ?? [];
   const references = defined.length ? createdListReferences(output) : undefined;
   const inUse = references
@@ -828,19 +879,24 @@ async function writeSessionSaveInternal(
   if (created.length) await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
   // The file of an earlier save no longer holds the comments deleted before it, the text of the model can still hold their marks.
   const left = output.package.document.comments && new Set(output.package.document.comments.map(comment => comment.id));
-  const deletedCommentIds = left ? (sessionSourcePackage(session)?.keys.commentIds ?? []).filter(id => !left.has(id)).map(String) : [];
-  const write = async (sectionEdits: RustParagraphIds['sectionEdits'], anew?: WrittenAnew) => {
-    const rewrite = anew?.paragraphs ?? [];
-    const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
+  const deletedComments = left ? (sessionSourcePackage(session)?.keys.commentIds ?? []).filter(id => !left.has(id)) : [], deletedCommentIds = deletedComments.map(String);
+  // Lines of the source keep the marks of comments as they are there, and those of one whose ID a number does not hold exactly are not found.
+  if ((formatted || beside?.changed) && (deletedComments.some(id => !Number.isSafeInteger(id)) || partsWithStrayCommentMarks(sourceBuffer).has(bodyPart.toLowerCase()))) keepsBody = false;
+  /** Lines of the source, by part and ordinal, to be written as they are now. */
+  const anew = new Set<string>();
+  /** How many breaks at the front of a line stand in the source of the one before, where the plan does not tell them. */
+  let twice: WrittenAnew['twice'] | undefined;
+  const write = async (sectionEdits: RustParagraphIds['sectionEdits']) => {
+    const modelBody = (part: string) => !keepsBody && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
-    const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
+    const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits || beside?.changed)));
     const { pageNumbers } = capture.plan;
-    const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
+    const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (part !== bodyPart || (keepsBody && !sectionEdits)));
     // A part nobody edited is named too when it is written from the model all the same.
     const { uneditedParts = [] } = capture.plan as { uneditedParts?: Array<Pick<TouchedParts[number], 'part' | 'unedited'>> };
     const inSource = [
       ...(capture.plan.touchedParts ?? []),
-      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry))
+      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry) && !spliced.some(({ part }) => part === entry.part))
         .map(({ part }) => ({ part, touched: [], ...uneditedParts.find((entry) => entry.part === part) })),
     ];
     let touched: TouchedParts = [];
@@ -868,12 +924,12 @@ async function writeSessionSaveInternal(
             splicedParts: spliced.map((entry) => {
               const { part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly, stayed } = entry;
               const kept = <T>(entries: T[], ordinal: (entry: T) => number) =>
-                sectionEdits && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
+                (sectionEdits || (keepsBody && beside?.told)) && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
               return {
                 part,
                 sha256,
                 paragraphs: paragraphs.map(([ordinal]) => ordinal),
-                changed: kept(part.replace(/^\//, '') === bodyPart && rewrite.length ? [...new Set([...changed, ...rewrite])].sort((left, right) => left - right) : changed, ordinal => ordinal),
+                changed: kept(anew.size ? [...new Set([...changed, ...paragraphs.flatMap(([ordinal]) => anew.has(`${part} ${ordinal}`) ? [ordinal] : [])])].sort((left, right) => left - right) : changed, ordinal => ordinal),
                 ...(inserted?.length ? { inserted } : {}),
                 ...(removed?.length ? { removed } : {}),
                 ...(replaced?.length ? { replaced } : {}),
@@ -882,7 +938,7 @@ async function writeSessionSaveInternal(
                 ...(tablePatches === undefined ? {} : { tablePatches }),
                 ...(stayed?.length ? { stayed } : {}),
                 ...toldBreaks(entry),
-                ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal).filter(ordinal => !rewrite.includes(ordinal) || part.replace(/^\//, '') !== bodyPart) } : {}),
+                ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal).filter(ordinal => !anew.has(`${part} ${ordinal}`)) } : {}),
               };
             }),
           }),
@@ -902,7 +958,7 @@ async function writeSessionSaveInternal(
       : undefined;
     const lists = listPlan?.definitions ?? [];
     const planned = [...spliced, ...plan.patchedParts].some(({ part }) => part === bodyPart);
-    const written = !planned && !sectionEdits && workerSavedSessions.has(session)
+    const written = (!planned || skipMutations === 'check') && !sectionEdits && workerSavedSessions.has(session)
       ? withoutInheritedReferences(output, materialized, capture.identities)
       : output;
     const { fieldOrigins = [] } = capture.plan as { fieldOrigins?: Array<[key: string, origins: FieldOrigins]> };
@@ -911,7 +967,7 @@ async function writeSessionSaveInternal(
       if (opened) await preloadOpcWasm();
       plan.openedFields = [...new Set(fieldOrigins.map(([, { part }]) => part))].map((part) => [part, opened ? partText(opened, part) : null]);
     }
-    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), anew?.twice ?? breaksInTheirPlaces(written, capture.plan));
+    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), twice ?? breaksInTheirPlaces(written, capture.plan));
     if (plan.touchedParts) plan.touchedParts = withLineNames(plan.touchedParts, written, bodyPart);
     const bodyOrdinals = planned
       ? undefined
@@ -922,7 +978,7 @@ async function writeSessionSaveInternal(
       source, options, undefined, undefined, plan, skipMutations, yieldSave, bodyOrdinals, fieldsInChangesSessions.has(session)
     );
     let structure = 0;
-    const keptParagraphs: DocxKeptParagraph[] = [];
+    const keptParagraphs: DocxKeptParagraph[] = [], listed: DocxKeptParagraph[] = [];
     const structureDropped: DocxDroppedStructure[] = [];
     for (const warning of warnings) {
       if (warning.startsWith(KEPT_UNCHANGED)) {
@@ -933,6 +989,7 @@ async function writeSessionSaveInternal(
         for (const paragraph of JSON.parse(warning.slice(KEPT_PARAGRAPHS.length)) as DocxKeptParagraph[]) {
           const key = [...spliced, ...whole].find(({ part }) => part === paragraph.part)?.paragraphs.find(([ordinal]) => ordinal === paragraph.ordinal)?.[1];
           keptParagraphs.push({ ...paragraph, ...(key ? { paraId: key } : {}) });
+          listed.push(paragraph);
         }
       } else if (warning.startsWith('DOCX_MINIMAL_PATCH replace counts')) {
         console.debug(warning);
@@ -940,7 +997,7 @@ async function writeSessionSaveInternal(
         console.warn(warning);
       }
     }
-    return { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan };
+    return { buffer, plan, structure, keptParagraphs, listed, structureDropped, lists, listPlan };
   };
   const attempt = async () => {
     let sectionEdits = sectionPlan?.plan;
@@ -967,14 +1024,47 @@ async function writeSessionSaveInternal(
     return attempt();
   });
   // Where the plan does not tell the breaks, a paragraph with the text it was opened with keeps its source, also when a break went from it or came to it.
-  const breaks = sectionPlan || !breaksUntold(capture.plan) || !splicesFor(undefined).some(({ part }) => part === bodyPart)
+  const breaks = !keepsBody || result.plan.sectionEdits || !breaksUntold(capture.plan) || !splicesFor(undefined).some(({ part }) => part === bodyPart)
     ? undefined
     : savedBreaks(session, document, materialized(), capture.plan, bodyPart, originalBuffer);
   if (breaks && !breaks.holds(result.buffer)) {
-    const again = await write(undefined, breaks).catch(() => undefined);
+    const lines = breaks.paragraphs.map(ordinal => `${bodyPart} ${ordinal}`);
+    for (const line of lines) anew.add(line);
+    twice = breaks.twice;
+    const again = await write(undefined).catch(() => undefined);
     if (again && breaks.better(again.buffer, result.buffer)) result = again;
+    else {
+      for (const line of lines) anew.delete(line);
+      twice = undefined;
+    }
   }
-  const { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan } = result;
+  const writeWhole = (): ReturnType<typeof write> => {
+    keepsBody = false;
+    twice = undefined;
+    return write(undefined);
+  };
+  // Beside other sections, and once they are taken back, the whole text may be written: it has every break.
+  const mayWriteWhole = formatted || !!(sectionPlan || beside?.changed), missesBreaks = () => !!breaks && !breaks.holds(result.buffer);
+  if (mayWriteWhole && (breaks === null || missesBreaks())) result = await writeWhole();
+  // A text with other sections is written as it is now, and so are its lines. Where only its sections are set, its lines stay, not those of a header.
+  const onlySections = !!result.plan.sectionEdits, isAnew = ({ part }: { part: string }) => part === bodyPart ? !onlySections && (formatted || !!beside?.changed) : formatted;
+  let lost = result.listed.filter(isAnew);
+  // A save lists the first lines it kept, not all of them.
+  if (lost.length || ((formatted || beside?.changed) && result.structure > result.listed.length)) {
+    for (const spliced of (capture.plan.splicedParts ?? []).filter(isAnew)) for (const ordinal of spliced.formatOnly ?? []) anew.add(`${spliced.part} ${ordinal}`);
+    const before = result;
+    result = await write(result.plan.sectionEdits);
+    // A line written from the document leaves its break to the next one, which can be written without it.
+    if (missesBreaks()) {
+      if (mayWriteWhole) result = await writeWhole();
+      else [result, lost] = [before, []];
+    }
+  }
+  if (beside?.changed && !result.plan.sectionEdits && [...result.plan.patchedParts ?? [], ...result.plan.splicedParts ?? []].some(({ part }) => part === bodyPart)) {
+    const buffer = await withSectionsOf(result.buffer, bodyPart, beside.sections);
+    result = buffer ? { ...result, buffer } : await writeWhole();
+  }
+  const { buffer, plan, structure, keptParagraphs, lists, listPlan } = result, structureDropped = withLostLines(result.structureDropped, lost);
   if (yieldSave) await yieldSave();
   const paragraphs = savedParagraphs(output, capture.identities);
   let bytes: Uint8Array = new Uint8Array(buffer);
@@ -1013,8 +1103,7 @@ async function writeSessionSaveInternal(
   const isStale = ({ session: anchor, persisted }: DocxSavedParagraph) =>
     stale.has(`${anchor.paraId}\u0000${persisted.paraId}`);
   listPlan?.commit();
-  const file = await fileDigest(bytes.buffer);
-  if (file) files.add(file);
+  untouchedParts.set(bytes, new Set((plan.patchedParts ?? []).map(({ part }) => part)));
   return {
     bytes,
     paragraphs: written.filter((paragraph) => !isStale(paragraph)),
@@ -1159,7 +1248,7 @@ export async function saveYrsDocx(
   const changes = listed ? headerFooterChanges(session, opened, listed) : null;
   // A header that came while the save waited has no part in the file.
   const named = now === listed || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
-  const saved = await writeSessionSaveInternal(
+  const saved = await keepWrittenFile(session, await writeSessionSaveInternal(
     session,
     document,
     capture,
@@ -1168,7 +1257,7 @@ export async function saveYrsDocx(
     (part) => (!comments.changed || part !== COMMENTS_PART) && (!footnotesAdded || part !== FOOTNOTES_PART),
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
-  );
+  ));
   if (!named?.size && !changes) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;
   const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, options.commentDeletion ? null : changes?.lacking);

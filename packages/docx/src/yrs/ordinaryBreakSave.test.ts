@@ -384,6 +384,19 @@ describe('a break in a line that nobody edited, when another one is deleted', ()
     expect(await saved(session)).toContain('Go1F#dog');
   });
 
+  it('stays between its words when Enter puts an empty line behind them', async () => {
+    const session = await opened(docx(t('ab') + PAGE + t('cd')));
+    session.splitParagraph({ story: 'body', paraId: OWN, offset: 4 });
+    expect(await saved(session)).toBe('ab#cd||Next|');
+  });
+
+  it('is the one that goes when the next line holds another', async () => {
+    const session = await opened(docx(`${t('ab') + PAGE + t('cd')}</w:p><w:p w14:paraId="${MID}">${t('x') + SOFT + t('cat') + PAGE + t('dog')}`));
+    removed(session, MID);
+    const lines = await saved(session);
+    expect([lines.split('|')[0], lines.split('#').length - 1]).toEqual(['abcd', 1]);
+  });
+
   it('stays after an undo brought it back itself', async () => {
     const session = await opened(around(t('x') + SOFT + t('cat') + PAGE + t('dog')));
     removed(session, NEXT);

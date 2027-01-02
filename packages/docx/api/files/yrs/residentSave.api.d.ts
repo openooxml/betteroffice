@@ -8,6 +8,10 @@ import type { EditSession } from './wasm/index';
 /** Earlier saves of the worker's document and the projection the next one starts from. @internal */
 export interface ResidentSaveRecord extends EditorSaveRecord {
     base?: Document;
+    /** The ids the last save gave to created lists. */
+    listIds?: object;
+    /** An app's document left out a header, footer or note: later saves go on from the last file. */
+    partial?: boolean;
 }
 /** `saveEditorDocument` for the worker: a save that fails leaves the pictures of `document` the ids they had. @internal */
 export declare function saveWorkerDocument(session: YrsSession, document: Document, comments: Comment[], record: ResidentSaveRecord, yieldSave?: () => Promise<void>): Promise<ArrayBuffer>;
