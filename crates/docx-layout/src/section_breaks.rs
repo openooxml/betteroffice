@@ -1648,8 +1648,8 @@ mod tests {
                         "headerDefault": "header-old",
                         "footerDefault": "footer-old"
                     },
-                    "pageBorders": {"source": "old"},
-                    "watermark": {"source": "old"},
+                    "pageBorders": {"top": {"style": "single", "color": "old"}},
+                    "watermark": {"kind": "text", "text": "old"},
                     "pageNumbering": {"start": 9}
                 },
                 {
@@ -1658,8 +1658,8 @@ mod tests {
                         "headerDefault": "header-new",
                         "footerDefault": "footer-new"
                     },
-                    "pageBorders": {"source": "new"},
-                    "watermark": {"source": "new"},
+                    "pageBorders": {"top": {"style": "single", "color": "new"}},
+                    "watermark": {"kind": "text", "text": "new"},
                     "pageNumbering": {"start": 3}
                 }
             ]
@@ -1684,14 +1684,8 @@ mod tests {
             refs.footer_default.as_deref(),
             Some(format!("footer-{section_id}").as_str())
         );
-        assert_eq!(
-            page.page_borders.as_ref(),
-            Some(&json!({"source": section_id}))
-        );
-        assert_eq!(
-            page.watermark.as_ref(),
-            Some(&json!({"source": section_id}))
-        );
+        assert_eq!(json!(page.page_borders)["top"]["color"], section_id);
+        assert_eq!(json!(page.watermark)["text"], section_id);
         assert_eq!(page.section_page_number, Some(section_page_number));
     }
 
@@ -2134,41 +2128,10 @@ mod tests {
         let mut layout = crate::compute_layout(&input.to_string()).unwrap();
         assert_eq!(layout.pages[0].region_section_index, 1);
 
-        let regions: crate::regions::DocumentRegions = serde_json::from_value(json!({
-            "sections": [
-                {
-                    "sectionId": "old",
-                    "headerFooterRefs": {
-                        "headerDefault": "header-old",
-                        "footerDefault": "footer-old"
-                    },
-                    "pageBorders": {"source": "old"},
-                    "watermark": {"source": "old"},
-                    "pageNumbering": {"start": 9}
-                },
-                {
-                    "sectionId": "new",
-                    "headerFooterRefs": {
-                        "headerDefault": "header-new",
-                        "footerDefault": "footer-new"
-                    },
-                    "pageBorders": {"source": "new"},
-                    "watermark": {"source": "new"},
-                    "pageNumbering": {"start": 3}
-                }
-            ]
-        }))
-        .unwrap();
+        let regions = distinct_section_furniture();
         crate::regions::apply_document_regions(&mut layout, &regions);
 
         let page = &layout.pages[0];
-        let refs = page.header_footer_refs.as_ref().unwrap();
-        assert_eq!(page.section_index, Some(1));
-        assert_eq!(page.section_id.as_deref(), Some("new"));
-        assert_eq!(refs.header_default.as_deref(), Some("header-new"));
-        assert_eq!(refs.footer_default.as_deref(), Some("footer-new"));
-        assert_eq!(page.page_borders, Some(json!({"source": "new"})));
-        assert_eq!(page.watermark, Some(json!({"source": "new"})));
-        assert_eq!(page.section_page_number, Some(3));
+        assert_section_furniture(page, 1, "new", 3);
     }
 }

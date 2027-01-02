@@ -103,7 +103,9 @@ fn raw_request(package: &Value, page_gap: f64) -> Value {
                 .filter(|value| !value.is_null())?
                 .clone();
             if let Some(shape_box) = part.get("watermarkBox").filter(|value| !value.is_null()) {
-                watermark["box"] = shape_box.clone();
+                watermark
+                    .as_object_mut()?
+                    .insert("box".into(), shape_box.clone());
             }
             Some((id.to_owned(), watermark))
         })

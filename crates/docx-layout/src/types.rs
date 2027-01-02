@@ -19,7 +19,8 @@
 //! and intermediate arithmetic must agree with it.
 
 use crate::display_list::{
-    InlineSdtWidgetAttrs, LeaderGlyphIn, ModernEffects, StructuralRevisionKind,
+    InlineSdtWidgetAttrs, LeaderGlyphIn, ModernEffects, PageBordersIn, StructuralRevisionKind,
+    WatermarkIn,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,6 +144,22 @@ pub enum LayoutNumber {
     Float(f64),
 }
 
+impl LayoutNumber {
+    pub(crate) fn as_f64(self) -> f64 {
+        match self {
+            Self::Signed(n) => n as f64,
+            Self::Unsigned(n) => n as f64,
+            Self::Float(n) => n,
+        }
+    }
+}
+
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    reader: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(reader).map(Some)
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -187,7 +204,7 @@ impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
 macro_rules! object_fields {
     ($($name:ident => $field:literal),*) => {
         $(
-            fn $name<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            pub(crate) fn $name<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
                 reader: D,
             ) -> Result<Option<T>, D::Error> {
                 reader.deserialize_any(Object(std::marker::PhantomData)).map_err(|error| {
@@ -344,7 +361,7 @@ pub struct RunFormatting {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::display_list::read_effects"
+        deserialize_with = "crate::display_list::optional_object"
     )]
     pub modern_effects: Option<Box<ModernEffects>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2465,27 +2482,120 @@ pub struct SectionPageRestart {
     pub align_parity: bool,
 }
 
+macro_rules! section_record {
+    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        #[doc(hidden)]
+        #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        pub struct $name {
+            $(
+                #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+                pub $field: Option<Option<$ty>>,
+            )*
+        }
+    };
+}
+
+section_record!(SectionSize {
+    h: LayoutNumber,
+    w: LayoutNumber,
+});
+
+section_record!(SectionMargins {
+    bottom: LayoutNumber,
+    footer: LayoutNumber,
+    gutter: LayoutNumber,
+    header: LayoutNumber,
+    left: LayoutNumber,
+    right: LayoutNumber,
+    top: LayoutNumber,
+});
+
+section_record!(SectionHeaderFooterRefs {
+    footer_default: String,
+    footer_even: String,
+    footer_first: String,
+    header_default: String,
+    header_even: String,
+    header_first: String,
+});
+
+section_record!(SectionNumbering {
+    chapter_separator: String,
+    chapter_style: LayoutNumber,
+    format: String,
+    start: LayoutNumber,
+});
+
+section_record!(SectionNotes {
+    endnote: SectionNote,
+    footnote: SectionNote,
+    footnote_columns: LayoutNumber,
+});
+
+section_record!(SectionNote {
+    custom_number_format: String,
+    num_fmt: String,
+    num_restart: String,
+    num_start: LayoutNumber,
+    position: String,
+    separators: Vec<SectionNoteSeparator>,
+});
+
+section_record!(SectionNoteSeparator {
+    kind: String,
+    note_id: LayoutNumber,
+});
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionLayoutContract {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_size: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub margins: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_size: Option<SectionSize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub margins: Option<SectionMargins>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<ColumnLayout>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_footer_refs: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_settings: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub header_footer_refs: Option<SectionHeaderFooterRefs>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_numbering: Option<SectionNumbering>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_borders: Option<Box<PageBordersIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub watermark: Option<WatermarkIn>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub note_settings: Option<SectionNotes>,
 }
 
 /// The `{ measured, options }` envelope the engine paginates.
@@ -2876,16 +2986,29 @@ pub struct Page {
     pub section_page_number: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "page_numbering_in_order",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_numbering: Option<crate::regions::PageNumbering>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_distance: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footer_distance: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub page_borders: Option<Box<PageBordersIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub watermark: Option<WatermarkIn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertical_align: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2893,6 +3016,23 @@ pub struct Page {
     /// Automatic parity filler: suppress header/footer bands, keep the sheet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parity_filler: Option<bool>,
+}
+
+fn page_numbering_in_order<S: serde::Serializer>(
+    numbering: &Option<crate::regions::PageNumbering>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(None)?;
+    if let Some(numbering) = numbering {
+        if let Some(format) = &numbering.format {
+            map.serialize_entry("format", format)?;
+        }
+        if let Some(start) = numbering.start {
+            map.serialize_entry("start", &start)?;
+        }
+    }
+    map.end()
 }
 
 impl std::fmt::Debug for Page {
@@ -3421,11 +3561,11 @@ mod contract_tests {
             section_page_index: Option<u64>,
             section_page_number: Option<u64>,
             page_label: Option<String>,
-            page_numbering: Option<Value>,
+            page_numbering: Option<crate::regions::PageNumbering>,
             header_distance: Option<f64>,
             footer_distance: Option<f64>,
-            page_borders: Option<Value>,
-            watermark: Option<Value>,
+            page_borders: Option<Box<PageBordersIn>>,
+            watermark: Option<WatermarkIn>,
             vertical_align: Option<String>,
             note_areas: Option<Vec<NoteAreaContract>>,
             parity_filler: Option<bool>,
@@ -3508,6 +3648,52 @@ mod contract_tests {
         assert!(row.cluster_advances.is_none());
         assert!(row.bidi_slices.is_none());
         assert!(row.glyph_runs.is_none());
+    }
+
+    #[test]
+    fn section_contract_keeps_partial_records_and_number_spelling() {
+        let section = json!({
+            "pageSize": {"w": 360.0},
+            "margins": {"bottom": null, "gutter": 8, "header": -0.0},
+            "headerFooterRefs": {"footerEven": "F", "headerFirst": null},
+            "pageNumbering": {"chapterSeparator": "period", "chapterStyle": 1, "start": 2.0},
+            "pageBorders": {"top": {"color": "aabbcc", "space": 0.1}},
+            "watermark": {"kind": "text", "box": null, "text": "סודי"},
+            "noteSettings": {"footnote": {"numStart": 1.0, "position": null,
+                "separators": [{"kind": "separator", "noteId": -1}]}}
+        });
+        let mut input: Input = serde_json::from_value(json!({
+            "measured": [], "options": {"sections": [section]}
+        }))
+        .unwrap();
+        input.clamp_column_counts();
+        let contract = &input.options.sections.as_ref().unwrap()[0];
+        let written = serde_json::to_string(contract).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), section);
+        assert!(written.contains(r#""header":-0.0"#));
+        assert!(written.contains(r#""start":2.0"#));
+        assert!(written.contains(r#""noteSettings":{"footnote":{"numStart":1.0"#));
+    }
+
+    #[test]
+    fn a_section_field_that_cannot_be_read_is_left_out() {
+        for field in [
+            "pageSize",
+            "margins",
+            "headerFooterRefs",
+            "pageNumbering",
+            "noteSettings",
+        ] {
+            for unread in [json!(false), json!(2), json!("bad"), json!(null)] {
+                let section: SectionLayoutContract =
+                    serde_json::from_value(json!({"sectionId": "one", (field): unread})).unwrap();
+                assert_eq!(json!(section), json!({"sectionId": "one"}), "{field}");
+            }
+        }
+        let section: SectionLayoutContract =
+            serde_json::from_value(json!({"pageSize": {"w": "816"}, "margins": {"top": 96}}))
+                .unwrap();
+        assert_eq!(json!(section), json!({"margins": {"top": 96}}));
     }
 
     #[test]
