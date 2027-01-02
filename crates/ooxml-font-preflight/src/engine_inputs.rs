@@ -324,6 +324,8 @@ pub(crate) const DOCX: &[(&str, Answer, &[&str])] = &[
     ("word/commentsExtensible.xml", NotPainted, &[]),
     ("commentsIds", NotPainted, &[]),
     ("word/commentsIds.xml", NotPainted, &[]),
+    // Only the writer names it.
+    ("glossaryDocument", NotPainted, &[]),
 ];
 
 #[test]
