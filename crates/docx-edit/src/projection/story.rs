@@ -710,7 +710,13 @@ fn lower_items(
                             && let Some(ParagraphContent::Inline(InlineNode::Run(run))) =
                                 &mut source
                         {
-                            run.formatting = None;
+                            // What its own run was opened with, and what it was given since.
+                            let marks = runs::attributes(&item.attributes)?;
+                            let kept = run.formatting.take().filter(|_| is_note_run(run, payload));
+                            let kept = kept.as_ref();
+                            let own =
+                                runs::make_run(context, &story.state, attrs, "", &marks, kept)?;
+                            run.formatting = own.formatting;
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
@@ -920,6 +926,20 @@ fn can_replay_field_run(field: &ComplexField) -> bool {
         ended = field_char(child, "end");
     }
     ended
+}
+
+/// Whether `source` is the run of the note `payload` refers to.
+fn is_note(source: &ParagraphContent, payload: &Attrs) -> bool {
+    matches!(source, ParagraphContent::Inline(InlineNode::Run(run)) if is_note_run(run, payload))
+}
+
+fn is_note_run(run: &Run, payload: &Attrs) -> bool {
+    let (key, own) = match run.content.as_slice() {
+        [RunContent::FootnoteRef { id, .. }] => ("footnoteRefId", *id),
+        [RunContent::EndnoteRef { id, .. }] => ("endnoteRefId", *id),
+        _ => return false,
+    };
+    payload.get(key).and_then(crate::bridge::any_number) == Some(own)
 }
 
 fn retarget_note(source: &RunContent, payload: &Attrs) -> Option<RunContent> {
@@ -1137,6 +1157,13 @@ impl SourceInlines {
 
     fn find(&mut self, kind: &str, payload: &Attrs) -> Option<ParagraphContent> {
         let candidates = self.items.get_mut(kind)?;
+        if kind == "noteRef"
+            && let Some(own) = candidates
+                .iter_mut()
+                .find(|item| item.as_ref().is_some_and(|item| is_note(item, payload)))
+        {
+            return own.take();
+        }
         let raw_xml = attr_string(payload, "xml");
         let comment_id = match payload.get("commentId") {
             Some(Any::Number(id)) => Some(*id),
