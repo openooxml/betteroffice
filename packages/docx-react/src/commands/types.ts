@@ -92,6 +92,9 @@ export type DocxTableAction =
       rows: 'all' | 'selected';
     }
   | { type: 'openTableSort' }
+  /** Replaces the table with its text; `separator` is `paragraph`, `tab` or one character, and any but `paragraph` unrolls nested tables too. */
+  | { type: 'convertToText'; separator: string; nestedTables?: boolean }
+  | { type: 'openConvertToText' }
   | { type: 'applyTableStyle'; styleId: string };
 
 /**
@@ -332,6 +335,7 @@ export type DocxCommandDisabledCode =
   | 'read-only'
   | 'viewing-mode'
   | 'suggesting-unsupported'
+  | 'collaboration-unsupported'
   | 'selection-required'
   | 'unsupported-selection'
   | 'unsupported-story'

@@ -181,6 +181,9 @@ pub(crate) struct CellLayout {
     pub story: Option<String>,
     /// The source cell holds text or drawings.
     pub content: bool,
+    /// A vertical merge hides the cell, which holds more than empty paragraphs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +200,13 @@ pub(crate) struct RowLayout {
 pub(crate) struct TableLayout {
     pub grid_columns: u32,
     pub rows: Vec<RowLayout>,
+    /// Bookmark boundaries stand between its rows or cells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarks: bool,
+    /// Tracked changes stand where the table payload does not show them: in its grid, in the
+    /// exceptions of a row, or in the properties of a cell that a vertical merge hides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revisions: bool,
 }
 
 impl TableLayout {

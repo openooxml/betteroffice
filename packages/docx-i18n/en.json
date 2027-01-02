@@ -371,6 +371,17 @@
       "allowRowBreak": "Allow row to break across pages",
       "columnWidth": "Column width"
     },
+    "tableConversion": {
+      "toText": "Convert Table to Text",
+      "separator": "Separator",
+      "paragraph": "Paragraph mark",
+      "tab": "Tab",
+      "semicolon": "Semicolon",
+      "other": "Other character",
+      "character": "Character",
+      "characterHint": "Enter one character that text can contain.",
+      "nestedTables": "Convert tables inside cells too"
+    },
     "tableSort": {
       "title": "Sort Table",
       "sortBy": "Sort by",
@@ -734,6 +745,7 @@
     "distributeRows": "Distribute rows evenly",
     "distributeColumns": "Distribute columns evenly",
     "autoFit": "Auto-fit to contents",
+    "convertToText": "Convert to text...",
     "tableProperties": "Table properties...",
     "tableAlignment": "Table alignment",
     "alignTableLeft": "Align table left",
@@ -912,6 +924,7 @@
       "lockedContent": "This part of the document is locked.",
       "viewingMode": "Switch to Editing or Suggesting to make changes.",
       "suggestingUnsupported": "This change can't be recorded as a suggestion.",
+      "collaborationUnsupported": "This change can't be made while others can edit the document.",
       "selectionRequired": "Place the cursor in the document first.",
       "unsupportedSelection": "This selection can't be changed with this command.",
       "unsupportedStory": "Not available while editing a header, footer, or note.",
@@ -926,6 +939,8 @@
       "lastColumn": "A table needs at least one column.",
       "mergedCells": "The table has merged cells. Split them first.",
       "pendingRevisions": "The table has tracked changes. Accept or reject them first.",
+      "tableContentNotKept": "The table holds something that text can't keep, such as a content control with no paragraph after it.",
+      "listItemNotKept": "A list item would lose its number or bullet. Choose the paragraph mark as the separator.",
       "tooFewRows": "Sorting needs at least two rows besides the header.",
       "rangeAcrossRows": "A bookmark, comment, field or editing permission spans several rows.",
       "notANumber": "Some of the values can't be read as numbers.",

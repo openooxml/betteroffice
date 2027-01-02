@@ -1228,7 +1228,7 @@ record!(docx_parse::table::Table {
     property_changes => "propertyChanges",
     rows,
     trailing_bookmarks => "trailingBookmarks",
-} skip { column_widths });
+} skip { column_widths, unread_revisions });
 
 record!(docx_parse::table::TableRow {
     node_type => "type",

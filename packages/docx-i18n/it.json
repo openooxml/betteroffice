@@ -371,6 +371,17 @@
       "allowRowBreak": "Consenti la divisione della riga tra le pagine",
       "columnWidth": "Larghezza colonna"
     },
+    "tableConversion": {
+      "toText": "Converti tabella in testo",
+      "separator": "Separatore",
+      "paragraph": "Segno di paragrafo",
+      "tab": "Tabulazione",
+      "semicolon": "Punto e virgola",
+      "other": "Altro carattere",
+      "character": "Carattere",
+      "characterHint": "Immetti un carattere che può comparire nel testo.",
+      "nestedTables": "Converti anche le tabelle nelle celle"
+    },
     "tableSort": {
       "title": "Ordina tabella",
       "sortBy": "Ordina per",
@@ -734,6 +745,7 @@
     "distributeRows": "Distribuisci righe uniformemente",
     "distributeColumns": "Distribuisci colonne uniformemente",
     "autoFit": "Adatta al contenuto",
+    "convertToText": "Converti in testo...",
     "tableProperties": "Proprietà tabella...",
     "tableAlignment": "Allineamento tabella",
     "alignTableLeft": "Allinea tabella a sinistra",
@@ -912,6 +924,7 @@
       "lockedContent": "Questa parte del documento è bloccata.",
       "viewingMode": "Passa alla modalità Modifica o Suggerimenti per apportare modifiche.",
       "suggestingUnsupported": "Questa modifica non può essere registrata come suggerimento.",
+      "collaborationUnsupported": "Non è possibile apportare questa modifica mentre altri possono modificare il documento.",
       "selectionRequired": "Posiziona prima il cursore nel documento.",
       "unsupportedSelection": "Questa selezione non può essere modificata con questo comando.",
       "unsupportedStory": "Non disponibile durante la modifica di un'intestazione, un piè di pagina o una nota.",
@@ -926,6 +939,8 @@
       "lastColumn": "Una tabella deve contenere almeno una colonna.",
       "mergedCells": "La tabella contiene celle unite. Dividile prima di continuare.",
       "pendingRevisions": "La tabella contiene revisioni. Accettale o rifiutale prima di continuare.",
+      "tableContentNotKept": "La tabella contiene un elemento che il testo non può conservare, ad esempio un controllo contenuto senza un paragrafo dopo di esso.",
+      "listItemNotKept": "Una voce di elenco perderebbe il numero o il punto elenco. Scegli il segno di paragrafo come separatore.",
       "tooFewRows": "Per ordinare servono almeno due righe oltre all'intestazione.",
       "rangeAcrossRows": "Un segnalibro, un commento, un campo o un'autorizzazione di modifica si estende su più righe.",
       "notANumber": "Alcuni valori non possono essere letti come numeri.",

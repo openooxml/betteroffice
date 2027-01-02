@@ -283,6 +283,7 @@ export const editsession_style_no_wrap: (a: number, b: number, c: number) => [nu
 export const editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
+export const editsession_table_to_text: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const editsession_take_base_latin_miss: (a: number) => number;
 export const editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_track_undo: (a: number) => void;

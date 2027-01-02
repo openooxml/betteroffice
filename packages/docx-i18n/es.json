@@ -371,6 +371,17 @@
       "allowRowBreak": "Permitir dividir la fila entre páginas",
       "columnWidth": "Ancho de columna"
     },
+    "tableConversion": {
+      "toText": "Convertir tabla en texto",
+      "separator": "Separador",
+      "paragraph": "Marca de párrafo",
+      "tab": "Tabulación",
+      "semicolon": "Punto y coma",
+      "other": "Otro carácter",
+      "character": "Carácter",
+      "characterHint": "Escriba un carácter que pueda aparecer en el texto.",
+      "nestedTables": "Convertir también las tablas dentro de las celdas"
+    },
     "tableSort": {
       "title": "Ordenar tabla",
       "sortBy": "Ordenar por",
@@ -734,6 +745,7 @@
     "distributeRows": "Distribuir filas uniformemente",
     "distributeColumns": "Distribuir columnas uniformemente",
     "autoFit": "Ajuste automático al contenido",
+    "convertToText": "Convertir en texto...",
     "tableProperties": "Propiedades de la tabla...",
     "tableAlignment": "Alineación de la tabla",
     "alignTableLeft": "Alinear la tabla a la izquierda",
@@ -912,6 +924,7 @@
       "lockedContent": "Esta parte del documento está bloqueada.",
       "viewingMode": "Cambie a Edición o Sugerencias para hacer cambios.",
       "suggestingUnsupported": "Este cambio no se puede registrar como sugerencia.",
+      "collaborationUnsupported": "No se puede hacer este cambio mientras otras personas puedan editar el documento.",
       "selectionRequired": "Coloque primero el cursor en el documento.",
       "unsupportedSelection": "Esta selección no se puede cambiar con este comando.",
       "unsupportedStory": "No está disponible al editar un encabezado, un pie de página o una nota.",
@@ -926,6 +939,8 @@
       "lastColumn": "Una tabla necesita al menos una columna.",
       "mergedCells": "La tabla tiene celdas combinadas. Divídalas primero.",
       "pendingRevisions": "La tabla tiene cambios con seguimiento. Acéptelos o rechácelos primero.",
+      "tableContentNotKept": "La tabla contiene un elemento que el texto no puede conservar, por ejemplo, un control de contenido sin un párrafo después.",
+      "listItemNotKept": "Un elemento de lista perdería su número o viñeta. Elija la marca de párrafo como separador.",
       "tooFewRows": "Para ordenar se necesitan al menos dos filas además del encabezado.",
       "rangeAcrossRows": "Un marcador, un comentario, un campo o un permiso de edición abarca varias filas.",
       "notANumber": "Algunos valores no se pueden leer como números.",

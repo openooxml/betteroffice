@@ -371,6 +371,17 @@
       "allowRowBreak": "페이지 끝에서 행을 자동으로 나누기",
       "columnWidth": "열 너비"
     },
+    "tableConversion": {
+      "toText": "표를 텍스트로 변환",
+      "separator": "구분 기호",
+      "paragraph": "단락 기호",
+      "tab": "탭",
+      "semicolon": "세미콜론",
+      "other": "기타 문자",
+      "character": "문자",
+      "characterHint": "텍스트에 사용할 수 있는 문자 하나를 입력하세요.",
+      "nestedTables": "셀 안의 표도 변환"
+    },
     "tableSort": {
       "title": "표 정렬",
       "sortBy": "정렬 기준",
@@ -734,6 +745,7 @@
     "distributeRows": "행 높이를 같게 배분",
     "distributeColumns": "열 너비를 같게 배분",
     "autoFit": "내용에 자동 맞춤",
+    "convertToText": "텍스트로 변환...",
     "tableProperties": "표 속성...",
     "tableAlignment": "표 맞춤",
     "alignTableLeft": "표 왼쪽 맞춤",
@@ -912,6 +924,7 @@
       "lockedContent": "문서의 이 부분은 잠겨 있습니다.",
       "viewingMode": "변경하려면 편집 또는 제안 모드로 전환하세요.",
       "suggestingUnsupported": "이 변경 내용은 제안으로 기록할 수 없습니다.",
+      "collaborationUnsupported": "다른 사용자가 문서를 편집할 수 있는 동안에는 이 변경을 할 수 없습니다.",
       "selectionRequired": "먼저 문서에 커서를 두세요.",
       "unsupportedSelection": "이 선택 영역은 이 명령으로 변경할 수 없습니다.",
       "unsupportedStory": "머리글, 바닥글 또는 각주/미주를 편집하는 동안에는 사용할 수 없습니다.",
@@ -926,6 +939,8 @@
       "lastColumn": "표에는 열이 하나 이상 필요합니다.",
       "mergedCells": "표에 병합된 셀이 있습니다. 먼저 분할하세요.",
       "pendingRevisions": "표에 추적된 변경 내용이 있습니다. 먼저 수락하거나 거부하세요.",
+      "tableContentNotKept": "표에 뒤따르는 단락이 없는 콘텐츠 컨트롤처럼 텍스트로 유지할 수 없는 내용이 있습니다.",
+      "listItemNotKept": "목록 항목의 번호나 글머리 기호가 사라집니다. 구분 기호로 단락 기호를 선택하세요.",
       "tooFewRows": "정렬하려면 머리글 외에 행이 두 개 이상 필요합니다.",
       "rangeAcrossRows": "책갈피, 메모, 필드 또는 편집 권한이 여러 행에 걸쳐 있습니다.",
       "notANumber": "일부 값을 숫자로 읽을 수 없습니다.",

@@ -2,7 +2,7 @@ import { docxInputText } from '../../../../shared/docxText';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { applyCommandBatch, commandBatchRequest } from './residentCommandBatches';
 import { isTableUnavailableRefusal } from './tableUnavailable';
-import { isCellHasNoStoryRefusal } from './cellRefusal';
+import { isCellHasNoStoryRefusal, tableConversionRefusal } from './cellRefusal';
 import { selectedShape, shapeRefusal } from './shapeDraft';
 import { equationRefusal } from './equationRefusal';
 import { createProposalRegistry } from './proposals';
@@ -410,6 +410,7 @@ const DOCX_COMMAND_POLICIES = {
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
   autoFitTable: { keys: [] },
+  convertTableToText: { keys: ['separator', 'nestedTables'] },
   mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
   setTableBorders: { keys: ['borders'] }, setTableHeaderRows: { keys: ['count'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
@@ -462,6 +463,7 @@ function validCommandIntent(
   const policy = commandPolicy(command.kind);
   if (policy?.session === 'collaboration' && !environment?.collaboration) return refuse('unsupported-command');
   if (command.kind === 'moveEmbed' && environment?.collaboration) return refuse('unsupported-command');
+  if (command.kind === 'convertTableToText' && environment?.collaboration) return refuse('unsupported-collaboration');
   if (['setContentControlValue', 'addRepeatingItem', 'removeRepeatingItem'].includes(command.kind)) {
     const keys = command.kind === 'setContentControlValue' ? ['handle', 'value', 'expectVersion'] : ['handle', 'expectVersion'];
     return Object.keys(payload).every(key => keys.includes(key)) && string(payload.handle) && string(payload.expectVersion) &&
@@ -607,6 +609,10 @@ function validCommandIntent(
       break;
     case 'insertTableColumn':
       if (!oneOf('left', 'right')(payload.side)) return refuse('invalid-payload');
+      break;
+    case 'convertTableToText':
+      if (!string(payload.separator) || !(['paragraph', 'tab'].includes(payload.separator) || /^[^\p{Cc}\p{Cs}\uFFFE\uFFFF]$/u.test(payload.separator)) ||
+        (payload.nestedTables !== undefined && !boolean(payload.nestedTables))) return refuse('invalid-payload');
       break;
     case 'splitTableCell':
       if (![payload.rows, payload.columns].every(entry => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 1 && entry <= 1000) || Number(payload.rows) * Number(payload.columns) > 10_000) return refuse('invalid-table-size');
@@ -1538,7 +1544,7 @@ export function applyDocxCommand(
     // table cell that has no story and a shape or equation it cannot take, before it writes anything; no command
     // writes before its first table operation (TABLE-COMMANDS.md).
     const reason = isTableUnavailableRefusal(error) ? 'table-unavailable' : engine.proposalEngine.version() !== version ? null
-      : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? equationRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : null);
+      : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? equationRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : tableConversionRefusal(error));
     if (!reason) throw error;
     if (places || reason === 'locked-target') {
       // The engine refuses after the selection of the command was taken; the one before it comes back.
@@ -2120,7 +2126,7 @@ function applyPreparedDocxCommand(
     }
     case 'autoFitTable':
     case 'insertTableRow': case 'insertTableColumn': case 'deleteTableRow': case 'deleteTableColumn':
-    case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties':
+    case 'deleteTable': case 'convertTableToText': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties':
     case 'setTableHeaderRows': {
       if (!prepared.table) throw new Error('Prepared command lacks table target');
       const focus = selection.focus;

@@ -600,6 +600,7 @@ impl StoryParser<'_, '_> {
             property_changes: parse_table_property_changes(properties, formatting.as_ref()),
             formatting,
             column_widths: parse_table_grid(element.child("w", "tblGrid")),
+            unread_revisions: holds_child(element, "tblGrid", "tblGridChange"),
             rows: Vec::new(),
             trailing_bookmarks: None,
         };
@@ -611,6 +612,7 @@ impl StoryParser<'_, '_> {
                 self.budget.charge_table_row(self.part)?;
                 let mut row = self.parse_table_row(child, depth, context)?;
                 row.leading_bookmarks = take_bookmarks(&mut pending);
+                table.unread_revisions |= holds_child(child, "tblPrEx", "tblPrExChange");
                 table.rows.push(row);
             }
         }
@@ -1287,6 +1289,10 @@ pub(crate) fn bookmark_source(element: &XmlElement) -> String {
         .clone()
         .or_else(|| element.bookmark_xml.clone())
         .unwrap_or_else(|| element.to_raw_inline_xml())
+}
+
+fn holds_child(element: &XmlElement, properties: &str, name: &str) -> bool {
+    (element.child("w", properties)).is_some_and(|properties| properties.child("w", name).is_some())
 }
 
 fn take_bookmarks(pending: &mut Vec<String>) -> Option<Vec<String>> {

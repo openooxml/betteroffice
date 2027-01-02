@@ -1593,6 +1593,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.delete_row', mutates: true, call: ({ session: s }) => s.delete_row(cellRange([0, 0], [0, 1])) },
   { method: 'EditSession.delete_column', mutates: true, call: ({ session: s }) => s.delete_column(cellRange([0, 0], [1, 0])) },
   { method: 'EditSession.delete_table', mutates: true, call: ({ session: s }) => s.delete_table(TABLE_LOC) },
+  { method: 'EditSession.table_to_text', mutates: true, call: ({ session: s }) => s.table_to_text(TABLE_LOC, 'tab', true) },
   { method: 'EditSession.merge_cells', mutates: true, call: ({ session: s }) => s.merge_cells(cellRange([0, 0], [0, 1])) },
   defineRow({
     method: 'EditSession.split_cell',

@@ -186,6 +186,18 @@ impl From<EngineError> for JsValue {
                 );
                 value.into()
             }
+            EngineErrorKind::TableConversionRefused { reason } => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("TableConversionRefusedError");
+                for (key, text) in [("code", "table-conversion-refused"), ("reason", reason)] {
+                    let _ = js_sys::Reflect::set(
+                        &value,
+                        &JsValue::from_str(key),
+                        &JsValue::from_str(text),
+                    );
+                }
+                value.into()
+            }
         }
     }
 }
@@ -1732,6 +1744,22 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .delete_table(table_json, author_name, author_date)
+            .map_err(JsValue::from)
+    }
+
+    /// Replaces the table `table_json` ([`TableLocator`]) names with the text of its cells, with
+    /// `separator` (`paragraph`, `tab` or one character) between them. `nested_tables` also
+    /// unrolls the tables inside cells, which a separator character always does. Always a plain
+    /// local edit. Throws a `TableConversionRefusedError` with a `reason`, before any write,
+    /// when the text could not keep something the cells hold.
+    pub fn table_to_text(
+        &self,
+        table_json: &str,
+        separator: &str,
+        nested_tables: bool,
+    ) -> Result<String, JsValue> {
+        self.core
+            .table_to_text(table_json, separator, nested_tables)
             .map_err(JsValue::from)
     }
 

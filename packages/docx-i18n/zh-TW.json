@@ -371,6 +371,17 @@
       "allowRowBreak": "允許列跨頁分割",
       "columnWidth": "欄寬"
     },
+    "tableConversion": {
+      "toText": "將表格轉換為文字",
+      "separator": "分隔符號",
+      "paragraph": "段落標記",
+      "tab": "定位字元",
+      "semicolon": "分號",
+      "other": "其他字元",
+      "character": "字元",
+      "characterHint": "請輸入一個文字中可以使用的字元。",
+      "nestedTables": "同時轉換儲存格內的表格"
+    },
     "tableSort": {
       "title": "表格排序",
       "sortBy": "排序方式",
@@ -734,6 +745,7 @@
     "distributeRows": "平均分配列高",
     "distributeColumns": "平均分配欄寬",
     "autoFit": "依內容自動調整",
+    "convertToText": "轉換為文字…",
     "tableProperties": "表格內容…",
     "tableAlignment": "表格對齊方式",
     "alignTableLeft": "將表格靠左對齊",
@@ -912,6 +924,7 @@
       "lockedContent": "文件的這個部分已鎖定。",
       "viewingMode": "請切換至編輯或建議模式以進行變更。",
       "suggestingUnsupported": "此變更無法記錄為建議。",
+      "collaborationUnsupported": "其他人可以編輯文件時，無法進行此變更。",
       "selectionRequired": "請先將游標置於文件中。",
       "unsupportedSelection": "此選取範圍無法以此命令變更。",
       "unsupportedStory": "編輯頁首、頁尾或附註時無法使用。",
@@ -926,6 +939,8 @@
       "lastColumn": "表格至少需要一欄。",
       "mergedCells": "表格中有合併的儲存格。請先將其分割。",
       "pendingRevisions": "表格中有追蹤修訂。請先接受或拒絕這些修訂。",
+      "tableContentNotKept": "表格包含文字無法保留的內容，例如後面沒有段落的內容控制項。",
+      "listItemNotKept": "某個清單項目會失去編號或項目符號。請選擇段落標記作為分隔符號。",
       "tooFewRows": "除標題外，至少需要兩列才能排序。",
       "rangeAcrossRows": "書籤、註解、功能變數或編輯權限跨越多列。",
       "notANumber": "部分值無法辨識為數字。",

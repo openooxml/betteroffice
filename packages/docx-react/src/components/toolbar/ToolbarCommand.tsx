@@ -544,6 +544,7 @@ const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKe
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },
+  { action: { type: 'openConvertToText' }, labelKey: 'tableAdvanced.convertToText' },
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
 

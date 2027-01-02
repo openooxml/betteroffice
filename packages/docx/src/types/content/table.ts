@@ -73,6 +73,8 @@ export interface Table {
   propertyChanges?: TablePropertyChange[];
   /** Column widths in twips */
   columnWidths?: number[];
+  /** The source tracks a change of the grid (w:tblGridChange) or of a row's exceptions (w:tblPrExChange), which is not read */
+  unreadRevisions?: boolean;
   /** Table rows */
   rows: TableRow[];
   /** Bookmark boundaries after the last row, as source XML */

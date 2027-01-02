@@ -67,6 +67,8 @@ pub enum OpError {
     /// The table embed lost its properties, grid or rows (a concurrent undo can leave it so). It
     /// takes no table operation until the undo is redone or the table is deleted.
     TableUnavailable,
+    /// The document holds something a conversion between a table and text could not keep.
+    ConversionRefused(&'static str),
     InvalidComment(String),
     InvalidUpdate(String),
     /// A plain- or rich-text content control holds its text as content, never as a `value`.
@@ -125,6 +127,9 @@ impl fmt::Display for OpError {
             }
             Self::InvalidTable(message) => write!(f, "invalid table: {message}"),
             Self::TableUnavailable => f.write_str(crate::unavailable_tables::TABLE_UNAVAILABLE),
+            Self::ConversionRefused(reason) => {
+                write!(f, "table conversion refused: {reason}")
+            }
             Self::InvalidComment(message) => write!(f, "invalid comment: {message}"),
             Self::InvalidUpdate(message) => write!(f, "invalid yrs update: {message}"),
             Self::TextControlValue => write!(

@@ -371,6 +371,17 @@
       "allowRowBreak": "Cho phép ngắt hàng qua các trang",
       "columnWidth": "Độ rộng cột"
     },
+    "tableConversion": {
+      "toText": "Chuyển bảng thành văn bản",
+      "separator": "Dấu phân cách",
+      "paragraph": "Dấu đoạn văn",
+      "tab": "Tab",
+      "semicolon": "Dấu chấm phẩy",
+      "other": "Ký tự khác",
+      "character": "Ký tự",
+      "characterHint": "Nhập một ký tự có thể có trong văn bản.",
+      "nestedTables": "Chuyển cả các bảng nằm trong ô"
+    },
     "tableSort": {
       "title": "Sắp xếp bảng",
       "sortBy": "Sắp xếp theo",
@@ -734,6 +745,7 @@
     "distributeRows": "Phân bố hàng đều",
     "distributeColumns": "Phân bố cột đều",
     "autoFit": "Tự động vừa với nội dung",
+    "convertToText": "Chuyển thành văn bản...",
     "tableProperties": "Thuộc tính bảng...",
     "tableAlignment": "Căn bảng",
     "alignTableLeft": "Căn trái bảng",
@@ -912,6 +924,7 @@
       "lockedContent": "Phần này của tài liệu đã bị khóa.",
       "viewingMode": "Hãy chuyển sang Chỉnh sửa hoặc Đề xuất để thực hiện thay đổi.",
       "suggestingUnsupported": "Không thể ghi thay đổi này dưới dạng đề xuất.",
+      "collaborationUnsupported": "Không thể thực hiện thay đổi này khi người khác có thể chỉnh sửa tài liệu.",
       "selectionRequired": "Hãy đặt con trỏ trong tài liệu trước.",
       "unsupportedSelection": "Không thể thay đổi vùng chọn này bằng lệnh này.",
       "unsupportedStory": "Không khả dụng khi đang chỉnh sửa đầu trang, chân trang hoặc ghi chú.",
@@ -926,6 +939,8 @@
       "lastColumn": "Bảng cần ít nhất một cột.",
       "mergedCells": "Bảng có ô đã trộn. Hãy tách chúng trước.",
       "pendingRevisions": "Bảng có thay đổi được theo dõi. Hãy chấp nhận hoặc từ chối chúng trước.",
+      "tableContentNotKept": "Bảng có nội dung mà văn bản không thể giữ lại, chẳng hạn như điều khiển nội dung không có đoạn văn theo sau.",
+      "listItemNotKept": "Một mục danh sách sẽ mất số hoặc dấu đầu dòng. Hãy chọn dấu đoạn văn làm dấu phân cách.",
       "tooFewRows": "Để sắp xếp cần ít nhất hai hàng ngoài hàng tiêu đề.",
       "rangeAcrossRows": "Dấu trang, chú thích, trường hoặc quyền chỉnh sửa trải dài qua nhiều hàng.",
       "notANumber": "Một số giá trị không thể đọc là số.",

@@ -354,6 +354,9 @@ export function TableMoreDropdown({
 
           <div style={separatorStyles} role="separator" />
 
+          {menuItem('convertToText', 'format_align_left', t('tableAdvanced.convertToText'), {
+            type: 'openConvertToText',
+          })}
           {menuItem('properties', 'settings', t('tableAdvanced.tableProperties'), {
             type: 'openTableProperties',
           })}
