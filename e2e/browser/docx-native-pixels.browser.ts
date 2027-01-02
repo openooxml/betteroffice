@@ -279,8 +279,11 @@ async function chartDocument() {
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>');
   zip.file('_rels/.rels', rels('doc', 'officeDocument', 'word/document.xml'));
   zip.file('word/_rels/document.xml.rels', rels('rIdChart', 'chart', 'charts/chart1.xml'));
+  // The chart's place on the page decides how many tiles its labels fall in.
+  const spacing = '<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>';
   zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:r="${r}" xmlns:c="${c}" xmlns:a="${a}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>`
-    + '<w:p><w:r><w:t>Quarterly share</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="4572000" cy="2743200"/><wp:docPr id="1" name="Chart 1"/>'
+    + `<w:p>${spacing}<w:r><w:t>Quarterly share</w:t></w:r></w:p><w:p>${spacing}`
+    + '<w:r><w:drawing><wp:inline><wp:extent cx="4572000" cy="2743200"/><wp:docPr id="1" name="Chart 1"/>'
     + `<a:graphic><a:graphicData uri="${c}"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
     + '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>');
   zip.file('word/charts/chart1.xml', `<c:chartSpace xmlns:c="${c}" xmlns:a="${a}"><c:chart>`
