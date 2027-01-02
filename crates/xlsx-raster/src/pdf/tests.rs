@@ -236,7 +236,8 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
         let mut cache = face.cache.borrow_mut();
         for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
             assert_eq!(Some(glyph.id), face.store.glyph_id(face.id, ch).unwrap());
-            let path = crate::font::glyph_path(face, &mut cache, u32::from(glyph.id)).unwrap();
+            let (path, _) =
+                crate::font::glyph_path(face, &mut cache, u32::from(glyph.id), false).unwrap();
             let transform = Transform::from_row(
                 scale,
                 0.0,
@@ -283,12 +284,19 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(runs.len(), 2);
-    assert_eq!(
-        runs[1].origin.x - runs[0].origin.x,
-        crate::font::BOLD_OFFSET_PX
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].text, "123.45");
+    assert!(
+        runs[0]
+            .clusters
+            .iter()
+            .all(|cluster| !cluster.text.is_empty())
     );
-    assert!(runs[1].text.is_empty());
+    let TextMode::FillStroke(stroke) = &runs[0].mode else {
+        panic!("made-bold run must fill and stroke")
+    };
+    assert_eq!(stroke.width, runs[0].size * EMBOLDEN_EM_PER_SIDE * 2.0);
+    assert_eq!(stroke.join, LineJoin::Round);
     assert_eq!(
         ops.iter()
             .filter(|op| matches!(op, Op::FillPath { .. }))

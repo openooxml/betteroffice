@@ -345,10 +345,16 @@ fn paint_text_face(
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
-    let fully_inside = pen >= run.clip.x
-        && pen + run_width <= run.clip.x + run.clip.w
-        && run.y - ascent >= run.clip.y
-        && run.y - descent <= run.clip.y + run.clip.h;
+    // Made bold, the outlines reach past the letters' own box.
+    let reach = if run.bold {
+        run.font_size_pt * PX_PER_PT * EMBOLDEN_EM_PER_SIDE
+    } else {
+        0.0
+    };
+    let fully_inside = pen - reach >= run.clip.x
+        && pen + run_width + reach <= run.clip.x + run.clip.w
+        && run.y - ascent - reach >= run.clip.y
+        && run.y - descent + reach <= run.clip.y + run.clip.h;
 
     if fully_inside {
         paint_run(
