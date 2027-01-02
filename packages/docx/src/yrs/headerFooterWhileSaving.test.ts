@@ -111,7 +111,7 @@ for (const [name, gone, change, after] of [
 
 // The last line of a section keeps the section when it is joined with the line in front of it.
 for (const [name, text, change] of [
-  ['joined with the line in front of it', 'IntroSection one', engine => { engine.mergeParagraphs('body', ids(engine)[2]!); }],
+  ['joined with the line in front of it', 'IntroSection one', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 5, one!, 0); }],
   ['joined over a selection', 'Intion one', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 3, one!, 4); }],
   ['emptied from the line in front of it', 'Intro', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 5, one!, 11); }],
 ] as [string, string, Change][]) for (const before of [true, false]) test(`a new header stays with its section when the last line of that section is ${name}${before ? '' : ' while the page saves'}`, async () => {
