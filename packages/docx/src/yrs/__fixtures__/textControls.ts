@@ -7,6 +7,13 @@ import { createResidentEngineSession } from '../residentEngineSession';
 const OFFICE = 'http://schemas.openxmlformats.org';
 const RELATIONS = `${OFFICE}/officeDocument/2006/relationships`;
 export const NAMESPACES = `xmlns:w="${OFFICE}/wordprocessingml/2006/main" xmlns:r="${RELATIONS}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"`;
+/** What the root of each part declares. A line that needs more declares it for itself. */
+export const ROOTS = {
+  'every prefix': NAMESPACES,
+  'no w14': NAMESPACES.replace(/ xmlns:w14="[^"]*"/, ''),
+  'w alone': `xmlns:w="${OFFICE}/wordprocessingml/2006/main"`,
+};
+export type Root = keyof typeof ROOTS;
 
 let ids = 0x30000000;
 export const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -35,15 +42,26 @@ const PARTS = { body: 'document', header: 'header1', footnotes: 'footnotes' } as
 export type Part = keyof typeof PARTS;
 
 /** A file with `content` in `part`, and the comment 1 where it is asked for. */
-export function docx(content: string, part: Part = 'body', commented = false): Uint8Array {
+export function docx(
+  held: string,
+  part: Part = 'body',
+  commented = false,
+  root: Root = 'every prefix'
+): Uint8Array {
+  const namespaces = ROOTS[root];
+  const bare = (xml: string) =>
+    root === 'every prefix' ? xml : xml.replace(/<w:p w14:paraId="[^"]*">/g, '<w:p>');
+  const content = bare(held);
   const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
   const note = '<w:r><w:footnoteReference w:id="2"/></w:r>';
-  const body = part === 'body' ? content : line(run('Text') + (part === 'footnotes' ? note : ''));
-  const shown = part === 'header' ? '<w:headerReference w:type="default" r:id="rId8"/>' : '';
+  const text = line(run('Text') + (part === 'footnotes' ? note : ''));
+  const body = part === 'body' ? content : bare(text);
+  const own = root === 'w alone' ? ` xmlns:r="${RELATIONS}"` : '';
+  const shown = part === 'header' ? `<w:headerReference${own} w:type="default" r:id="rId8"/>` : '';
   const story = {
     body: '',
-    header: `<w:hdr ${NAMESPACES}>${content}</w:hdr>`,
-    footnotes: `<w:footnotes ${NAMESPACES}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="2">${content}</w:footnote></w:footnotes>`,
+    header: `<w:hdr ${namespaces}>${content}</w:hdr>`,
+    footnotes: `<w:footnotes ${namespaces}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="2">${content}</w:footnote></w:footnotes>`,
   }[part];
   const override = (name: string, kind: string) =>
     `<Override PartName="/word/${name}.xml" ContentType="${type}.${kind}+xml"/>`;
@@ -54,7 +72,7 @@ export function docx(content: string, part: Part = 'body', commented = false): U
   const parts: Record<string, string> = {
     '[Content_Types].xml': `<Types xmlns="${OFFICE}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>${override('document', 'document.main')}${part === 'body' ? '' : override(PARTS[part], part)}${commented ? override('comments', 'comments') : ''}</Types>`,
     '_rels/.rels': relations(relation('rId1', 'officeDocument', 'word/document.xml')),
-    'word/document.xml': `<w:document ${NAMESPACES}><w:body>${body}<w:sectPr>${shown}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
+    'word/document.xml': `<w:document ${namespaces}><w:body>${body}<w:sectPr>${shown}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
     'word/_rels/document.xml.rels': relations(
       (part === 'body' ? '' : relation('rId8', part, `${PARTS[part]}.xml`)) +
         (commented ? relation('rId9', 'comments', 'comments.xml') : '')
