@@ -119,7 +119,7 @@ export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarge
   if (!engine.namesSection(target.section)) return 'unsupported-part';
   if (target.variant !== 'even') return null;
   const document = engine.partDocument();
-  // Opening reads the settings under their usual name only, so of others nothing is known.
+  // Opening reads the settings that the main document links under their usual name, so of others nothing is known.
   if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/^(?:\/word\/|\.\/)?settings\.xml$/i.test(path))) return null;
   const own = properties(document, target.section);
   return own && !evenPages(engine, own) ? 'inactive-variant' : null;
