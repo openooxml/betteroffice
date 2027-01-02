@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
-use vello::kurbo::{Affine, BezPath, Line, Rect, Stroke};
+use vello::kurbo::{Affine, BezPath, Join, Line, Rect, Stroke};
 use vello::peniko::{
     Blob, Color, Extend, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
     ImageQuality,
@@ -20,7 +20,6 @@ use crate::scene_shared::{
     PageScene, SkipStats, draw_placeholder, strict_color, with_clip_layers, with_dashes,
 };
 
-const BOLD_OFFSET_PX: f32 = 0.35;
 const ITALIC_SHEAR: f64 = 0.21;
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const FONT_BYTES: &[u8] = include_bytes!("../../../crates/xlsx-raster/assets/Carlito-Regular.ttf");
@@ -630,9 +629,6 @@ impl PreparedText {
     fn paint(&self, scene: &mut Scene, font: &FontData) {
         self.paint_highlight(scene);
         self.paint_glyphs(scene, font, self.pen);
-        if self.bold {
-            self.paint_glyphs(scene, font, self.pen + BOLD_OFFSET_PX);
-        }
         self.paint_decorations(scene);
     }
 
@@ -653,16 +649,25 @@ impl PreparedText {
 
     fn paint_glyphs(&self, scene: &mut Scene, font: &FontData, pen: f32) {
         let glyph_transform = self.italic.then_some(Affine::skew(ITALIC_SHEAR, 0.0));
+        let transform = Affine::translate((f64::from(pen), f64::from(self.baseline)));
         scene
             .draw_glyphs(font)
             .font_size(self.font_size_px)
             .brush(self.color)
             .glyph_transform(glyph_transform)
-            .transform(Affine::translate((
-                f64::from(pen),
-                f64::from(self.baseline),
-            )))
+            .transform(transform)
             .draw(Fill::NonZero, self.glyphs.iter().copied());
+        if self.bold {
+            let mut stroke = Stroke::new(f64::from(self.font_size_px) / 32.0);
+            stroke.join = Join::Round;
+            scene
+                .draw_glyphs(font)
+                .font_size(self.font_size_px)
+                .brush(self.color)
+                .glyph_transform(glyph_transform)
+                .transform(transform)
+                .draw(&stroke, self.glyphs.iter().copied());
+        }
     }
 
     fn paint_decorations(&self, scene: &mut Scene) {
@@ -1298,7 +1303,7 @@ mod tests {
         let rich = painted(with_runs(text("ABCD"), vec![red_bold(0, 2), larger]));
         let ab = measure_text("AB", 11.0);
         assert_eq!(rich.colors, vec![RED, RED, BLACK]);
-        assert_eq!(rich.pens, vec![4.0, 4.0 + BOLD_OFFSET_PX, 4.0 + ab]);
+        assert_eq!(rich.pens, vec![4.0, 4.0, 4.0 + ab]);
         assert_eq!(
             rich.sizes,
             vec![11.0 * PX_PER_PT, 11.0 * PX_PER_PT, 14.0 * PX_PER_PT]
@@ -1346,7 +1351,7 @@ mod tests {
         };
         let rich = painted(with_runs(wrapped, vec![red_bold(0, 2), larger]));
         assert_eq!(rich.colors, vec![RED, RED, BLACK, BLACK]);
-        assert_eq!(rich.pens, vec![4.0, 4.0 + BOLD_OFFSET_PX, 4.0, 4.0]);
+        assert_eq!(rich.pens, vec![4.0, 4.0, 4.0, 4.0]);
         assert_eq!(rich.baselines, vec![20.0, 20.0, 36.0, 52.0]);
         let (small, large) = (11.0 * PX_PER_PT, 14.0 * PX_PER_PT);
         assert_eq!(rich.sizes, vec![small, small, large, large]);
