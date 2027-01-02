@@ -855,11 +855,22 @@ for (const variant of ['unknown extended paragraph', 'unknown ids paragraph', 'w
 }
 
 for (const id of ["Id='rId1'", 'Id = "rId1"']) {
-  test(`add_comment refuses a relationship allocation collision with ${id} atomically`, async () => {
+  test(`add_comment takes a free relationship id beside ${id}`, async () => {
     const zip = await JSZip.loadAsync(await editFixture());
     const name = 'word/_rels/document.xml.rels';
     zip.file(name, (await zip.file(name)!.async('string')).replace('Id="styles"', id));
-    await refusedCommentOutput(zip);
+    const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+    const receipt = await doc.edit({ version: doc.list().version, edits: [
+      { op: 'add_comment', match: hit(doc, 'strongly').match, author: 'Reviewer', text: 'New note' },
+    ] });
+    expect(receipt.applied).toBe(true);
+    const bytes = await doc.export();
+    expect(await part(bytes, 'word/comments.xml')).toContain('New note');
+    const relationships = (await part(bytes, name))!;
+    const ids = [...relationships.matchAll(/\sId\s*=\s*(["'])(.*?)\1/g)].map(match => match[2]);
+    expect(ids).toContain('rId1');
+    expect(ids).toHaveLength(relationships.match(/<Relationship\s/g)!.length);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 }
 

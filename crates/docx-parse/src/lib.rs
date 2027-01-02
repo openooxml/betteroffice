@@ -42,6 +42,7 @@ pub mod canonical;
 pub mod chart;
 pub mod comments;
 pub mod content_control;
+pub mod data_url;
 pub mod document;
 pub mod drawingml;
 pub mod equation;

@@ -1,6 +1,7 @@
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import type { HeaderFooter, NumberingDefinitions, Paragraph, Relationship } from '../types/document';
+import { namedRelationshipIds } from '../utils/namedRelationshipIds';
 import { xmlText } from '../utils/xmlText';
 import type { YrsSession } from './index';
 
@@ -447,7 +448,7 @@ function numberingPart(parts: Readonly<Record<string, Uint8Array>>) {
   const related = listed.find(relationship => relationship.type.endsWith('/numbering') && relationship.targetMode !== 'External');
   const target = related?.target;
   const path = target === undefined ? `${folder}numbering.xml` : resolvedRelationshipTarget(relationshipsPath, target);
-  return { folder, relationshipsPath, relationships, ids: listed.map(relationship => relationship.id), related: related !== undefined, path };
+  return { main, folder, relationshipsPath, relationships, ids: listed.map(relationship => relationship.id), related: related !== undefined, path };
 }
 
 /** The numIds and abstractNumIds of a numbering part. */
@@ -719,6 +720,7 @@ export function writeListDefinitionParts(parts: Record<string, Uint8Array>, defi
     const taken = new Set([
       ...located.ids,
       ...startTags(relationships, 'Relationship').flatMap(tag => attributeOf(tag, 'Id') ?? []),
+      ...namedRelationshipIds(decode(parts[located.main])),
     ]);
     let next = 1;
     while (taken.has(`rId${next}`)) next += 1;
