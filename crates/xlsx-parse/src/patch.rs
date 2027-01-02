@@ -743,6 +743,7 @@ impl SheetPatch<'_> {
             sorted.sort_unstable_by_key(|(current, _)| *current);
         }
         let mut source_cells = streaming.into_iter().flatten().chain(sorted).peekable();
+        let mut cells_changed = false;
         loop {
             let next_source = source_cells.peek().map(|(current, _)| *current);
             let next_alternate = alternates.peek().map(|block| *block.indices.start());
@@ -779,6 +780,7 @@ impl SheetPatch<'_> {
                 self.verbatim(source_cell, at, model, found, dirty)
                     && !self.lost_picture(data, source_cell, at, model)
             });
+            cells_changed |= !verbatim;
             match source_cell {
                 Some(source_cell) if verbatim => {
                     body.extend_from_slice(&data[source_cell.before.clone()]);
@@ -833,6 +835,17 @@ impl SheetPatch<'_> {
         }
         if height_changed {
             set_row_height(&mut attributes, height, hidden_height);
+        }
+        if height.is_none()
+            && let Some(&fitted) = self.sheet.fitted_row_heights.get(&row)
+            && (height_changed
+                || cells_changed
+                    && !attributes
+                        .iter()
+                        .any(|attribute| attribute.local_name() == "ht"))
+        {
+            set_attribute(&mut attributes, "ht", "ht", fmt_num(fitted));
+            rewrite = true;
         }
         if style_changed {
             remove_attribute(&mut attributes, "s");
