@@ -528,7 +528,7 @@ function validCommandIntent(
           !string(payload.cells.anchor) || !string(payload.cells.head)))) return refuse('invalid-payload');
       break;
     case 'navigate':
-      if (!oneOf('character', 'word', 'line', 'page', 'paragraph', 'document-boundary')(payload.unit) ||
+      if (!oneOf('character', 'word', 'line', 'page', 'paragraph', 'document-boundary', 'story-boundary')(payload.unit) ||
         !boolean(payload.extend) || !oneOf('backward', 'forward', 'up', 'down')(payload.direction) ||
         (['up', 'down'].includes(String(payload.direction)) && (!oneOf('line', 'page')(payload.unit) || !number(payload.goalX))) ||
         (payload.unit !== 'page' && payload.distance !== undefined) ||

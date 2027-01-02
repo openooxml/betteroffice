@@ -1631,3 +1631,38 @@ test('a range read on a malformed page fails again on the next read, and a read 
   await expect(pagesOf('body-1')).rejects.toThrow('Range highlight layout is unavailable');
   await expect(pagesOf('body-0')).resolves.toEqual([0]);
 }, TIMEOUT);
+
+test('the document edges are reached from every cell and control, and a selection keeps to its own', async () => {
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const table = (content: string) => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${content}</w:tc></w:tr></w:tbl>`;
+  const control = (id: number, content: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const arm = await openCommandEngine([], { bodyXml: paragraph('First') + control(9, paragraph('In control')) +
+    table(paragraph('In cell') + table(paragraph('Nested')) + control(10, paragraph('Cell control')) + paragraph('Cell end')) + paragraph('Last') });
+  const reader = arm.engine.geometryReader;
+  const at = (text: string) => {
+    const story = reader.storyIds().find((id) => arm.engine.paragraphs(id).some((entry) => entry.text === text))!;
+    return { story, paraId: arm.engine.paragraphs(story).find((entry) => entry.text === text)!.paraId };
+  };
+  for (const text of ['First', 'In control', 'In cell', 'Nested', 'Cell control', 'Last']) for (const direction of ['backward', 'forward'] as const) {
+    const { story, paraId } = at(text);
+    for (const extend of [false, true]) {
+      execute(arm, command(arm, 'select', { selection: selection(paraId, 1, 1, story) }));
+      const { focus, anchor } = execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction, extend })).selection!;
+      if (extend) {
+        expect([text, focus.story, anchor.story]).toEqual([text, story, story]);
+      } else {
+        const edge = at(direction === 'backward' ? 'First' : 'Last');
+        const offset = direction === 'backward' ? 0 : reader.paragraphSpans('body').at(-1)!.length;
+        expect([text, direction, focus]).toEqual([text, direction, expect.objectContaining({ ...edge, offset })]);
+        expect(anchor).toMatchObject({ ...edge, offset });
+      }
+    }
+    // What selecting all sends: the whole of the cell or control that holds the caret.
+    execute(arm, command(arm, 'select', { selection: selection(paraId, 1, 1, story) }));
+    execute(arm, command(arm, 'navigate', { unit: 'story-boundary', direction: 'backward', extend: false }));
+    const { anchor, focus } = execute(arm, command(arm, 'navigate', { unit: 'story-boundary', direction: 'forward', extend: true })).selection!;
+    const spans = reader.paragraphSpans(story);
+    expect([text, anchor, focus]).toEqual([text, expect.objectContaining({ story, paraId: spans[0]!.paraId, offset: 0 }),
+      expect.objectContaining({ story, paraId: spans.at(-1)!.paraId, offset: spans.at(-1)!.length })]);
+  }
+}, TIMEOUT);
