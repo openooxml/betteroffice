@@ -1,5 +1,7 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,7 +23,7 @@ use xlsx_model::{
 use xlsx_ops::{CellState, Op, PreservedCellFormat as StoredCellFormat};
 use yrs::block::{
     BLOCK_GC_REF_NUMBER, BLOCK_ITEM_ANY_REF_NUMBER, BLOCK_ITEM_DELETED_REF_NUMBER,
-    BLOCK_ITEM_TYPE_REF_NUMBER, BLOCK_SKIP_REF_NUMBER, ClientID,
+    BLOCK_ITEM_TYPE_REF_NUMBER, BLOCK_SKIP_REF_NUMBER, ClientID, HAS_ORIGIN, HAS_RIGHT_ORIGIN,
 };
 use yrs::encoding::read::{Error as DecodeError, Read};
 use yrs::encoding::write::Write;
@@ -29,7 +31,7 @@ use yrs::sync::time::Clock;
 use yrs::types::{TYPE_REFS_ARRAY, TYPE_REFS_MAP};
 use yrs::undo::{Options as UndoOptions, StackItem, UndoManager};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
-use yrs::updates::encoder::{Encode, Encoder, EncoderV1};
+use yrs::updates::encoder::{Encoder, EncoderV1};
 use yrs::{
     Any, Array, ArrayRef, Assoc, BranchID, Doc, ID, IndexedSequence, Map, MapPrelim, MapRef,
     Options, Origin, Out, ReadTxn, StateVector, Transact, TransactionMut, Update, WriteTxn,
@@ -890,6 +892,30 @@ pub(crate) enum SnapshotAdoption {
     Replacement(Box<WorkbookAuthority>),
 }
 
+/// What a remote update waits for, as places in the blocks of its authors.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Awaited {
+    /// One of these has to arrive before another try can take in more. Empty: not known.
+    next: Vec<ID>,
+    /// All of these have to arrive before the whole update can be taken in.
+    all: Vec<ID>,
+    /// The clock each of its authors reaches with it.
+    reaches: Vec<ID>,
+}
+
+impl Awaited {
+    pub(crate) fn size(&self) -> usize {
+        (self.next.len() + self.all.len() + self.reaches.len()) * std::mem::size_of::<ID>()
+    }
+}
+
+pub(crate) struct WaitingUpdate {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) awaited: Awaited,
+    /// How often the workbook had changed at the last try.
+    pub(crate) tried_at: u64,
+}
+
 pub(crate) struct StagedUpdate {
     pub(crate) commit_update: Vec<u8>,
     pub(crate) dormant_names: Vec<DefinedName>,
@@ -899,6 +925,8 @@ pub(crate) struct StagedUpdate {
     pub(crate) state_bytes: usize,
     pub(crate) state_vector_entries: usize,
     pub(crate) structure: WorkbookStructure,
+    /// Parts of it could go in, but the workbook cannot be shown with them yet.
+    pub(crate) unshown: bool,
     pub(crate) update: Vec<u8>,
 }
 
@@ -2541,6 +2569,100 @@ impl WorkbookAuthority {
         })
     }
 
+    /// The waiting updates to try next, the one that came first before all others: together as far
+    /// as they are complete, or alone where it can go further in part.
+    pub(crate) fn next_tries(
+        &self,
+        waiting: &[WaitingUpdate],
+        changes: u64,
+        most_bytes: usize,
+    ) -> Vec<usize> {
+        let known = self.doc.transact().state_vector();
+        next_tries(&known, waiting, changes, most_bytes)
+    }
+
+    /// What `update` waits for in this document. Where parts of it are `unshown`, any change of the
+    /// workbook may let them in.
+    pub(crate) fn awaited(&self, update: &[u8], unshown: bool) -> Awaited {
+        let Ok((incoming, layout)) = decode_update_layout_v1(update, false) else {
+            return Awaited::default();
+        };
+        let deletions = incoming.delete_set().clone();
+        drop(incoming);
+        let known = self.doc.transact().state_vector();
+        let own = own_ranges(&layout);
+        let is_missing = |place: &ID| {
+            known.get(&place.client) <= place.clock
+                && !own.get(&place.client).is_some_and(|ranges| {
+                    let after = ranges.partition_point(|range| range.start <= place.clock);
+                    after > 0 && place.clock < ranges[after - 1].end
+                })
+        };
+        let mut next = Vec::new();
+        let mut all = HashMap::new();
+        let mut reaches = Vec::new();
+        let mut needs = |place: ID| {
+            let clock = all.entry(place.client).or_insert(place.clock);
+            *clock = place.clock.max(*clock);
+        };
+        for (&client, ranges) in &own {
+            let mut clock = known.get(&client);
+            let reached = ranges.last().map_or(0, |range| range.end);
+            if reached <= clock {
+                continue;
+            }
+            reaches.push(ID::new(client, reached));
+            for range in ranges.iter().filter(|range| range.end > known.get(&client)) {
+                if range.start > clock {
+                    let gap = ID::new(client, range.start - 1);
+                    if clock == known.get(&client) {
+                        next.push(gap);
+                    }
+                    needs(gap);
+                }
+                clock = range.end;
+            }
+        }
+        for section in &layout.clients {
+            let clock = known.get(&section.client);
+            for block in &section.blocks {
+                if block.skip || block.end_clock <= clock {
+                    continue;
+                }
+                let references = block_references(&update[block.start..block.end]);
+                for place in references.into_iter().flatten().filter(&is_missing) {
+                    if block.clock <= clock {
+                        next.push(place);
+                    }
+                    needs(place);
+                }
+            }
+        }
+        let has_only_deletions = next.is_empty();
+        for (&client, ranges) in deletions.iter() {
+            let ends = ranges.iter().map(|range| ID::new(client, range.end - 1));
+            for (index, last) in ends.filter(&is_missing).enumerate() {
+                if has_only_deletions && index == 0 {
+                    next.push(last);
+                }
+                needs(last);
+            }
+        }
+        let all = all.into_iter();
+        let mut awaited = Awaited {
+            next,
+            all: all.map(|(client, clock)| ID::new(client, clock)).collect(),
+            reaches,
+        };
+        if unshown {
+            awaited.next.clear();
+        }
+        for places in [&mut awaited.next, &mut awaited.all, &mut awaited.reaches] {
+            places.sort_unstable_by_key(|place| (place.client.get(), place.clock));
+        }
+        awaited
+    }
+
     /// `baseline` may carry this replica's already-encoded current state.
     pub(crate) fn stage_updates_v1(
         &self,
@@ -2552,20 +2674,11 @@ impl WorkbookAuthority {
                 "no updates were provided".to_string(),
             ));
         }
-        let merged;
-        let (bytes, local) = match updates {
-            [update] => (*update, false),
-            _ => {
-                let decoded = updates
-                    .iter()
-                    .map(|update| decode_update_v1(update).map_err(AuthorityError::InvalidUpdate))
-                    .collect::<Result<Vec<_>, _>>()?;
-                merged = Update::merge_updates(decoded).encode_v1();
-                (merged.as_slice(), true)
-            }
-        };
-        let (incoming, layout) =
-            decode_update_layout_v1(bytes, local).map_err(AuthorityError::InvalidUpdate)?;
+        let decoded = updates
+            .iter()
+            .map(|update| decode_update_layout_v1(update, false))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AuthorityError::InvalidUpdate)?;
         let before_vector = self.doc.transact().state_vector();
         let owned;
         let before = match baseline {
@@ -2577,16 +2690,23 @@ impl WorkbookAuthority {
         };
         let staged_doc = Doc::with_client_id(self.client_id());
         hydrate_local_doc(&staged_doc, before).map_err(AuthorityError::InvalidState)?;
-        let known = staged_doc.transact().state_vector();
-        let (held_back, applied_deletes) = match hold_back_unreachable_v1(bytes, &layout, &known) {
-            Some(reachable) => {
-                drop(incoming);
-                let reachable =
-                    decode_local_update_v1(&reachable).map_err(AuthorityError::InvalidUpdate)?;
-                (true, apply_remote(&staged_doc, reachable)?)
+        let mut known = staged_doc.transact().state_vector();
+        let (mut held_back, mut applied_deletes) = (false, false);
+        for (bytes, (incoming, layout)) in updates.iter().zip(decoded) {
+            let incoming = match hold_back_unreachable_v1(bytes, &layout, &known) {
+                Some(reachable) => {
+                    drop(incoming);
+                    held_back = true;
+                    decode_local_update_v1(&reachable).map_err(AuthorityError::InvalidUpdate)?
+                }
+                None => incoming,
+            };
+            applied_deletes |= apply_remote(&staged_doc, incoming)?;
+            for section in &layout.clients {
+                let reached = section.blocks.last().map_or(0, |block| block.end_clock);
+                known.set_max(section.client, reached);
             }
-            None => (false, apply_remote(&staged_doc, incoming)?),
-        };
+        }
 
         let staged = self.hydrated_alike(staged_doc);
         let pending = held_back || has_pending(&staged.doc);
@@ -2596,13 +2716,15 @@ impl WorkbookAuthority {
             return Err(AuthorityError::InvalidState(error));
         }
         let integrated = staged.doc.transact().encode_diff_v1(&before_vector);
+        let arrived: usize = updates.iter().map(|update| update.len()).sum();
         let after_vector = staged.doc.transact().state_vector();
         let state_vector_entries = after_vector.len();
         if pending {
             let mut current = None;
-            if integrated.as_slice() != Update::EMPTY_V1
-                && let Ok((model, structure)) = staged.strict_materialize()
-            {
+            let shown =
+                (integrated.as_slice() != Update::EMPTY_V1).then(|| staged.strict_materialize());
+            let unshown = matches!(shown, Some(Err(_)));
+            if let Some(Ok((model, structure))) = shown {
                 let effective = after_vector != before_vector || applied_deletes || {
                     let state = self
                         .strict_materialize()
@@ -2613,19 +2735,20 @@ impl WorkbookAuthority {
                 };
                 if effective {
                     let dormant_names = staged.dormant_defined_names(&structure.sheet_keys)?;
-                    let state = staged
-                        .doc
-                        .transact()
-                        .encode_diff_v1(&StateVector::default());
+                    let state_bytes = state_bytes(before.len(), integrated.len() + arrived, || {
+                        let txn = staged.doc.transact();
+                        txn.encode_diff_v1(&StateVector::default()).len()
+                    });
                     return Ok(StagedUpdate {
                         commit_update: integrated.clone(),
                         dormant_names,
                         effective: true,
                         model,
                         pending: true,
-                        state_bytes: state.len(),
+                        state_bytes,
                         state_vector_entries,
                         structure,
+                        unshown: false,
                         update: integrated,
                     });
                 }
@@ -2645,10 +2768,13 @@ impl WorkbookAuthority {
                 state_bytes: before.len(),
                 state_vector_entries: self.state_vector_entries(),
                 structure: current_structure,
+                unshown,
                 update: Update::EMPTY_V1.to_vec(),
             });
         }
-        let state_bytes = staged.encode_state_as_update_v1().len();
+        let state_bytes = state_bytes(before.len(), integrated.len() + arrived, || {
+            staged.encode_state_as_update_v1().len()
+        });
         let (model, structure) = staged
             .strict_materialize()
             .map_err(AuthorityError::InvalidState)?;
@@ -2668,6 +2794,7 @@ impl WorkbookAuthority {
             state_bytes,
             state_vector_entries,
             structure,
+            unshown: false,
             update: integrated,
         })
     }
@@ -4453,6 +4580,124 @@ fn hold_back_unreachable_v1(
     }
     encoder.write_all(&bytes[layout.deletes..]);
     Some(encoder.to_vec())
+}
+
+/// The clocks each author's blocks cover in an update, in order and joined where they touch.
+fn own_ranges(layout: &UpdateLayout) -> HashMap<ClientID, Vec<Range<u32>>> {
+    let mut own: HashMap<_, Vec<Range<u32>>> = HashMap::new();
+    for section in &layout.clients {
+        let ranges = own.entry(section.client).or_default();
+        for block in section.blocks.iter().filter(|block| !block.skip) {
+            match ranges.last_mut() {
+                Some(last) if last.end == block.clock => last.end = block.end_clock,
+                _ => ranges.push(block.clock..block.end_clock),
+            }
+        }
+    }
+    for ranges in own.values_mut() {
+        ranges.sort_unstable_by_key(|range| range.start);
+    }
+    own
+}
+
+/// The places an encoded block names: what stands before and behind it, or what it is part of.
+fn block_references(block: &[u8]) -> [Option<ID>; 3] {
+    let mut decoder = DecoderV1::from(block);
+    let info = match decoder.read_info() {
+        Ok(BLOCK_GC_REF_NUMBER | BLOCK_SKIP_REF_NUMBER) | Err(_) => return [None; 3],
+        Ok(info) => info,
+    };
+    let before = (info & HAS_ORIGIN != 0).then(|| decoder.read_left_id().ok());
+    let behind = (info & HAS_RIGHT_ORIGIN != 0).then(|| decoder.read_right_id().ok());
+    let is_in_a_block =
+        before.is_none() && behind.is_none() && matches!(decoder.read_parent_info(), Ok(false));
+    let parent = is_in_a_block.then(|| decoder.read_left_id().ok());
+    [before.flatten(), behind.flatten(), parent.flatten()]
+}
+
+/// Of the waiting updates that can go further the first that came, and where it is complete those
+/// behind it that are so too, as many as `most_bytes` hold. None overtakes one that came before it
+/// and can go further, for it may need that one to be shown without naming it.
+fn next_tries(
+    known: &StateVector,
+    waiting: &[WaitingUpdate],
+    changes: u64,
+    most_bytes: usize,
+) -> Vec<usize> {
+    let mut missing: Vec<usize> = Vec::with_capacity(waiting.len());
+    let mut places: BTreeMap<u64, Vec<(u32, usize, bool)>> = BTreeMap::new();
+    let mut ready = BinaryHeap::new();
+    for (index, update) in waiting.iter().enumerate() {
+        let Awaited { next, all, .. } = &update.awaited;
+        missing.push(all.len());
+        for (wanted, is_of_all) in [(next, false), (all, true)] {
+            for place in wanted {
+                let client = places.entry(place.client.get()).or_default();
+                client.push((place.clock, index, is_of_all));
+            }
+        }
+        if next.is_empty() && update.tried_at != changes {
+            ready.push(Reverse(index));
+        }
+    }
+    let mut reached = Vec::with_capacity(places.len());
+    for (&client, places) in &mut places {
+        places.sort_unstable_by(|a, b| b.cmp(a));
+        reached.push((client, known.get(&ClientID::new(client))));
+    }
+    let mut is_tried = vec![false; waiting.len()];
+    let mut tries = Vec::new();
+    let mut bytes = 0;
+    loop {
+        while let Some((client, clock)) = reached.pop() {
+            let Some(places) = places.get_mut(&client) else {
+                continue;
+            };
+            while let Some(&(place, index, is_of_all)) = places.last()
+                && place < clock
+            {
+                places.pop();
+                if is_of_all {
+                    missing[index] -= 1;
+                }
+                if !is_of_all || missing[index] == 0 {
+                    ready.push(Reverse(index));
+                }
+            }
+        }
+        let Some(Reverse(index)) = ready.pop() else {
+            return tries;
+        };
+        if std::mem::replace(&mut is_tried[index], true) {
+            continue;
+        }
+        if missing[index] > 0 {
+            if tries.is_empty() {
+                tries.push(index);
+            }
+            return tries;
+        }
+        bytes += waiting[index].bytes.len();
+        if !tries.is_empty() && bytes > most_bytes {
+            return tries;
+        }
+        tries.push(index);
+        let reaches = waiting[index].awaited.reaches.iter();
+        reached.extend(reaches.map(|end| (end.client.get(), end.clock)));
+    }
+}
+
+/// The size of a staged state, or a size it cannot exceed where that is within the limit. `new` is
+/// what has arrived and what it became, with all deletions: each block or deletion of it cuts at
+/// most two blocks that were there, and a cut takes at most 32 bytes.
+fn state_bytes(before: usize, new: usize, exact: impl FnOnce() -> usize) -> usize {
+    let most = before.saturating_add(new.saturating_mul(48));
+    if most <= crate::workbook::MAX_COLLABORATION_BYTES {
+        debug_assert!(exact() <= most);
+        most
+    } else {
+        exact()
+    }
 }
 
 fn has_pending(doc: &Doc) -> bool {
@@ -8762,6 +9007,7 @@ pub(crate) mod open_test_cases {
 mod tests {
     use super::*;
     use xlsx_model::Xf;
+    use yrs::updates::encoder::Encode;
 
     fn source_conditional_formats() -> Vec<ConditionalFormatting> {
         serde_json::from_value(serde_json::json!([{
@@ -10312,6 +10558,46 @@ mod tests {
             let peer = authority_from_update(&model, &authority.encode_state_as_update_v1(), 12);
             assert_eq!(peer.materialize().unwrap(), model);
         }
+    }
+
+    #[test]
+    fn waiting_updates_are_tried_in_the_order_they_came() {
+        let place = |(client, clock)| ID::new(ClientID::new(client), clock);
+        let waiting = |bytes, next, all: &[(u64, u32)], reaches| WaitingUpdate {
+            bytes: vec![0; bytes],
+            awaited: Awaited {
+                next: vec![place(next)],
+                all: all.iter().copied().map(place).collect(),
+                reaches: vec![place(reaches)],
+            },
+            tried_at: 7,
+        };
+        let complete = |bytes, after, reaches| waiting(bytes, after, &[after], reaches);
+        let tries = |known: &StateVector, updates: &[_], most| next_tries(known, updates, 7, most);
+        let mut known = StateVector::default();
+        let mut updates = vec![
+            complete(10, (2, 9), (2, 20)),
+            complete(10, (1, 0), (2, 5)),
+            complete(10, (1, 0), (3, 5)),
+            complete(1_000, (2, 4), (2, 9)),
+            complete(10, (3, 4), (3, 9)),
+        ];
+        assert!(tries(&known, &updates, usize::MAX).is_empty());
+        known.set_max(ClientID::new(1), 1);
+        assert_eq!(tries(&known, &updates, usize::MAX), [1, 2, 3, 4]);
+        assert_eq!(tries(&known, &updates, 100), [1, 2]);
+
+        updates[3] = waiting(10, (2, 4), &[(2, 4), (4, 0)], (2, 9));
+        assert_eq!(tries(&known, &updates, usize::MAX), [1, 2]);
+        updates.drain(1..3);
+        known.set_max(ClientID::new(2), 5);
+        known.set_max(ClientID::new(3), 5);
+        assert_eq!(tries(&known, &updates, usize::MAX), [1]);
+        updates[1].awaited.next = vec![place((4, 0))];
+        assert_eq!(tries(&known, &updates, usize::MAX), [2]);
+        updates[1].awaited.next.clear();
+        assert_eq!(tries(&known, &updates, usize::MAX), [2]);
+        assert_eq!(next_tries(&known, &updates, 8, usize::MAX), [1]);
     }
 
     #[test]
