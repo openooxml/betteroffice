@@ -6272,11 +6272,11 @@ mod tests {
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],
-                "attrs": {"pPrIns": {"n": 1, "items": ["x", null]}}
+                "attrs": {"pPrIns": {"revisionId": 1, "author": "Ann", "date": null}}
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],
-                "attrs": {"pPrIns": {"n": 2, "items": ["x", null]}}
+                "attrs": {"pPrIns": {"revisionId": 2, "author": "Ann", "date": null}}
             },
             {
                 "id": "cached", "runs": [{"kind": "text", "text": "Cached paragraph"}],

@@ -161,6 +161,9 @@ whole_fields! {
     grid_before: optional u64 = "gridBefore";
     grid_after: optional u64 = "gridAfter";
     control_id: optional i64 = "controlId";
+    widget_pos: required i64 = "pos";
+    selected_index: optional i64 = "selectedIndex";
+    leader_count: optional u64 = "count";
     page_restart: optional u64 = "restart";
 }
 

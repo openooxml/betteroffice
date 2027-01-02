@@ -41,9 +41,9 @@ use docx_layout::regions::{
     effective_header_footer_refs, section_region_indices,
 };
 use docx_layout::types::{
-    BlockExtent, BlockId, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput, Layout,
-    LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent, Run,
-    SectionBreakType, SectionPageMargins,
+    BlockExtent, BlockId, BlockKey, ColumnLayout, Fragment, HeaderFooterRefs, Input as LayoutInput,
+    Layout, LayoutBlock, MeasuredBlock, NoteAreaContract, NoteLayoutItemContract, ParagraphExtent,
+    Run, SectionBreakType, SectionPageMargins,
 };
 use ooxml_text::measure::{FontChainDependencies, FontChains};
 use serde::Serialize;
@@ -6258,7 +6258,7 @@ struct RegionPlacementState {
     compact: Option<CompactRegionPlacement>,
 }
 
-type LineMarks = HashMap<(serde_json::Value, usize, usize), Vec<bool>>;
+type LineMarks = HashMap<(BlockKey, usize, usize), Vec<bool>>;
 
 struct CompactRegionPlacement {
     page_runs: Vec<(usize, docx_layout::types::Page)>,
@@ -18242,10 +18242,12 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
             ..Default::default()
         };
         for (index, page) in layout.pages.iter_mut().take(3).enumerate() {
-            page.put_line_marks(HashMap::from([(
-                (json!(index), index, index + 2),
-                vec![true, index == 1],
-            )]));
+            let key = (
+                BlockKey::from(&BlockId::Num(index as f64)),
+                index,
+                index + 2,
+            );
+            page.put_line_marks(HashMap::from([(key, vec![true, index == 1])]));
         }
         let pass = RegionPlacementState {
             phase: RegionPlacementPhase::Body,
@@ -18408,7 +18410,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
         for (key, height) in [("1", -0.0), ("2", f64::from_bits(0x7ff8_0000_0000_0002))] {
             let mut pass = make_pass(&primary);
-            pass.layout.pages[0].put_line_marks(HashMap::from([((json!("p1"), 0, 1), vec![true])]));
+            let line = (BlockKey::Str("p1".into()), 0, 1);
+            pass.layout.pages[0].put_line_marks(HashMap::from([(line, vec![true])]));
             let pages = format!("{:?}", pass.layout.pages);
             let marks = page_marks(&pass.layout);
             Arc::make_mut(

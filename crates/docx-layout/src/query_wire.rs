@@ -301,6 +301,25 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn modern_text_fill_reaches_hit_testing() {
+        use crate::display_list::DocAttrs;
+        use serde_json::json;
+
+        for fill in [
+            json!(null),
+            json!({}),
+            json!({"kind": null}),
+            json!({"kind": "none"}),
+        ] {
+            let input = json!({"modernEffects": {"glow": {}, "textFill": fill}});
+            let attrs: DocAttrs = serde_json::from_value(input).unwrap();
+            let sent = resend(&attrs);
+            let effects = serde_json::to_value(sent.modern_effects).unwrap();
+            assert_eq!(effects, json!({"textFill": fill}));
+        }
+    }
+
     fn schema(name: &str, node: Node) -> (String, String) {
         let mut ir = String::new();
         serialize_node(&node, &mut ir);
@@ -395,7 +414,9 @@ mod tests {
     #[test]
     fn no_query_reads_a_field_that_is_not_sent() {
         // The queries read these names of other types only.
-        const NAMESAKES: [&str; 19] = [
+        const NAMESAKES: [&str; 21] = [
+            "TextFill.color",
+            "TextFill.stops",
             "TextRunPrimitive.color",
             "GlyphRunPrimitive.color",
             "LinePrimitive.color",

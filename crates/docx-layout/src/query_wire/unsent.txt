@@ -54,6 +54,13 @@ DocAttrs.effect_extent
 DocAttrs.text_body_properties
 DocAttrs.fallback_font
 DocAttrs.font_features
+ModernEffects.glow
+ModernEffects.reflection
+ModernEffects.shadow
+ModernEffects.text_outline
+TextFill.angle
+TextFill.color
+TextFill.stops
 TableMetadata.row_count
 TableMetadata.column_count
 TableMetadata.header_row_count

@@ -3868,7 +3868,12 @@ fn shape_picture_fill_payload_threads_to_fill_paint() {
 fn modern_text_effects_thread_to_text_primitives() {
     let effects = serde_json::json!({
         "glow": { "color": "#00ff00", "radius": 4 },
-        "textFill": { "kind": "solid", "color": "#ff00aa" }
+        "shadow": { "blurRadius": 3, "direction": 135, "distance": 1.25, "color": null },
+        "reflection": { "blurRadius": 1.5, "startOpacity": 0.5, "endOpacity": 0, "direction": 90, "distance": 2 },
+        "textOutline": { "width": 1, "color": "#123456", "dash": "solid", "noFill": false },
+        "textFill": { "kind": "gradient", "angle": 45, "color": "#ff00aa", "stops": [
+            {"position": 0, "color": "#abcdef"}, {"position": 1, "color": "#123456"}
+        ] }
     });
     let input = serde_json::json!({
         "measured": [{
@@ -3895,7 +3900,9 @@ fn modern_text_effects_thread_to_text_primitives() {
             _ => None,
         })
         .expect("text primitive");
-    assert_eq!(text.attrs.modern_effects.as_deref(), Some(&effects));
+    let actual = serde_json::to_string(&text.attrs.modern_effects).unwrap();
+    assert_eq!(actual, effects.to_string());
+    assert!(json.contains(&format!(r#""modernEffects":{effects}"#)));
 }
 
 /// Word hangs an `auto` line's first baseline off the box top: raising the
