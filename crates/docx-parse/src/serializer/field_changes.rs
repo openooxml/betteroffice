@@ -3,7 +3,7 @@
 //! of a link not at all. A save puts each back at its place in the field, unless somebody decided it
 //! or typed in it, and the whole field into a link that lost it because it shows nothing else.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::paragraph_identity::{Tag, attribute, paragraph_occurrences, tags, unescaped};
@@ -80,22 +80,32 @@ pub(super) fn put_back(
         let span = paragraph_span(source, occurrences.get(ordinal as usize)?)?;
         Some(&source[span])
     };
-    // One that closes a section, joined with others, holds the fields of those whose words it took.
-    let fronts = super::splice::fronts(part);
-    let joined_with = |ordinal: u32| {
-        let front = fronts.get(&ordinal).copied();
-        let closes = line_of(ordinal).is_some_and(|line| line.contains("<w:sectPr"));
-        let here = S13WrittenParagraph::Source(ordinal);
-        let came = part.stayed.iter().filter(move |line| {
-            closes
-                && !line.markers_only
-                && ![Some(ordinal), front].contains(&Some(line.ordinal))
-                && line.runs.iter().any(|run| run.paragraph == here)
-        });
-        came.map(|line| line.ordinal).chain(front)
-    };
+    // One that closes a section, joined with others, holds the fields of those whose words it took,
+    // or the new paragraphs beside it do.
+    let mut sources: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for (joined, front) in super::splice::fronts(part) {
+        sources.entry(joined).or_default().insert(front);
+    }
+    for line in part.stayed.iter().filter(|line| !line.markers_only) {
+        for run in &line.runs {
+            let at = match run.paragraph {
+                S13WrittenParagraph::Source(at) => Some(at),
+                S13WrittenParagraph::Inserted(at) => {
+                    (part.inserted.get(at as usize)).map(|anchor| anchor.ordinal())
+                }
+            };
+            if let Some(at) = at.filter(|at| *at != line.ordinal) {
+                sources.entry(at).or_default().insert(line.ordinal);
+            }
+        }
+    }
+    sources.retain(|ordinal, _| {
+        beside.contains_key(ordinal)
+            && line_of(*ordinal).is_some_and(|line| line.contains("<w:sectPr"))
+    });
     let lines = beside.iter().flat_map(|(&ordinal, new)| {
-        let from = joined_with(ordinal).chain([ordinal]);
+        let from = sources.get(&ordinal).into_iter().flatten().copied();
+        let from = from.chain([ordinal]);
         from.map(move |from| (ordinal, from, new))
     });
     for (ordinal, from, new) in lines {
@@ -104,8 +114,13 @@ pub(super) fn put_back(
             continue;
         };
         let written = recorded.written.get(&ordinal);
+        // What `line` itself is written as, where that is another paragraph.
+        let there = kept.get(&from).or(recorded.written.get(&from));
+        let there = there.filter(|_| from != ordinal).cloned();
+        let stands_there =
+            |change: &Change| there.as_ref().is_some_and(|xml| change.stands_in(xml));
         let own = kept.get(&ordinal).or(written);
-        if let Some(whole) = own.and_then(|xml| with_changes(line, xml, |_| false, bound)) {
+        if let Some(whole) = own.and_then(|xml| with_changes(line, xml, stands_there, bound)) {
             kept.insert(ordinal, whole);
         }
         for &at in new {
@@ -114,9 +129,10 @@ pub(super) fn put_back(
                 let others = new.iter().filter(|other| **other != at);
                 let others = others.map(|at| inserted.get(at).unwrap_or(&recorded.inserted[*at]));
                 let mut others = kept.get(&ordinal).or(written).into_iter().chain(others);
-                others.any(|xml| change.stands_in(xml))
+                stands_there(change) || others.any(|xml| change.stands_in(xml))
             };
-            if let Some(whole) = with_changes(line, &recorded.inserted[at], elsewhere, bound) {
+            let xml = inserted.get(&at).unwrap_or(&recorded.inserted[at]);
+            if let Some(whole) = with_changes(line, xml, elsewhere, bound) {
                 inserted.insert(at, whole);
             }
         }
@@ -126,12 +142,14 @@ pub(super) fn put_back(
             let others = new
                 .iter()
                 .map(|at| inserted.get(at).unwrap_or(&recorded.inserted[*at]));
-            let lines: Vec<&str> = own.into_iter().chain(others).map(String::as_str).collect();
+            let lines = own.into_iter().chain(others).chain(&there);
+            let lines: Vec<&str> = lines.map(String::as_str).collect();
             let hidden = whole_fields.then(|| with_hidden_field(line, &lines, bound));
             let Some((at, whole)) = hidden.flatten() else {
                 break;
             };
             match at.checked_sub(usize::from(own.is_some())) {
+                Some(at) if at == new.len() => break,
                 Some(at) => inserted.insert(new[at], whole),
                 None => kept.insert(ordinal, whole),
             };

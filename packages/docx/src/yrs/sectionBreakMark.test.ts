@@ -856,6 +856,28 @@ for (const [where, front] of Object.entries(PAGE_NUMBERS)) for (const last of ['
   }, 30_000);
 }
 
+for (const one of [true, false]) {
+  const saved = async (front: string, last: string, act: Edit) => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      act(session);
+      return (await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string')).split('</w:p>');
+    } finally { session.destroy(); }
+  };
+  for (const [where, link, cut] of [['in front of', PAGE_NUMBER + text('Title'), 2], ['behind', text('Title') + PAGE_NUMBER, 2]] as const)
+    (one ? test : shared)(`a page number ${where} the words of a link is once in the file when Enter parts the link and the rest is joined with a section's last line, ${one ? 'alone' : 'with others'}`, async () => {
+      const lines = await saved(`<w:hyperlink w:anchor="_Toc1">${link}</w:hyperlink>`, '', session => {
+        session.mergeParagraphs('body', session.splitParagraph(at(cut, '10000005')).secondParaId);
+      });
+      expect(lines.join('').match(/PAGEREF/g)).toHaveLength(1);
+      expect(lines.join('').match(/>12</g)).toHaveLength(1);
+      expect(lines.join('').match(/>22</g)).toHaveLength(1);
+    }, 30_000);
+}
+
 /** Lines whose words the save of another line cannot take as they are. */
 const IN_FRONT_OF_IT = {
   'an ordinary line break': `<w:r><w:t>Fr</w:t><w:br/><w:t>ont</w:t></w:r>`,
