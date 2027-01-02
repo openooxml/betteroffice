@@ -408,27 +408,37 @@ impl<'a> EmitContainer<'a> {
     /// payloads carry only relative lengths, so splicing bytes out can never
     /// invalidate an inner container.
     fn compact_duplicate_keys(&mut self) {
-        let has_duplicate = self.entries.iter().enumerate().any(|(index, (key, _))| {
-            self.entries[index + 1..]
-                .iter()
-                .any(|(other, _)| other == key)
-        });
+        const SMALL: usize = 16;
+        let has_duplicate = if self.entries.len() <= SMALL {
+            self.entries.iter().enumerate().any(|(index, (key, _))| {
+                self.entries[index + 1..]
+                    .iter()
+                    .any(|(other, _)| other == key)
+            })
+        } else {
+            let mut seen = std::collections::HashSet::with_capacity(self.entries.len());
+            self.entries.iter().any(|(key, _)| !seen.insert(*key))
+        };
         if !has_duplicate {
             return;
         }
+        let mut kept_flags = vec![false; self.entries.len()];
+        {
+            let mut seen = std::collections::HashSet::with_capacity(self.entries.len());
+            for (index, (key, _)) in self.entries.iter().enumerate().rev() {
+                kept_flags[index] = seen.insert(*key);
+            }
+        }
         let mut retained = Vec::with_capacity(self.out.len() - self.payload_at);
         let mut kept = 0_u32;
-        for (index, (key, start)) in self.entries.iter().enumerate() {
+        for (index, (_, start)) in self.entries.iter().enumerate() {
+            if !kept_flags[index] {
+                continue;
+            }
             let end = self
                 .entries
                 .get(index + 1)
                 .map_or(self.out.len(), |(_, next_start)| *next_start);
-            let superseded = self.entries[index + 1..]
-                .iter()
-                .any(|(other, _)| other == key);
-            if superseded {
-                continue;
-            }
             retained.extend_from_slice(&self.out[*start..end]);
             kept += 1;
         }
