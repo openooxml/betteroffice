@@ -97,7 +97,8 @@ pub fn unzip_parts_with_limits(
 ///
 /// A part that a Word document links under a name other than the one Word gives it, as
 /// `word/styles2.xml`, is handed out under the usual name, and the content types and links name it
-/// so too. The package's bytes stay as they are.
+/// so too. So is the main part of a workbook, as `xl/workbook2.xml`. The package's bytes stay as
+/// they are.
 pub fn unzip_parts_where(
     data: &[u8],
     max_expanded_bytes: u64,

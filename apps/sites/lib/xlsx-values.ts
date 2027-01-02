@@ -17,14 +17,25 @@ const attribute = (xml: string, name: string) => plain(xml.match(new RegExp(`\\s
 
 /** Reads formulas and their stored results straight from the XML, as openpyxl does with data_only=True. */
 export function storedValues(file: Uint8Array): Omit<Formula, "after">[] {
-  const parts = unzipSync(file, { filter: ({ name }) => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|worksheets\/[^/]+\.xml)$/.test(name) });
+  const names: string[] = [];
+  const parts = unzipSync(file, {
+    filter: ({ name }) => {
+      names.push(name);
+      return name === "_rels/.rels";
+    },
+  });
   const text = (name: string) => (parts[name] ? strFromU8(parts[name]).replace(/<(\/?)[\w.-]+:/g, "<$1") : "");
-  const targets = new Map(
-    [...text("xl/_rels/workbook.xml.rels").matchAll(/<Relationship\s[^>]*>/g)].map(([tag]) => [attribute(tag, "Id"), attribute(tag, "Target")]),
-  );
-  return [...text("xl/workbook.xml").matchAll(/<sheet\s[^>]*>/g)].flatMap(([tag]) => {
+  const links = (name: string) => [...text(name).matchAll(/<Relationship\s[^>]*>/g)].map(([tag]) => tag);
+  const linked = links("_rels/.rels").find((tag) => attribute(tag, "Type").endsWith("/officeDocument"));
+  const target = linked ? attribute(linked, "Target").replace(/^\//, "") : "";
+  const workbook = names.includes(target) ? target : "xl/workbook.xml";
+  const folder = workbook.slice(0, workbook.lastIndexOf("/") + 1);
+  const workbookLinks = `${folder}_rels/${workbook.slice(folder.length)}.rels`;
+  Object.assign(parts, unzipSync(file, { filter: ({ name }) => name === workbook || name === workbookLinks || /^xl\/worksheets\/[^/]+\.xml$/.test(name) }));
+  const targets = new Map(links(workbookLinks).map((tag) => [attribute(tag, "Id"), attribute(tag, "Target")]));
+  return [...text(workbook).matchAll(/<sheet\s[^>]*>/g)].flatMap(([tag]) => {
     const target = targets.get(attribute(tag, "[\\w.-]+:id")) ?? "";
-    const xml = text(target.startsWith("/") ? target.slice(1) : `xl/${target}`);
+    const xml = text(target.startsWith("/") ? target.slice(1) : folder + target);
     return [...xml.matchAll(/<c\s([^>]*)(?<!\/)>([\s\S]*?)<\/c>/g)]
       .filter(([, , body]) => /<f[\s>/]/.test(body))
       .map(([, attributes, body]) => {
