@@ -277,13 +277,21 @@ test('model counts include fields nested in content controls', () => {
 });
 
 test('many relationships compare in linear time', async () => {
-  const links = Array.from({ length: 50_000 }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
-  const body = Array.from({ length: 50_000 }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
-  const bytes = await mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
-  const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
-  expect(report).toMatchObject({ ok: true, relationships: { source: 50_003, saved: 50_003 } });
-  expect(report.ms).toBeLessThan(10_000);
-}, 60_000);
+  const linked = async (count: number) => {
+    const links = Array.from({ length: count }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
+    const body = Array.from({ length: count }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
+    return mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
+  };
+  const sizes = [12_500, 50_000], files = await Promise.all(sizes.map(linked)), best = [Infinity, Infinity];
+  // How fast the machine is does not count: four times as many take about four times as long, and
+  // sixteen times or more if each is held against all others.
+  for (let round = 0; round < 3; round += 1) for (const [at, bytes] of files.entries()) {
+    const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
+    expect(report).toMatchObject({ ok: true, relationships: { source: sizes[at]! + 3, saved: sizes[at]! + 3 } });
+    best[at] = Math.min(best[at]!, report.ms);
+  }
+  expect(best[1]! / best[0]!).toBeLessThan(10);
+}, 300_000);
 
 test('office_verify reports a clean structure after agent edits', async () => {
   const doc = await open(await source());

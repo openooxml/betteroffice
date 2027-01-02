@@ -444,6 +444,13 @@ export function wrapSession(
     noteYrsStoriesDirty(facade, stories);
   };
 
+  /** Called after a change, marks the cells and controls that it reached. A place holds none, so that nothing is looked up. */
+  const storiesReached = ({ start, end }: YrsStoryRange): (() => void) => {
+    if (start.paraId === end.paraId && start.offset === end.offset) return () => {};
+    const since = facade.storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+    return () => markDirty(facade.storiesChangedSince(since).stories);
+  };
+
   const markReceiptStories = <T extends YrsTableReceipt>(receipt: T): T => {
     markDirty(receipt.createdStoryIds);
     markDirty(receipt.deletedStoryIds);
@@ -1426,6 +1433,7 @@ export function wrapSession(
     },
     applyParagraphStyle: (range, styleId, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.apply_paragraph_style(
           range.story,
@@ -1438,9 +1446,11 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     setParagraphAttrs: (range, attrs, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.set_paragraph_attrs(
           range.story,
@@ -1453,6 +1463,7 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     insertImage: (at, image, suggesting) => {
       ensureUndo(at.story);
@@ -1648,6 +1659,7 @@ export function wrapSession(
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    paragraphParts: ({ story, start, end }) => JSON.parse(session.paragraph_parts(story, start.paraId, start.offset, end.paraId, end.offset)),
     openParts: ({ story, start, end }) =>
       JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),

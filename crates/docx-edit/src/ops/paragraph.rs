@@ -132,7 +132,8 @@ pub enum ParaSelector {
     One(ParagraphId),
     /// Resolved in the order given; an unknown id in the list is an error.
     Many(Vec<ParagraphId>),
-    /// Every paragraph whose content or mark intersects the range.
+    /// Every paragraph whose content or mark intersects the range, those in the table cells and
+    /// content controls that it covers too.
     Range(StoryRange),
 }
 
@@ -413,6 +414,22 @@ impl EditingDoc {
         selector: &ParaSelector,
     ) -> OpResult<Vec<TargetPara>> {
         let mut targets = resolve_selector(txn, selector)?;
+        if let ParaSelector::Range(range) = selector {
+            let locked = self.contents_locked_in(txn, &range.story);
+            if locked {
+                targets.clear();
+            }
+            for (story, locked) in crate::format::stories_in(txn, range, locked) {
+                if !locked {
+                    targets.extend(story_targets(txn, &story));
+                }
+            }
+            return if targets.is_empty() {
+                Err(OpError::LockedSdt)
+            } else {
+                Ok(targets)
+            };
+        }
         let stories: BTreeSet<&str> = targets.iter().map(|target| &*target.story_id).collect();
         let locked: BTreeSet<String> = stories
             .into_iter()

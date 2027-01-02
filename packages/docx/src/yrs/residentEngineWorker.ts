@@ -624,6 +624,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     page: { backward: 'complete', forward: 'complete', up: 'complete', down: 'complete' },
     paragraph: { backward: 'interior', forward: 'interior', up: 'complete', down: 'complete' },
     'document-boundary': { backward: 'result', forward: 'complete', up: 'complete', down: 'complete' },
+    'story-boundary': { backward: 'result', forward: 'complete', up: 'complete', down: 'complete' },
   } satisfies Record<DocxNavigationIntent['unit'], Record<DocxNavigationIntent['direction'], 'result' | 'interior' | 'complete'>>;
   const geometryIndependent = new Set<DocxCommandEnvelope['kind']>(['propose', 'setProposalStates', 'withdrawProposals']);
   const canUsePrefix = (

@@ -31,7 +31,8 @@ import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './re
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
-import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
+import { validSectionMargins, residentSectionPropertiesAt } from './residentSections';
+import { paragraphTabStops, planTabStopRemoval, type TabStops } from './tabStops';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import { holdsUnlistedParagraphs, splitMovesSectionEnd, splitsInFront } from './sectionEndSplit';
 import { validFontEnvironment } from './residentFontEnvironment';
@@ -63,6 +64,8 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const PROTECTED_MARKS = new Set(['ins', 'del', 'hyperlink', 'rPrChange']);
 const IDENTITY_KEYS = new Set(['paraId', '_kind', 'ooxmlParaId', 'sourceParaId', 'paraOrigin']);
 const INLINE_FORMATTING = new Set(['toggleMark', 'toggleStrike', 'formatRange', 'formatSelection', 'clearFormatting']);
+/** The paragraph commands that go through the paragraphs one by one; the engine does it for the others. */
+const PARAGRAPH_BY_PARAGRAPH = new Set(['toggleList', 'changeIndent', 'setTabStops', 'removeTabStop']);
 const PARAGRAPH_FORMATTING = new Set(['setParagraphAttrs', 'applyParagraphStyle', 'toggleList', 'changeIndent', 'setTabStops', 'removeTabStop']);
 const cancelledPreeditRedo = new WeakMap<DocxWorkerCommandState, number>();
 
@@ -526,7 +529,7 @@ function validCommandIntent(
           !string(payload.cells.anchor) || !string(payload.cells.head)))) return refuse('invalid-payload');
       break;
     case 'navigate':
-      if (!oneOf('character', 'word', 'line', 'page', 'paragraph', 'document-boundary')(payload.unit) ||
+      if (!oneOf('character', 'word', 'line', 'page', 'paragraph', 'document-boundary', 'story-boundary')(payload.unit) ||
         !boolean(payload.extend) || !oneOf('backward', 'forward', 'up', 'down')(payload.direction) ||
         (['up', 'down'].includes(String(payload.direction)) && (!oneOf('line', 'page')(payload.unit) || !number(payload.goalX))) ||
         (payload.unit !== 'page' && payload.distance !== undefined) ||
@@ -1216,7 +1219,14 @@ export function preflightDocxCommand(
     selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
   let keepsLocked: true | undefined;
   const chosen = cellRanges ?? [resolved.range];
-  if (formatting && chosen.some(({ story }) => engine.contentLocked(story))) {
+  // A cell whose story is missing refuses every write, so it must not stop the command after the first one.
+  const stories = new Set(paragraphs ? engine.geometryReader.storyIds() : []);
+  const reached = chosen.filter(({ story }) => stories.has(story)).map(({ story, ...range }) => ({ story, ...engine.paragraphParts({ story, ...range }) }));
+  if (reached.some(({ locked }) => locked)) keepsLocked = true;
+  if (PARAGRAPH_BY_PARAGRAPH.has(command.kind) && reached.some(({ story, parts }) => parts.length !== 1 || parts[0]!.story !== story)) {
+    cellRanges = reached.flatMap(({ parts }) => parts);
+    if (cellRanges.length === 0) return refuse('locked-target');
+  } else if (formatting && chosen.some(({ story }) => engine.contentLocked(story))) {
     // Letters take a format where there are any, a paragraph does without.
     cellRanges = chosen.flatMap((range) => engine.openParts(range)).filter((part) => paragraphs || !collapsed(part));
     if (cellRanges.length === 0) return refuse('locked-target');
@@ -1224,8 +1234,6 @@ export function preflightDocxCommand(
   }
   if (paragraphs && cellRanges !== null) {
     if (!cellRanges.some(({ story }) => story === resolved.range.story) && !engine.contentLocked(resolved.range.story)) cellRanges.push(resolved.range);
-    // A cell whose story is missing refuses every write, so it must not stop the command after the first one.
-    const stories = new Set(engine.geometryReader.storyIds());
     const writable = cellRanges.filter(({ story }) => stories.has(story));
     cellRanges = writable.length > 0 ? writable : [resolved.range];
   }
@@ -1451,24 +1459,6 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
 
 const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
-
-type TabStops = ReturnType<typeof nativeTabStops>;
-
-/** The paragraphs of `ranges` with their tab stops; neighbours with the same stops are one range. */
-function paragraphTabStops(engine: DocxWorkerCommandEngine, ranges: readonly YrsStoryRange[]): { at: YrsStoryRange; tabs: TabStops }[] {
-  return ranges.flatMap(({ story, start: from, end: to }) => {
-    const paragraphs = engine.paragraphs(story);
-    const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
-    const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
-    const groups: { at: YrsStoryRange; tabs: TabStops }[] = [];
-    for (const { paraId, properties } of paragraphs.slice(start, end + 1)) {
-      const at = { paraId, offset: 0 }, tabs = nativeTabStops(properties.tabs), last = groups.at(-1);
-      if (last && JSON.stringify(last.tabs) === JSON.stringify(tabs)) last.at.end = at;
-      else groups.push({ at: { story, start: at, end: at }, tabs });
-    }
-    return groups;
-  });
-}
 
 /** `own` with the change that turns `before` into `after`, so that the other stops of `own` stay. */
 function withTabStopChange(own: TabStops, before: TabStops, after: TabStops): TabStops {
@@ -1909,18 +1899,15 @@ function applyPreparedDocxCommand(
       if (tabs && (prepared.cellRanges || range.start.paraId !== range.end.paraId)) {
         const { focus } = selection;
         const [shown] = paragraphTabStops(engine, [{ story: focus.story, start: focus, end: focus }]);
-        for (const { at, tabs: own } of paragraphTabStops(engine, ranges)) {
+        for (const { at, tabs: own, stored } of paragraphTabStops(engine, ranges)) {
           const next = withTabStopChange(own, shown!.tabs, tabs);
-          if (JSON.stringify(next) !== JSON.stringify(own)) engine.setParagraphAttrs(at, { tabs: next });
+          if (JSON.stringify(next) !== JSON.stringify(own)) engine.setParagraphAttrs(at, { tabs: next.map((tab) => stored[own.indexOf(tab)] ?? tab) });
         }
       } else for (const target of ranges) engine.setParagraphAttrs(target, { tabs });
       break;
     }
     case 'removeTabStop':
-      for (const { at, tabs } of paragraphTabStops(engine, ranges)) {
-        const kept = tabs.filter(tab => tab.position !== command.payload.positionTwips);
-        if (kept.length < tabs.length) engine.setParagraphAttrs(at, { tabs: kept });
-      }
+      for (const { at, tabs } of planTabStopRemoval(engine, ranges, command.payload.positionTwips)) engine.setParagraphAttrs(at, { tabs });
       break;
     case 'insertText': case 'replaceSelection': {
       // A composition step that empties the composition removes what it typed (one paragraph).
