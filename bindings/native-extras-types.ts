@@ -1,3 +1,4 @@
+import type { CommandKind, ProfiledKind } from '../packages/pptx/src/wasm/editMessages';
 import type { XlsxFontFace } from '../packages/xlsx/src/wasm/pngTarget';
 import type { PngUnavailablePicture } from '../shared/office-session/pngExportError';
 
@@ -81,6 +82,7 @@ export interface PptxNativeExtras {
     engineVersion(): string;
   };
   members: {
+    PptxDocument: Record<`${CommandKind | `${ProfiledKind}Profiled`}Json`, (args: string) => string>;
     PptxRenderer: {
       hitTestJson(x: number, y: number): string;
       hitTestSlideJson(document: unknown, id: string, x: number, y: number): string;

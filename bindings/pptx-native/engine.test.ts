@@ -7,6 +7,7 @@ import initWasm, * as wasm from '../../packages/pptx/src/wasm/generated/pptx_was
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectSavedPartsEqual } from '../native-parity';
 import { expectFontFace, fontCases, fontErrorCases } from '../font-fixtures';
+import { runCommand } from '../engine-parity/pptxEdits';
 import { hitTest, hitTestSlide, layoutSlide, previewShapeRect, requestedFontFaces } from '../engine-parity/pptxMessages';
 
 type Engine = Pick<typeof wasm,
@@ -146,7 +147,7 @@ function runScript(engine: Engine) {
     const resolved = doc.resolveCaretAnchorJson(anchor);
     expect(JSON.parse(resolved)).toBe(0);
     doc.startUpdateObservation();
-    const edited = doc.insertTextJson(JSON.stringify({ storyId: id, index: 0, text: 'Parity ' }));
+    const edited = runCommand(doc, 'insertText', { storyId: id, index: 0, text: 'Parity ' });
     const movedAnchor = doc.resolveCaretAnchorJson(anchor);
     const drained = doc.drainUpdateEvent();
     expect(drained.byteLength).toBeGreaterThan(1);
@@ -342,7 +343,7 @@ describe('pptx native engine parity', () => {
         const snapshot = JSON.parse(doc.snapshotJson()) as { slides: { shapes: { textStories: Story[] }[] }[] };
         const story = snapshot.slides[0]!.shapes.flatMap((shape) => shape.textStories)[0]!;
         expect(story.paragraphs.map((entry) => entry.runs.map((item) => item.text))).toEqual([['Hello']]);
-        doc.insertTextJson(JSON.stringify({ storyId: story.id, index: 5, text: '_X_', style: story.paragraphs[0]!.runs[0]!.style }));
+        runCommand(doc, 'insertText', { storyId: story.id, index: 5, text: '_X_', style: story.paragraphs[0]!.runs[0]!.style });
         return doc.saveBytes();
       } finally {
         doc.free();
@@ -593,8 +594,8 @@ describe('pptx native engine parity', () => {
     const nativeDoc = native.PptxDocument.openCollaborative(bytes(), 7);
     try {
       expect(typeof expectThrownParity(
-        () => wasmDoc.insertTextJson('{'),
-        () => nativeDoc.insertTextJson('{'),
+        () => wasmDoc.setSlideNotesJson('{'),
+        () => nativeDoc.setSlideNotesJson('{'),
       )).toBe('string');
       const decode = expectThrownParity(
         () => wasmDoc.validateEditsJson('{'),
@@ -686,7 +687,7 @@ describe('pptx native engine parity', () => {
         const proposal = JSON.parse(doc.proposeJson(JSON.stringify({
           agentId: 'parity', edits: [{ type: 'replaceText', storyId: id, start: 0, end: 1, text: 'P' }],
         })));
-        doc.insertTextJson(JSON.stringify({ storyId: id, index: 0, text: 'Changed ' }));
+        runCommand(doc, 'insertText', { storyId: id, index: 0, text: 'Changed ' });
         return proposal.id as string;
       });
       const failure = expectThrownParity(
@@ -723,7 +724,7 @@ describe('pptx native engine parity', () => {
     const renderer = new native.PptxRenderer();
     try {
       doc.startUpdateObservation();
-      doc.insertTextJson(JSON.stringify({ storyId: storyId(doc), index: 0, text: 'Bytes ' }));
+      runCommand(doc, 'insertText', { storyId: storyId(doc), index: 0, text: 'Bytes ' });
       const drained = doc.drainUpdateEvent();
       const copied = drained.slice();
       const first = drained[0];
@@ -757,7 +758,7 @@ describe('pptx native engine parity', () => {
     doc.free();
     for (const call of [
       () => doc.snapshotJson(), () => doc.clientId, () => doc.documentVersion(),
-      () => doc.canUndo(), () => doc.encodeStateVector(), () => doc.insertTextJson('{}'),
+      () => doc.canUndo(), () => doc.encodeStateVector(), () => runCommand(doc, 'insertText', { storyId: '', index: 0, text: '' }),
       () => doc.clearUpdateObservation(), () => doc.saveBytes(),
       () => layoutSlide(renderer, doc, 0), () => renderer.saveBytes(doc),
       () => renderer.setActiveSlide(doc, 'slide', 'key'),

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import { fontPreflightFixture } from './__fixtures__/fontPreflight';
 import initWasm, {
-  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces,
+  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces, runCommand,
 } from './engine';
 
 interface Slide { id: string; shapes: { id: string; textStories: { id: string }[] }[] }
@@ -49,8 +49,8 @@ test('the faces a slide asks for leave out scripts it has none of', () => withDe
   expect(JSON.stringify(requestedFontFaces(renderer, doc))).toBe(faces);
   expect(JSON.stringify(requestedFontFaces(renderer, doc, slide.id))).toBe(faces);
   const storyId = slide.shapes[0]!.textStories[0]!.id;
-  doc.deleteTextJson(JSON.stringify({ storyId, start: 0, end: 3 }));
-  doc.insertTextJson(JSON.stringify({ storyId, index: 0, text: 'Latin', style: { fontFamily: 'Other' } }));
+  runCommand(doc, 'deleteText', { storyId, start: 0, end: 3 });
+  runCommand(doc, 'insertText', { storyId, index: 0, text: 'Latin', style: { fontFamily: 'Other' } });
   expect(requestedFontFaces(renderer, doc).map((face) => Object.keys(face).join())).toEqual(['family,bold,italic']);
 }));
 

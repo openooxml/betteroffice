@@ -9,12 +9,16 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{StateVector, StickyIndex, Subscription};
 
+#[cfg(feature = "messages")]
+mod messages;
+
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
     LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
-    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TableDraft, TextReceipt, TextStyle,
-    TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, StorySnapshot, TableDraft, TextReceipt,
+    TextStyle, TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json,
+    oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -241,7 +245,7 @@ enum AnchorJson {
     Caret(CaretAnchorJson),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
@@ -254,7 +258,7 @@ struct InsertTextArgs {
     style: TextStyle,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct DeleteTextArgs {
     story_id: String,
@@ -264,7 +268,7 @@ struct DeleteTextArgs {
     allow_paragraph_join: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct FormatTextArgs {
     story_id: String,
@@ -274,7 +278,7 @@ struct FormatTextArgs {
     patch: TextStylePatch,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetParagraphBulletArgs {
     story_id: String,
@@ -284,7 +288,7 @@ struct SetParagraphBulletArgs {
     bullet: Option<pptx_parse::Bullet>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetParagraphAlignmentArgs {
     story_id: String,
@@ -347,7 +351,7 @@ struct CommentFlavorArgs {
     flavor: CommentFlavor,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct ParagraphBreakArgs {
     story_id: String,
@@ -407,7 +411,7 @@ struct MoveSlideArgs {
     to_index: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetStoryParagraphsArgs {
     story_id: String,
@@ -563,11 +567,14 @@ struct HistoryResult {
 }
 
 /// boundary stage latencies of one profiled edit, in milliseconds.
-#[derive(Serialize)]
+#[derive(Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct EditProfile {
+    #[hyperfly(null_if_not_finite)]
     parse_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     apply_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     serialize_ms: f64,
 }
 
@@ -1088,48 +1095,15 @@ impl Document {
     }
 
     pub fn format_text_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: FormatTextArgs = parse_args(args)?;
-        json(
-            self.session
-                .format_text(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    &args.patch,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.format_text(parse_args(args)?)?)
     }
 
     pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetParagraphBulletArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_paragraph_bullet(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    args.bullet.as_ref(),
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_paragraph_bullet(parse_args(args)?)?)
     }
 
     pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetParagraphAlignmentArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_paragraph_alignment(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    args.alignment.as_deref(),
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_paragraph_alignment(parse_args(args)?)?)
     }
 
     pub fn add_comment_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1216,21 +1190,11 @@ impl Document {
     }
 
     pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ParagraphBreakArgs = parse_args(args)?;
-        json(
-            self.session
-                .insert_paragraph_break(&local_context(), &args.story_id, args.index)
-                .map_err(message_error)?,
-        )
+        json(self.insert_paragraph_break(parse_args(args)?)?)
     }
 
     pub fn set_story_paragraphs_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetStoryParagraphsArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_story_paragraphs(&local_context(), &args.story_id, &args.paragraphs)
-                .map_err(message_error)?,
-        )
+        json(self.set_story_paragraphs(parse_args(args)?)?)
     }
 
     pub fn insert_table_row_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1720,6 +1684,63 @@ impl Document {
         }
         self.session
             .delete_text(&local_context(), &args.story_id, args.start, args.end)
+            .map_err(message_error)
+    }
+
+    fn format_text(&self, args: FormatTextArgs) -> Result<TextReceipt, EngineError> {
+        self.session
+            .format_text(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                &args.patch,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_paragraph_bullet(
+        &self,
+        args: SetParagraphBulletArgs,
+    ) -> Result<TextReceipt, EngineError> {
+        self.session
+            .set_paragraph_bullet(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                args.bullet.as_ref(),
+            )
+            .map_err(message_error)
+    }
+
+    fn set_paragraph_alignment(
+        &self,
+        args: SetParagraphAlignmentArgs,
+    ) -> Result<TextReceipt, EngineError> {
+        self.session
+            .set_paragraph_alignment(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                args.alignment.as_deref(),
+            )
+            .map_err(message_error)
+    }
+
+    fn insert_paragraph_break(&self, args: ParagraphBreakArgs) -> Result<TextReceipt, EngineError> {
+        self.session
+            .insert_paragraph_break(&local_context(), &args.story_id, args.index)
+            .map_err(message_error)
+    }
+
+    fn set_story_paragraphs(
+        &self,
+        args: SetStoryParagraphsArgs,
+    ) -> Result<StorySnapshot, EngineError> {
+        self.session
+            .set_story_paragraphs(&local_context(), &args.story_id, &args.paragraphs)
             .map_err(message_error)
     }
 

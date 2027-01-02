@@ -3413,12 +3413,14 @@ export class PptxDocument {
     canUndo(): boolean;
     checkTableEditJson(args: string): void;
     clearUpdateObservation(): void;
+    /**
+     * Runs the command of a Hyperfly message and answers with its receipt as another.
+     */
+    commandMessage(message: Uint8Array, profiled?: boolean | null): Uint8Array;
     commentsJson(): string;
     deleteSlideJson(args: string): string;
     deleteTableColumnJson(args: string): string;
     deleteTableRowJson(args: string): string;
-    deleteTextJson(args: string): string;
-    deleteTextProfiledJson(args: string): string;
     /**
      * The session-scoped version token of the committed deck state.
      */
@@ -3443,15 +3445,11 @@ export class PptxDocument {
      * `{"text","within"?,"limit"?}` -> `{"ok":true,"version","matches","truncated"}`.
      */
     findTextJson(request: string): string;
-    formatTextJson(args: string): string;
     groupShapesJson(args: string): string;
-    insertParagraphBreakJson(args: string): string;
     insertSlideJson(args: string): string;
     insertSlideProfiledJson(args: string): string;
     insertTableColumnJson(args: string): string;
     insertTableRowJson(args: string): string;
-    insertTextJson(args: string): string;
-    insertTextProfiledJson(args: string): string;
     listProposalsJson(): string;
     mediaBytes(part_path: string): Uint8Array;
     metafileSvg(part_path: string): Uint8Array | undefined;
@@ -3507,8 +3505,6 @@ export class PptxDocument {
     setCommentFlavorJson(args: string): string;
     setCommentPositionJson(args: string): string;
     setCommentStatusJson(args: string): string;
-    setParagraphAlignmentJson(args: string): string;
-    setParagraphBulletJson(args: string): string;
     setShapeAdjustJson(args: string): string;
     setShapeFillJson(args: string): string;
     setShapeRectJson(args: string): string;
@@ -3519,7 +3515,6 @@ export class PptxDocument {
     setSlideNotesJson(args: string): string;
     setSlideSizeJson(args: string): string;
     setSlideTransitionJson(args: string): string;
-    setStoryParagraphsJson(args: string): string;
     setUndoCaptureMode(mode: string): void;
     snapshotJson(): string;
     startUpdateObservation(): void;
@@ -3653,12 +3648,11 @@ export interface InitOutput {
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
+    readonly pptxdocument_commandMessage: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pptxdocument_commentsJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_deleteSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_deleteTableColumnJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_deleteTableRowJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_deleteTextJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_deleteTextProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_documentVersion: (a: number) => [number, number];
     readonly pptxdocument_drainUpdateEvent: (a: number) => [number, number];
     readonly pptxdocument_duplicateSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -3668,15 +3662,11 @@ export interface InitOutput {
     readonly pptxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_groupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_insertParagraphBreakJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertTableColumnJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertTableRowJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_insertTextJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_insertTextProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_listProposalsJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_mediaBytes: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_metafileSvg: (a: number, b: number, c: number) => [number, number];
@@ -3712,8 +3702,6 @@ export interface InitOutput {
     readonly pptxdocument_setCommentFlavorJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setCommentPositionJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setCommentStatusJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_setParagraphAlignmentJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_setParagraphBulletJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeAdjustJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeFillJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -3724,7 +3712,6 @@ export interface InitOutput {
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideSizeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideTransitionJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setUndoCaptureMode: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_snapshotJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_startUpdateObservation: (a: number) => [number, number];

@@ -59,6 +59,7 @@ export const rendererVersion = binding.rendererVersion;
 export {
   exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, previewShapeRect, requestedFontFaces,
 } from './renderer';
+export { runCommand, runProfiledCommand } from './edits';
 
 export const engineKind: 'wasm' | 'native' = 'native';
 

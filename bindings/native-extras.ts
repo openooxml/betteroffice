@@ -30,6 +30,8 @@ export const xlsxExtras = {
 
 const ANSWER_AS_TEXT: Extra = { reason: 'answers with JSON text; the browser engine answers the same question with a Hyperfly message', backs: 'the renderer functions of the engine module' };
 
+const COMMAND_AS_TEXT: Extra = { reason: 'takes a command as JSON text; the browser engine takes the same command as a Hyperfly message', backs: 'runCommand() and runProfiledCommand() of the engine module' };
+
 export const pptxExtras = {
   functions: {
     ...fontPacks,
@@ -37,6 +39,17 @@ export const pptxExtras = {
     engineVersion: { reason: 'native-only engine version; no wasm equivalent mapped yet', pending: 'item 8' },
   },
   members: {
+    PptxDocument: {
+      insertTextJson: COMMAND_AS_TEXT,
+      insertTextProfiledJson: COMMAND_AS_TEXT,
+      deleteTextJson: COMMAND_AS_TEXT,
+      deleteTextProfiledJson: COMMAND_AS_TEXT,
+      formatTextJson: COMMAND_AS_TEXT,
+      setParagraphBulletJson: COMMAND_AS_TEXT,
+      setParagraphAlignmentJson: COMMAND_AS_TEXT,
+      insertParagraphBreakJson: COMMAND_AS_TEXT,
+      setStoryParagraphsJson: COMMAND_AS_TEXT,
+    },
     PptxRenderer: {
       hitTestJson: ANSWER_AS_TEXT,
       hitTestSlideJson: ANSWER_AS_TEXT,
@@ -81,7 +94,10 @@ export const docxWasmOnly = {
 
 const ANSWER_MESSAGE: Extra = { reason: 'answers with a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the renderer functions of the engine module' };
 
+const COMMAND_MESSAGE: Extra = { reason: 'takes and gives a Hyperfly message; the native engine takes the same command as JSON text', backs: 'runCommand() and runProfiledCommand() of the engine module' };
+
 export const pptxWasmOnly = {
+  'PptxDocument.prototype.commandMessage': COMMAND_MESSAGE,
   'PptxRenderer.prototype.hitTestMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.hitTestSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.requestedFontFacesMessage': ANSWER_MESSAGE,

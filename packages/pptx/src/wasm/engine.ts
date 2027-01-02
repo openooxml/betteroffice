@@ -17,6 +17,7 @@ export type { InitInput } from './generated/pptx_wasm.js';
 export {
   exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, previewShapeRect, requestedFontFaces,
 } from './rendererMessages';
+export { runCommand, runProfiledCommand } from './editMessages';
 
 /** Which engine this build links; the native package builds these sources with its own engine module. */
 export const engineKind: 'wasm' | 'native' = 'wasm';

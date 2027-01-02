@@ -308,39 +308,17 @@ impl PptxDocument {
         self.inner.drain_update_event()
     }
 
-    #[wasm_bindgen(js_name = insertTextJson)]
-    pub fn insert_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertTextProfiledJson)]
-    pub fn insert_text_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_text_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTextJson)]
-    pub fn delete_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTextProfiledJson)]
-    pub fn delete_text_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_text_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = formatTextJson)]
-    pub fn format_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.format_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setParagraphBulletJson)]
-    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_paragraph_bullet_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setParagraphAlignmentJson)]
-    pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_paragraph_alignment_json(args).map_err(to_js)
+    /// Runs the command of a Hyperfly message and answers with its receipt as another.
+    #[cfg(feature = "messages")]
+    #[wasm_bindgen(js_name = commandMessage)]
+    pub fn command_message(
+        &self,
+        message: &[u8],
+        profiled: Option<bool>,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .command_message(message, profiled.unwrap_or_default())
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = addCommentJson)]
@@ -376,16 +354,6 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = commentsJson)]
     pub fn comments_json(&self) -> Result<String, JsValue> {
         self.inner.comments_json().map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertParagraphBreakJson)]
-    pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_paragraph_break_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setStoryParagraphsJson)]
-    pub fn set_story_paragraphs_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_story_paragraphs_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = insertTableRowJson)]
