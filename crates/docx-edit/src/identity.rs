@@ -6318,6 +6318,7 @@ impl EditingDoc {
                                         .is_ok()
                             });
                     let mut equal_patches = Vec::new();
+                    let every = part.holds_permission(load_xml);
                     let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
                     let gives_id = |occurrence: &ParagraphOccurrence| {
                         part.backed
@@ -6491,6 +6492,7 @@ impl EditingDoc {
                             live_markers: markers.as_ref().map_or(now_markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             checkboxes,
+                            permissions: every,
                             loose_marks: Some(&loose_marks),
                             next_changes: Some(&next_changes),
                             tables_change: !spliced.table_patches.is_empty(),
@@ -6668,13 +6670,37 @@ impl EditingDoc {
                     spliced
                         .format_only
                         .retain(|ordinal| !told.contains(ordinal));
+                    // A line that only got a format stays as it was opened where the writer takes no
+                    // patch with the format and its words hold more than the model writes. The whole
+                    // part has it, and is written for any refused line where it holds permission ranges.
+                    let keeps_formats = || {
+                        let depth = self.package_depth.get();
+                        let patches = spliced.paragraph_patches.iter();
+                        let patches: HashMap<u32, _> =
+                            patches.map(|patch| (patch.ordinal, patch)).collect();
+                        spliced.format_only.iter().all(|ordinal| {
+                            let patch = patches.get(ordinal).copied();
+                            !rewrite_loses_source_runs(&[*ordinal], holds_more_than_words)
+                                || patch.zip(source_at(*ordinal)).is_some_and(
+                                    |(patch, (source, start))| {
+                                        source.patched(start, patch, depth).is_some()
+                                    },
+                                )
+                        })
+                    };
+                    let mut refused = spliced.legacy_paragraphs.iter();
+                    let alone = refused.any(crate::paragraph_patch_plan::is_alone)
+                        && !every
+                        && keeps_formats();
+                    for legacy in &mut spliced.legacy_paragraphs {
+                        crate::paragraph_patch_plan::settle(legacy, alone);
+                    }
                     let legacy = spliced.legacy_paragraphs.iter_mut();
                     for legacy in legacy.filter(|legacy| told.contains(&legacy.ordinal)) {
                         if !legacy.detail.contains(TAKEN_OVER) {
                             legacy.detail = format!("{}, {TAKEN_OVER}", legacy.detail);
                         }
                     }
-                    let every = part.holds_permission(load_xml);
                     let name = |units: &[UnitState], at: usize| {
                         written_as(&source, index, &spliced, &by_key, units, at)
                     };
@@ -8379,6 +8405,41 @@ fn rewriting_loses_source_runs(xml: &str) -> bool {
     source_rewrite_loss(xml, false, true).is_some()
 }
 
+/// Whether a paragraph holds more than text, tabs, line breaks and fields that stand on their own,
+/// of which the model may write less: one whose formatting alone changed keeps its source bytes
+/// then, and not the format.
+fn holds_more_than_words(xml: &str) -> bool {
+    let mut settings = None;
+    let mut more = false;
+    for tag in xml.split('<').skip(1) {
+        let mut name = tag.split(|c: char| c.is_whitespace() || matches!(c, '/' | '>'));
+        let closes = tag.starts_with('/');
+        let Some(name) = name.nth(usize::from(closes)) else {
+            continue;
+        };
+        if let Some(open) = settings {
+            settings = Some(open).filter(|open| !closes || *open != name);
+        } else if matches!(name, "w:pPr" | "w:rPr") {
+            let empty = tag.split('>').next().is_some_and(|tag| tag.ends_with('/'));
+            settings = (!empty).then_some(name);
+        } else {
+            more |= !matches!(
+                name,
+                "w:p"
+                    | "w:r"
+                    | "w:t"
+                    | "w:tab"
+                    | "w:br"
+                    | "w:fldChar"
+                    | "w:instrText"
+                    | "w:proofErr"
+                    | "w:lastRenderedPageBreak"
+            );
+        }
+    }
+    more || rewriting_loses_source_runs(xml)
+}
+
 /// [`rewriting_loses_source_runs`] for a paragraph whose changes were decided: a field nested in
 /// another or inside a hyperlink does not count. A part written whole writes that paragraph from
 /// the model too, and every other one with it. Not for a part where a line before the last holds a
@@ -8945,6 +9006,28 @@ mod tests {
             assert!(!deciding_loses_source_runs(&alone));
             let with_break = format!("<w:p>{fields}{page}</w:p>");
             assert!(deciding_loses_source_runs(&with_break));
+        }
+    }
+
+    #[test]
+    fn a_line_of_words_holds_text_breaks_tabs_and_fields() {
+        let line = |held: &str| {
+            format!(
+                r#"<w:p w:rsidR="00AB12CD"><w:pPr><w:jc w:val="center"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t xml:space="preserve">a b</w:t>{held}</w:r></w:p>"#
+            )
+        };
+        let page = r#"<w:fldChar w:fldCharType="begin"/><w:instrText> PAGE </w:instrText>"#;
+        for held in ["", "<w:tab/>", "<w:br/>", "<w:t/>", page] {
+            assert!(!holds_more_than_words(&line(held)), "{held}");
+        }
+        for held in [
+            r#"<w:ptab w:alignment="right"/>"#,
+            "<w:object/>",
+            r#"<w:sym w:char="F04A"/>"#,
+            r#"<w:br w:type="page"/>"#,
+            "</w:r><w:smartTag/><w:r>",
+        ] {
+            assert!(holds_more_than_words(&line(held)), "{held}");
         }
     }
 

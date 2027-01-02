@@ -3546,7 +3546,8 @@ fn edits_strictly_between_bookmarks_keep_the_markers() {
     assert_insertion_patch(&inserted, 1);
     let touching = open(source);
     replace(&touching, 0, 1, "X");
-    assert_legacy(&touching, PatchErrorCode::UnsupportedStructure, "marker:");
+    let detail = "ambiguous: mutation or touch";
+    assert_legacy(&touching, PatchErrorCode::UnsupportedStructure, detail);
 }
 
 #[test]
