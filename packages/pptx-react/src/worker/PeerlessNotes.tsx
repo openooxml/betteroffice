@@ -27,9 +27,7 @@ export function PeerlessNotes({ run, onError }: { run: PeerlessPresentation; onE
         entry.count++;
         entry.text = text;
         pending.current.set(target, entry);
-        void invokePeerless(run, { method: 'setSlideNotes', args: [target, text] }).then((ack) => {
-          if (ack.outcomes.some((outcome) => outcome.status === 'refused')) throw new Error(ack.outcomes[0]?.reason ?? 'Notes refused');
-        }).catch((error: unknown) => {
+        void invokePeerless(run, { method: 'setSlideNotes', args: [target, text] }).catch((error: unknown) => {
           if (run.current && !run.failure) onError(error instanceof Error ? error : new Error(String(error)));
         }).finally(() => {
           if (--entry.count) return;
