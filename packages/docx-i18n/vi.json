@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Thụt lề từ trái",
       "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
+      "wrapping": {
+        "none": "Không có",
+        "around": "Xung quanh"
+      },
+      "positioning": {
+        "inside": "Bên trong",
+        "outside": "Bên ngoài",
+        "range": "Nhập độ lệch từ {min} đến {max} twips và khoảng cách từ 0 đến {max} twips."
+      },
       "altText": {
         "title": "Tiêu đề",
         "description": "Mô tả"

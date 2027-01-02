@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "左端からのインデント",
       "indentRange": "インデントは {min}～{max} twips の範囲で入力してください。",
+      "wrapping": {
+        "none": "なし",
+        "around": "周囲に折り返す"
+      },
+      "positioning": {
+        "inside": "内側",
+        "outside": "外側",
+        "range": "オフセットは {min}～{max} twips、間隔は 0～{max} twips の範囲で入力してください。"
+      },
       "altText": {
         "title": "タイトル",
         "description": "説明"

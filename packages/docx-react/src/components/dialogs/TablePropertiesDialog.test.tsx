@@ -231,11 +231,74 @@ test('refuses an indent out of range and stays open', () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test('text starts to wrap around a table where it stands', () => {
+  const onApply = mock(() => {});
+  const view = render(<TablePropertiesDialog isOpen currentProps={{ ...styled, ...details, indent: 300, floating: null }} onApply={onApply} onClose={() => {}} />);
+  const field = (name: string) => view.getByLabelText(name) as HTMLInputElement;
+  const change = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+  expect(view.queryByText('Horizontal')).toBeNull();
+  change('Text wrapping', 'around');
+  expect(view.getByText('Horizontal')).toBeTruthy();
+  expect(field('Indent from left').disabled).toBe(true);
+  change('Text wrapping', 'none');
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).not.toHaveBeenCalled();
+  const position = { horzAnchor: 'text', vertAnchor: 'text', tblpY: 0, leftFromText: 180, rightFromText: 180 };
+  change('Text wrapping', 'around');
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).toHaveBeenLastCalledWith({ floating: { ...position, tblpX: 300 } }, undefined);
+  change('Text wrapping', 'none');
+  fireEvent.change(view.getByDisplayValue('Left'), { target: { value: 'right' } });
+  change('Text wrapping', 'around');
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).toHaveBeenLastCalledWith({ justification: 'right', floating: { ...position, tblpXSpec: 'right' } }, undefined);
+});
+
+test('moves a floating table and keeps the rest of its position', () => {
+  const onApply = mock(() => {});
+  const floating = { horzAnchor: 'page', vertAnchor: 'text', tblpXSpec: 'center', tblpY: 200, tblpYSpec: 'inline', leftFromText: 141 } as const;
+  const opened = () => {
+    cleanup();
+    const view = render(<TablePropertiesDialog isOpen currentProps={{ ...styled, ...details, floating }} onApply={onApply} onClose={() => {}} />);
+    return {
+      view,
+      change: (name: string, value: string, index = 0) => fireEvent.change(view.getAllByLabelText(name)[index]!, { target: { value } }),
+      apply: () => fireEvent.click(view.getByText('Apply')),
+    };
+  };
+  let { view, change, apply } = opened();
+  expect(view.getAllByLabelText('Position').map((select) => (select as HTMLSelectElement).value)).toEqual(['center', '']);
+  for (const text of ['200', '']) {
+    change('Offset', text);
+    apply();
+  }
+  expect(view.getByRole('alert').textContent).toContain('from -31680 to 31680 twips');
+  expect(onApply).not.toHaveBeenCalled();
+  change('Offset', '-90.4');
+  change('Bottom', '57');
+  apply();
+  const { tblpYSpec: _inline, ...measured } = floating;
+  expect(onApply).toHaveBeenLastCalledWith({ floating: { ...measured, tblpY: -90, bottomFromText: 57 } }, undefined);
+
+  ({ view, change, apply } = opened());
+  change('Position', '');
+  change('Position', 'bottom', 1);
+  expect((view.getAllByLabelText('Relative to')[1] as HTMLSelectElement).value).toBe('margin');
+  apply();
+  expect(onApply).toHaveBeenLastCalledWith({ floating: { horzAnchor: 'page', vertAnchor: 'margin', tblpX: 0, tblpYSpec: 'bottom', leftFromText: 141 } }, undefined);
+
+  ({ change, apply } = opened());
+  change('Text wrapping', 'none');
+  apply();
+  expect(onApply).toHaveBeenLastCalledWith({ floating: null }, undefined);
+});
+
 test('shows no indent, title or description where the editor does not report them', () => {
   const onApply = mock(() => {});
   const currentProps = { ...styled, indent: { value: 300, type: 'dxa' } };
   const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
   expect(view.queryByLabelText('Indent from left')).toBeNull();
+  expect(view.queryByLabelText('Text wrapping')).toBeNull();
   expect(view.queryByLabelText('Title')).toBeNull();
   fireEvent.change(view.getByDisplayValue('5000'), { target: { value: '2500' } });
   fireEvent.click(view.getByText('Apply'));

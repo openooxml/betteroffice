@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "बाएँ से इंडेंट",
       "indentRange": "{min} से {max} twips तक का इंडेंट दर्ज करें।",
+      "wrapping": {
+        "none": "कोई नहीं",
+        "around": "चारों ओर"
+      },
+      "positioning": {
+        "inside": "अंदर",
+        "outside": "बाहर",
+        "range": "{min} से {max} twips तक का ऑफ़सेट और 0 से {max} twips तक की दूरी दर्ज करें।"
+      },
       "altText": {
         "title": "शीर्षक",
         "description": "विवरण"

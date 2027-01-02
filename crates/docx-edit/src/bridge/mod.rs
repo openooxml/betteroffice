@@ -3179,7 +3179,7 @@ fn lower_table<T: ReadTxn>(
     let floating = tbl_pr
         .get("floating")
         .and_then(any_map)
-        .map(lower_floating_table);
+        .and_then(lower_floating_table);
     let compatibility_mode = map_number(tbl_pr, "compatibilityMode")
         .and_then(|value| {
             (value.is_finite() && (0.0..=255.0).contains(&value)).then_some(value as u8)
@@ -4394,20 +4394,40 @@ fn lower_inline_sdt_values(
     }
 }
 
-fn lower_floating_table(value: &std::collections::HashMap<String, Any>) -> FloatingTablePosition {
+/// `w:tblpPr` as Word reads it ([MS-OI29500] 2.1.162): the anchors it leaves out are the text and
+/// the margin, and a table at offset 0 from the text and the margin or the page stays in line. A
+/// named place replaces the offset, except for a vertical one from the text (ECMA-376 17.4.58).
+fn lower_floating_table(
+    value: &std::collections::HashMap<String, Any>,
+) -> Option<FloatingTablePosition> {
     let px = |key| map_number(value, key).map(twips_to_pixels);
-    FloatingTablePosition {
-        horz_anchor: map_string(value, "horzAnchor"),
-        tblp_x: px("tblpX"),
-        tblp_x_spec: map_string(value, "tblpXSpec"),
-        vert_anchor: map_string(value, "vertAnchor"),
-        tblp_y: px("tblpY"),
-        tblp_y_spec: map_string(value, "tblpYSpec"),
+    let horz_anchor = map_string(value, "horzAnchor").unwrap_or_else(|| "text".to_owned());
+    let vert_anchor = map_string(value, "vertAnchor").unwrap_or_else(|| "margin".to_owned());
+    let tblp_x_spec = map_string(value, "tblpXSpec");
+    let tblp_y_spec = map_string(value, "tblpYSpec");
+    let tblp_x = px("tblpX").filter(|_| tblp_x_spec.is_none());
+    let tblp_y = px("tblpY").filter(|_| tblp_y_spec.is_none() || vert_anchor == "text");
+    if horz_anchor == "text"
+        && vert_anchor != "text"
+        && tblp_x_spec.is_none()
+        && tblp_y_spec.is_none()
+        && tblp_x.unwrap_or(0.0) == 0.0
+        && tblp_y.unwrap_or(0.0) == 0.0
+    {
+        return None;
+    }
+    Some(FloatingTablePosition {
+        horz_anchor: Some(horz_anchor),
+        tblp_x,
+        tblp_x_spec,
+        vert_anchor: Some(vert_anchor),
+        tblp_y,
+        tblp_y_spec,
         top_from_text: px("topFromText"),
         right_from_text: px("rightFromText"),
         bottom_from_text: px("bottomFromText"),
         left_from_text: px("leftFromText"),
-    }
+    })
 }
 
 fn lower_cell_padding(

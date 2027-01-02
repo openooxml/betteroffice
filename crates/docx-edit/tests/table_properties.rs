@@ -1,4 +1,4 @@
-//! Changing the indent, title and description of a table.
+//! Changing the indent, position, title and description of a table.
 
 #[allow(dead_code)]
 #[path = "support/page_fixture.rs"]
@@ -94,7 +94,7 @@ fn an_inserted_table_gains_no_original_formatting() {
 }
 
 #[test]
-fn an_invalid_indent_or_title_is_refused() {
+fn an_invalid_indent_position_or_title_is_refused() {
     let doc = open(r#"<w:tblInd w:w="300" w:type="dxa"/>"#);
     let before = laid_out(&doc);
     for (key, value) in [
@@ -102,10 +102,77 @@ fn an_invalid_indent_or_title_is_refused() {
         ("indent", json!(31681)),
         ("indent", json!(-31681)),
         ("indent", json!("300")),
+        ("floating", json!({})),
+        ("floating", json!({"tblpX": 0.5})),
+        ("floating", json!({"tblpY": -31681})),
+        ("floating", json!({"leftFromText": -1})),
+        ("floating", json!({"horzAnchor": "column"})),
         ("caption", json!(1)),
         ("description", json!(true)),
     ] {
         assert!(patch(&doc, key, value.clone()).is_err(), "{key} {value}");
     }
     assert_eq!(laid_out(&doc), before);
+}
+
+#[test]
+fn text_wrapping_replaces_the_position_the_table_was_opened_with_and_can_be_removed() {
+    let around = concat!(
+        r#"<w:tblpPr w:leftFromText="141" w:rightFromText="0" w:vertAnchor="page" "#,
+        r#"w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="-300"/>"#
+    );
+    let old = r#"<w:tblpPr w:horzAnchor="page" w:tblpX="99" w:topFromText="20"/>"#;
+    for doc in [open(""), open(old)] {
+        let floating = json!({
+            "horzAnchor": "margin", "vertAnchor": "page", "tblpXSpec": "right", "tblpY": -300,
+            "leftFromText": 141, "rightFromText": 0,
+        });
+        patch(&doc, "floating", floating).unwrap();
+        assert_ne!(laid_out(&doc), laid_out(&open("")));
+        assert_eq!(laid_out(&doc), laid_out(&open(around)));
+        patch(&doc, "floating", Value::Null).unwrap();
+        assert_eq!(laid_out(&doc), laid_out(&open("")));
+    }
+}
+
+/// `tblpPr` with `attributes` as the layout gets it.
+fn position(attributes: &str) -> Value {
+    laid_out(&open(&format!("<w:tblpPr {attributes}/>")))["floating"].clone()
+}
+
+#[test]
+fn a_position_is_read_as_word_reads_it() {
+    assert_eq!(
+        position(r#"w:tblpX="150" w:tblpY="300""#),
+        json!({"horzAnchor": "text", "vertAnchor": "margin", "tblpX": 10.0, "tblpY": 20.0})
+    );
+    assert_eq!(
+        position(
+            r#"w:horzAnchor="page" w:vertAnchor="page" w:tblpX="0" w:tblpXSpec="center" w:tblpY="0" w:tblpYSpec="bottom""#
+        ),
+        json!({
+            "horzAnchor": "page", "vertAnchor": "page", "tblpXSpec": "center", "tblpYSpec": "bottom",
+        })
+    );
+    let in_line = r#"w:horzAnchor="text" w:tblpX="0" w:tblpY="0""#;
+    for anchor in ["", r#"w:vertAnchor="margin""#, r#"w:vertAnchor="page""#] {
+        assert_eq!(position(&format!("{in_line} {anchor}")), Value::Null);
+    }
+    for floats in [
+        r#"w:vertAnchor="text" w:horzAnchor="text" w:tblpX="0" w:tblpY="0""#,
+        r#"w:vertAnchor="page" w:horzAnchor="page" w:tblpX="0" w:tblpY="0""#,
+        r#"w:vertAnchor="page" w:horzAnchor="text" w:tblpX="0" w:tblpY="1""#,
+    ] {
+        assert_ne!(position(floats), Value::Null, "{floats}");
+    }
+}
+
+#[test]
+fn an_offset_of_zero_is_written_as_one_so_that_the_table_keeps_floating() {
+    let doc = open("");
+    let corner = json!({"horzAnchor": "text", "vertAnchor": "page", "tblpX": 0, "tblpY": 0});
+    patch(&doc, "floating", corner).unwrap();
+    let [floating, _] = property(&doc, "floating");
+    assert_eq!([&floating["tblpX"], &floating["tblpY"]], [1.0, 1.0]);
+    assert_ne!(laid_out(&doc)["floating"], Value::Null);
 }

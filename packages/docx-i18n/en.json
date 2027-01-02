@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Indent from left",
       "indentRange": "Enter an indent from {min} to {max} twips.",
+      "wrapping": {
+        "none": "None",
+        "around": "Around"
+      },
+      "positioning": {
+        "inside": "Inside",
+        "outside": "Outside",
+        "range": "Enter an offset from {min} to {max} twips and a distance from 0 to {max} twips."
+      },
       "altText": {
         "title": "Title",
         "description": "Description"

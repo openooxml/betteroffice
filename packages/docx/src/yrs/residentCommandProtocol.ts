@@ -24,6 +24,7 @@ import type { TransferResult } from '../../../../shared/office-session/protocol'
 import type { MethodHandlers, MethodPolicies } from '../../../../shared/office-session/types';
 import type { ColorValue } from '../types/colors';
 import type { Comment } from '../types/content';
+import type { FloatingTableProperties } from '../types/formatting';
 import type {
   YrsAuthor,
   YrsContentControlValue,
@@ -90,6 +91,11 @@ export interface DocxTablePatch {
   width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null;
   /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
   indent?: number | null;
+  /**
+   * The whole position of a table that text wraps around; `null` puts the table back in line.
+   * An offset of 0 is written as 1, because Word takes 0 from some anchors for a table in line.
+   */
+  floating?: FloatingTableProperties | null;
   /** Title and description for screen readers. */
   caption?: string | null; description?: string | null;
 }
@@ -133,6 +139,8 @@ export interface DocxCommandTableContext {
   justification?: string;
   /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
   tableIndent?: number;
+  /** Position of the table when text wraps around it, as the file gives it; `null` when it does not. */
+  tableFloating?: FloatingTableProperties | null;
   /** Title and description of the table for screen readers. */
   tableCaption?: string;
   tableDescription?: string;

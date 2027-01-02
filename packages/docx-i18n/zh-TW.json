@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "左邊縮排",
       "indentRange": "請輸入 {min} 到 {max} twips 之間的縮排。",
+      "wrapping": {
+        "none": "無",
+        "around": "環繞"
+      },
+      "positioning": {
+        "inside": "內側",
+        "outside": "外側",
+        "range": "請輸入 {min} 到 {max} twips 之間的位移，以及 0 到 {max} twips 之間的距離。"
+      },
       "altText": {
         "title": "標題",
         "description": "描述"

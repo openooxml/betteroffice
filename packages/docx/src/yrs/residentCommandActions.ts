@@ -308,6 +308,12 @@ function validTablePatch(value: unknown): boolean {
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
     indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_TWIPS),
+    floating: nullable((floating) => object(floating) && Object.keys(floating).length > 0 && fields(floating, {
+      horzAnchor: oneOf('text', 'margin', 'page'), vertAnchor: oneOf('text', 'margin', 'page'),
+      tblpX: twipsFrom(-MAX_TABLE_TWIPS), tblpXSpec: oneOf('left', 'center', 'right', 'inside', 'outside'),
+      tblpY: twipsFrom(-MAX_TABLE_TWIPS), tblpYSpec: oneOf('inline', 'top', 'center', 'bottom', 'inside', 'outside'),
+      topFromText: twipsFrom(0), rightFromText: twipsFrom(0), bottomFromText: twipsFrom(0), leftFromText: twipsFrom(0),
+    })),
     caption: nullable(string),
     description: nullable(string),
   });

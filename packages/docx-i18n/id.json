@@ -359,6 +359,15 @@
       },
       "indentFromLeft": "Indentasi dari kiri",
       "indentRange": "Masukkan inden dari {min} hingga {max} twip.",
+      "wrapping": {
+        "none": "Tidak ada",
+        "around": "Mengelilingi"
+      },
+      "positioning": {
+        "inside": "Dalam",
+        "outside": "Luar",
+        "range": "Masukkan offset dari {min} hingga {max} twip dan jarak dari 0 hingga {max} twip."
+      },
       "altText": {
         "title": "Judul",
         "description": "Deskripsi"

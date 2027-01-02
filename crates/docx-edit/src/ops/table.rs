@@ -372,8 +372,50 @@ fn to_any_array(values: Vec<Any>) -> Any {
     Any::Array(Arc::from(values))
 }
 
-/// Word's largest table indent in twips, 22 inches.
+/// Word's largest table indent and offset in twips, 22 inches.
 const MAX_TABLE_INDENT: f64 = 31_680.0;
+
+/// `w:tblpPr` as the parser reads it: anchors, a position in twips or by name on each axis, and
+/// the distance in twips kept from the text on each side.
+fn valid_floating(value: &Any) -> bool {
+    let Any::Map(floating) = value else {
+        return false;
+    };
+    let twips = |value: &Any, low: f64| {
+        any_number(Some(value))
+            .is_some_and(|twips| (low..=MAX_TABLE_INDENT).contains(&twips) && twips.fract() == 0.0)
+    };
+    let named = |value: &Any, names: &[&str]| matches!(value, Any::String(name) if names.contains(&&**name));
+    !floating.is_empty()
+        && floating.iter().all(|(key, value)| match key.as_str() {
+            "horzAnchor" | "vertAnchor" => named(value, &["text", "margin", "page"]),
+            "tblpX" | "tblpY" => twips(value, -MAX_TABLE_INDENT),
+            "tblpXSpec" => named(value, &["left", "center", "right", "inside", "outside"]),
+            "tblpYSpec" => named(
+                value,
+                &["inline", "top", "center", "bottom", "inside", "outside"],
+            ),
+            "topFromText" | "rightFromText" | "bottomFromText" | "leftFromText" => {
+                twips(value, 0.0)
+            }
+            _ => false,
+        })
+}
+
+/// A position with 1 for every offset of 0, as Word writes it: from some anchors it takes 0 for a
+/// table in line ([MS-OI29500] 2.1.162).
+fn written_floating(floating: &Any) -> Any {
+    let Any::Map(floating) = floating else {
+        return floating.clone();
+    };
+    let mut written = floating.as_ref().clone();
+    for key in ["tblpX", "tblpY"] {
+        if any_number(written.get(key)) == Some(0.0) {
+            written.insert(key.to_owned(), Any::Number(1.0));
+        }
+    }
+    to_any_map(written)
+}
 
 /// Sets or removes a table property where seeding puts it, in `_originalFormatting`: earlier
 /// versions in a shared document draw and save it from there. A table inserted by an edit has no
@@ -4586,6 +4628,7 @@ impl EditingDoc {
                             indent.abs() <= MAX_TABLE_INDENT && indent.fract() == 0.0
                         })
                 }
+                "floating" => matches!(value, Any::Null | Any::Undefined) || valid_floating(value),
                 "caption" | "description" => {
                     matches!(value, Any::Null | Any::Undefined | Any::String(_))
                 }
@@ -4620,6 +4663,9 @@ impl EditingDoc {
                 }
                 (_, Any::Null | Any::Undefined) => {
                     data.tbl_pr.remove(key);
+                }
+                ("floating", _) => {
+                    data.tbl_pr.insert(key.clone(), written_floating(value));
                 }
                 _ => {
                     data.tbl_pr.insert(key.clone(), value.clone());

@@ -5,7 +5,7 @@ import { positionSegments } from './residentPositionSegments';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell, selectedCellRanges } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
-import type { CellMargins } from '../types/formatting';
+import type { CellMargins, FloatingTableProperties } from '../types/formatting';
 import type {
   DocxCellMargins,
   DocxCommandSelection,
@@ -195,6 +195,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableFloating: (table?.floating ?? null) as FloatingTableProperties | null,
     tableCaption: text('caption'), tableDescription: text('description'),
     ...(height === undefined ? {} : { rowHeight: height }),
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
