@@ -461,6 +461,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let endsInBreak = false;
   /** What the engine said of the section marks when the document was opened. */
   let openedSectionRevision: string | undefined;
+  /** Another one after any change of the settings a paragraph of the text closes a section with. */
+  const sectionRevision = () => session.resident_section_revision().split(':')[1];
   let otherSections = false;
   /** The text as its file has it. */
   let fileBody: DocumentBody | undefined;
@@ -504,21 +506,37 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     noteRevision = changes.revision;
     footnotesAdded = changes.stories.some((story) => isAddedFootnote(story, opened));
   };
-  let closingMarks: { revision: string; marks: SectionMark[] } | undefined;
+  let closingMarks: { revision: string; marks: SectionMark[]; asOpened: boolean } | undefined;
+  const marksRevision = () => session.resident_section_revision().split(':').slice(1).join(':');
   /** The paragraphs of the body that close a section, with their marks. Reading them all is dear in a long document, so only after one can have changed or gone. */
   const readClosingMarks = (): SectionMark[] => {
-    const [, sections, tables] = session.resident_section_revision().split(':'), revision = `${sections}:${tables}`;
-    if (closingMarks?.revision !== revision) closingMarks = { revision, marks: resident.paragraphs('body').flatMap(({ paraId, properties }) => {
-      const mark = (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined;
-      return mark ? [{ paraId, mark }] : [];
-    }) };
+    const revision = marksRevision();
+    if (closingMarks?.revision !== revision) {
+      const marks = resident.paragraphs('body').flatMap(({ paraId, properties }) => {
+        const mark = (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined;
+        return mark ? [{ paraId, mark }] : [];
+      });
+      const opened = [...seededSectionMarks], there = new Set(marks.map(({ paraId }) => paraId));
+      // One the file lists and nothing closes any more leaves the page as it was opened.
+      closingMarks = { revision, marks, asOpened: opened.some(([id]) => !there.has(id)) ||
+        marks.length === opened.length && marks.every(({ paraId, mark }, at) => opened[at]![0] === paraId && opened[at]![1] === sectionMarkKey(mark)) };
+    }
     return closingMarks.marks;
+  };
+  /** What changes text inside one paragraph leaves the marks as they were read, unless a listener sets one meanwhile. */
+  const keepingMarks = <T>({ start, end }: YrsStoryRange, apply: () => T): T => {
+    const known = start.paraId === end.paraId && closingMarks?.revision === marksRevision() ? sectionRevision() : undefined;
+    try {
+      return apply();
+    } finally {
+      if (known !== undefined && sectionRevision() === known) closingMarks!.revision = marksRevision();
+    }
   };
   /** `document` with its sections as the text has them now: a program can change them, and stores no list of them. */
   const withLiveSections = (document: Document, listed: boolean): Document => {
     if (endsInBreak || otherSections) return document;
     if (!listed) return withTextSections(document, readClosingMarks());
-    return sectionsTouched || session.resident_section_revision().split(':')[1] === openedSectionRevision ? document : withSectionMarks(document, readClosingMarks());
+    return sectionsTouched || sectionRevision() === openedSectionRevision ? document : withSectionMarks(document, readClosingMarks());
   };
   const partDocument = (): Document => {
     if (!partBase) throw new Error('Part metadata requires an opened package');
@@ -545,9 +563,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   };
   const mergeRemote = <T>(apply: () => T): T => {
     sectionLayout = sectionSnapshot = null;
-    const before = session.resident_section_revision().split(':')[1];
+    const before = sectionRevision();
     const result = mergeBesideReviewLists(resident, apply);
-    if (session.resident_section_revision().split(':')[1] !== before) sectionsTouched = true;
+    if (sectionRevision() !== before) sectionsTouched = true;
     noticeFootnotes();
     return result;
   };
@@ -601,17 +619,20 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return missing.size || removed.size || kept.size || lacking ? withoutMissingHeadersFooters(saved, missing, removed, lacking, kept) : saved;
   };
   const partLayoutInput = (input: string): string => {
-    if (!partsTouched && !footnotesAdded && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
-      session.document_properties_json() === '{}' && session.section_margins_json() === '{}') return input;
-    const document = hostDocument();
+    const partsAsOpened = !partsTouched && !footnotesAdded && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
+      session.document_properties_json() === '{}' && session.section_margins_json() === '{}';
+    const fromText = partsAsOpened && openedSectionRevision !== undefined && sectionRevision() !== openedSectionRevision && !endsInBreak && !otherSections ? readClosingMarks() : undefined;
+    // While nobody stored a list, the sections are those the text closes.
+    if (partsAsOpened && (!fromText || closingMarks!.asOpened)) return input;
+    const document = fromText ? withSectionNames(withTextSections(partBase!, fromText), sectionNames.host) : hostDocument();
     const request = JSON.parse(input);
     const sections = document.package.document.sections?.map(section => ({ sectionId: section.id ?? section.properties.sectionId, properties: section.properties })) ?? [];
-    if (!sectionsTouched) sections.push({ sectionId: sections.at(-1)?.sectionId, properties: document.package.document.finalSectionProperties ?? {} });
+    if (!sectionsTouched) sections.push({ sectionId: sections.at(-1)?.sectionId, properties: (endsInBreak ? document.package.document.finalSectionProperties : resolvedFinalSectionProperties(document.package.document)) ?? {} });
     const variants = sections.flatMap((section, sectionIndex) => (['header', 'footer'] as const).flatMap(kind =>
       (section.properties[kind === 'header' ? 'headerReferences' : 'footerReferences'] ?? []).map(ref => ({ kind, type: ref.type, rId: ref.rId, sectionIndex }))));
     const contents = [...(document.package.footnotes ?? []).map(note => ({ id: note.id, noteKind: 'footnote', height: 0 })),
       ...(document.package.endnotes ?? []).map(note => ({ id: note.id, noteKind: 'endnote', height: 0 }))];
-    const marks = layoutWatermarks(document, sections, getDocumentWatermark(document));
+    const mark = getDocumentWatermark(document), marks = layoutWatermarks(document, sections, partsAsOpened || mark?.kind === 'text' ? resolvedFinalSectionProperties(document.package.document)?.watermark : mark);
     return JSON.stringify({ ...request, regions: { ...request.regions, ...marks,
       headersFooters: request.regions?.headersFooters ? { ...request.regions.headersFooters, watermark: marks.watermark } : undefined }, notes: { ...request.notes, contents },
       ...(request.workerOwned ? { workerHeadersFooters: { ...request.workerHeadersFooters, variants } } : {}) });
@@ -626,7 +647,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     savedParts.clear();
     endsInBreak = otherSections = false;
     closingMarks = undefined;
-    openedSectionRevision = session.resident_section_revision().split(':')[1];
+    openedSectionRevision = sectionRevision();
     fileBody = document.package.document;
     if (!geometryReader.hasStory('body')) return document;
     const body = resident.paragraphs('body');
@@ -1292,10 +1313,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     insertText: (at, text, author) => applyCommandMutation(at.story, () => JSON.parse(author
       ? session.insert_text(at.story, at.paraId, at.offset, text, author.name, author.date)
       : session.edit_text_resident(at.story, at.paraId, at.offset, at.paraId, at.offset, text))),
-    typeWithCaretMarks: (range, text, delta) => applyFormatting(range.story, () => {
+    typeWithCaretMarks: (range, text, delta) => keepingMarks(range, () => applyFormatting(range.story, () => {
       const receipt = session.edit_text_resident_marked(...rangeArgs(range), text, JSON.stringify(delta));
       return receipt === undefined ? null : JSON.parse(receipt) as YrsReplaceReceipt;
-    }),
+    })),
     insertLineBreak: (at, author) => applyCommandMutation(at.story, () =>
       JSON.parse(session.insert_line_break(at.story, at.paraId, at.offset, author?.name, author?.date))),
     insertShape: (range, shape, author) => {
@@ -1305,12 +1326,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     insertEquation: (range, omml, author) => applyCommandMutation(range.story, () =>
       JSON.parse(session.insert_equation(...rangeArgs(range), omml, author?.name, author?.date))),
-    replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
+    replaceRange: (range, text, author) => keepingMarks(range, () => applyCommandMutation(range.story, () => JSON.parse(author || !text
       ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
-      : session.edit_text_resident(...rangeArgs(range), text))),
-    deleteRange: (range, author) => applyCommandMutation(range.story, () => JSON.parse(author
+      : session.edit_text_resident(...rangeArgs(range), text)))),
+    deleteRange: (range, author) => keepingMarks(range, () => applyCommandMutation(range.story, () => JSON.parse(author
       ? session.delete_range(...rangeArgs(range), author.name, author.date)
-      : session.edit_text_resident(...rangeArgs(range), undefined))),
+      : session.edit_text_resident(...rangeArgs(range), undefined)))),
     splitParagraph: (at, author) => applyCommandMutation(at.story, () =>
       JSON.parse(session.split_paragraph(at.story, at.paraId, at.offset, author?.name, author?.date))),
     nextParagraphStyle: at => session.next_paragraph_style(at.story, at.paraId, at.offset) ?? null,
@@ -1403,7 +1424,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.read_stories_json(JSON.stringify(request))) as DocxReadStoriesResult,
     listStories: () => JSON.parse(session.list_stories_json()) as DocxListStoriesResult,
     exportStructuredWithPagesJson: (options, currentRequest) =>
-      session.export_structured_with_pages_json(JSON.stringify(options), currentRequest),
+      session.export_structured_with_pages_json(JSON.stringify(options), partLayoutInput(currentRequest)),
     listContentControls: (options = {}) =>
       JSON.parse(
         session.list_content_controls_json(JSON.stringify(options))
