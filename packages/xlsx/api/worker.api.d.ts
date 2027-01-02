@@ -355,6 +355,11 @@ export interface TextRun {
     /** resolved font color (`#rrggbb`). */
     color?: string;
     baseline?: 'superscript' | 'subscript';
+    /**
+     * The level of the run's writing direction (UAX #9), odd from right to left. Set on every run of a text with a
+     * right-to-left character, and then the runs cover all of it.
+     */
+    bidiLevel?: number;
 }
 /**
  * Paint a text run clipped to the cell box: `clip` is the cell rect and
@@ -1286,9 +1291,18 @@ export declare function newPictureId(): string;
 
 // ---- render/pictures.d.ts ----
 type PictureBytes = ArrayBuffer | Uint8Array;
-type PictureResolver = (assetId: string) => ImageBitmap | null;
+/** The size a whole picture is painted at, in the canvas's own pixels. */
+interface DrawnSize {
+    width: number;
+    height: number;
+}
+type PictureResolver = (assetId: string, drawn?: DrawnSize) => ImageBitmap | null;
+/**
+ * The pictures of a workbook as bitmaps, each decoded as large as it is drawn and no larger. Those out of sight make room
+ * for those in sight, and when even these are too many, each gets a smaller bitmap: none is left out.
+ */
 export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
-    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    loadAll(assetIds: Iterable<string>, drawn?: ReadonlyMap<string, DrawnSize>): Promise<PictureResolver>;
     dispose(): void;
 };
 export {};
@@ -2775,6 +2789,8 @@ export type CommandOutcome = {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled' | 'duplicate';
     reason?: string;
+    /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
+    declined?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -2922,6 +2938,7 @@ export type ApplyResult<S, E> = {
 } | {
     status: 'noop';
     reason?: string;
+    declined?: true;
     selection?: S;
     editState?: E;
 } | {

@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { exportPptxStructured, initWasm, openPresentation, renderPptxMarkdown } from '../index';
 import { sessionWasmAssetUrl, wasmAssetUrl } from './asset';
 import { engineKind } from './engine';
-import { compileSlideJson } from './generated/pptx_wasm.js';
 
 const root = resolve(import.meta.dir, '../../../..');
 let deck: Uint8Array;
@@ -50,9 +49,8 @@ describe.skipIf(engineKind === 'native')('editor core', () => {
     expect(structured.slides.length).toBeGreaterThan(0);
   });
 
-  test('refuses the one-shot slide compiler and Markdown renderer', async () => {
+  test('refuses the one-shot Markdown renderer', async () => {
     const structured = await exportPptxStructured(deck);
     await expect(renderPptxMarkdown(structured)).rejects.toThrow('not available in the editor core');
-    expect(() => compileSlideJson('{}')).toThrow('not available in the editor core');
   });
 });

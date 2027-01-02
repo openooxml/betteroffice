@@ -69,10 +69,26 @@ fn styles_part_lookup_in_s3_and_s9() {
     let omitted = format!("<w:styles xmlns:w='{W}'/>");
     let xml = styles.as_str();
     for (name, xml, s3, s9) in [
-        ("customStyles.xml", xml, None, None),
-        ("customStyles.xml", omitted.as_str(), None, None),
+        (
+            "customStyles.xml",
+            xml,
+            Some(explicit.clone()),
+            Some(explicit.clone()),
+        ),
+        (
+            "customStyles.xml",
+            omitted.as_str(),
+            Some(word.clone()),
+            Some(word.clone()),
+        ),
         ("Styles.xml", xml, None, Some(explicit.clone())),
-        ("Styles.xml", omitted.as_str(), None, Some(word)),
+        ("Styles.xml", omitted.as_str(), None, Some(word.clone())),
+        (
+            "styles.xml",
+            omitted.as_str(),
+            Some(word.clone()),
+            Some(word),
+        ),
         ("styles.xml", "", Some(Default::default()), None),
         ("styles.xml", xml, Some(explicit.clone()), Some(explicit)),
     ] {
@@ -83,7 +99,7 @@ fn styles_part_lookup_in_s3_and_s9() {
         let wire = docx_parse::parse_docx_s9_wire(&bytes, Default::default()).unwrap();
         assert_eq!(projection.styles, s3, "{name}");
         assert_eq!(wire.document.package.styles, s9, "{name}");
-        let expected = if name == "Styles.xml" && xml == omitted {
+        let expected = if xml == omitted {
             json!([160.0, 278.0, "auto"])
         } else {
             json!([null, null, null])

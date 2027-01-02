@@ -12,7 +12,7 @@ use yrs::{
 
 use crate::ops::SuggestionEnds;
 use crate::sticky_positions::sticky_offset;
-use crate::{COMMENTS, EditingDoc, STORIES, decode_anchor, map_string, out_len};
+use crate::{COMMENTS, DEL, EditingDoc, INS, STORIES, decode_anchor, map_string, out_len};
 
 /// Records the comments an update reanchors while it integrates: a replaced comment or changed
 /// anchors, never a comment the update first brings in.
@@ -100,10 +100,12 @@ fn range_ends<T: ReadTxn>(txn: &T, comment_id: &str) -> BTreeMap<String, u32> {
 }
 
 /// Leaves each comment one reference embed right after its range in each story holding a range,
-/// and none elsewhere. With `place` false, as a reanchoring remote update needs, references are
-/// only removed, and Save writes the reference beside the range; with it, a moved comment's
-/// reference is also added where its new range lacks one. A comment whose anchors no longer
-/// resolve keeps its references.
+/// and none elsewhere. With `place`, a moved comment's reference is also added where its new range
+/// lacks one. With `place` false, as a reanchoring remote update needs, references are only
+/// removed, and Save writes the reference beside the range. Such an update may have renewed a range
+/// whose words were brought back, so in a story holding a range a reference with a suggestion of
+/// its own stays, and so does one with only other references between it and its range. A comment
+/// whose anchors no longer resolve keeps its references.
 pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<String>, place: bool) {
     let ends: BTreeMap<&str, BTreeMap<String, u32>> = comment_ids
         .iter()
@@ -119,16 +121,26 @@ pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<Str
     let stories: Vec<(String, TextRef)> = crate::live_stories(&root, txn)
         .filter_map(|(id, value)| Some((id.to_owned(), value.cast::<TextRef>().ok()?)))
         .collect();
-    let mut found: BTreeMap<&str, Vec<(usize, u32)>> = BTreeMap::new();
+    let mut found: BTreeMap<&str, Vec<(usize, u32, bool)>> = BTreeMap::new();
     let mut payloads: BTreeMap<&str, Vec<(String, Any)>> = BTreeMap::new();
     for (index, (_, story)) in stories.iter().enumerate() {
-        let mut offset = 0;
+        // Where the references right ahead of `offset` begin.
+        let (mut offset, mut row) = (0, 0);
         for diff in story.diff(txn, YChange::identity) {
-            if let Out::YMap(map) = &diff.insert
-                && let Some(id) = referenced_comment(map, txn)
-                && let Some((&id, _)) = ends.get_key_value(id.as_str())
+            let Out::YMap(map) = &diff.insert else {
+                offset += out_len(&diff.insert);
+                row = offset;
+                continue;
+            };
+            let reference = referenced_comment(map, txn);
+            if let Some(id) = &reference
+                && let Some((&id, story_ends)) = ends.get_key_value(id.as_str())
             {
-                found.entry(id).or_default().push((index, offset));
+                let mut looks = diff.attributes.iter().flat_map(|look| look.keys());
+                let suggested = looks.any(|key| [INS, DEL].contains(&&**key));
+                let end = story_ends.get(&stories[index].0);
+                let beside = end.is_some_and(|end| suggested || (row..=offset).contains(end));
+                found.entry(id).or_default().push((index, offset, beside));
                 payloads.entry(id).or_insert_with(|| {
                     map.iter(txn)
                         .filter_map(|(key, value)| match value {
@@ -139,15 +151,20 @@ pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<Str
                 });
             }
             offset += out_len(&diff.insert);
+            if reference.is_none() {
+                row = offset;
+            }
         }
     }
     let mut removed = vec![Vec::new(); stories.len()];
     let mut missing = Vec::new();
     for (&id, story_ends) in &ends {
-        let references = found.get(id).map(Vec::as_slice).unwrap_or_default();
+        let mut references = found.remove(id).unwrap_or_default();
+        let strays = |index: usize, offset| story_ends.get(&stories[index].0) != Some(&offset);
+        references.sort_by_key(|&(index, offset, _)| strays(index, offset));
         let mut kept = BTreeSet::new();
-        for &(index, offset) in references {
-            if story_ends.get(&stories[index].0) != Some(&offset) || !kept.insert(index) {
+        for (index, offset, beside) in references {
+            if strays(index, offset) && (place || !beside) || !kept.insert(index) {
                 removed[index].push(offset);
             }
         }

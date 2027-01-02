@@ -6,7 +6,14 @@ pub mod chart;
 pub mod data_validation;
 pub mod date;
 mod fmath;
+mod model_text;
 pub mod numfmt;
+#[doc(hidden)]
+pub mod old_text;
+#[cfg(test)]
+mod old_text_beside_serde;
+#[cfg(test)]
+mod old_text_tests;
 #[cfg(feature = "test-counters")]
 #[doc(hidden)]
 pub mod open_timing;

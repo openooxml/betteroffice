@@ -201,7 +201,8 @@ mod navigation {
     use crate::PdfWarningKind;
 
     fn pdf(document: &Document) -> String {
-        let export = document.export_pdf(&PdfOptions::default()).unwrap();
+        let options = PdfOptions::default().tagged(false);
+        let export = document.export_pdf(&options).unwrap();
         String::from_utf8_lossy(&export.bytes).into_owned()
     }
 
@@ -532,7 +533,7 @@ mod navigation {
         assert!(!destinations(&output).is_empty());
 
         let selected = document
-            .export_pdf(&PdfOptions::default().pages([1]))
+            .export_pdf(&PdfOptions::default().tagged(false).pages([1]))
             .unwrap();
         let subset = String::from_utf8_lossy(&selected.bytes);
         let (parent, _) = object(&subset, "/Type /Outlines");
@@ -791,7 +792,8 @@ fn a_link_over_two_lines_stays_text_beside_a_working_one() {
         format!(r#"<w:p><w:hyperlink r:id="{id}"><w:r><w:t>{TEXT}</w:t></w:r></w:hyperlink></w:p>"#)
     };
     let document = document_with_body(&(link("lines") + &link("link")), "");
-    let export = document.export_pdf(&PdfOptions::default()).unwrap();
+    let options = PdfOptions::default().tagged(false);
+    let export = document.export_pdf(&options).unwrap();
     let pdf = String::from_utf8_lossy(&export.bytes);
     assert!(pdf.contains(&format!("/URI ({LINK})")));
     assert!(!pdf.contains("mailto:"));
@@ -808,7 +810,8 @@ fn export_names_the_language_and_accepts_a_language_code() {
         );
         let body = format!("<w:p><w:r><w:t>{TEXT}</w:t></w:r></w:p>");
         let document = document_with_parts(&body, "", &[("styles", &defaults)]);
-        let export = document.export_pdf(&PdfOptions::default()).unwrap();
+        let options = PdfOptions::default().tagged(false);
+        let export = document.export_pdf(&options).unwrap();
         let pdf = String::from_utf8_lossy(&export.bytes);
         assert_eq!(pdf.contains(&format!("/Lang ({lang})")), written, "{lang}");
         assert_eq!(pdf.contains("/Lang "), written, "{lang}");
@@ -817,11 +820,313 @@ fn export_names_the_language_and_accepts_a_language_code() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn an_export_is_tagged_unless_told_not_to() {
+    use ooxml_pdf::Role::{self, Cell, Heading, Link, Paragraph, Row, Table};
+
+    let run = format!("<w:r><w:t>{TEXT}</w:t></w:r>");
+    let cell = format!("<w:tc><w:p>{run}</w:p></w:tc>");
+    let body = format!(
+        r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>{run}</w:p>
+        <w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{cell}{cell}</w:tr></w:tbl>
+        <w:p>{run}<w:hyperlink r:id="link">{run}</w:hyperlink></w:p>"#
+    );
+    let document = document_with_body(&body, "");
+    let holds = |options: PdfOptions, text: &str| {
+        let bytes = document.export_pdf(&options).unwrap().bytes;
+        bytes.windows(text.len()).any(|at| at == text.as_bytes())
+    };
+    assert!(holds(PdfOptions::default(), "/ObjStm"));
+    assert!(holds(PdfOptions::default().tagged(true), "/ObjStm"));
+    for part in ["/ObjStm", "/StructTreeRoot", "/MarkInfo"] {
+        assert!(!holds(PdfOptions::default().tagged(false), part), "{part}");
+    }
+
+    let structure = model(&document, &PdfOptions::default()).structure;
+    let elements = structure.unwrap().elements;
+    let count = |role: Role| elements.iter().filter(|part| part.role == role).count();
+    assert_eq!([count(Heading(1)), count(Table), count(Row)], [1, 1, 1]);
+    assert_eq!([count(Cell), count(Paragraph), count(Link)], [2, 3, 1]);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn links_and_underlined_words_are_not_cut_into_letters() {
+    let run =
+        |text: &str| format!(r#"<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>{text}</w:t></w:r>"#);
+    let body = format!(
+        r#"<w:p><w:hyperlink r:id="link">{}</w:hyperlink></w:p><w:p>{}</w:p>"#,
+        run("all about water"),
+        run("underlined words")
+    );
+    let document = document_with_body(&body, "");
+    let elements = model(&document, &PdfOptions::default())
+        .structure
+        .unwrap()
+        .elements;
+    let parts = |role: ooxml_pdf::Role| {
+        let content = |kid: &&ooxml_pdf::Kid| matches!(kid, ooxml_pdf::Kid::Content { .. });
+        let elements = elements.iter().filter(|element| element.role == role);
+        elements
+            .map(|element| element.kids.iter().filter(content).count())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts(ooxml_pdf::Role::Link), [1]);
+    assert_eq!(parts(ooxml_pdf::Role::Paragraph), [0, 1]);
+}
+
+#[cfg(feature = "raster")]
+fn single_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What the structure tells of an element, in its order.
+#[cfg(feature = "raster")]
+fn told(model: &ooxml_pdf::Document, id: ooxml_pdf::ElementId) -> String {
+    use ooxml_pdf::Kid;
+
+    let element = &model.structure.as_ref().unwrap().elements[id.0 as usize];
+    if let Some(words) = &element.words {
+        return words.clone();
+    }
+    let kids = element.kids.iter().map(|kid| match kid {
+        Kid::Element(id) => told(model, *id),
+        Kid::Content { page, ops } => {
+            let ops = model.pages[*page as usize].ops[ops.clone()].iter();
+            ops.filter_map(|op| match op {
+                Op::GlyphRun(run) => Some(run.text.as_str()),
+                _ => None,
+            })
+            .collect()
+        }
+        Kid::Link { .. } => String::new(),
+    });
+    kids.collect()
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn right_to_left_words_are_told_as_they_are_read_and_drawn_as_without_tags() {
+    const HEBREW: &str = "שלום עולם";
+    const ARABIC: &str = "مرحبا بالعالم";
+    let run = |text: &str, rtl: bool, underlined: bool| {
+        let line = if underlined {
+            r#"<w:u w:val="single"/>"#
+        } else {
+            ""
+        };
+        let rtl = if rtl { "<w:rtl/>" } else { "" };
+        format!(r#"<w:r><w:rPr>{line}{rtl}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let link = |text: &str| {
+        let run = run(text, true, true);
+        format!(r#"<w:hyperlink r:id="link">{run}</w:hyperlink>"#)
+    };
+    let bidi = "<w:pPr><w:bidi/></w:pPr>";
+    let paragraphs = [
+        vec![
+            bidi.to_owned(),
+            run(&format!("{HEBREW} ("), true, false),
+            link(HEBREW),
+            run(") 48 ", true, false),
+            run(HEBREW, true, true),
+        ],
+        vec![
+            run("before ", false, false),
+            run(HEBREW, true, false),
+            run(" after (2027) ", false, false),
+            link(HEBREW),
+            run(".", false, false),
+        ],
+        vec![
+            bidi.to_owned(),
+            run(&format!("{ARABIC} "), true, false),
+            link(ARABIC),
+        ],
+    ];
+    let sources = [
+        format!("{HEBREW} ({HEBREW}) 48 {HEBREW}"),
+        format!("before {HEBREW} after (2027) {HEBREW}."),
+        format!("{ARABIC} {ARABIC}"),
+    ];
+    let body: String = paragraphs
+        .map(|parts| format!("<w:p>{}</w:p>", parts.concat()))
+        .concat();
+    let document = document_with_body(&body, "");
+    let tagged = model(&document, &PdfOptions::default());
+    let blocks = tagged.structure.as_ref().unwrap().kids.iter();
+    let blocks: Vec<_> = blocks
+        .map(|&id| single_spaced(&told(&tagged, id)))
+        .collect();
+    assert_eq!(blocks, sources);
+    let elements = tagged.structure.as_ref().unwrap().elements.iter();
+    let words: Vec<_> = elements.filter_map(|part| part.words.as_deref()).collect();
+    assert!(!words.iter().any(|words| words.contains("after")));
+
+    let plain = model(&document, &PdfOptions::default().tagged(false));
+    assert!(plain.structure.is_none());
+    assert_eq!(tagged.pages, plain.pages);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn words_are_told_with_the_breaks_tabs_and_line_ends_between_them() {
+    let run = |text: &str| {
+        format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let link = |text: &str| format!(r#"<w:hyperlink r:id="link">{}</w:hyperlink>"#, run(text));
+    let long = "שלום עולם קרא ".repeat(30);
+    let long = long.trim_end();
+    let latin = "words that wrap ".repeat(30);
+    let latin = latin.trim_end();
+    let paragraph = |text: &str| format!("<w:p><w:pPr><w:bidi/></w:pPr>{text}</w:p>");
+    let (line, tab) = ("<w:r><w:br/></w:r>", "<w:r><w:tab/></w:r>");
+    let body = [
+        paragraph(&format!(
+            "{}{line}{}{tab}{}",
+            run("שלום"),
+            run("עולם"),
+            run("קרא")
+        )),
+        paragraph(&format!(
+            "{}{line}{}{line}<w:r><w:t>Latin</w:t></w:r>",
+            run("שלום"),
+            link("עולם")
+        )),
+        format!("<w:p><w:r><w:t>Main Street</w:t></w:r>{line}<w:r><w:t>London</w:t></w:r>{tab}<w:r><w:t>England</w:t></w:r></w:p>"),
+        format!("<w:p><w:r><w:t>{latin}</w:t></w:r></w:p>"),
+        paragraph(&run(long)),
+        paragraph(&[run(long), link(long), run(long)].concat()),
+    ]
+    .concat();
+    let tagged = model(&document_with_body(&body, ""), &PdfOptions::default());
+    let words = tagged.structure.as_ref().unwrap().elements.iter();
+    let words: Vec<_> = words.filter_map(|part| part.words.as_deref()).collect();
+    let expected = [
+        "שלום\nעולם\tקרא",
+        "שלום",
+        "\nעולם",
+        "\nLatin",
+        "\nLondon\tEngland",
+    ];
+    assert_eq!(words[..5], expected);
+    assert!(!words.iter().any(|words| words.contains("wrap")));
+    let blocks = tagged.structure.as_ref().unwrap().kids.iter();
+    let blocks: Vec<_> = blocks
+        .map(|&id| single_spaced(&told(&tagged, id)))
+        .collect();
+    assert_eq!(blocks[2], "Main Street London England");
+    assert_eq!(blocks[3..5], [latin, long]);
+    assert_eq!(blocks[5], [long; 3].concat());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn a_break_at_the_end_of_a_page_with_a_footnote_is_told() {
+    let word = "<w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום</w:t></w:r>";
+    let note = r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:footnote w:id="2"><w:p><w:r><w:t>The note</w:t></w:r></w:p></w:footnote></w:footnotes>"#;
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr>{word}<w:r><w:footnoteReference w:id="2"/></w:r>{}</w:p>"#,
+        format!("<w:r><w:br/></w:r>{word}").repeat(79)
+    );
+    let document = document_with_parts(&body, "", &[("footnotes", note)]);
+    let tagged = model(&document, &PdfOptions::default());
+    assert!(tagged.pages.len() > 1);
+    let blocks = &tagged.structure.as_ref().unwrap().kids;
+    let blocks: Vec<_> = blocks.iter().map(|&id| told(&tagged, id)).collect();
+    assert_eq!(blocks[0].split_whitespace().count(), 80, "{blocks:?}");
+    assert!(blocks[1].contains("The note"), "{blocks:?}");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn a_number_is_told_apart_from_the_first_word() {
+    let level = |format: &str, text: &str, level: u8| {
+        format!(
+            r#"<w:lvl w:ilvl="{level}"><w:start w:val="1"/><w:numFmt w:val="{format}"/>
+            <w:lvlText w:val="{text}"/></w:lvl>"#
+        )
+    };
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+        level("decimal", "%1", 0),
+        level("bullet", "-", 1),
+    );
+    let paragraph = |level: u8, properties: &str, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr>{properties}</w:pPr>
+            <w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let body = [
+        paragraph(0, r#"<w:outlineLvl w:val="0"/>"#, "Introduction"),
+        paragraph(1, "", "a point of its own"),
+        paragraph(0, "", "שלום עולם"),
+    ]
+    .concat();
+    let document = document_with_parts(&body, "", &[("numbering", &numbering)]);
+    let tagged = model(&document, &PdfOptions::default());
+    let blocks = tagged.structure.as_ref().unwrap().kids.iter();
+    let blocks: Vec<_> = blocks.map(|&id| told(&tagged, id)).collect();
+    assert_eq!(
+        blocks,
+        ["1 Introduction", "- a point of its own", "2 שלום עולם"]
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn a_later_page_of_a_bordered_table_shows_only_its_own_rows() {
+    let borders = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .map(|side| format!(r#"<w:{side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>"#))
+        .concat();
+    let rows: String = (0..6)
+        .map(|row| {
+            let merge = match row {
+                0 => "",
+                1 => r#"<w:vMerge w:val="restart"/>"#,
+                _ => "<w:vMerge/>",
+            };
+            format!(
+                r#"<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="3000" w:hRule="exact"/></w:trPr>
+                <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{merge}</w:tcPr><w:p/></w:tc>
+                <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Row {row}</w:t></w:r></w:p></w:tc></w:tr>"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl><w:p/>"#
+    );
+    let document = document_with_body(&body, "");
+    let rows = |options: &PdfOptions| {
+        let elements = model(&document, options).structure.unwrap().elements;
+        let rows = elements
+            .iter()
+            .filter(|part| part.role == ooxml_pdf::Role::Row);
+        rows.map(|row| {
+            let cells = row.kids.iter().map(|kid| match kid {
+                ooxml_pdf::Kid::Element(id) => elements[id.0 as usize].row_span,
+                kid => panic!("{kid:?}"),
+            });
+            cells.collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+    };
+    let all = [vec![1, 1], vec![5, 1], vec![1], vec![1], vec![1], vec![1]];
+    assert_eq!(rows(&PdfOptions::default()), all);
+    let later = [vec![3, 1], vec![1], vec![1]];
+    assert_eq!(rows(&PdfOptions::default().pages([1])), later);
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn export_writes_pdf_and_can_select_one_page() {
     let document = document(false, true);
     let all = document.export_pdf(&PdfOptions::default()).unwrap();
     assert!(all.bytes.starts_with(b"%PDF-"));
-    let options = PdfOptions::default().pages([1]);
+    let options = PdfOptions::default().tagged(false).pages([1]);
     let selected = document.export_pdf(&options).unwrap();
     assert!(selected.bytes.starts_with(b"%PDF-"));
     assert!(
@@ -987,7 +1292,7 @@ fn metafile_placeholder_is_not_rasterized() {
     let reference = format!("data:image/svg+xml;base64,{}", STANDARD.encode(markup));
     let mut raster = super::raster::PdfPictureRaster::new();
     let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
-    let mut painter = PdfPainter::new(None, None, Some(raster_ref));
+    let mut painter = PdfPainter::new(None, None, Some(raster_ref)).untagged();
     painter
         .paint_page(
             &display_page(vec![image(&reference, 10.0, 10.0)]),

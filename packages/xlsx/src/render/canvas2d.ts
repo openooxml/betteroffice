@@ -21,10 +21,11 @@ import type {
   TextCmd,
   TextWrap,
 } from '../display-list/types';
+import { drawnSize } from './drawnSize';
 import { fontSizePx, fontString } from './fontString';
 import { PATTERN_MASKS } from './patterns';
 import { paintNumberFormat } from './number-format';
-import { runPieces, wrapRunLines, type TextPiece } from './textRuns';
+import { joinedText, piecePlaces, runPieces, wrapRunLines, type TextPiece } from './textRuns';
 import { wrapLines, wrappedLineY } from './wrap';
 
 const STACKED_LINE_HEIGHT_RATIO = 1.2;
@@ -56,9 +57,10 @@ export type PictureSource = ImageBitmap | HTMLImageElement | HTMLCanvasElement |
 export interface PaintOptions {
   /**
    * The decoded image for an `image` command's `assetId`. Without one, or when
-   * it returns nothing, the picture is skipped.
+   * it returns nothing, the picture is skipped. `drawn` is the size the whole
+   * picture is painted at, in the canvas's own pixels.
    */
-  resolveImage?: (assetId: string) => PictureSource | null | undefined;
+  resolveImage?: (assetId: string, drawn?: { width: number; height: number }) => PictureSource | null | undefined;
 }
 
 /**
@@ -101,7 +103,7 @@ function paintCommand(
 ): void {
   switch (cmd.op) {
     case 'image':
-      paintClipped(ctx, cmd.clip, () => paintImage(ctx, cmd, options));
+      paintClipped(ctx, cmd.clip, () => paintImage(ctx, cmd, dpr, options));
       return;
     case 'fillRect':
       paintClipped(ctx, cmd.clip, () => {
@@ -170,8 +172,8 @@ function paintPattern(ctx: CanvasRenderingContext2D, cmd: PatternFillCmd, dpr: n
   ctx.restore();
 }
 
-function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: PaintOptions): void {
-  const image = options.resolveImage?.(cmd.assetId);
+function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, dpr: number, options: PaintOptions): void {
+  const image = options.resolveImage?.(cmd.assetId, drawnSize(cmd, dpr));
   if (!image) return;
   const [width, height] = 'naturalWidth' in image ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
   const { turn } = cmd;
@@ -182,7 +184,7 @@ function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: Paint
     ctx.scale(turn.flipH ? -1 : 1, turn.flipV ? -1 : 1);
   }
   const box = turn ? { x: -cmd.w / 2, y: -cmd.h / 2, w: cmd.w, h: cmd.h } : cmd;
-  drawStored(ctx, quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
+  drawStored(ctx, turn ? undefined : quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
     const { left = 0, top = 0, right = 0, bottom = 0 } = crop;
     const sw = width * (1 - left - right);
     const sh = height * (1 - top - bottom);
@@ -387,16 +389,29 @@ function measurePiece(ctx: CanvasRenderingContext2D, paint: PiecePaint, piece: T
   return width;
 }
 
+/** What is drawn for each of the pieces of one line, and how wide it is there. */
+function measureLine(ctx: CanvasRenderingContext2D, whole: string, pieces: TextPiece[], paint: PiecePaint) {
+  const drawn = pieces.map((piece) => joinedText(whole, pieces, piece));
+  const widths = pieces.map((piece, index) => {
+    const { text, before } = drawn[index]!;
+    // Measured from left to right, a joiner at the end of a text joins nothing.
+    if (before || text !== piece.text) ctx.direction = 'rtl';
+    const width = measurePiece(ctx, paint, piece, before + text);
+    return before ? width - measurePiece(ctx, paint, piece, before) : width;
+  });
+  return { drawn, widths, total: widths.reduce((sum, width) => sum + width, 0) };
+}
+
 function paintPieces(ctx: CanvasRenderingContext2D, cmd: TextCmd, pieces: TextPiece[], y: number, paint: PiecePaint): void {
-  const widths = pieces.map((piece) => measurePiece(ctx, paint, piece, piece.text));
-  const total = widths.reduce((sum, width) => sum + width, 0);
+  const { drawn, widths, total } = measureLine(ctx, cmd.text, pieces, paint);
   const align = cmd.align ?? 'left';
-  let x = align === 'right' ? cmd.x - total : align === 'center' ? cmd.x - total / 2 : cmd.x;
+  const left = align === 'right' ? cmd.x - total : align === 'center' ? cmd.x - total / 2 : cmd.x;
+  const places = piecePlaces(pieces, widths, left);
   ctx.textAlign = 'left';
   pieces.forEach((piece, index) => {
     useFont(ctx, paint, pieceFont(paint, piece));
-    paintPiece(ctx, piece.cmd, piece.text, x, y, widths[index]!);
-    x += widths[index]!;
+    if (piece.bidiLevel !== undefined) ctx.direction = piece.bidiLevel % 2 === 1 ? 'rtl' : 'ltr';
+    paintPiece(ctx, piece.cmd, drawn[index]!, places[index]!, y, widths[index]!);
   });
 }
 
@@ -408,7 +423,7 @@ function paintWrappedPieces(
   paint: PiecePaint,
   bounds: Rect,
 ): void {
-  const wrapped = wrapRunLines(cmd.text, pieces, wrap.width, (piece, part) => measurePiece(ctx, paint, piece, part));
+  const wrapped = wrapRunLines(cmd.text, pieces, wrap.width, (line) => measureLine(ctx, cmd.text, line, paint).total);
   const lines = wrapped.slice(0, Math.max(0, wrap.maxLines ?? wrapped.length));
   const layout = pieces.some((piece) => piece.cmd.fontSize !== pieces[0]!.cmd.fontSize)
     ? wrappedLineMetrics(cmd.y, cmd.fontSize, wrap, lines)
@@ -464,12 +479,27 @@ function wrappedLineMetrics(y: number, fontSize: number, wrap: TextWrap, lines: 
   return Number.isFinite(blockTop) ? { blockTop, metrics } : undefined;
 }
 
-/** `paintRun` for a piece painted left-aligned at `y`, `width` wide, in a font without highlight or dashed underline. */
-function paintPiece(ctx: CanvasRenderingContext2D, cmd: TextCmd, text: string, x: number, y: number, width: number): void {
-  ctx.fillStyle = cmd.color;
-  ctx.fillText(text, x, y);
-  if (!cmd.underline && !cmd.strike) return;
+/**
+ * `paintRun` for a piece painted left-aligned at `y`, `width` wide, in a font without highlight or dashed underline. The
+ * letter `before` lies to the right of the piece, where the clip ends.
+ */
+function paintPiece(
+  ctx: CanvasRenderingContext2D, cmd: TextCmd, { text, before }: { text: string; before: string }, x: number, y: number, width: number,
+): void {
   const fontSize = fontSizePx(cmd);
+  ctx.fillStyle = cmd.color;
+  if (before) {
+    const reach = 4 * fontSize;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x - reach, y - reach, reach + width, 2 * reach);
+    ctx.clip();
+    ctx.fillText(before + text, x, y);
+    ctx.restore();
+  } else {
+    ctx.fillText(text, x, y);
+  }
+  if (!cmd.underline && !cmd.strike) return;
   const thickness = Math.max(fontSize * 0.05, 0.5);
   ctx.fillStyle = cmd.color;
   if (cmd.underline) fillUnderline(ctx, cmd, x, y + fontSize * 0.1, width, thickness);

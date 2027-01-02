@@ -483,6 +483,11 @@ export interface TextRun {
     /** resolved font color (`#rrggbb`). */
     color?: string;
     baseline?: 'superscript' | 'subscript';
+    /**
+     * The level of the run's writing direction (UAX #9), odd from right to left. Set on every run of a text with a
+     * right-to-left character, and then the runs cover all of it.
+     */
+    bidiLevel?: number;
 }
 /**
  * Paint a text run clipped to the cell box: `clip` is the cell rect and
@@ -1521,9 +1526,13 @@ export type PictureSource = ImageBitmap | HTMLImageElement | HTMLCanvasElement |
 export interface PaintOptions {
     /**
      * The decoded image for an `image` command's `assetId`. Without one, or when
-     * it returns nothing, the picture is skipped.
+     * it returns nothing, the picture is skipped. `drawn` is the size the whole
+     * picture is painted at, in the canvas's own pixels.
      */
-    resolveImage?: (assetId: string) => PictureSource | null | undefined;
+    resolveImage?: (assetId: string, drawn?: {
+        width: number;
+        height: number;
+    }) => PictureSource | null | undefined;
 }
 /**
  * Paint a display list into a 2D context. `dpr` maps device-independent list
@@ -3071,6 +3080,8 @@ export type CommandOutcome = {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled' | 'duplicate';
     reason?: string;
+    /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
+    declined?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -3218,6 +3229,7 @@ export type ApplyResult<S, E> = {
 } | {
     status: 'noop';
     reason?: string;
+    declined?: true;
     selection?: S;
     editState?: E;
 } | {

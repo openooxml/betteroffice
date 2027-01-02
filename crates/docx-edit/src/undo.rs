@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex, Weak};
 
 use yrs::sync::time::Clock;
 use yrs::types::text::YChange;
-use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events};
+use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Assoc, BranchID, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StickyIndex,
-    Subscription, Text, Transact, TransactionMut,
+    Any, Assoc, BranchID, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StateVector,
+    StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
@@ -39,7 +39,23 @@ struct AnchorHistory(
     Arc<Mutex<StoryVisibility>>,
     Arc<Mutex<Option<HashSet<String>>>>,
     Fields,
+    Mutex<Written>,
 );
+
+/// What the transactions of a history step have inserted and deleted, and the comments they moved.
+#[derive(Default)]
+struct Written {
+    inserted: IdSet,
+    deleted: IdSet,
+    moved: HashSet<String>,
+}
+
+impl Written {
+    fn note(&mut self, txn: &TransactionMut<'_>) {
+        self.inserted.merge_with(txn.insert_set().clone());
+        self.deleted.merge_with(txn.delete_set().clone());
+    }
+}
 
 #[derive(Default)]
 struct AnchorState {
@@ -47,6 +63,8 @@ struct AnchorState {
     pending: AnchorBoundaries,
     latest: Weak<Mutex<AnchorBoundaries>>,
     removed_before: HashSet<String>,
+    /// The state a transaction began at, and the comments whose ranges it replaced.
+    moved: (StateVector, HashSet<String>),
 }
 
 /// Policy for grouping tracked local transactions.
@@ -238,6 +256,8 @@ pub struct DocUndoManager {
     identities: IdentityRepair,
     provenance: Arc<Mutex<crate::provenance::Provenance>>,
     anchor_state: Arc<Mutex<AnchorState>>,
+    /// The ids of what undo and redo have brought back so far, before it had others.
+    renewed: Arc<Mutex<IdSet>>,
     _anchors: [Subscription; 2],
     _removals: Subscription,
     _history: [Subscription; 2],
@@ -377,9 +397,16 @@ impl DocUndoManager {
             .expect("raw inlines root is declared");
         let observe_anchors = |root: &MapRef| {
             let state = Arc::clone(&anchor_state);
-            root.observe_deep(move |txn, _| {
+            root.observe_deep(move |txn, events| {
                 let next = anchor_boundaries(txn);
                 let mut state = state.lock().unwrap();
+                // Both roots are told of one transaction, in any order.
+                let moved = moved_comments(txn, events);
+                if state.moved.0 == *txn.before_state() {
+                    state.moved.1.extend(moved);
+                } else {
+                    state.moved = (txn.before_state().clone(), moved);
+                }
                 if state.current == next {
                     return;
                 }
@@ -415,12 +442,14 @@ impl DocUndoManager {
             let update = Arc::clone(&clock.update);
             inner.observe_item_added(move |txn, event| {
                 event.meta().3.copy(&update);
+                event.meta().4.lock().unwrap().note(txn);
                 remember_history_boundaries(txn, event, &state);
             })
         };
         let updated = {
             let state = Arc::clone(&anchor_state);
             inner.observe_item_updated(move |txn, event| {
+                event.meta().4.lock().unwrap().note(txn);
                 remember_history_boundaries(txn, event, &state);
             })
         };
@@ -429,6 +458,7 @@ impl DocUndoManager {
             identities: doc.identity_repair(),
             provenance: Arc::clone(&doc.provenance),
             anchor_state,
+            renewed: Arc::default(),
             _anchors: anchors,
             _removals: removals,
             _history: [added, updated],
@@ -530,8 +560,14 @@ impl DocUndoManager {
             let update = Arc::clone(&update);
             let visibility = Arc::clone(&visibility);
             let protected_stories = Arc::clone(&protected_stories);
+            let renewed = Arc::clone(&self.renewed);
             self.inner.observe_item_popped(move |_, event| {
                 update.copy(&event.meta().3);
+                {
+                    let written = event.meta().4.lock().unwrap();
+                    let brought_back = written.deleted.diff(&written.inserted);
+                    renewed.lock().unwrap().merge_with(brought_back);
+                }
                 *visibility.lock().unwrap() = event.meta().1.lock().unwrap().clone();
                 *protected_stories.lock().unwrap() = event.meta().2.lock().unwrap().clone();
             })
@@ -647,6 +683,32 @@ impl DocUndoManager {
             changed.dedup();
         }
         self.restore_anchor_boundaries();
+        self.renew_comment_ranges();
+    }
+
+    /// Writes the ranges of the comments whose letters have come back with other ids. Only this
+    /// replica knows which those are, so for everybody else such a comment would be about nothing.
+    /// A range that a step of the history wrote stays: yrs undoes no value that another replaced.
+    fn renew_comment_ranges(&self) {
+        let steps = self
+            .inner
+            .undo_stack()
+            .iter()
+            .chain(self.inner.redo_stack());
+        let moved: HashSet<String> = steps
+            .flat_map(|step| step.meta().4.lock().unwrap().moved.clone())
+            .collect();
+        let ranges = {
+            let txn = self.doc.transact();
+            renewed_comment_ranges(&self.renewed.lock().unwrap(), &moved, &txn)
+        };
+        if ranges.is_empty() {
+            return;
+        }
+        let mut txn = self.doc.transact_mut_with("system");
+        for (comment, anchors) in ranges {
+            comment.insert(&mut txn, "anchors", Any::Array(Arc::from(anchors)));
+        }
     }
 
     fn restore_anchor_boundaries(&self) {
@@ -739,6 +801,7 @@ impl DocUndoManager {
     pub fn clear(&mut self) {
         self.clock.forget_line_ends();
         self.inner.clear_all();
+        *self.renewed.lock().unwrap() = IdSet::default();
         *self.anchor_state.lock().unwrap() = AnchorState {
             current: anchor_boundaries(&self.doc.transact()),
             ..AnchorState::default()
@@ -831,8 +894,26 @@ fn merge_boundaries(target: &mut AnchorBoundaries, source: &AnchorBoundaries) {
     }
 }
 
+/// The comments whose ranges a transaction has replaced.
+fn moved_comments(txn: &TransactionMut<'_>, events: &Events) -> HashSet<String> {
+    let moved = events.iter().filter_map(|event| {
+        let (Event::Map(event), path) = (event, event.path()) else {
+            return None;
+        };
+        let replaced = matches!(
+            event.keys(txn).get("anchors"),
+            Some(EntryChange::Updated(..))
+        );
+        match path.front() {
+            Some(PathSegment::Key(id)) if replaced && path.len() == 1 => Some(id.to_string()),
+            _ => None,
+        }
+    });
+    moved.collect()
+}
+
 fn remember_history_boundaries(
-    txn: &impl ReadTxn,
+    txn: &TransactionMut<'_>,
     event: &mut yrs::undo::Event<AnchorHistory>,
     state: &Mutex<AnchorState>,
 ) {
@@ -847,6 +928,10 @@ fn remember_history_boundaries(
         } else {
             removed.keys(txn).map(str::to_owned).collect()
         });
+    }
+    if state.moved.0 == *txn.before_state() {
+        let moved = std::mem::take(&mut state.moved.1);
+        event.meta().4.lock().unwrap().moved.extend(moved);
     }
     let mut boundaries = event.meta().0.lock().unwrap();
     merge_boundaries(&mut boundaries, &state.current);
@@ -884,6 +969,61 @@ fn anchor_boundaries(txn: &impl ReadTxn) -> AnchorBoundaries {
         }
     }
     boundaries
+}
+
+/// The comments with a range bound at a letter of `renewed` that stands under another id now, and
+/// all their ranges with such bounds at that id. A bound at a letter that is deleted stays, and so
+/// do the comments in `moved`.
+fn renewed_comment_ranges(
+    renewed: &IdSet,
+    moved: &HashSet<String>,
+    txn: &impl ReadTxn,
+) -> Vec<(MapRef, Vec<Any>)> {
+    let now = |story: &TextRef, bound: &StickyIndex| {
+        let id = *bound.id().filter(|id| renewed.contains(id))?;
+        let place = |assoc| Some(sticky_offset(&StickyIndex::from_id(id, assoc), txn)?.index);
+        let (ahead, behind) = (place(Assoc::After)?, place(Assoc::Before)?);
+        // Both are one where the letter is deleted.
+        let offset = match bound.assoc {
+            _ if ahead == behind => return None,
+            Assoc::After => ahead,
+            Assoc::Before => behind,
+        };
+        let now = sticky_index(story, txn, offset, bound.assoc)?;
+        (now.id() != Some(&id)).then_some(now)
+    };
+    let range = |value: &Any| {
+        let anchor = crate::decode_anchor(value).ok()?;
+        let story = crate::story_text(txn, &anchor.story)?;
+        let (start, end) = (now(&story, &anchor.start), now(&story, &anchor.end));
+        if start.is_none() && end.is_none() {
+            return None;
+        }
+        let (start, end) = (start.unwrap_or(anchor.start), end.unwrap_or(anchor.end));
+        Some(crate::anchor_value(&anchor.story, &start, &end))
+    };
+    let comments = txn.get_map(COMMENTS).into_iter();
+    let comments = comments.flat_map(|comments| {
+        let all = comments.iter(txn).filter(|(id, _)| !moved.contains(*id));
+        let all = all.map(|(_, comment)| comment);
+        all.collect::<Vec<_>>()
+    });
+    let mut renewed = Vec::new();
+    for comment in comments {
+        let Out::YMap(comment) = comment else {
+            continue;
+        };
+        let Some(Out::Any(Any::Array(anchors))) = comment.get(txn, "anchors") else {
+            continue;
+        };
+        let ranges: Vec<Option<Any>> = anchors.iter().map(range).collect();
+        if ranges.iter().any(Option::is_some) {
+            let ranges = ranges.into_iter().zip(anchors.iter());
+            let ranges = ranges.map(|(now, was)| now.unwrap_or_else(|| was.clone()));
+            renewed.push((comment, ranges.collect()));
+        }
+    }
+    renewed
 }
 
 /// Every sticky position the document anchors outside its text, by story: comment range bounds
@@ -1127,11 +1267,13 @@ impl UndoSession {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use yrs::types::Attrs;
+
     use super::*;
     use crate::format::Patch;
     use crate::{
         EditCtx, FormatPolicy, MergeDirection, ParaAttrDelta, ParaSelector, ParagraphSnapshot,
-        Position, StoryRange,
+        Position, RawOp, SegmentContent, StoryRange,
     };
 
     #[test]
@@ -1726,6 +1868,270 @@ mod tests {
             assert!(undo.redo());
             agree(&doc, &other);
         }
+    }
+
+    fn comment(doc: &EditingDoc, from: u32, to: u32) -> String {
+        let range = StoryRange::new(BODY, from, to);
+        doc.add_comment(&[range], "Ada", "2026-01-01T00:00:00Z", Any::from("Why?"))
+            .unwrap()
+    }
+
+    fn delete(doc: &EditingDoc, from: u32, to: u32, now: &AtomicU64) {
+        let range = StoryRange::new(BODY, from, to);
+        doc.delete_range(&EditCtx::local("", ""), range).unwrap();
+        now.fetch_add(600, Ordering::Relaxed);
+    }
+
+    /// Where the comment `id` stands for `doc`, for `other` and for whoever opens the document now.
+    fn about(doc: &EditingDoc, other: &EditingDoc, id: &str) -> [Vec<(u32, u32)>; 3] {
+        let opened = EditingDoc::new(400);
+        opened
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        [doc, other, &opened].map(|doc| {
+            let ranges = doc.resolve_comment(id).unwrap();
+            ranges
+                .iter()
+                .map(|range| (range.start, range.end))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_comment_is_about_the_same_words_for_everybody_after_undo() {
+        // "Alpha", "Beta", "Gamma" and "Delta", each in a line.
+        for (ranges, deleted) in [
+            (&[(1, 4)][..], &[(1, 4)][..]),
+            (&[(1, 4)], &[(0, 5)]),
+            (&[(1, 4)], &[(2, 3)]),
+            (&[(1, 5)], &[(1, 3), (1, 3)]),
+            (&[(1, 5)], &[(3, 5), (1, 3)]),
+            (&[(1, 8)], &[(3, 7)]),
+            (&[(1, 8)], &[(0, 9)]),
+            (&[(1, 4), (2, 4)], &[(1, 4)]),
+            (&[(1, 4), (7, 9)], &[(1, 4)]),
+        ] {
+            let (doc, undo, now) = headings();
+            let other = EditingDoc::new(300);
+            let ids: Vec<String> = (ranges.iter())
+                .map(|(from, to)| comment(&doc, *from, *to))
+                .collect();
+            now.fetch_add(600, Ordering::Relaxed);
+            agree(&doc, &other);
+            let all = || -> Vec<_> { ids.iter().map(|id| about(&doc, &other, id)).collect() };
+            let opened = all();
+            for (range, [own, ..]) in ranges.iter().zip(&opened) {
+                assert_eq!(own, &[*range]);
+            }
+            let mut states = vec![opened];
+            for (from, to) in deleted {
+                delete(&doc, *from, *to, &now);
+                agree(&doc, &other);
+                states.push(all());
+            }
+            for _ in 0..2 {
+                for state in states.iter().rev().skip(1) {
+                    assert!(undo.undo());
+                    agree(&doc, &other);
+                    assert_eq!(&all(), state, "{ranges:?} {deleted:?}");
+                }
+                for state in &states[1..] {
+                    assert!(undo.redo());
+                    agree(&doc, &other);
+                    assert_eq!(&all(), state, "{ranges:?} {deleted:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_that_undo_takes_away_comes_back_about_the_same_words() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        let end = doc.story_len(BODY).unwrap() - 1;
+        append(&doc, BODY, " new");
+        now.fetch_add(600, Ordering::Relaxed);
+        let id = comment(&doc, end + 1, end + 4);
+        now.fetch_add(600, Ordering::Relaxed);
+        delete(&doc, end, end + 4, &now);
+        agree(&doc, &other);
+        while undo.undo() {
+            agree(&doc, &other);
+        }
+        assert!(doc.resolve_comment(&id).is_err());
+        assert!(undo.redo() && undo.redo());
+        agree(&doc, &other);
+        let words = || vec![(end + 1, end + 4)];
+        assert_eq!(about(&doc, &other, &id), [words(), words(), words()]);
+        assert!(undo.redo() && undo.undo());
+        agree(&doc, &other);
+        assert_eq!(about(&doc, &other, &id), [words(), words(), words()]);
+    }
+
+    #[test]
+    fn a_comment_moved_before_its_words_were_deleted_can_be_moved_back() {
+        // Alone first, then in one transaction with a kept mark, where either root is told last.
+        let mut last = HashSet::new();
+        for round in 0..32 {
+            let (doc, undo, now) = headings();
+            let other = EditingDoc::new(300);
+            let id = comment(&doc, 0, 5);
+            now.fetch_add(600, Ordering::Relaxed);
+            let told = Arc::new(Mutex::new(""));
+            let _told = [COMMENTS, crate::RAW_INLINES].map(|root| {
+                let told = Arc::clone(&told);
+                let map = doc.yrs_doc().transact().get_map(root).unwrap();
+                map.observe_deep(move |_, _| *told.lock().unwrap() = root)
+            });
+            {
+                let mut txn = doc.yrs_doc().transact_mut_with(doc.client_id());
+                let story = crate::story_text(&txn, BODY).unwrap();
+                let start = sticky_index(&story, &txn, 6, Assoc::After).unwrap();
+                let end = sticky_index(&story, &txn, 10, Assoc::Before).unwrap();
+                let ranges = Any::Array(Arc::from([crate::anchor_value(BODY, &start, &end)]));
+                let comments = txn.get_map(COMMENTS).unwrap();
+                let moved = comments.get(&txn, &id).unwrap().cast::<MapRef>().unwrap();
+                moved.insert(&mut txn, "anchors", ranges);
+                if round > 0 {
+                    let kept = txn.get_map(crate::RAW_INLINES).unwrap();
+                    kept.insert(&mut txn, "mark", Any::Null);
+                }
+            }
+            last.insert(*told.lock().unwrap());
+            now.fetch_add(600, Ordering::Relaxed);
+            delete(&doc, 6, 10, &now);
+            agree(&doc, &other);
+            let own = || about(&doc, &other, &id)[0].clone();
+            for _ in 0..2 {
+                assert!(undo.undo());
+                agree(&doc, &other);
+                assert_eq!(own(), [(6, 10)]);
+                assert!(undo.undo());
+                agree(&doc, &other);
+                assert_eq!(about(&doc, &other, &id), [[(0, 5)], [(0, 5)], [(0, 5)]]);
+                assert!(undo.redo());
+                agree(&doc, &other);
+                assert_eq!(own(), [(6, 10)]);
+                assert!(undo.redo());
+                agree(&doc, &other);
+            }
+        }
+        assert_eq!(last, HashSet::from([COMMENTS, crate::RAW_INLINES]));
+    }
+
+    #[test]
+    fn a_comment_that_arrives_between_two_undos_keeps_its_letter() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        agree(&doc, &other);
+        let id = comment(&other, 1, 2);
+        delete(&doc, 1, 2, &now);
+        delete(&doc, 0, 1, &now);
+        assert!(undo.undo() && undo.undo());
+        agree(&doc, &other);
+        // The second letter goes again, the first one stays as it was brought back.
+        assert!(undo.redo());
+        agree(&doc, &other);
+        assert!(undo.undo());
+        agree(&doc, &other);
+        assert_eq!(about(&doc, &other, &id), [[(1, 2)], [(1, 2)], [(1, 2)]]);
+    }
+
+    #[test]
+    fn undo_leaves_the_references_behind_the_words_it_brings_back() {
+        let reference = |id: f64, attrs: Attrs| RawOp::InsertEmbed {
+            index: 5,
+            kind: "field".into(),
+            payload: vec![
+                ("modelKind".into(), Any::from("commentReference")),
+                ("commentId".into(), Any::from(id)),
+            ],
+            attrs,
+        };
+        let suggested = r#"{"id":"7","author":"Ada","date":"2026-01-01T00:00:00Z"}"#;
+        let look = Attrs::from([(crate::INS.into(), Any::from_json(suggested).unwrap())]);
+        let on_the_word = |id: &str| RawOp::SetComment {
+            id: id.into(),
+            ranges: vec![(0, 5)],
+            author: "Ada".into(),
+            date: "2026-01-01T00:00:00Z".into(),
+            body: Any::from("Why?"),
+        };
+        // Save writes a reference that strays behind what was typed beside its range.
+        for (typed, tracked, left) in [
+            (false, false, 2),
+            (false, true, 2),
+            (true, false, 0),
+            (true, true, 1),
+        ] {
+            let (doc, undo, now) = headings();
+            let other = EditingDoc::new(300);
+            let ctx = EditCtx::local("", "");
+            let ops = vec![
+                on_the_word("1"),
+                on_the_word("2"),
+                reference(2.0, if tracked { look.clone() } else { Attrs::new() }),
+                reference(1.0, Attrs::new()),
+            ];
+            doc.apply_raw_ops(BODY, ops, &ctx).unwrap();
+            if typed {
+                let behind = Position::new(BODY, 5);
+                doc.insert_text(&ctx, behind, "x", FormatPolicy::Inherit)
+                    .unwrap();
+            }
+            now.fetch_add(600, Ordering::Relaxed);
+            agree(&doc, &other);
+            delete(&doc, 0, 5, &now);
+            agree(&doc, &other);
+            assert!(undo.undo());
+            agree(&doc, &other);
+            for doc in [&doc, &other] {
+                let held = doc.story_segments(BODY).unwrap();
+                let held = held.iter().filter(|segment| {
+                    matches!(&segment.content, SegmentContent::OtherEmbed { payload, .. }
+                        if payload.get("modelKind") == Some(&Any::from("commentReference")))
+                });
+                assert_eq!(held.count(), left);
+                assert_eq!(doc.list_revisions().unwrap().len(), usize::from(tracked));
+                for id in ["1", "2"] {
+                    let ranges = doc.resolve_comment(id).unwrap();
+                    assert_eq!((ranges[0].start, ranges[0].end), (0, 5));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undo_writes_no_range_of_a_comment_whose_words_it_has_not_brought_back() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        let (kept, half) = (comment(&doc, 0, 5), comment(&doc, 6, 10));
+        now.fetch_add(600, Ordering::Relaxed);
+        agree(&doc, &other);
+        let anchors = |id: &str| {
+            let txn = doc.yrs_doc().transact();
+            let comments = txn.get_map(COMMENTS).unwrap();
+            let comment = comments.get(&txn, id).unwrap().cast::<MapRef>().unwrap();
+            comment.get(&txn, "anchors").unwrap()
+        };
+        let before = anchors(&kept);
+        // The first half goes, then the second one, and only that comes back.
+        delete(&doc, 6, 8, &now);
+        let first = anchors(&half);
+        delete(&doc, 6, 8, &now);
+        assert!(undo.undo());
+        agree(&doc, &other);
+        assert_eq!(anchors(&kept), before);
+        let start = |value: Out| {
+            let Out::Any(Any::Array(anchors)) = value else {
+                panic!("anchors are a list");
+            };
+            crate::decode_anchor(&anchors[0]).unwrap().start
+        };
+        assert_eq!(start(anchors(&half)), start(first));
+        assert!(undo.undo());
+        agree(&doc, &other);
+        assert_eq!(about(&doc, &other, &half)[1], [(6, 10)]);
     }
 
     #[test]

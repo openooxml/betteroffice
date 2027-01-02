@@ -5,7 +5,7 @@ use quick_xml::events::{BytesCData, BytesStart, BytesText, Event};
 use quick_xml::name::{Namespace, ResolveResult};
 use quick_xml::{NsReader, Reader, Writer, XmlVersion};
 
-use crate::{rezip_parts_preserving, unzip_parts};
+use crate::{rezip_parts_preserving, unzip_as_named};
 
 const CONTENT_TYPES_NAMESPACE: &[u8] =
     b"http://schemas.openxmlformats.org/package/2006/content-types";
@@ -40,7 +40,7 @@ pub fn sanitize_package_for_format(data: &[u8], expected_format: &str) -> Result
 }
 
 fn sanitize_package_inner(data: &[u8], expected_format: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut parts = unzip_parts(data)?;
+    let mut parts = unzip_as_named(data)?;
     let mut xml_budget = XmlBudget::default();
     let (detected, content_types) = if expected_format.is_some() {
         let (kind, content_types) = detect_package_kind_with_budget(&parts, &mut xml_budget)
@@ -1912,6 +1912,7 @@ fn write(writer: &mut Writer<Vec<u8>>, event: Event<'_>, path: &str) -> Result<(
 mod tests {
     use super::*;
     use crate::rezip_parts;
+    use crate::unzip_parts;
 
     fn content_types(part_name: &str, content_type: &str) -> (String, Vec<u8>) {
         (

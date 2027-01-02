@@ -661,20 +661,18 @@ impl Workbook {
                 )?;
             }
             let mut width = 0.0;
-            for piece in pieces {
-                let part = &text[piece.range];
+            for piece in &pieces {
+                let start = piece.range.start;
                 width += print_spill::bounded_width(
-                    part,
+                    &text[piece.range.clone()],
                     max_width - width,
                     piece.font_size,
                     |prefix| {
-                        fonts.fonts().measure(
-                            piece.font_family.as_deref().unwrap_or("Calibri"),
-                            piece.bold,
-                            piece.italic,
-                            prefix,
-                            piece.font_size,
-                        )
+                        let part = xlsx_render::TextPiece {
+                            range: start..start + prefix.len(),
+                            ..piece.clone()
+                        };
+                        fonts.fonts().measure_in_line(text, &pieces, &part)
                     },
                 );
                 if width >= max_width {

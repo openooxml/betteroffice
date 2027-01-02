@@ -699,8 +699,10 @@ export interface DocxCommandPayloads {
         text: string;
         replaceBefore?: string;
     };
+    /** With `cut`: the deletion of words that the clipboard has taken, an undo step of its own. */
     replaceSelection: DocxSelectionIntent & {
         text: string;
+        cut?: true;
     };
     deleteBackward: DocxSelectionIntent & {
         count?: number;
@@ -888,7 +890,12 @@ export type DocxCommandPreflightResult = {
     status: 'refused';
 }>;
 export interface DocxCommandHooks {
-    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
+    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }> | Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }>>;
     apply(command: PreparedDocxCommand, context: DocxCommandApplyContext): DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
     selection(): DocxCommandSelection | null;
     editState(): DocxEditState;
@@ -1000,11 +1007,15 @@ export interface DocxWorkerCommandState {
     };
     /** What the last local typing command wrote, until the next local command that edits or selects. */
     typed?: DocxTypedText;
-    /** The range the latest paste replaced and the document version right after it; any later edit makes it stale. */
+    /**
+     * The range the latest paste replaced and the document version right after it; any later edit makes it stale. Where the range
+     * holds a control locked against deletion that was struck already, `only` a suggestion of that author can replace the paste.
+     */
     lastPaste?: {
         range: YrsStoryRange;
         version: string;
         storedMarks: DocxStoredMarks | null;
+        only?: string;
     } | null;
     /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
     lost?: {

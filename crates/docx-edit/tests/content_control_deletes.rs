@@ -1,5 +1,6 @@
 //! Deletes over a content control follow its `w:lock` (ECMA-376 Part 1, 17.5.2.23), as Word does:
-//! an unlocked control goes with the selection around it, one locked against deletion stays.
+//! an unlocked control goes with the selection around it, one locked against deletion refuses the
+//! whole deletion, however deep it lies.
 
 #[allow(dead_code)]
 #[path = "support/structured_fixture.rs"]
@@ -8,8 +9,9 @@ mod fixture;
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::content_controls::ContentControlsOptions;
 use docx_edit::{
-    EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, ReadParagraphsRequest,
-    RichRun, SegmentContent, StoryRange, UndoSession, seed_from_docx,
+    CellLoc, EditCtx, EditFailureCode, EditRequest, EditTextView, EditingDoc, Loc, OpError,
+    OpResult, ReadParagraphsRequest, Receipt, RichRun, SegmentContent, StoryRange, TableLocator,
+    TableRange, TableReceipt, UndoSession, seed_from_docx,
 };
 use fixture::{Package, para, run};
 use serde_json::json;
@@ -59,8 +61,217 @@ fn next_paragraph(doc: &EditingDoc) -> u32 {
     doc.locate(&Loc::new("body", "00000002", 0)).unwrap().index
 }
 
-fn renders(doc: &EditingDoc) {
-    yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).unwrap();
+fn table(cell: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        para("0000000A", &run("Beside.")),
+        para("0000000B", &run("Below.")),
+        para("0000000C", &run("Last cell.")),
+    )
+}
+
+/// Bodies that hold a control with this lock at every depth, each with the paragraph "Next." last.
+fn holding(lock: &str) -> Vec<(&'static str, String)> {
+    let inline = para("00000003", &sdt(lock, &run("words")));
+    let block = sdt(lock, &para("00000003", &run("Inside.")));
+    let first = para("00000001", &run("First."));
+    let in_line = |control: String| {
+        para(
+            "00000001",
+            &format!("{}{control}{}", run("Before "), run(" after.")),
+        )
+    };
+    let around = |held: &str| format!("{first}{held}{}", para("00000004", &run("Behind.")));
+    let end = para("00000005", "");
+    [
+        ("in a line", in_line(sdt(lock, &run("words")))),
+        (
+            "in an inline control",
+            in_line(sdt(
+                "",
+                &format!("{}{}", run("cited "), sdt(lock, &run("words"))),
+            )),
+        ),
+        ("a block", around(&block)),
+        (
+            "a block behind an unlocked one",
+            around(&format!("{}{block}", sdt("", &para("00000006", "")))),
+        ),
+        ("in a block", around(&sdt("", &format!("{block}{end}")))),
+        ("in a line of a block", around(&sdt("", &inline))),
+        ("in a cell", around(&table(&format!("{block}{end}")))),
+        ("in a line of a cell", around(&table(&inline))),
+        (
+            "in a cell of a table in a block in a cell",
+            around(&table(&format!(
+                "{}{end}",
+                sdt("", &format!("{}{end}", table(&inline)))
+            ))),
+        ),
+    ]
+    .map(|(name, body)| (name, format!("{body}{}", para("00000002", &run("Next.")))))
+    .into()
+}
+
+type Deletion = fn(&EditingDoc, &EditCtx, StoryRange) -> OpResult<Receipt>;
+
+const DELETIONS: [(&str, Deletion); 5] = [
+    ("delete", |doc, ctx, range| doc.delete_range(ctx, range)),
+    ("type over", |doc, ctx, range| {
+        doc.replace_range(ctx, range, "New")
+    }),
+    ("replace with nothing", |doc, ctx, range| {
+        doc.replace_range(ctx, range, "")
+    }),
+    ("replace with runs", |doc, ctx, range| {
+        let run = RichRun {
+            text: "New".to_owned(),
+            ..RichRun::default()
+        };
+        doc.replace_range_rich(ctx, range, &[run])
+    }),
+    ("replace with empty runs", |doc, ctx, range| {
+        doc.replace_range_rich(ctx, range, &[RichRun::default()])
+    }),
+];
+
+/// Direct and suggested.
+fn contexts() -> [(bool, EditCtx); 2] {
+    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z");
+    [(false, ctx.clone()), (true, ctx.suggesting())]
+}
+
+#[test]
+fn a_control_locked_against_deletion_refuses_the_whole_deletion_at_every_depth() {
+    for lock in ["sdtLocked", "sdtContentLocked", "contentLocked", ""] {
+        let locked = lock.starts_with("sdt");
+        for (place, body) in holding(lock) {
+            for (way, delete) in DELETIONS {
+                for (suggested, ctx) in contexts() {
+                    let case = format!("{lock:?} {place}, {way}, suggested {suggested}");
+                    let doc = seeded(&body);
+                    let before = (doc.version(), doc.encode_state_as_update_v1());
+                    let range = StoryRange::new("body", 2, next_paragraph(&doc) + 2);
+                    let outcome = delete(&doc, &ctx, range);
+                    if !locked {
+                        assert!(outcome.is_ok(), "{case}: {outcome:?}");
+                        continue;
+                    }
+                    assert!(matches!(outcome, Err(OpError::LockedSdt)), "{case}");
+                    let after = (doc.version(), doc.encode_state_as_update_v1());
+                    assert!(after == before, "{case}: something was written");
+                    assert!(listed_revision_ids(&doc).is_empty(), "{case}");
+                    let text = StoryRange::new("body", 0, 2);
+                    delete(&doc, &ctx, text).unwrap_or_else(|error| panic!("{case}: {error:?}"));
+                    yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_cells_that_hold_a_control_locked_against_deletion_is_refused() {
+    type Change = fn(&EditingDoc, &EditCtx) -> OpResult<TableReceipt>;
+    fn cells(row: u32, column: u32) -> TableRange {
+        TableRange::cell(CellLoc::new("body", 0, row, column))
+    }
+    // The control lies in the first cell of a table with two rows and two columns.
+    let changes: [(&str, bool, Change); 5] = [
+        ("its row", true, |doc, ctx| {
+            doc.delete_row(ctx, &cells(0, 1))
+        }),
+        ("its column", true, |doc, ctx| {
+            doc.delete_column(ctx, &cells(1, 0))
+        }),
+        ("the table", true, |doc, ctx| {
+            doc.delete_table(ctx, &TableLocator::new("body", 0))
+        }),
+        ("the other row", false, |doc, ctx| {
+            doc.delete_row(ctx, &cells(1, 0))
+        }),
+        ("the other column", false, |doc, ctx| {
+            doc.delete_column(ctx, &cells(0, 1))
+        }),
+    ];
+    for lock in ["sdtLocked", "sdtContentLocked", "contentLocked", ""] {
+        for (place, body) in holding(lock) {
+            if !place.contains("cell") {
+                continue;
+            }
+            for (what, takes_it, change) in changes {
+                for (suggested, ctx) in contexts() {
+                    if suggested && what.contains("column") {
+                        continue;
+                    }
+                    let case = format!("{lock:?} {place}, {what}, suggested {suggested}");
+                    let doc = seeded(&body);
+                    let before = doc.encode_state_as_update_v1();
+                    let outcome = change(&doc, &ctx);
+                    if takes_it && lock.starts_with("sdt") {
+                        assert!(matches!(outcome, Err(OpError::LockedSdt)), "{case}");
+                        assert!(doc.encode_state_as_update_v1() == before, "{case}");
+                    } else {
+                        assert!(outcome.is_ok(), "{case}: {outcome:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_suggestion_passes_over_a_control_that_is_struck_already() {
+    let struck = format!(
+        r#"<w:del w:id="5" w:author="Bob" w:date="2026-01-01T00:00:00Z">{}</w:del>"#,
+        sdt(
+            "sdtLocked",
+            r#"<w:r><w:delText xml:space="preserve">gone</w:delText></w:r>"#
+        )
+    );
+    let body = para(
+        "00000001",
+        &format!("{}{struck}{}", run("A"), run(" after.")),
+    );
+    let [(_, direct), (_, suggesting)] = contexts();
+    let range = || StoryRange::new("body", 1, 4);
+    for (way, delete) in DELETIONS {
+        let doc = seeded(&body);
+        let before = doc.encode_state_as_update_v1();
+        let outcome = delete(&doc, &direct, range());
+        assert!(matches!(outcome, Err(OpError::LockedSdt)), "{way}");
+        assert!(doc.encode_state_as_update_v1() == before, "{way}");
+        delete(&doc, &suggesting, range()).unwrap_or_else(|error| panic!("{way}: {error:?}"));
+        assert_eq!(controls(&doc), 1, "{way}");
+        assert!(listed_revision_ids(&doc).len() > 1, "{way}");
+    }
+}
+
+#[test]
+fn a_suggestion_passes_over_a_row_that_is_struck_already() {
+    let struck = format!(
+        r#"<w:tr><w:trPr><w:del w:id="5" w:author="Bob" w:date="2026-01-01T00:00:00Z"/></w:trPr><w:tc>{}</w:tc></w:tr>"#,
+        para("0000000A", &sdt("sdtLocked", &run("gone")))
+    );
+    let body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>{struck}<w:tr><w:tc>{}</w:tc></w:tr></w:tbl>{}"#,
+        para("0000000B", &run("Row")),
+        para("00000002", &run("Next."))
+    );
+    let [(_, direct), (_, suggesting)] = contexts();
+    let table = TableLocator::new("body", 0);
+    let doc = seeded(&body);
+    assert!(matches!(
+        doc.delete_table(&direct, &table),
+        Err(OpError::LockedSdt)
+    ));
+    doc.delete_table(&suggesting, &table).unwrap();
+    let first = TableRange::cell(CellLoc::new("body", 0, 0, 0));
+    assert!(matches!(
+        doc.delete_row(&direct, &first),
+        Err(OpError::LockedSdt)
+    ));
+    doc.delete_row(&suggesting, &first).unwrap();
 }
 
 fn controls(doc: &EditingDoc) -> usize {
@@ -107,13 +318,11 @@ fn segment_order(doc: &EditingDoc) -> Vec<String> {
         .collect()
 }
 
-fn assert_tracked_control_delete(doc: &EditingDoc, control: &str, control_deleted: bool) {
+fn assert_tracked_control_delete(doc: &EditingDoc) {
     let segments = doc.story_segments("body").unwrap();
     assert_eq!(
         segment_order(doc),
-        [
-            "Before ", control, " after.", "00000001", "Next.", "00000002"
-        ]
+        ["Before ", "sdt", " after.", "00000001", "Next.", "00000002"]
     );
     let revision_ids: Vec<_> = segments
         .iter()
@@ -128,7 +337,7 @@ fn assert_tracked_control_delete(doc: &EditingDoc, control: &str, control_delete
         })
         .collect();
     let deleted: Vec<_> = revision_ids.iter().map(Option::is_some).collect();
-    assert_eq!(deleted, [true, control_deleted, true, false, false, false]);
+    assert_eq!(deleted, [true, true, true, false, false, false]);
     assert_eq!(revision_ids[0], revision_ids[2]);
 }
 
@@ -160,20 +369,6 @@ fn deleting_a_paragraph_takes_an_unlocked_control_with_it() {
 }
 
 #[test]
-fn deleting_a_paragraph_keeps_a_control_locked_against_deletion() {
-    for lock in ["sdtLocked", "sdtContentLocked"] {
-        let doc = open(lock);
-        doc.delete_range(
-            &EditCtx::local("", ""),
-            StoryRange::new("body", 0, PARAGRAPH),
-        )
-        .unwrap();
-        assert_eq!(accepted(&doc), ["\u{FFFC}Next."], "{lock}");
-        assert_eq!(controls(&doc), 1, "{lock}");
-    }
-}
-
-#[test]
 fn a_range_delete_removes_an_unlocked_control_holding_an_ole_object() {
     let doc = open_holding(&sdt("unlocked", OLE));
     let segments = doc.story_segments("body").unwrap();
@@ -200,79 +395,56 @@ fn a_range_delete_removes_a_control_with_an_unknown_lock_value() {
 }
 
 #[test]
-fn typing_over_a_locked_control_keeps_it_after_the_new_text() {
-    let doc = open("sdtLocked");
-    doc.replace_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, WORDS),
-        "New",
-    )
-    .unwrap();
-    assert_eq!(accepted(&doc), ["New\u{FFFC}", "Next."]);
-    assert_eq!(controls(&doc), 1);
+fn an_empty_replacement_over_a_control_leaves_what_a_deletion_leaves() {
+    let body = format!(
+        "{}{}",
+        sdt("", &para("00000003", &run("Inside."))),
+        para("00000002", &run("Next."))
+    );
+    let results = DELETIONS
+        .iter()
+        .filter(|(way, _)| *way == "delete" || way.contains("nothing") || way.contains("empty"))
+        .map(|(_, delete)| {
+            let doc = seeded(&body);
+            let range = StoryRange::new("body", 0, 3);
+            let receipt = delete(&doc, &EditCtx::local("", ""), range).unwrap();
+            (segment_order(&doc), receipt.range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].0, ["xt.", "00000002"]);
+    assert!(results.iter().all(|result| *result == results[0]));
 }
 
 #[test]
-fn a_tracked_deletion_does_not_mark_a_locked_control_deleted() {
-    for (lock, left, control) in [("", "", "sdt"), ("sdtLocked", "\u{FFFC}", "sdt:sdtLocked")] {
-        let doc = open(lock);
-        let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-        doc.delete_range(&ctx, StoryRange::new("body", 0, WORDS))
+fn text_typed_over_a_control_and_a_paragraph_keeps_the_block_behind_them() {
+    let table = table(&para("00000004", &run("Cell.")));
+    let control = sdt("unlocked", &para("00000004", &run("Unlocked.")));
+    for (kind, block) in [("table", table), ("blockSdt:unlocked", control)] {
+        let doc = seeded(&format!(
+            "{}{}{block}{}",
+            sdt("", &para("00000003", &run("Inside."))),
+            para("00000001", &run("Old")),
+            para("00000002", &run("Tail."))
+        ));
+        let range = StoryRange::new("body", 0, next_paragraph(&doc));
+        doc.replace_range(&EditCtx::local("", ""), range, "New")
             .unwrap();
-        assert_eq!(accepted(&doc)[0], left, "{lock}");
-        assert_tracked_control_delete(&doc, control, lock.is_empty());
+        assert_eq!(
+            segment_order(&doc),
+            ["New", "00000001", kind, "Tail.", "00000002"]
+        );
     }
 }
 
 #[test]
-fn a_tracked_deletion_of_only_a_locked_control_reports_no_revision() {
-    let doc = seeded(&para("00000001", &sdt("sdtLocked", &run("x"))));
+fn a_tracked_deletion_marks_an_unlocked_control_deleted() {
+    let doc = open("");
     let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    let receipt = doc
-        .delete_range(&ctx, StoryRange::new("body", 0, 1))
+    doc.delete_range(&ctx, StoryRange::new("body", 0, WORDS))
         .unwrap();
-    assert_eq!(segment_order(&doc), ["sdt:sdtLocked", "00000001"]);
-    assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
-    assert!(receipt.revision_ids.is_empty());
-}
-
-#[test]
-fn a_tracked_deletion_of_a_locked_control_and_text_reports_the_text_revision() {
-    let doc = open("sdtLocked");
-    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    let receipt = doc
-        .delete_range(&ctx, StoryRange::new("body", 7, WORDS))
-        .unwrap();
-    assert_eq!(accepted(&doc)[0], "Before \u{FFFC}");
-    assert_eq!(receipt.revision_ids.len(), 1);
-    assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
-}
-
-#[test]
-fn a_tracked_replacement_of_only_a_locked_control_reports_only_the_insertion() {
-    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    for rich in [false, true] {
-        for text in ["New", ""] {
-            let doc = open("sdtLocked");
-            let range = StoryRange::new("body", 7, 8);
-            let receipt = if rich {
-                doc.replace_range_rich(
-                    &ctx,
-                    range,
-                    &[RichRun {
-                        text: text.to_owned(),
-                        ..RichRun::default()
-                    }],
-                )
-            } else {
-                doc.replace_range(&ctx, range, text)
-            }
-            .unwrap();
-            assert_eq!(accepted(&doc)[0], format!("Before \u{FFFC}{text} after."));
-            assert_eq!(receipt.revision_ids, listed_revision_ids(&doc));
-            assert_eq!(receipt.revision_ids.len(), usize::from(!text.is_empty()));
-        }
-    }
+    assert_eq!(accepted(&doc)[0], "");
+    assert_tracked_control_delete(&doc);
 }
 
 #[test]
@@ -329,217 +501,6 @@ fn an_edit_batch_refuses_to_delete_a_control_locked_against_deletion() {
         .unwrap_err();
     assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
     assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
-}
-
-#[test]
-fn typing_over_a_selection_led_by_a_locked_block_control_puts_the_text_after_it() {
-    let doc = seeded(&format!(
-        "{}{}{}{}",
-        sdt("sdtLocked", &para("00000003", &run("Inside."))),
-        para("00000001", &run("Old.")),
-        sdt("sdtContentLocked", &para("00000004", &run("Also inside."))),
-        para("00000002", &run("Next."))
-    ));
-    let next = next_paragraph(&doc);
-    doc.replace_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, next + 3),
-        "New",
-    )
-    .unwrap();
-    renders(&doc);
-    assert_eq!(controls(&doc), 2);
-    assert_eq!(
-        segment_order(&doc),
-        [
-            "blockSdt:sdtLocked",
-            "New",
-            "00000001",
-            "blockSdt:sdtContentLocked",
-            "xt.",
-            "00000002"
-        ]
-    );
-}
-
-#[test]
-fn replacing_after_a_kept_block_preserves_the_paragraph_before_an_unlocked_control() {
-    let doc = seeded(&format!(
-        "{}{}{}{}",
-        sdt("sdtLocked", &para("00000003", &run("Inside."))),
-        para("00000001", &run("abc")),
-        sdt("unlocked", &para("00000004", &run("Unlocked."))),
-        para("00000002", &run("Next."))
-    ));
-    doc.replace_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, next_paragraph(&doc)),
-        "New",
-    )
-    .unwrap();
-    assert_eq!(
-        segment_order(&doc),
-        [
-            "blockSdt:sdtLocked",
-            "New",
-            "00000001",
-            "blockSdt:unlocked",
-            "Next.",
-            "00000002"
-        ]
-    );
-}
-
-#[test]
-fn replacing_after_a_kept_block_preserves_the_paragraph_before_a_table() {
-    let cell = para("00000004", &run("Cell."));
-    let body = format!(
-        r#"{}{}<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>{}"#,
-        sdt("sdtLocked", &para("00000003", &run("Inside."))),
-        para("00000001", &run("Old")),
-        para("00000002", &run("Tail.")),
-    );
-    for leading in [String::new(), sdt("", &para("00000005", &run("Before.")))] {
-        let doc = seeded(&format!("{leading}{body}"));
-        doc.replace_range(
-            &EditCtx::local("", ""),
-            StoryRange::new("body", 0, next_paragraph(&doc)),
-            "New",
-        )
-        .unwrap();
-        assert_eq!(
-            segment_order(&doc),
-            [
-                "blockSdt:sdtLocked",
-                "New",
-                "00000001",
-                "table",
-                "Tail.",
-                "00000002"
-            ]
-        );
-    }
-}
-
-#[test]
-fn an_empty_replacement_leaves_the_same_caret_as_deletion() {
-    let body = format!(
-        "{}{}",
-        sdt("sdtLocked", &para("00000003", &run("Inside."))),
-        para("00000002", &run("Next."))
-    );
-    let ctx = EditCtx::local("", "");
-    let range = StoryRange::new("body", 0, 3);
-    let deleted = seeded(&body).delete_range(&ctx, range.clone()).unwrap();
-    for rich in [false, true] {
-        let doc = seeded(&body);
-        let receipt = if rich {
-            doc.replace_range_rich(
-                &ctx,
-                range.clone(),
-                &[RichRun::default(), RichRun::default()],
-            )
-        } else {
-            doc.replace_range(&ctx, range.clone(), "")
-        }
-        .unwrap();
-        assert_eq!(
-            segment_order(&doc),
-            ["blockSdt:sdtLocked", "xt.", "00000002"]
-        );
-        assert_eq!(receipt.range, deleted.range);
-        assert_eq!(
-            receipt.range.unwrap().start,
-            Loc::new("body", "00000002", 0)
-        );
-    }
-}
-
-#[test]
-fn a_control_holding_one_locked_against_deletion_is_kept_with_it() {
-    let nested = sdt(
-        "",
-        &format!("{}{}", run("cited "), sdt("sdtLocked", &run("words"))),
-    );
-    let doc = open_holding(&nested);
-    let refusal = doc
-        .apply_edits(&delete_first_paragraph(&doc), &UndoSession::new())
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
-    assert_eq!(accepted(&doc), ["Before \u{FFFC} after.", "Next."]);
-    doc.delete_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, PARAGRAPH),
-    )
-    .unwrap();
-    assert_eq!(accepted(&doc), ["\u{FFFC}Next."]);
-}
-
-#[test]
-fn replacing_adjacent_unlocked_and_locked_blocks_puts_text_after_the_locked_block() {
-    let body = format!(
-        "{}{}{}",
-        sdt("", &para("00000003", &run("Unlocked."))),
-        sdt("sdtLocked", &para("00000004", &run("Locked."))),
-        para("00000002", &run("Next."))
-    );
-    for rich in [false, true] {
-        let doc = seeded(&body);
-        let ctx = EditCtx::local("", "");
-        let range = StoryRange::new("body", 0, 2);
-        if rich {
-            doc.replace_range_rich(
-                &ctx,
-                range,
-                &[RichRun {
-                    text: "New".to_owned(),
-                    ..RichRun::default()
-                }],
-            )
-        } else {
-            doc.replace_range(&ctx, range, "New")
-        }
-        .unwrap();
-        renders(&doc);
-        let segments = doc.story_segments("body").unwrap();
-        assert!(matches!(
-            &segments[0].content,
-            SegmentContent::OtherEmbed { kind, payload }
-                if kind == "blockSdt" && payload.get("lock") == Some(&Any::from("sdtLocked"))
-        ));
-        assert_eq!(accepted(&doc), ["NewNext."]);
-        assert_eq!(controls(&doc), 1);
-    }
-}
-
-#[test]
-fn deleting_across_many_locked_inline_controls_removes_every_text_gap() {
-    const COUNT: usize = 200;
-    let content = format!("{}{}", sdt("sdtLocked", &run("Inside.")), run("gap"));
-    let doc = seeded(&para("00000001", &content.repeat(COUNT)));
-    doc.delete_range(
-        &EditCtx::local("", ""),
-        StoryRange::new("body", 0, doc.story_len("body").unwrap() - 1),
-    )
-    .unwrap();
-    assert_eq!(accepted(&doc), ["\u{FFFC}".repeat(COUNT)]);
-    assert_eq!(controls(&doc), COUNT);
-}
-
-#[test]
-fn deleting_an_unlocked_block_removes_its_locked_child_with_it() {
-    let child = para("00000003", &sdt("sdtLocked", &run("Inside.")));
-    let doc = seeded(&format!(
-        "{}{}",
-        sdt("", &child),
-        para("00000002", &run("Next."))
-    ));
-    assert_eq!(controls(&doc), 2);
-    doc.delete_range(&EditCtx::local("", ""), StoryRange::new("body", 0, 1))
-        .unwrap();
-    assert_eq!(controls(&doc), 0);
-    assert_eq!(accepted(&doc), ["Next."]);
 }
 
 #[test]
@@ -649,38 +610,4 @@ fn deleting_own_insertion_beside_own_deletion_names_that_deletion() {
     assert_eq!(accepted(&doc), ["after."]);
     assert_eq!(receipt.revision_ids, deleted.revision_ids);
     names_only_listed(&doc, &receipt.revision_ids);
-}
-
-#[test]
-fn an_empty_replacement_of_locked_controls_around_own_insertion_names_no_revision() {
-    let ctx = EditCtx::local("Ada", "2026-12-03T00:00:00Z").suggesting();
-    let controls = format!(
-        "{}{}",
-        sdt("sdtLocked", &run("one")),
-        sdt("sdtLocked", &run("two"))
-    );
-    for mode in ["delete", "plain", "rich"] {
-        let doc = open_holding(&controls);
-        doc.replace_range(&ctx, StoryRange::new("body", 8, 8), "Z")
-            .unwrap();
-        assert_eq!(
-            accepted(&doc)[0],
-            "Before \u{FFFC}Z\u{FFFC} after.",
-            "{mode}"
-        );
-        let range = StoryRange::new("body", 7, 10);
-        let receipt = match mode {
-            "delete" => doc.delete_range(&ctx, range),
-            "plain" => doc.replace_range(&ctx, range, ""),
-            _ => doc.replace_range_rich(&ctx, range, &[RichRun::default()]),
-        }
-        .unwrap();
-        assert_eq!(
-            accepted(&doc)[0],
-            "Before \u{FFFC}\u{FFFC} after.",
-            "{mode}"
-        );
-        assert!(receipt.revision_ids.is_empty(), "{mode}");
-        names_only_listed(&doc, &receipt.revision_ids);
-    }
 }

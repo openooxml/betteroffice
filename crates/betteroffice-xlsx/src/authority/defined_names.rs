@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use xlsx_model::old_text_record;
 
 use super::*;
 
@@ -11,14 +11,19 @@ pub(crate) const FILTER_DATABASE_NAME: &str = "_xlnm._FilterDatabase";
 
 /// One name's value in the shared document, for a source name edited or a name
 /// no source holds. `seq` orders new names and means nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 struct NameEdit {
     name: String,
     formula: String,
     hidden: bool,
     seq: u64,
 }
+
+old_text_record!(closed NameEdit {
+    name "name", formula "formula", hidden "hidden", seq "seq",
+});
 
 /// The edits and tombstones the document holds over the source table, by
 /// identity, `{scope}/{folded}`. A live edit outranks a live tombstone, so a
@@ -83,8 +88,8 @@ impl NameOverlay {
             let Out::Any(Any::String(json)) = value else {
                 return Err(format!("defined name {key} is not a string"));
             };
-            let edit: NameEdit = serde_json::from_str(&json)
-                .map_err(|error| format!("invalid defined name {key}: {error}"))?;
+            let edit: NameEdit =
+                from_text(&json).map_err(|error| format!("invalid defined name {key}: {error}"))?;
             if edit.name.to_ascii_lowercase() != folded {
                 return Err(format!("defined name {key} holds {}", edit.name));
             }
@@ -251,7 +256,7 @@ pub(super) fn sync_defined_names(
             hidden: defined.hidden,
             seq,
         };
-        let json = serde_json::to_string(&edit)
+        let json = to_checked_text(&edit)
             .map_err(|error| format!("cannot encode defined name: {error}"))?;
         names.insert(txn, format!("{EDIT_PREFIX}{identity}"), json);
         names.remove(txn, &format!("{TOMBSTONE_PREFIX}{identity}"));
@@ -352,6 +357,22 @@ mod tests {
 
     fn json(edit: &NameEdit) -> Any {
         Any::String(serde_json::to_string(edit).unwrap().into())
+    }
+
+    #[test]
+    fn a_name_edit_keeps_its_text_and_refuses_another() {
+        let edit = edit("Rate", "Data!$A$1", 4);
+        let text = r#"{"name":"Rate","formula":"Data!$A$1","hidden":false,"seq":4}"#;
+        assert_eq!(to_text(&edit), text);
+        assert_eq!(serde_json::to_string(&edit).unwrap(), text);
+        assert_eq!(from_text(text), Ok(edit));
+        for (damaged, error) in [
+            (text.replace('}', ",\"more\":1}"), "unknown field `more`"),
+            (text.replace(",\"seq\":4", ""), "missing field `seq`"),
+        ] {
+            let refusal = from_text::<NameEdit>(&damaged).unwrap_err();
+            assert!(refusal.contains(error), "{damaged}: {refusal}");
+        }
     }
 
     #[test]

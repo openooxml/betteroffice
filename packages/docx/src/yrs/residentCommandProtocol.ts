@@ -524,7 +524,8 @@ export interface DocxCommandPayloads {
    * text is there. An input method's composition is typed this way, a step at a time.
    */
   insertText: DocxSelectionIntent & { text: string; replaceBefore?: string };
-  replaceSelection: DocxSelectionIntent & { text: string };
+  /** With `cut`: the deletion of words that the clipboard has taken, an undo step of its own. */
+  replaceSelection: DocxSelectionIntent & { text: string; cut?: true };
   deleteBackward: DocxSelectionIntent & { count?: number };
   deleteForward: DocxSelectionIntent & { count?: number };
   paragraphBreak: DocxSelectionIntent;
@@ -694,8 +695,10 @@ export type DocxCommandPreflightResult =
   | Extract<DocxCommandApplyResult, { status: 'refused' }>;
 
 export interface DocxCommandHooks {
+  /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
   preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext):
-    DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }> |
+    Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }>>;
   apply(command: PreparedDocxCommand, context: DocxCommandApplyContext):
     DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
   selection(): DocxCommandSelection | null;
@@ -829,8 +832,11 @@ export interface DocxWorkerCommandState {
   remoteMerges?: { from: number; to: number };
   /** What the last local typing command wrote, until the next local command that edits or selects. */
   typed?: DocxTypedText;
-  /** The range the latest paste replaced and the document version right after it; any later edit makes it stale. */
-  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null } | null;
+  /**
+   * The range the latest paste replaced and the document version right after it; any later edit makes it stale. Where the range
+   * holds a control locked against deletion that was struck already, `only` a suggestion of that author can replace the paste.
+   */
+  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null; only?: string } | null;
   /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
   lost?: { version: string; here?: string };
 }

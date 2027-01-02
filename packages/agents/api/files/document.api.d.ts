@@ -229,6 +229,8 @@ export declare class DocxAgentDocument {
     private previewOffset;
     private commit;
     private plan;
+    /** `bytes` with the part names a save gives, which a source may not have. */
+    private underUsualPartNames;
     private checkCommentPart;
     private commentBaselineBytes;
     private tableStyles;

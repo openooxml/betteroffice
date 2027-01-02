@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Diese Arbeitsmappe konnte nicht geöffnet werden",
     "openErrorDescription": "Die Datei ist möglicherweise beschädigt oder verwendet etwas, das dieser Editor noch nicht lesen kann.",
+    "joinError": "Beitritt zur gemeinsamen Arbeitsmappe nicht möglich",
+    "joinErrorDescription": "Die Datei selbst ist in Ordnung, aber die Änderungen der anderen konnten nicht geladen werden. Bitten Sie jemanden von ihnen, Ihnen eine Kopie zu schicken.",
     "stoppedError": "Im Editor ist ein Problem aufgetreten",
     "stoppedErrorDescription": "Öffnen Sie die Arbeitsmappe erneut, um die Bearbeitung fortzusetzen.",
     "recoveryDescription": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Arbeitsmappe herunter, um Ihre Änderungen zu behalten.",

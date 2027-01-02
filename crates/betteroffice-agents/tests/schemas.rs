@@ -11,8 +11,8 @@ use std::path::Path;
 use ask::{Asked, names_in, names_of, refusal};
 use betteroffice_agents::{
     CheckRequest, CommentOptions, CompareOptions, DryRunRequest, GrepOptions, ReadFrom,
-    ReadOptions, RenderAround, RenderChange, RenderLabeled, docx, docx_schemas, pptx, pptx_schemas,
-    xlsx, xlsx_schemas,
+    ReadOptions, RenderAround, RenderChange, RenderLabeled, VerifyOptions, docx, docx_schemas,
+    pptx, pptx_schemas, xlsx, xlsx_schemas,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -74,8 +74,11 @@ fn docx_requests() -> Requests {
             steps(ask!(DryRunRequest<docx_edit::EditStep>), &text),
         ),
         ("accept", ask!(docx::AcceptOptions).schema()),
+        ("verify", ask!(VerifyOptions).schema()),
         ("comments", ask!(CommentOptions).schema()),
         ("outline", ask!(docx::OutlineOptions).schema()),
+        ("overview", ask!(docx::OverviewOptions).schema()),
+        ("list", ask!(docx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(ReadOptions).schema()),
         ("readFrom", ask!(ReadFrom<docx::Anchor>).schema()),
@@ -105,6 +108,7 @@ fn xlsx_requests() -> Requests {
         ("comments", ask!(CommentOptions).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(xlsx::OutlineOptions).schema()),
+        ("list", ask!(xlsx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(xlsx::ReadOptions).schema()),
         ("readFrom", ask!(xlsx::ReadFrom).schema()),
@@ -155,8 +159,10 @@ fn pptx_requests() -> Requests {
         ),
         ("dryRun", steps.schema()),
         ("comments", ask!(CommentOptions).schema()),
+        ("addComment", ask!(pptx::NewComment).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(pptx::OutlineOptions).schema()),
+        ("list", ask!(pptx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(ReadOptions).schema()),
         ("readFrom", ask!(ReadFrom<pptx::Anchor>).schema()),

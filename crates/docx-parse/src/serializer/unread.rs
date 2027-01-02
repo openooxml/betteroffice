@@ -272,10 +272,40 @@ pub(super) fn keep(
 /// `xml`, a part written whole, with what the model leaves out of the paragraphs of `source`: the
 /// paragraph itself where `part` names it unedited, by ordinal and by the ID it is written with.
 pub(super) fn keep_unedited(source: &str, part: &S13TouchedPart, xml: String) -> String {
+    let source = part.opened.as_deref().unwrap_or(source);
     match with_unedited(source, part, &xml) {
         Some(whole) => whole,
         None => xml,
     }
+}
+
+/// Each of `names` with the paragraph of `xml` it stands for, in the stories that have as many
+/// paragraphs as names: a save leaves none out and may add one, so these are the same ones.
+fn named<'n>(
+    names: &'n [(Option<String>, Vec<Option<String>>)],
+    xml: &str,
+    written: &[ParagraphOccurrence],
+) -> Vec<(&'n str, usize)> {
+    let mut stories: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    let mut end = 0;
+    let lines = written.iter().enumerate().filter(|_| !names.is_empty());
+    for (at, line) in lines {
+        // One inside another stands in a text box.
+        if line.tag.start >= end {
+            end = paragraph_span(xml, line).map_or(line.tag.end, |span| span.end);
+            let story = stories.entry(line.item_id.as_deref());
+            story.or_default().push(at);
+        }
+    }
+    let of_story = |(note, names): &'n (Option<String>, Vec<Option<String>>)| {
+        let lines = stories.get(&note.as_deref())?;
+        let named = names.iter().zip(lines.iter().copied());
+        let named = named.filter_map(|(name, at)| Some((name.as_deref()?, at)));
+        (names.len() == lines.len()).then_some(named)
+    };
+    let named = names.iter().filter_map(of_story).flatten();
+    let nameless = named.filter(|(_, at)| written[*at].para_id.is_none());
+    nameless.collect()
 }
 
 fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<String> {
@@ -292,13 +322,20 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
             place.and_modify(|at| *at = None).or_insert(Some(at));
         }
     }
+    for (name, at) in named(&part.names, xml, &written) {
+        let place = places.entry(name.to_owned());
+        place.and_modify(|at| *at = None).or_insert(Some(at));
+    }
     let paragraph = |ordinal: u32| {
         let occurrence = occurrences.get(ordinal as usize)?;
         Some(&source[paragraph_span(source, occurrence)?])
     };
     let mut spans = BTreeMap::new();
     let mut kept = HashMap::new();
-    let place_of = |id: &str| *places.get(&id.to_ascii_uppercase())?;
+    let place_of = |id: &str| {
+        let named = places.get(id);
+        *named.or_else(|| places.get(&id.to_ascii_uppercase()))?
+    };
     let span_of = |id: &str| paragraph_span(xml, &written[place_of(id)?]);
     let mut stand: HashMap<u32, usize> = HashMap::new();
     let bound = |line: &str| {
@@ -740,7 +777,11 @@ impl Content {
                     let end = tags
                         .get(index + 1)
                         .map_or(tag.range.end, |next| next.range.start);
-                    let text = unescaped(xml, tag.range.end..end)?;
+                    let text = if xml[tag.range.end..end].contains('<') {
+                        super::field_data::text_in(&xml[tag.range.end..end])
+                    } else {
+                        unescaped(xml, tag.range.end..end)?
+                    };
                     text.chars().for_each(|next| add(What::Character(next)));
                     None
                 }
@@ -1205,6 +1246,59 @@ mod tests {
                 ..S13TouchedPart::default()
             };
             assert_eq!(&keep_unedited(&source, &part, xml.clone()), whole);
+        }
+    }
+
+    #[test]
+    fn a_line_without_an_id_goes_by_its_name_where_it_reads_as_its_source() {
+        let part = |lines: &[&str]| {
+            let lines = lines.iter().map(|inner| format!("<w:p>{inner}</w:p>"));
+            let lines: String = lines.collect();
+            format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{lines}</w:document>"#
+            )
+        };
+        let words = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let (own, other) = (words("first"), words("other"));
+        let held = format!("{own}{}", change("ins", FIELD));
+        let (source, xml) = (part(&[&held, &other]), part(&[&own, &other]));
+        let stayed = S13StayedUnits {
+            width: 5,
+            runs: vec![S13StayedRun {
+                from: 0,
+                to: 5,
+                at: 0,
+                width: 5,
+                paragraph: S13WrittenParagraph::Source(0),
+            }],
+            ..S13StayedUnits::default()
+        };
+        let edited = S13EditedLines {
+            stayed: vec![stayed],
+            edited: vec![(0, "#a".to_owned())],
+            made: Vec::new(),
+        };
+        for (names, whole) in [
+            (&["#a", "#b"][..], &source),
+            (&["#b", "#a"], &xml),
+            (&["#a"], &xml),
+            (&["#a", "#b", "#c"], &xml),
+        ] {
+            let names = names.iter().map(|name| Some((*name).to_owned())).collect();
+            let names = vec![(None, names)];
+            let unedited = S13TouchedPart {
+                unedited: vec![(0, "#a".to_owned())],
+                names: names.clone(),
+                ..S13TouchedPart::default()
+            };
+            let edited = S13TouchedPart {
+                lines: Some(edited.clone()),
+                names,
+                ..S13TouchedPart::default()
+            };
+            for part in [unedited, edited] {
+                assert_eq!(&keep_unedited(&source, &part, xml.clone()), whole);
+            }
         }
     }
 

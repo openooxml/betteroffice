@@ -354,6 +354,16 @@ fn numbered_source(
     let Some(numbers) = ids.page_numbers.take() else {
         return Ok(None);
     };
+    // What nobody is shown comes back beside the numbers this save writes.
+    let same = |part: &&mut S13TouchedPart| part.part == numbers.part;
+    for opened in
+        (ids.touched_parts.iter_mut().filter(same)).filter_map(|part| part.opened.as_mut())
+    {
+        let bytes = numbers.write(opened.as_bytes());
+        if let Some(text) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            *opened = text;
+        }
+    }
     let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
     let index = package.positions.get(package.resolve_path(&numbers.part));
     let (index, (_, source)) = index
@@ -2199,7 +2209,7 @@ fn patched_paragraphs(
                         | PatchErrorCode::PropertyConflict
                         | PatchErrorCode::PatchConflict
                 ) && LEGACY_PARAGRAPHS == LegacyPolicy::Replace
-                    && part.table_patches.is_empty() =>
+                    && part.table_patches.iter().all(|table| table.row_plan) =>
             {
                 let code = match error.code {
                     PatchErrorCode::SeedMismatch => "SEED_MISMATCH",
@@ -2223,6 +2233,8 @@ fn count_replace(
 ) -> Result<(), ParseError> {
     let (kind, rest) = detail.split_once(':').unwrap_or_default();
     let reason = match kind {
+        // No patch failed.
+        "unusual" => return Ok(()),
         "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
         | "ambiguous" => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {
@@ -2288,6 +2300,7 @@ impl StoryParts<'_> {
                 .unwrap_or_default(),
         };
         self.report_dropped(package, path, &xml, &touched, context);
+        self.report_unusual(package, path, &xml, context);
         Ok(xml)
     }
 
@@ -2302,6 +2315,47 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
+        let xml = self.write_story(package, path, context, keep, serialize)?;
+        self.report_unusual(package, path, &xml, context);
+        Ok(xml)
+    }
+
+    /// Reports the comments, processing instructions and foreign elements `xml` holds fewer of
+    /// than the source of `path`, however it was written.
+    fn report_unusual(
+        &self,
+        package: &Package,
+        path: &str,
+        xml: &str,
+        context: &mut SerializerContext,
+    ) {
+        if !self.reports_dropped || self.kept_as_source.contains(path) {
+            return;
+        }
+        let source = package.original_bytes(path).map(std::str::from_utf8);
+        let Some(Ok(source)) = source else { return };
+        // Such a source holds none, only elements of Word's own, as in a picture an edit took away.
+        if crate::xml::reads_as_written(source.as_bytes()) {
+            return;
+        }
+        let dropped = super::splice::dropped_unusual(source, xml);
+        if !dropped.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.to_owned(),
+                dropped,
+                paragraphs: Vec::new(),
+            });
+        }
+    }
+
+    fn write_story(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: &dyn Fn(String) -> String,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, WriteError> {
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
@@ -2384,7 +2438,26 @@ impl StoryParts<'_> {
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
+                if part
+                    .table_patches
+                    .iter()
+                    .any(|patch| !patch.after.is_null() && !super::table_splice::keeps_cells(patch))
+                {
+                    let touched = self.edited(path, part);
+                    self.report_dropped(package, path, &written.xml, &touched, context);
+                }
                 Ok(written.xml)
+            }
+            Ok(written)
+                if !strict
+                    && !part.table_patches.is_empty()
+                    && (part.table_patches.iter()).all(|table| table.row_plan) =>
+            {
+                *context = staged;
+                let xml = keep(written.xml);
+                let touched = self.edited(path, part);
+                self.report_dropped(package, path, &xml, &touched, context);
+                Ok(xml)
             }
             Err(error) if strict => Err(error),
             Ok(_) if strict => Err(save_error("unsafe section paragraph splice").into()),
@@ -2399,6 +2472,7 @@ impl StoryParts<'_> {
                 let mut xml = xml?;
                 if let (Some(source), Some(mut written)) = (source, written) {
                     super::unread::keep(source, part, &mut written, &mut xml);
+                    super::field_changes::put_back(source, part, &mut written, &mut xml);
                 }
                 let xml = keep(xml);
                 let touched = self.edited(path, part);
@@ -2793,9 +2867,23 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
+        // The whole text once more, for when the short save is refused.
+        let record_whole = |context: &mut SerializerContext, before| {
+            *context = before;
+            context.field_spans.whole = true;
+            let (mut whole, written) = record(context)?;
+            if let Some(mut written) = written {
+                let mut unused = BTreeMap::new();
+                super::permissions::keep(source, part, &mut written, &mut whole, &mut unused);
+                super::paragraph_settings::keep(source, &mut written, &mut whole);
+                super::unread::keep(source, part, &mut written, &mut whole);
+            }
+            Ok::<_, ParseError>(whole)
+        };
         super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
+        super::field_changes::put_back(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }
@@ -2931,7 +3019,11 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: joined(spliced),
+                xml: if part.table_patches.is_empty() {
+                    joined(spliced)
+                } else {
+                    spliced
+                },
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -2941,6 +3033,12 @@ impl StoryParts<'_> {
             return Err(save_error("unsafe section paragraph splice"));
         }
         if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+            let rows = part.table_patches.iter();
+            if rows.clone().all(|table| table.row_plan)
+                && let Some(before) = before
+            {
+                serialized = record_whole(context, before)?;
+            }
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -3066,16 +3164,7 @@ impl StoryParts<'_> {
             }
         }
         if let Some(before) = before {
-            *context = before;
-            context.field_spans.whole = true;
-            let (whole, written) = record(context)?;
-            serialized = whole;
-            if let Some(mut written) = written {
-                let mut unused = BTreeMap::new();
-                super::permissions::keep(source, part, &mut written, &mut serialized, &mut unused);
-                super::paragraph_settings::keep(source, &mut written, &mut serialized);
-                super::unread::keep(source, part, &mut written, &mut serialized);
-            }
+            serialized = record_whole(context, before)?;
         }
         for &ordinal in patched.keys() {
             count_replace(
@@ -5199,20 +5288,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn tracked(&mut self, content: &[InlineNode]) -> Option<()> {
-        for item in content {
-            match item {
-                _ if self.in_control => self.inline(item)?,
-                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => self.inline(item)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::Hyperlink(link) => self.hyperlink(link)?,
-                InlineNode::InlineSdt(_) => self.inline(item)?,
-                InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
-                    self.inline(item)?
-                }
-                _ => {}
-            }
-        }
-        Some(())
+        content.iter().try_for_each(|item| self.inline(item))
     }
 
     fn inline(&mut self, node: &InlineNode) -> Option<()> {

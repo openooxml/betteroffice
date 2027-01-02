@@ -37,11 +37,20 @@ pub fn methods(format: &str, raster: bool) -> BTreeSet<String> {
     });
     let gated: Vec<_> = gated.map(|path| text(&path)).collect();
     assert!(gated.len() > 3);
+    let mut texts = sources(&folder, false);
+    texts.retain(|text| raster || !gated.contains(text));
+    let owner = match format {
+        "docx" => "DocxAgentDocument",
+        "xlsx" => "XlsxAgentWorkbook",
+        _ => "PptxAgentPresentation",
+    };
+    let start = format!("\nimpl {owner} {{");
+    for text in sources(folder.parent().unwrap(), false) {
+        let own = text.split(&start).skip(1);
+        texts.extend(own.map(|rest| rest.split("\n}\n").next().unwrap().to_owned()));
+    }
     let mut found = BTreeSet::new();
-    for text in sources(&folder, false) {
-        if !raster && gated.contains(&text) {
-            continue;
-        }
+    for text in texts {
         for method in text.split("\n    pub fn ").skip(1) {
             let (name, rest) = method.split_once('(').unwrap();
             let arguments = rest.split(" {\n").next().unwrap();
