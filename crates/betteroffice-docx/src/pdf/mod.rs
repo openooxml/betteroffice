@@ -2,6 +2,8 @@ mod options;
 #[cfg(feature = "raster")]
 mod raster;
 
+#[cfg(all(test, feature = "raster"))]
+mod split_row_tests;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +67,10 @@ impl Document {
                 let pages: Vec<_> = (0..list.pages.len())
                     .filter(|&index| options.selects(index))
                     .collect();
+                // the writer has no word on these, of which there may be one for each picture
+                let missing: Vec<_> = warnings
+                    .extract_if(.., |warning| warning.kind == PdfWarningKind::AltTextMissing)
+                    .collect();
                 for warning in output.warnings {
                     let warning = docx_layout::pdf::warning(
                         warning
@@ -77,6 +83,7 @@ impl Document {
                         warnings.push(warning);
                     }
                 }
+                warnings.extend(missing);
                 Ok(PdfExport {
                     bytes: output.bytes,
                     warnings,
@@ -144,6 +151,9 @@ impl Document {
             raster,
         );
         painter.set_navigation(navigation);
+        if !options.is_tagged() {
+            painter = painter.untagged();
+        }
         if collect_agreement {
             painter.collect_agreement();
         }

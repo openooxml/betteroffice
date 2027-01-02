@@ -10,7 +10,7 @@ use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
 use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::paragraph_patch::{
     Attrs, InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1,
@@ -22,7 +22,8 @@ use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13PageNumbers, S13ParagraphId, S13ParagraphIds,
     S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave,
     S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
-    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
+    with_text_controls_joined, write_docx_s13_parts_with_complete_changes,
+    write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -137,7 +138,8 @@ pub enum Unsupported {
     Part {
         part: String,
     },
-    /// A body part the save would have to write whole rather than splice.
+    /// A body part the save would have to write whole rather than splice, or in which it would drop
+    /// markup of an edited paragraph that holds an XML comment, foreign element or the like.
     WholePart {
         part: String,
     },
@@ -238,6 +240,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             table_patches: part.table_patches,
             format_only: part.format_only,
             stayed: part.stayed,
+            breaks: part.breaks,
         };
         Self {
             removed_comment_ids: Vec::new(),
@@ -277,6 +280,8 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                         lines: lines.map(|(_, lines)| lines.clone()),
                         part,
                         touched,
+                        opened: None,
+                        names: Vec::new(),
                     }
                 })
                 .collect(),
@@ -396,7 +401,31 @@ impl EditingDoc {
 
     /// Saves the session over its source package: unchanged parts and paragraphs keep their
     /// source bytes, edited body paragraphs are spliced in, and an unedited session returns them.
+    /// A saved edit writes each content control that holds text alone as one paragraph.
     pub fn save_docx_with_options(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<SessionSave, SessionSaveError> {
+        let mut saved = self.save_docx_as_requested(options)?;
+        let stamped = |part: &String| part == CORE_PROPERTIES_PART;
+        if saved.report.changed_parts.iter().all(stamped) {
+            return Ok(saved);
+        }
+        let joined = with_text_controls_joined(&saved.bytes).map_err(SessionSaveError::Write)?;
+        if let Some((bytes, parts)) = joined {
+            saved.bytes = bytes;
+            let changed = &mut saved.report.changed_parts;
+            for (part, lost) in parts {
+                if let Err(at) = changed.binary_search(&part) {
+                    changed.insert(at, part);
+                }
+                saved.report.structure_dropped.extend(lost);
+            }
+        }
+        Ok(saved)
+    }
+
+    fn save_docx_as_requested(
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
@@ -423,8 +452,8 @@ impl EditingDoc {
         result
     }
 
-    /// Whether the plan writes a line from the model for a like field it took over. A save that
-    /// cannot write such a line copies it.
+    /// Whether the plan writes a line from the model for a like field it took over, or says where a
+    /// break belongs. A save that cannot write such a line copies it.
     #[doc(hidden)]
     pub fn tells_like_fields(&self) -> bool {
         let plan = |like_fields| {
@@ -575,6 +604,9 @@ impl EditingDoc {
         }
         let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
         let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
+        if UnusualSpots::find(&original)?.holds(ordinal) {
+            return None;
+        }
         let candidates = insert.candidates(&original, ordinal, kind)?;
         refuse_written_source_fields_in_xml(
             &index,
@@ -2571,12 +2603,7 @@ fn written_body_paragraphs(
     let mut written = WrittenParagraphs::default();
     let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
     for part in &plan.spliced_parts {
-        let edited = !part.changed.is_empty()
-            || !part.inserted.is_empty()
-            || !part.removed.is_empty()
-            || !part.paragraph_patches.is_empty()
-            || !part.legacy_paragraphs.is_empty()
-            || !part.table_patches.is_empty();
+        let edited = part.writes();
         if part.part != body_part {
             if edited {
                 return Err(Unsupported::Part {
@@ -2609,7 +2636,8 @@ fn written_body_paragraphs(
                     UnitV1::Atom { .. } => None,
                 });
                 let mut inherited = false;
-                if patch.run_edits.is_empty()
+                if patch.front.is_none()
+                    && patch.run_edits.is_empty()
                     && patch.para_deltas.is_empty()
                     && !patch.text_edits.is_empty()
                     && (patch.seed.units.len() <= 1)
@@ -2906,6 +2934,7 @@ fn text_patch_markup(
         .iter()
         .filter(|patch| {
             patch.control_text.is_none()
+                && patch.front.is_none()
                 && patch.run_edits.is_empty()
                 && patch.para_deltas.is_empty()
                 && !patch.text_edits.is_empty()
@@ -2991,7 +3020,7 @@ fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) 
         ([], [marker]) => {
             marker.ordinal == ordinal
                 && marker.code == PatchErrorCode::UnsupportedStructure
-                && marker.detail == "marker: mutation or touch"
+                && crate::paragraph_patch_plan::BOOKMARK_REFUSALS.contains(&marker.detail.as_str())
         }
         _ => false,
     }
@@ -3069,6 +3098,9 @@ impl EditingDoc {
         let numbered = check.numbered(body)?;
         let renumbered = check.renumbered();
         let xml = std::str::from_utf8(&numbered).ok()?;
+        if UnusualSpots::find(xml)?.holds(ordinal) {
+            return None;
+        }
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
         let root = parse_source_part(&numbered, part, &mut budget).ok()??;
@@ -4060,20 +4092,47 @@ fn keeps_body_source(
         .map(|key| written.seeded[key])
         .chain(written.removed.iter().copied())
         .collect();
+    let spots = UnusualSpots::find(original).unwrap_or_default();
     let mut edited_saved = BTreeSet::new();
     let mut ids = BTreeMap::new();
+    let gains_paragraphs = saved_paragraphs.len() + written.removed.len()
+        > original_paragraphs.len() + written.inserted.len();
+    // A shape in a new paragraph brings the paragraphs of its text along.
+    let take_inserted = |saved_order: &mut std::slice::Iter<'_, ParagraphOccurrence>| {
+        let paragraph = saved_order.next()?;
+        if gains_paragraphs {
+            let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, paragraph)?;
+            if holds > 0 {
+                saved_order.nth(holds - 1)?;
+            }
+        }
+        Some(paragraph.ordinal)
+    };
+    let mut skipped_until = 0;
     for paragraph in &original_paragraphs {
+        if paragraph.tag.start < skipped_until {
+            continue;
+        }
         let ordinal = paragraph.ordinal;
         while anchors
             .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
         if !written.removed.contains(&ordinal) {
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
+                if spots.holds(ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[saved_paragraph.tag.start..];
+                    let before = &before[element_span(before, &[])?];
+                    let after = &after[element_span(after, &[])?];
+                    if !spots.edit_keeps(ordinal, before, Some(after)) {
+                        return Some(false);
+                    }
+                }
                 if let Some((keeps, _)) = written.keeps.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let before = &before[element_span(before, &[])?];
@@ -4095,6 +4154,15 @@ fn keeps_body_source(
                         return Some(false);
                     }
                 }
+                if gains_paragraphs {
+                    // A shape put into the paragraph brings the paragraphs of its text along.
+                    let (held, end) = nested_paragraphs(original, &original_paragraphs, paragraph)?;
+                    let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, saved_paragraph)?;
+                    if holds > held {
+                        skipped_until = end;
+                        saved_order.nth(holds - 1)?;
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -4107,12 +4175,17 @@ fn keeps_body_source(
             } else if paragraph.para_id != saved_paragraph.para_id {
                 ids.insert(ordinal, saved_paragraph.para_id.clone()?);
             }
+        } else if spots.holds(ordinal) {
+            let removed = &original[paragraph.tag.start..];
+            if !spots.edit_keeps(ordinal, &removed[element_span(removed, &[])?], None) {
+                return Some(false);
+            }
         }
         while anchors
             .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
@@ -4178,6 +4251,21 @@ fn keeps_body_source(
             .flat_map(str::bytes)
             .eq(saved_slices.into_iter().flat_map(str::bytes)),
     )
+}
+
+/// How many paragraphs lie inside `paragraph`, and where it ends.
+fn nested_paragraphs(
+    xml: &str,
+    paragraphs: &[ParagraphOccurrence],
+    paragraph: &ParagraphOccurrence,
+) -> Option<(usize, usize)> {
+    let start = paragraph.tag.start;
+    let end = start + element_span(&xml[start..], &[])?.end;
+    let count = paragraphs[paragraph.ordinal as usize + 1..]
+        .iter()
+        .take_while(|inner| inner.tag.start < end)
+        .count();
+    Some((count, end))
 }
 
 fn holds_comment_marks(xml: &str) -> bool {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use ooxml_pdf::{Document, LinkTarget, Op, OutlineItem, Point, Rect};
 
 use super::geometry::{BoxPx, PT};
+use super::tags::{LinkAt, LinkPart, LinkTo};
 use super::{PdfWarning, PdfWarningKind, warning};
 use crate::display_list::{DocAttrs, MAX_FIELD_INSTRUCTION_CHARS};
 
@@ -52,7 +53,8 @@ struct Bookmark {
 
 struct Link {
     source: u32,
-    rect: Rect,
+    /// `None` once its letters have left the page.
+    rect: Option<Rect>,
     bookmark: usize,
 }
 
@@ -62,6 +64,9 @@ pub struct Navigation {
     names: HashMap<Arc<str>, usize>,
     bookmarks: Vec<Bookmark>,
     headings: Vec<Heading>,
+    levels: HashMap<String, u8>,
+    /// The paragraphs of the text and its tables. Those of a text box are not among them.
+    paragraphs: HashSet<String>,
     /// By paragraph and instruction; `None` where fields of one instruction lead to different places.
     fields: HashMap<String, HashMap<String, Option<usize>>>,
     links: Vec<Link>,
@@ -88,7 +93,20 @@ impl Navigation {
         self.bookmarks[index].destination = Some(Destination::new(page, x, y));
     }
 
-    pub fn heading(&mut self, level: u8, title: String, page: u32, x: f64, y: f64) {
+    pub fn paragraph(&mut self, key: &str) {
+        self.paragraphs.insert(key.to_owned());
+    }
+
+    pub(super) fn has_paragraph(&self, key: &str) -> bool {
+        self.paragraphs.contains(key)
+    }
+
+    pub(super) fn level(&self, key: &str) -> Option<u8> {
+        self.levels.get(key).copied()
+    }
+
+    pub fn heading(&mut self, key: &str, level: u8, title: String, page: u32, x: f64, y: f64) {
+        self.levels.insert(key.to_owned(), level);
         self.headings.push(Heading {
             level,
             title,
@@ -125,32 +143,48 @@ impl Navigation {
         self.pages.insert(page, self.pages.len());
     }
 
-    pub(super) fn field_link(&mut self, source: u32, attrs: &DocAttrs, frame: BoxPx) {
-        if let Some(bookmark) = self.field_bookmark(attrs)
-            && frame.w > 0.0
-            && frame.h > 0.0
-        {
-            self.links.push(Link {
-                source,
-                rect: frame.rect(),
-                bookmark,
-            });
+    pub(super) fn field_link(
+        &mut self,
+        source: u32,
+        attrs: &DocAttrs,
+        frame: BoxPx,
+    ) -> Option<LinkPart> {
+        let bookmark = self.field_bookmark(attrs)?;
+        (frame.w > 0.0 && frame.h > 0.0).then(|| self.link_to(source, bookmark, frame))
+    }
+
+    pub(super) fn link(&mut self, source: u32, name: &str, frame: BoxPx) -> LinkPart {
+        let bookmark = self.intern(name);
+        self.link_to(source, bookmark, frame)
+    }
+
+    fn link_to(&mut self, source: u32, bookmark: usize, frame: BoxPx) -> LinkPart {
+        self.links.push(Link {
+            source,
+            rect: Some(frame.rect()),
+            bookmark,
+        });
+        LinkPart {
+            to: LinkTo::Bookmark(bookmark),
+            at: LinkAt::Later(self.links.len() - 1),
         }
     }
 
-    pub(super) fn link(&mut self, source: u32, name: &str, frame: BoxPx) {
-        let bookmark = self.intern(name);
-        self.links.push(Link {
-            source,
-            rect: frame.rect(),
-            bookmark,
-        });
+    pub(super) fn leave_out(&mut self, link: usize) {
+        self.links[link].rect = None;
     }
 
-    pub(super) fn finish(self, document: &mut Document, warnings: &mut Vec<PdfWarning>) {
+    /// Adds the links, destinations and headings. Returns the page and the operation of each link,
+    /// where it has any.
+    pub(super) fn finish(
+        self,
+        document: &mut Document,
+        warnings: &mut Vec<PdfWarning>,
+    ) -> Vec<Option<(u32, usize)>> {
+        let mut places = vec![None; self.links.len()];
         let mut missing = HashSet::new();
         let mut emitted = HashSet::new();
-        for link in self.links {
+        for (link, place) in self.links.into_iter().zip(&mut places) {
             let Some(&page) = self.pages.get(&link.source) else {
                 continue;
             };
@@ -163,8 +197,10 @@ impl Navigation {
                     .is_some_and(|dest| dest.emit(document, &self.pages, &name))
             {
                 emitted.insert(link.bookmark);
+                let Some(rect) = link.rect else { continue };
+                *place = Some((page as u32, document.pages[page].ops.len()));
                 document.pages[page].ops.push(Op::Link {
-                    rects: vec![link.rect],
+                    rects: vec![rect],
                     target: LinkTarget::Dest(name),
                 });
             } else if missing.insert((link.source, link.bookmark)) {
@@ -200,5 +236,6 @@ impl Navigation {
                 children: Vec::new(),
             });
         }
+        places
     }
 }

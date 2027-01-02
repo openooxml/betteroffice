@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use betteroffice_agents::docx::{
-    AcceptOptions, ProposalChangeKind, ProposalStatus, ProposeRequest,
+    AcceptOptions, GrepMatch, ProposalChangeKind, ProposalStatus, ProposeRequest,
 };
 use betteroffice_agents::{DocxAgentDocument, attach_docx, open_docx};
-use betteroffice_docx::{Document, EditRequest, EditStep, get_paragraph_text};
+use betteroffice_docx::{ChangeTarget, Document, EditRequest, get_paragraph_text};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
 
@@ -86,7 +86,7 @@ fn proposal(edits: Value) -> ProposeRequest {
     ProposeRequest {
         author: AUTHOR.to_owned(),
         note: None,
-        edits: serde_json::from_value::<Vec<EditStep>>(edits).unwrap(),
+        edits: serde_json::from_value(edits).unwrap(),
     }
 }
 
@@ -143,6 +143,7 @@ fn assert_stale(document: &mut DocxAgentDocument, id: &str, reference: &str) {
     let list = document.list_proposals().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].stale_refs, [reference]);
+    assert!(review.stale && list[0].stale);
     for error in [
         document.export(Some(id)).unwrap_err(),
         document.accept(id, &AcceptOptions::default()).unwrap_err(),
@@ -161,6 +162,226 @@ fn a_document_with_proposals_is_send_and_sync() {
     send_sync::<DocxAgentDocument>();
 }
 
+fn search(document: &DocxAgentDocument, text: &str) -> Vec<GrepMatch> {
+    let query = serde_json::from_value(json!({ "query": text })).unwrap();
+    document.grep(&query).unwrap().matches
+}
+
+#[test]
+fn a_match_is_replaced_and_told_as_it_was_given() {
+    let mut document = open_docx(&package()).unwrap();
+    let found = search(&document, "plain");
+    assert!(found[0].found.ends_with(":match1"));
+    let read = document.read("1A000005", &Default::default()).unwrap();
+    assert_eq!((read.revision, read.paragraph), (1, 2));
+    let request = proposal(json!([
+        { "match": found[1].found, "newText": "plane" },
+        { "ref": "1A000005", "revision": 1, "oldText": "Epsilon", "newText": "Zeta" }
+    ]));
+    let wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ProposeRequest>(wire).unwrap(),
+        request
+    );
+    let proposed = document.propose(request).unwrap();
+    assert_eq!(
+        serde_json::to_value(&proposed.changes).unwrap(),
+        json!([
+            {
+                "ref": found[1].reference, "revision": 1, "kind": "changed", "story": "body",
+                "paragraph": 3, "start": 4, "oldText": "plain", "newText": "plane"
+            },
+            {
+                "ref": "1A000005", "revision": 1, "kind": "changed", "story": "body",
+                "paragraph": 2, "start": 0, "oldText": "Epsilon", "newText": "Zeta"
+            }
+        ])
+    );
+    assert_eq!(document.review(&proposed.id).unwrap(), proposed);
+    document
+        .accept(&proposed.id, &AcceptOptions::default())
+        .unwrap();
+    assert_eq!(
+        texts(document.document()),
+        ["Alpha bold", "Zeta plain", "Eta plane", "Delta untouched"]
+    );
+}
+
+#[test]
+fn a_match_stays_until_its_own_paragraph_changes() {
+    let mut document = open_docx(&package()).unwrap();
+    let found = search(&document, "plain");
+    let edit = |one: &GrepMatch| proposal(json!([{ "match": one.found, "newText": "plane" }]));
+    let id = document.propose(edit(&found[0])).unwrap().id;
+    document.accept(&id, &AcceptOptions::default()).unwrap();
+    let id = document.propose(edit(&found[1])).unwrap().id;
+    document.accept(&id, &AcceptOptions::default()).unwrap();
+    for one in &found {
+        let error = document.propose(edit(one)).unwrap_err();
+        assert_eq!(error.code, "STALE_TARGET");
+        assert_eq!(
+            error.details,
+            Some(json!({ "refs": [one.reference], "pointer": "/edits/0" }))
+        );
+        let read = document.read(&one.reference, &Default::default()).unwrap();
+        assert_eq!(read.revision, 2);
+    }
+    let bold = json!([{
+        "op": "formatText", "target": paragraph("1A000005"), "set": { "bold": true }
+    }]);
+    apply(document.document_mut(), bold);
+    let read = document.read("1A000005", &Default::default()).unwrap();
+    assert_eq!(read.revision, 3);
+}
+
+#[test]
+fn a_match_ends_when_its_line_is_parted_again() {
+    let lines = r#"<w:p w14:paraId="1A000010"><w:pPr><w:rPr><w:del w:id="7" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr><w:r><w:t>Go</w:t></w:r></w:p><w:p w14:paraId="1A000011"><w:r><w:t>Go</w:t></w:r></w:p>"#;
+    let mut document = open_docx(&package_with(lines)).unwrap();
+    let found = search(&document, "Go");
+    assert_eq!(found[0].reference, found[1].reference);
+    let parted = ChangeTarget::Revision("7".into());
+    document.document_mut().reject_change(&parted).unwrap();
+    for one in &found {
+        let edit = json!([{ "match": one.found, "newText": "Stop" }]);
+        let error = document.propose(proposal(edit)).unwrap_err();
+        assert_eq!(error.code, "STALE_TARGET");
+    }
+}
+
+#[test]
+fn an_edit_of_a_header_is_refused_for_what_it_is() {
+    let same = r#"<w:p w14:paraId="1A000009"><w:r><w:t>Body</w:t></w:r></w:p>"#;
+    for extra in ["", same] {
+        let source = package_with(extra);
+        let mut document = open_docx(&source).unwrap();
+        let found = search(&document, "Header").remove(0);
+        let target = json!({ "kind": "paragraph", "story": found.story, "paraId": "1A000009" });
+        for edit in [
+            json!({ "match": found.found, "newText": "Page" }),
+            json!({ "op": "insertText", "target": target, "at": "end", "text": "!" }),
+        ] {
+            let error = document.propose(proposal(json!([edit]))).unwrap_err();
+            assert_eq!(error.code, "UNSUPPORTED", "{error:?}");
+            assert!(!format!("{error:?}").contains("not found"), "{error:?}");
+        }
+        assert!(document.list_proposals().unwrap().is_empty());
+        assert_eq!(document.export(None).unwrap(), source);
+    }
+}
+
+#[test]
+fn what_is_missing_is_told_as_missing() {
+    let twice = r#"<w:p w14:paraId="1A000005"><w:r><w:t>Theta</w:t></w:r></w:p>"#;
+    let mut document = open_docx(&package_with(twice)).unwrap();
+    let renamed = search(&document, "Theta").remove(0).reference;
+    assert_ne!(renamed, "1A000005");
+    let nowhere = |story: &str, id: &str| {
+        let within = json!({ "kind": "paragraph", "story": story, "paraId": id });
+        let target = json!({
+            "kind": "search", "text": "nowhere", "within": within, "view": "accepted"
+        });
+        json!({ "op": "replaceText", "target": target, "text": "!" })
+    };
+    let header = search(&document, "Header").remove(0).story;
+    for edit in [
+        append("0F0F0F0F", "!"),
+        nowhere("body", "1A000005"),
+        nowhere("body", &renamed),
+        nowhere(&header, "1A000009"),
+        json!({
+            "op": "deleteParagraphs", "story": "body",
+            "firstParaId": "1A000005", "lastParaId": "0F0F0F0F"
+        }),
+    ] {
+        let error = document.propose(proposal(json!([edit]))).unwrap_err();
+        assert_eq!(error.code, "missing-target", "{error:?}");
+    }
+}
+
+#[test]
+fn what_one_document_names_is_unknown_in_another() {
+    let source = package();
+    let mut one = open_docx(&source).unwrap();
+    let mut other = open_docx(&source).unwrap();
+    let edit = |found: &str| proposal(json!([{ "match": found, "newText": "plane" }]));
+    let [mine, foreign] = [&one, &other].map(|file| search(file, "plain").remove(0).found);
+    let error = one.propose(edit(&foreign)).unwrap_err();
+    assert_eq!(error.code, "UNKNOWN_MATCH");
+    let mine = one.propose(edit(&mine)).unwrap().id;
+    let foreign = other.propose(edit(&foreign)).unwrap().id;
+    let refused = [
+        one.review(&foreign).unwrap_err(),
+        one.accept(&foreign, &AcceptOptions::default()).unwrap_err(),
+        one.reject(&foreign).unwrap_err(),
+        one.discard(&foreign).unwrap_err(),
+        one.export(Some(&foreign)).unwrap_err(),
+    ];
+    for error in refused {
+        assert_eq!(error.code, "UNKNOWN_PROPOSAL");
+    }
+    let page = |file: &DocxAgentDocument, cursor: Option<&str>| {
+        let options = json!({ "query": "plain", "limit": 1, "cursor": cursor });
+        file.grep(&serde_json::from_value(options).unwrap())
+    };
+    let cursor = page(&other, None).unwrap().next_cursor;
+    let error = page(&one, cursor.as_deref()).unwrap_err();
+    assert_eq!(error.code, "STALE_CURSOR");
+    one.accept(&mine, &AcceptOptions::default()).unwrap();
+    assert_eq!(texts(one.document())[1], "Epsilon plane");
+    assert_eq!(texts(other.document())[1], "Epsilon plain");
+}
+
+#[test]
+fn short_edits_are_refused_by_name() {
+    let mut document = open_docx(&package()).unwrap();
+    let found = search(&document, "plain").remove(0).found;
+    let exact = |old: &str, new: &str, more: Value| {
+        let mut edit = json!({
+            "ref": "1A000005", "revision": 1, "oldText": old, "newText": new
+        });
+        edit.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        edit
+    };
+    let long = "x".repeat(16_000);
+    for (edit, code) in [
+        (json!({ "match": "m9", "newText": "a" }), "UNKNOWN_MATCH"),
+        (
+            json!({ "match": found, "newText": "a\nb" }),
+            "INVALID_ARGUMENT",
+        ),
+        (json!({ "match": found, "newText": "plain" }), "NO_CHANGE"),
+        (json!({ "match": found, "newText": long }), "EDIT_LIMIT"),
+        (
+            json!({ "paragraph": "1A000005", "revision": 1, "newText": "a" }),
+            "TEXT_MISMATCH",
+        ),
+        (
+            json!({ "paragraph": "nowhere", "revision": 1, "newText": "a" }),
+            "UNKNOWN_REF",
+        ),
+        (exact("Eps", "a", json!({ "revision": 2 })), "STALE_TARGET"),
+        (exact("psi", "a", json!({ "start": 0 })), "TEXT_MISMATCH"),
+        (exact("Alpha", "a", json!({})), "TEXT_MISMATCH"),
+        (exact("i", "a", json!({})), "AMBIGUOUS_TEXT"),
+        (exact("", "a", json!({})), "INVALID_ARGUMENT"),
+    ] {
+        let error = document.propose(proposal(json!([edit]))).unwrap_err();
+        assert_eq!(error.code, code, "{edit}");
+        let pointer = error.details.unwrap()["pointer"].clone();
+        assert!(pointer.as_str().unwrap().starts_with("/edits/0"), "{edit}");
+    }
+    let beside = json!([
+        { "match": found, "newText": "a" },
+        exact(" ", "b", json!({ "start": 7 }))
+    ]);
+    let error = document.propose(proposal(beside)).unwrap_err();
+    assert_eq!(error.code, "OVERLAPPING_EDITS");
+    assert!(document.list_proposals().unwrap().is_empty());
+}
+
 #[test]
 fn proposing_and_previewing_leave_the_document_unchanged() {
     let source = package();
@@ -173,10 +394,11 @@ fn proposing_and_previewing_leave_the_document_unchanged() {
     assert_eq!(
         serde_json::to_value(&proposed).unwrap(),
         json!({
-            "id": "proposal1", "author": AUTHOR, "note": "", "status": "pending",
+            "id": proposed.id, "author": AUTHOR, "note": "", "status": "pending",
+            "version": version.to_string(), "stale": false,
             "changes": [{
                 "kind": "changed", "story": "body", "paragraph": 2, "ref": "1A000005",
-                "start": 13, "oldText": "", "newText": " more"
+                "revision": 1, "start": 13, "oldText": "", "newText": " more"
             }],
             "staleRefs": [],
         })
@@ -585,7 +807,7 @@ fn refused_proposals_leave_no_state() {
     let proposed = document
         .propose(proposal(insert_after("1A000005", "New")))
         .unwrap();
-    assert_eq!(proposed.id, "proposal1");
+    assert!(proposed.id.ends_with(":proposal1"));
     let error = document.accept(&proposed.id, &tracked()).unwrap_err();
     assert_eq!(error.code, "unsupported");
     assert_eq!(document.review(&proposed.id).unwrap(), proposed);
@@ -751,19 +973,17 @@ fn proposal_limits_count_utf16_units_and_steps() {
 fn the_oldest_closed_proposal_makes_room_at_capacity() {
     let mut document = open_docx(&package()).unwrap();
     let request = proposal(json!([append("1A000005", "x")]));
-    for _ in 0..64 {
-        document.propose(request.clone()).unwrap();
-    }
+    let ids = [(); 64].map(|()| document.propose(request.clone()).unwrap().id);
     let error = document.propose(request.clone()).unwrap_err();
     assert_eq!(error.code, "PROPOSAL_LIMIT");
-    document.reject("proposal3").unwrap();
-    document.reject("proposal2").unwrap();
+    document.reject(&ids[2]).unwrap();
+    document.reject(&ids[1]).unwrap();
     assert_eq!(document.list_proposals().unwrap().len(), 64);
-    assert_eq!(document.propose(request).unwrap().id, "proposal65");
+    let next = document.propose(request).unwrap().id;
+    assert!(next.ends_with(":proposal65"));
     let list = document.list_proposals().unwrap();
     assert_eq!(list.len(), 64);
-    assert_eq!(list[0].id, "proposal1");
-    assert_eq!(list[1].id, "proposal3");
+    assert_eq!([&list[0].id, &list[1].id], [&ids[0], &ids[2]]);
     assert_eq!(list[1].status, ProposalStatus::Rejected);
 }
 

@@ -19,10 +19,12 @@ type Deferred<T> = {
   reject(error: unknown): void;
 };
 
+type LoggedOutcome = TicketOutcome & Pick<CommandOutcome, 'inert'>;
+
 type TicketRecord = {
   ticket: CommandTicket;
   seq?: number;
-  outcome?: TicketOutcome;
+  outcome?: LoggedOutcome;
   ack: Deferred<TicketOutcome>;
   presentation: Deferred<PresentationStatus>;
   ackSettled: boolean;
@@ -35,6 +37,8 @@ type LogEntry<P> = {
   ticket: CommandTicket;
   group: TicketRecord;
   outcome?: CommandOutcome;
+  /** An inert refusal that the worker of now never saw. */
+  unseen?: true;
   confirmedVersion?: number;
   presentationStatus?: PresentationStatus;
   rpcSettled: boolean;
@@ -77,8 +81,18 @@ function recoverable(failure: SessionFailure): boolean {
     failure.code === 'out-of-memory' || failure.code === 'silence';
 }
 
-function blocked(outcome: TicketOutcome | undefined): boolean {
+function failed(outcome: TicketOutcome | undefined): boolean {
   return outcome?.status === 'refused' || outcome?.status === 'cancelled';
+}
+
+/** The outcome as it is told outside the queue. */
+function told<T extends { inert?: true }>({ inert: _, ...outcome }: T): Omit<T, 'inert'> {
+  return outcome;
+}
+
+/** Whether what hangs on the command goes with it. */
+function blocked(outcome: LoggedOutcome | undefined): boolean {
+  return failed(outcome) && !outcome!.inert;
 }
 
 function isCommittedApplied(outcome: TicketOutcome | undefined): boolean {
@@ -398,11 +412,11 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     release(record);
   }
 
-  function settleAck(record: TicketRecord, outcome: TicketOutcome): void {
+  function settleAck(record: TicketRecord, outcome: LoggedOutcome): void {
     if (record.ackSettled) return;
     record.ackSettled = true;
     record.outcome = outcome;
-    record.ack.resolve(outcome);
+    record.ack.resolve(outcome.inert ? told(outcome) : outcome);
     release(record);
   }
 
@@ -465,6 +479,14 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     return blocked(logged?.outcome ?? record?.outcome);
   }
 
+  /** What a command behind `seq` comes after on this worker: an inert refusal was not replayed to it, and what stood last before that left the same selection. */
+  function seenBefore(seq: number | undefined): number | undefined {
+    if (seq === undefined || !log.get(seq)?.unseen) return seq;
+    let before = seq - 1;
+    while (log.has(before) && failed(log.get(before)!.outcome)) before -= 1;
+    return log.has(before) ? before : undefined;
+  }
+
   function blockSequence(seq: number): void {
     try { blockedSeqs.add(seq); }
     catch (error) { terminate(failureFor(error)); throw error; }
@@ -489,6 +511,8 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
   function recordOutcome(entry: LogEntry<P>, outcome: CommandOutcome, replay: boolean, force = false): void {
     if (entry.outcome && !replay && !force) return;
     if (entry.outcome && outcome.status === 'duplicate') return;
+    // What hangs on it may stand on what it did on the lost worker.
+    if (replay && outcome.inert) outcome = told(outcome);
     const previous = entry.outcome;
     const group = entry.group;
     if (!previous) unknownCount -= 1;
@@ -499,7 +523,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     if (blocked(outcome)) blockSequence(outcome.seq);
     group.outcome = outcome;
     settleAck(group, outcome);
-    if (!blocked(outcome)) {
+    if (!failed(outcome)) {
       if (entry.presentationStatus !== undefined) {
         settlePresentation(group, entry.presentationStatus);
       }
@@ -507,6 +531,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     }
     settlePresentation(group, 'dropped');
     presenter.drop([entry.ticket], outcome.reason ?? outcome.status);
+    if (!blocked(outcome)) return;
     cancelQueued([entry.ticket]);
     if (replay && !blocked(previous)) {
       diverged.add(entry.envelope.seq);
@@ -618,7 +643,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
         }
         if (maxAttempts === 0 && cancellations.size === 0) pruneLog(state.throughSeq, true);
         publish();
-        options.onAck?.(ack);
+        options.onAck?.(ack.outcomes.some(({ inert }) => inert) ? { ...ack, outcomes: ack.outcomes.map(told) } : ack);
       });
     } catch (error) {
       if (!frameHandled) discardFrame(ack.frame);
@@ -646,7 +671,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
         if (seq > throughSeq) break;
         uncoveredPresentations.delete(seq);
         entry.presentationStatus = status;
-        if (!entry.outcome || blocked(entry.outcome)) continue;
+        if (!entry.outcome || failed(entry.outcome)) continue;
         settlePresentation(entry.group, status);
       }
       return rejected;
@@ -837,7 +862,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
           session: sessionId, incarnation, epoch,
           refusedSeqs: blockedSeqs.values(),
           replayAppliedSeqs: loggedSeqs(isCommittedApplied),
-          replayNoopSeqs: loggedSeqs((outcome) => !blocked(outcome) && !isCommittedApplied(outcome)),
+          replayNoopSeqs: loggedSeqs((outcome) => !failed(outcome) && !isCommittedApplied(outcome)),
         });
         const opened = next.initial;
         initialFrame = opened?.frame;
@@ -877,8 +902,11 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
         let replayed = opened.throughSeq;
         for (const entry of entries) {
           if (!live(record)) throw record.failure;
-          if (blocked(entry.outcome)) continue;
-          const envelope = { ...entry.envelope, incarnation, replay: true as const };
+          if (failed(entry.outcome)) {
+            if (!blocked(entry.outcome)) entry.unseen = true;
+            continue;
+          }
+          const envelope = { ...entry.envelope, incarnation, replay: true as const, afterSeq: seenBefore(entry.envelope.afterSeq) };
           let ack: CommandAck<S, E, F>;
           try {
             ack = await replayCall(record, envelope);
@@ -1100,7 +1128,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     const envelope: CommandEnvelope<P> = {
       session: sessionId, incarnation, seq, basis: { epoch, version: state.version },
       kind: draft.kind, payload: draft.payload,
-      ...(metadata.after ? { afterSeq: metadata.after.seq } : {}),
+      ...(metadata.after ? { afterSeq: seenBefore(metadata.after.seq) } : {}),
       ...(metadata.expectVersion !== undefined ? { expectVersion: metadata.expectVersion } : {}),
       ...(metadata.inputTime !== undefined ? { inputTime: metadata.inputTime } : {}),
       ...(metadata.lastInputTime !== undefined ? { lastInputTime: metadata.lastInputTime } : {}),
@@ -1227,7 +1255,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     const attachments: Array<{ record: TicketRecord; entry: NonNullable<ReturnType<typeof echoDrafts.get>>; value: X }> = [];
     for (const ticket of tickets) {
       const record = records.get(ticket);
-      if (!record || record.presentationSettled || blocked(record.outcome) ||
+      if (!record || record.presentationSettled || failed(record.outcome) ||
         (record.seq !== undefined && record.seq <= presenter.presentedThroughSeq)) return false;
       groups.add(record);
     }
@@ -1240,7 +1268,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     }
     return presenter.event(() => {
       if (disposed || terminal || recovering || attachments.some(({ record, entry }) =>
-        record.presentationSettled || blocked(record.outcome) ||
+        record.presentationSettled || failed(record.outcome) ||
         (record.seq !== undefined && record.seq <= presenter.presentedThroughSeq) ||
         echoDrafts.get(record) !== entry || entry.draft.options.echo !== undefined)) return false;
       for (const { entry, value } of attachments) entry.draft.options.echo = value;

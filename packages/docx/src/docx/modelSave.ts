@@ -303,7 +303,7 @@ export function readModelSaveDirectory(buffer: ArrayBuffer, maxEntries = Infinit
   return undefined;
 }
 
-function sameBytes(before: Uint8Array, after: Uint8Array): boolean {
+export function sameBytes(before: Uint8Array, after: Uint8Array): boolean {
   return before.byteLength === after.byteLength && before.every((byte, index) => byte === after[index]);
 }
 
@@ -419,23 +419,18 @@ export function replaceModelSaveMember(buffer: ArrayBuffer, path: string, conten
   return output.buffer;
 }
 
+/** Whether `written` has the types, links and core properties of `original`, whose parts a save gives their usual names. */
 export function sameModelSavePackageMetadata(original: ArrayBuffer, written: ArrayBuffer): boolean {
   try {
-    const before = readModelSaveDirectory(original);
-    const after = readModelSaveDirectory(written);
-    if (!before || !after) return false;
-    const originalView = new DataView(original);
-    const writtenView = new DataView(written);
-    for (const path of new Set([...before.keys(), ...after.keys()])) {
-      if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) continue;
-      const old = before.get(path);
-      const current = after.get(path);
-      if (!old || !current) return false;
-      const oldBytes = readModelSaveMember(originalView, old);
-      const currentBytes = readModelSaveMember(writtenView, current);
-      if (!oldBytes || !currentBytes || !sameBytes(oldBytes, currentBytes)) return false;
-    }
-    return true;
+    if (!readModelSaveDirectory(original) || !readModelSaveDirectory(written)) return false;
+    const after = partReader(written);
+    const sameAs = (before: PartReader) => [...new Set([...before.paths, ...after.paths])].every((path) => {
+      if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) return true;
+      const old = before.read(path);
+      const current = after.read(path);
+      return !!old && !!current && sameBytes(old, current);
+    });
+    return sameAs(partReader(original)) || sameAs(unpackedReader(original));
   } catch {
     return false;
   }
@@ -497,18 +492,22 @@ function permissionMarkers(part: Uint8Array | undefined): Map<string, { id: stri
   return markers;
 }
 
-interface PartReader {
+export interface PartReader {
   paths: string[];
   read: (path: string) => Uint8Array | undefined;
   checksum: (path: string) => string | undefined;
 }
 
-function partReader(buffer: ArrayBuffer): PartReader {
+/** The parts of `buffer` under their usual names, as the engine reads them. */
+function unpackedReader(buffer: ArrayBuffer): PartReader {
+  const parts = new Map(Object.entries(unzipContainer(new Uint8Array(buffer))));
+  return { paths: [...parts.keys()], read: (path) => parts.get(path), checksum: () => undefined };
+}
+
+/** The parts of `buffer` under the names they have in it. */
+export function partReader(buffer: ArrayBuffer): PartReader {
   const directory = readModelSaveDirectory(buffer);
-  if (!directory) {
-    const parts = new Map(Object.entries(unzipContainer(new Uint8Array(buffer))));
-    return { paths: [...parts.keys()], read: (path) => parts.get(path), checksum: () => undefined };
-  }
+  if (!directory) return unpackedReader(buffer);
   const view = new DataView(buffer);
   return {
     paths: [...directory.keys()],
@@ -529,22 +528,33 @@ export function permissionRangesDroppedWarning(
   written: ArrayBuffer
 ): string | undefined {
   try {
-    const before = partReader(original);
     const after = partReader(written);
-    const dropped: Array<{ part: string; ids: string[] }> = [];
-    for (const part of before.paths.filter((path) => /\.xml$/i.test(path)).sort()) {
-      const checksum = before.checksum(part);
-      if (checksum && checksum === after.checksum(part)) continue;
-      const source = permissionMarkers(before.read(part));
-      if (!source.size) continue;
-      const kept = permissionMarkers(after.read(part));
-      const ids = [...source]
-        .filter(([marker, { count }]) => (kept.get(marker)?.count ?? 0) < count)
-        .map(([, { id }]) => id);
-      if (ids.length) dropped.push({ part, ids: [...new Set(ids)] });
-    }
+    const droppedFrom = (before: PartReader) => {
+      const dropped: Array<{ part: string; ids: string[] }> = [];
+      for (const part of before.paths.filter((path) => /\.xml$/i.test(path)).sort()) {
+        const checksum = before.checksum(part);
+        if (checksum && checksum === after.checksum(part)) continue;
+        const source = permissionMarkers(before.read(part));
+        if (!source.size) continue;
+        const kept = permissionMarkers(after.read(part));
+        const ids = [...source]
+          .filter(([marker, { count }]) => (kept.get(marker)?.count ?? 0) < count)
+          .map(([, { id }]) => id);
+        if (ids.length) dropped.push({ part, ids: [...new Set(ids)] });
+      }
+      return dropped;
+    };
+    let dropped = droppedFrom(partReader(original));
+    if (dropped.some(({ part }) => !after.paths.includes(part))) dropped = droppedFrom(unpackedReader(original));
     return dropped.length ? `${PERMISSION_RANGES_DROPPED} ${JSON.stringify(dropped)}` : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The bytes of one part of a file. @internal */
+export function partOf(file: ArrayBuffer, path: string): Uint8Array | undefined {
+  const directory = readModelSaveDirectory(file), member = directory?.get(path);
+  if (directory && !member) return undefined;
+  return (member && readModelSaveMember(new DataView(file), member)) ?? unzipContainer(new Uint8Array(file))[path];
 }

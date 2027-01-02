@@ -265,7 +265,7 @@ pub fn collect<E>(
         if w <= 0.0 || h <= 0.0 {
             continue;
         }
-        let align = resolve_align(xf.h, &cell.value);
+        let align = resolve_align(&xf, &cell.value);
         let columns = area.start.col..area.end.col + 1;
         if (align == Align::Left || at.col == columns.start)
             && (align == Align::Right || at.col + 1 == columns.end)

@@ -1,6 +1,6 @@
 mod drawing;
 pub mod language;
-mod lower;
+pub(super) mod lower;
 mod properties;
 mod text;
 mod verify;
@@ -144,6 +144,20 @@ impl NamespaceScopes {
     }
 }
 
+/// The kinds of reasons for which a paragraph is written from the model, which a save counts.
+/// `key` and `table` also say which one.
+pub(super) const REASONS: [&str; 9] = [
+    "restyle",
+    "field",
+    "tc",
+    "drawing",
+    "sdt",
+    "math",
+    "hyperlink",
+    "marker",
+    "ambiguous",
+];
+
 pub(super) struct Failure {
     code: PatchErrorCode,
     detail: String,
@@ -153,20 +167,9 @@ impl Failure {
     fn new(code: PatchErrorCode, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if code.is_unsupported()
-            && ![
-                "restyle:",
-                "field:",
-                "tc:",
-                "drawing:",
-                "sdt:",
-                "math:",
-                "key:",
-                "hyperlink:",
-                "marker:",
-                "ambiguous:",
-            ]
-            .iter()
-            .any(|prefix| detail.starts_with(prefix))
+            && !detail
+                .split_once(':')
+                .is_some_and(|(kind, _)| kind == "key" || REASONS.contains(&kind))
         {
             detail = format!("ambiguous: {detail}");
         }
@@ -377,6 +380,7 @@ fn patch_inner(
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
 ) -> Result<String, Failure> {
+    let source = &*lower::cdata_as_text(source);
     let language_only = properties::language_only(patch) && !text::sets_boxes(patch);
     let mut lowered = lower::lower(source, context, &patch.seed.units, language_only)?;
     drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
@@ -389,6 +393,11 @@ fn patch_inner(
             PatchErrorCode::SeedMismatch,
             "source units differ from seed",
         ));
+    }
+    if !patch.atom_edits.is_empty() {
+        let (source, patch) =
+            drawing::apply_atom_edits(source, &lowered, patch, context.package_depth)?;
+        return patch_inner(&source, &patch, context, preview);
     }
     verify::markers(
         source,

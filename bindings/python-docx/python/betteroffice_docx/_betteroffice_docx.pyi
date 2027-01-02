@@ -233,6 +233,7 @@ class PdfWarning:
         "vertical_text_unsupported",
         "op_unsupported",
         "text_unmapped",
+        "alt_text_missing",
         "other",
     ]: ...
     @property
@@ -465,9 +466,11 @@ class SaveReport:
     def structure_dropped(self) -> list[DroppedStructure] | None:
         """Structure the save dropped from the body, header, footer and note parts it wrote whole,
         part by part, or `None` when none was found. Comment parts, and parts that do not use the
-        usual `w:` names, are not checked. When `whole_model_write` is true, text effects such as
-        `w14:textFill`, tracked changes of paragraph and section properties, permission ranges,
-        alignment tabs, and what the edits themselves removed count too."""
+        usual `w:` names, are not checked. Permission ranges count, those of edited paragraphs too.
+        When `whole_model_write` is true, text effects such as `w14:textFill`, tracked changes of
+        paragraph and section properties, alignment tabs, and what the edits themselves removed do.
+        A part that holds fewer foreign elements, XML comments or processing instructions than its
+        source is listed too, the last two as `#comment` and `#processing-instruction`."""
     @property
     def whole_model_write(self) -> bool:
         """The save had no session plan and wrote the document's stories from the model: what the
@@ -554,6 +557,7 @@ class Document:
         title: str | None = ...,
         author: str | None = ...,
         max_bytes: int | None = ...,
+        tagged: bool = ...,
     ) -> PdfExport: ...
     def render_display_list_png(self, display_list: DisplayList, page: int = ...) -> Png: ...
     def save(

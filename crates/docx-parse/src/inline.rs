@@ -24,9 +24,10 @@ const MAX_GRADIENT_STOPS: usize = 16;
 const W14_ANGLE_UNITS_PER_DEGREE: f64 = 60_000.0;
 const W14_PERCENT_SCALE: f64 = 100_000.0;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Run {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: RunType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatting: Option<TextFormatting>,
@@ -42,15 +43,18 @@ pub struct Run {
     pub direction_scopes: Vec<DirectionScope>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum RunType {
+    #[default]
     #[serde(rename = "run")]
     Run,
 }
 
 /// One `w:dir` or `w:bdo` element. Runs inside the same element share its `id`, an ordinal
 /// unique within the paragraph.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectionScope {
     pub kind: DirectionKind,
@@ -61,7 +65,9 @@ pub struct DirectionScope {
     pub extra: Vec<crate::paragraph::RawAttribute>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum DirectionKind {
     Dir,
@@ -138,7 +144,7 @@ pub(crate) fn has_word_text(element: &XmlElement) -> bool {
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type")]
 pub enum RunContent {
     #[serde(rename = "text")]
@@ -278,7 +284,7 @@ impl RunContent {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldFormData {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,7 +321,7 @@ pub struct FieldFormData {
     pub selected_index: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct RunPropertyChange {
     #[serde(rename = "type")]
     pub node_type: RunPropertyChangeType,
@@ -326,13 +332,15 @@ pub struct RunPropertyChange {
     pub current_formatting: Option<TextFormatting>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum RunPropertyChangeType {
     #[serde(rename = "runPropertyChange")]
     RunPropertyChange,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct PropertyChangeInfo {
     pub id: f64,
     pub author: String,
@@ -342,7 +350,7 @@ pub struct PropertyChangeInfo {
     pub rsid: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProjection {
     pub run: Run,
@@ -682,9 +690,8 @@ fn run_text_node_content(element: &XmlElement) -> String {
 fn append_text_node_content(element: &XmlElement, output: &mut String) {
     for child in &element.children {
         match child {
-            XmlNode::Text(text) => output.push_str(text),
+            XmlNode::Text(text) | XmlNode::CData(text) => output.push_str(text),
             XmlNode::Element(child) => append_text_node_content(child, output),
-            XmlNode::CData(_) => {}
         }
     }
 }
@@ -832,7 +839,7 @@ fn matches_ci(value: &str, candidates: &[&str]) -> bool {
         .any(|candidate| value.eq_ignore_ascii_case(candidate))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct FieldSwitch {
     #[serde(rename = "switch")]
     pub switch_name: String,
@@ -840,7 +847,7 @@ pub struct FieldSwitch {
     pub value: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ParsedFieldInstruction {
     #[serde(rename = "type")]
     pub field_type: String,
@@ -1053,9 +1060,10 @@ fn consume_non_whitespace(value: &str, mut cursor: usize) -> usize {
 
 /// An inline element the model does not type, kept as authored markup and
 /// replayed verbatim on save; dropping markup the parser never read is a loss.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct RawInlineXml {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: RawInlineXmlType,
     pub xml: String,
     /// The occurrence of the first `w:p` inside `xml` in its part, when the
@@ -1064,8 +1072,11 @@ pub struct RawInlineXml {
     pub source_ordinal: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum RawInlineXmlType {
+    #[default]
     #[serde(rename = "rawXml")]
     RawXml,
 }
@@ -1156,7 +1167,8 @@ pub(crate) fn is_foreign(element: &crate::xml::XmlElement) -> bool {
     is_foreign_name(&element.name)
 }
 
-pub(crate) fn is_foreign_name(name: &str) -> bool {
+/// As [`is_foreign`], of an element's name.
+pub fn is_foreign_name(name: &str) -> bool {
     let prefix = match name.split_once(':') {
         Some((prefix, _)) => prefix,
         None => "",
@@ -1274,7 +1286,83 @@ fn rendered_page_break(node: &XmlNode) -> bool {
     matches!(node, XmlNode::Element(child) if child.name == "w:lastRenderedPageBreak")
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The inline nodes as a message names them, by the `type` they have in JSON.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum InlineNodeByType {
+    Run(Run),
+    Hyperlink(Box<Hyperlink>),
+    BookmarkStart(BookmarkStart),
+    BookmarkEnd(BookmarkEnd),
+    SimpleField(Box<SimpleField>),
+    ComplexField(Box<ComplexField>),
+    InlineSdt(Box<InlineSdt>),
+    MathEquation(MathEquation),
+    RawXml(Box<RawInlineXml>),
+    Insertion(Box<crate::paragraph::TrackedInline>),
+    Deletion(Box<crate::paragraph::TrackedInline>),
+    MoveFrom(Box<crate::paragraph::TrackedInline>),
+    MoveTo(Box<crate::paragraph::TrackedInline>),
+}
+
+impl InlineNode {
+    fn blank() -> Self {
+        Self::BookmarkEnd(BookmarkEnd {
+            node_type: BookmarkEndType::default(),
+            id: 0.0,
+            position: None,
+        })
+    }
+}
+
+impl From<InlineNodeByType> for InlineNode {
+    fn from(node: InlineNodeByType) -> Self {
+        use InlineNodeByType as By;
+        let (mut change, name) = match node {
+            By::Run(node) => return Self::Run(node),
+            By::Hyperlink(node) => return Self::Hyperlink(node),
+            By::BookmarkStart(node) => return Self::BookmarkStart(node),
+            By::BookmarkEnd(node) => return Self::BookmarkEnd(node),
+            By::SimpleField(node) => return Self::SimpleField(node),
+            By::ComplexField(node) => return Self::ComplexField(node),
+            By::InlineSdt(node) => return Self::InlineSdt(node),
+            By::MathEquation(node) => return Self::Math(node),
+            By::RawXml(node) => return Self::RawXml(node),
+            By::Insertion(change) => (change, "insertion"),
+            By::Deletion(change) => (change, "deletion"),
+            By::MoveFrom(change) => (change, "moveFrom"),
+            By::MoveTo(change) => (change, "moveTo"),
+        };
+        change.node_type = name.to_owned();
+        Self::Tracked(change)
+    }
+}
+
+impl From<InlineNode> for InlineNodeByType {
+    fn from(node: InlineNode) -> Self {
+        match node {
+            InlineNode::Run(node) => Self::Run(node),
+            InlineNode::Hyperlink(node) => Self::Hyperlink(node),
+            InlineNode::BookmarkStart(node) => Self::BookmarkStart(node),
+            InlineNode::BookmarkEnd(node) => Self::BookmarkEnd(node),
+            InlineNode::SimpleField(node) => Self::SimpleField(node),
+            InlineNode::ComplexField(node) => Self::ComplexField(node),
+            InlineNode::InlineSdt(node) => Self::InlineSdt(node),
+            InlineNode::Math(node) => Self::MathEquation(node),
+            InlineNode::RawXml(node) => Self::RawXml(node),
+            InlineNode::Tracked(change) => match change.node_type.as_str() {
+                "deletion" => Self::Deletion(change),
+                "moveFrom" => Self::MoveFrom(change),
+                "moveTo" => Self::MoveTo(change),
+                _ => Self::Insertion(change),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, hyperfly_core::typed::Typed)]
+#[hyperfly(via = "InlineNodeByType", blank = "InlineNode::blank")]
 #[serde(untagged)]
 pub enum InlineNode {
     Run(Run),
@@ -1394,13 +1482,17 @@ impl InlineNode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+crate::json::only!(Runs, OneRun, Run);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct SimpleField {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: SimpleFieldType,
     pub instruction: String,
     #[serde(rename = "fieldType")]
     pub field_type: String,
+    #[hyperfly(via = "Runs")]
     pub content: Vec<Run>,
     #[serde(rename = "fldLock", skip_serializing_if = "Option::is_none")]
     pub fld_lock: Option<bool>,
@@ -1412,13 +1504,16 @@ pub struct SimpleField {
     pub field_tree: Option<StructuredFieldTree>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum SimpleFieldType {
+    #[default]
     #[serde(rename = "simpleField")]
     SimpleField,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct StructuredFieldContent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline: Option<Vec<InlineNode>>,
@@ -1492,7 +1587,7 @@ pub(crate) fn inline_holds_field(nodes: &[InlineNode]) -> bool {
 /// A field's nested-field outline. The parser repeats the field's structured code and result in
 /// `code` and `result` only when no other field nests in them, and `children` never repeat them:
 /// a copy of nested content here would double it per level.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredFieldTree {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1507,16 +1602,19 @@ pub struct StructuredFieldTree {
     pub display_mode: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ComplexField {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: ComplexFieldType,
     pub instruction: String,
     #[serde(rename = "fieldType")]
     pub field_type: String,
     #[serde(rename = "fieldCode")]
+    #[hyperfly(via = "Runs")]
     pub field_code: Vec<Run>,
     #[serde(rename = "fieldResult")]
+    #[hyperfly(via = "Runs")]
     pub field_result: Vec<Run>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatting: Option<TextFormatting>,
@@ -1569,8 +1667,11 @@ impl ComplexField {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum ComplexFieldType {
+    #[default]
     #[serde(rename = "complexField")]
     ComplexField,
 }
@@ -1654,9 +1755,10 @@ fn parse_simple_field_at_depth(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct BookmarkStart {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: BookmarkStartType,
     pub id: f64,
     pub name: String,
@@ -1668,28 +1770,35 @@ pub struct BookmarkStart {
     pub position: Option<ContentPosition>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum BookmarkStartType {
+    #[default]
     #[serde(rename = "bookmarkStart")]
     BookmarkStart,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct BookmarkEnd {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: BookmarkEndType,
     pub id: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<ContentPosition>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum BookmarkEndType {
+    #[default]
     #[serde(rename = "bookmarkEnd")]
     BookmarkEnd,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ContentPosition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
@@ -1727,9 +1836,10 @@ pub fn parse_bookmark_end(element: &XmlElement) -> BookmarkEnd {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Hyperlink {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: HyperlinkType,
     #[serde(rename = "rId", skip_serializing_if = "Option::is_none")]
     pub relationship_id: Option<String>,
@@ -1750,8 +1860,11 @@ pub struct Hyperlink {
     pub structured_children: Option<Vec<InlineNode>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum HyperlinkType {
+    #[default]
     #[serde(rename = "hyperlink")]
     Hyperlink,
 }
@@ -1920,9 +2033,10 @@ fn parse_hyperlink_at_depth(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct MathEquation {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: MathType,
     pub display: String,
     #[serde(rename = "ommlXml")]
@@ -1931,8 +2045,11 @@ pub struct MathEquation {
     pub plain_text: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum MathType {
+    #[default]
     #[serde(rename = "mathEquation")]
     MathEquation,
 }
@@ -1952,7 +2069,9 @@ fn parse_hyperlink_math(element: &XmlElement) -> MathEquation {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct SdtCheckboxGlyph {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -1960,7 +2079,9 @@ pub struct SdtCheckboxGlyph {
     pub font: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SdtDateState {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1975,7 +2096,9 @@ pub struct SdtDateState {
     pub storage_format: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct SdtGalleryState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gallery: Option<String>,
@@ -1985,7 +2108,7 @@ pub struct SdtGalleryState {
     pub unique: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SdtControlState {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2002,14 +2125,16 @@ pub struct SdtControlState {
     pub placeholder: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SdtListItem {
     pub display_text: String,
     pub value: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SdtDataBinding {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2020,7 +2145,7 @@ pub struct SdtDataBinding {
     pub prefix_mappings: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SdtProperties {
     pub sdt_type: String,
@@ -2391,16 +2516,20 @@ fn parse_js_number(raw: Option<&str>) -> Option<f64> {
     parsed.is_finite().then_some(parsed)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct InlineSdt {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: InlineSdtType,
     pub properties: SdtProperties,
     pub content: Vec<InlineNode>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum InlineSdtType {
+    #[default]
     #[serde(rename = "inlineSdt")]
     InlineSdt,
 }

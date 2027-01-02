@@ -12,13 +12,13 @@ const noRead = 'a read that the crate has no method for yet';
 const inVerify = 'in the report of `verify` in the crate';
 const ofTools = 'used by the tools of the package';
 const ofEditor = 'for the editor of an attached document';
-const ofPrototype = { close: 'a value of Rust is dropped', exportMarkdown: noRead, list: noRead, overview: noRead };
+const ofPrototype = { close: 'a value of Rust is dropped', exportMarkdown: noRead };
 const ofEngine = (...names: string[]) => Object.fromEntries(names.map(name => [name, 'the document of the engine']));
 const notInNpm = (...names: string[]) => Object.fromEntries(names.map(name => [name, 'not in the npm package yet']));
 const each = (reason: string, ...names: string[]) => Object.fromEntries(names.map(name => [name, reason]));
 const inEveryFormat = [
   'comments', 'dryRun', 'check', 'checkpoint', 'restore', 'discardCheckpoint', 'changesSince',
-  'readFrom', 'anchorAt', 'hitTest', 'renderAround', 'renderLabeled', 'renderChange',
+  'readFrom', 'anchorAt', 'hitTest', 'renderAround', 'renderLabeled', 'renderChange', 'verifyAgainst',
 ];
 
 /**
@@ -44,7 +44,7 @@ const formats: Record<string, Format> = {
     onlyCrate: {
       ...ofEngine('document', 'documentMut', 'intoDocument'),
       ...notInNpm(...inEveryFormat, 'locate'),
-      outline: 'headings, tables and pictures; the npm package has `overview` and `list`',
+      outline: 'headings, tables and pictures; the npm package has `list`',
     },
   },
   Xlsx: {
@@ -81,7 +81,7 @@ const formats: Record<string, Format> = {
       ...each(noRead, 'readSlide', 'render', 'preview'),
       ...each(
         noEdit,
-        'edit', 'addComment', 'findReplace', 'replaceText', 'setParagraphs', 'setNotes', 'addSlide', 'deleteSlide',
+        'edit', 'findReplace', 'replaceText', 'setParagraphs', 'setNotes', 'addSlide', 'deleteSlide',
         'duplicateSlide', 'moveSlide', 'setSlideLayout', 'addShape', 'addTextBox', 'addImage', 'insertTableRow',
         'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
       ),

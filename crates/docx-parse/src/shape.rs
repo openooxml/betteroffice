@@ -23,7 +23,7 @@ pub(crate) const MAX_SCENE_DEPTH: usize = 32;
 const MAX_SCENE_NODES: usize = 4_096;
 const MAX_SAFE_DRAWING_NUMBER: f64 = 1_000_000_000_000.0;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RelativeRect {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,7 +36,7 @@ pub struct RelativeRect {
     pub bottom: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeFillPaint {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,7 +79,7 @@ pub struct ShapeFillPaint {
     pub picture_opacity: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct PaintStop {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
@@ -87,7 +87,7 @@ pub struct PaintStop {
     pub color: Option<ColorValue>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureTile {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,7 +104,7 @@ pub struct PictureTile {
     pub flip: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokePaint {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +133,9 @@ pub struct ShapeStrokePaint {
     pub theme_ref_index: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct StrokeEnd {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub end_type: Option<String>,
@@ -143,7 +145,7 @@ pub struct StrokeEnd {
     pub length: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeEffect {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +166,7 @@ pub struct ShapeEffect {
     pub raw_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTextBodyProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,7 +233,7 @@ impl From<crate::text_box::TextBoxBodyProperties> for ShapeTextBodyProperties {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTextBody {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,7 +251,7 @@ pub struct ShapeTextBody {
     pub content: Vec<serde_json::Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneTransform {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,7 +278,7 @@ pub struct SceneTransform {
     pub flip_v: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawingSceneNode {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,7 +301,7 @@ pub struct DrawingSceneNode {
     pub relationship_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct DrawingScene {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<f64>,
@@ -315,7 +317,7 @@ pub struct DrawingScene {
     pub hidden: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Shape {
     #[serde(rename = "type")]
@@ -378,7 +380,7 @@ pub struct Shape {
     pub relative_height: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ShapeOffset {
     pub x: f64,
     pub y: f64,

@@ -19,14 +19,16 @@ use docx_parse::document::DocumentBody;
 use docx_parse::inline::{Hyperlink, InlineNode, RunContent};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::relationships::{
     RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
 };
 use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::{element_span, write_docx_s13_parts_with_used_patches};
-use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor};
+use docx_parse::serializer::{
+    DroppedStructure, S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
+};
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
@@ -995,7 +997,7 @@ impl Document {
             self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
-            self.generation += 1;
+            self.changed();
             Ok(outcome)
         })
     }
@@ -1122,7 +1124,7 @@ impl Document {
         if report
             .structure_dropped
             .iter()
-            .any(|part| part.part == body_part)
+            .any(|part| part.part == body_part && drops_structure(part))
             && let Some(part) = request.paragraph_ids.as_ref().and_then(|plan| {
                 plan.spliced_parts
                     .iter()
@@ -1732,7 +1734,8 @@ fn keep_source_blocks(
     projected
 }
 
-/// Maps source ordinals to written ordinals after checking all unedited bytes.
+/// Maps source ordinals to written ordinals after checking all unedited bytes, and that no edited
+/// paragraph loses what its unusual XML holds.
 fn preserved_body_splices<'a>(
     original: &[u8],
     saved: &'a [u8],
@@ -1768,6 +1771,7 @@ fn preserved_body_splices<'a>(
     let mut edited_saved = BTreeSet::new();
     let mut splices = BTreeMap::new();
     let mut ids = BTreeMap::new();
+    let spots = UnusualSpots::find(original).unwrap_or_default();
     for paragraph in &original_paragraphs {
         let ordinal = paragraph.ordinal;
         while anchors
@@ -1781,6 +1785,15 @@ fn preserved_body_splices<'a>(
             let edited = edited_original.contains(&ordinal);
             if edited {
                 edited_saved.insert(written.ordinal);
+                if spots.holds(ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[written.tag.start..];
+                    let before = &before[element_span(before, &[])?];
+                    let after = &after[element_span(after, &[])?];
+                    if !spots.edit_keeps(ordinal, before, Some(after)) {
+                        return None;
+                    }
+                }
             } else if paragraph.para_id != written.para_id {
                 ids.insert(ordinal, written.para_id.clone()?);
             }
@@ -1797,6 +1810,11 @@ fn preserved_body_splices<'a>(
                         tail,
                     },
                 );
+            }
+        } else if spots.holds(ordinal) {
+            let before = &original[paragraph.tag.start..];
+            if !spots.edit_keeps(ordinal, &before[element_span(before, &[])?], None) {
+                return None;
             }
         }
         while anchors
@@ -1940,6 +1958,15 @@ impl SessionTarget<'_> {
     }
 }
 
+/// Whether a save dropped more of `part` than marks of editable passages inside its paragraphs, which
+/// it only reports.
+fn drops_structure(part: &DroppedStructure) -> bool {
+    part.dropped.iter().any(|name| {
+        !matches!(name.as_str(), "w:permStart" | "w:permEnd")
+            || !(part.paragraphs.iter()).any(|paragraph| paragraph.dropped.contains(name))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -1954,7 +1981,10 @@ mod tests {
     use docx_parse::paragraph::ParagraphContent;
     use serde_json::{Value, json};
 
-    use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions, Unsupported};
+    use super::{
+        Document, DroppedStructure, Outcome, SessionOp, SessionSaveError, SessionSaveOptions,
+        Unsupported, drops_structure,
+    };
     use crate::Error;
     use crate::document::collect_paragraphs;
 
@@ -2037,6 +2067,28 @@ mod tests {
             }
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn marks_of_passages_inside_paragraphs_are_only_reported() {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let drops = |part: &[&str], inside: &[&str]| {
+            drops_structure(&DroppedStructure {
+                part: "word/document.xml".to_owned(),
+                dropped: names(part),
+                paragraphs: vec![docx_parse::serializer::DroppedParagraph {
+                    ordinal: 1,
+                    para_id: String::new(),
+                    text: String::new(),
+                    dropped: names(inside),
+                }],
+            })
+        };
+        let marks = ["w:permStart", "w:permEnd"];
+        assert!(!drops(&marks, &marks));
+        assert!(drops(&marks, &[]));
+        assert!(drops(&marks, &marks[..1]));
+        assert!(drops(&["w:permStart", "w:smartTag"], &marks));
     }
 
     #[test]

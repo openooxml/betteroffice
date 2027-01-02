@@ -728,7 +728,7 @@ impl ReadSource {
             document_part,
             array(field(package, "relationshipEntries"))
                 .iter()
-                .filter_map(|entry| serde_json::from_value(entry.get(1)?.clone()).ok()),
+                .filter_map(|entry| docx_parse::json::read_model_tree(entry.get(1)?).ok()),
         );
         let mut stories: Vec<SourceStory> = Vec::new();
         let mut story_index = HashMap::new();
@@ -795,7 +795,7 @@ impl ReadSource {
             })
             .collect();
         let numbering = field(package, "numbering")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .and_then(|value| docx_parse::json::read_model_tree(value).ok())
             .map(|definitions| docx_parse::NumberingMap { definitions })
             .unwrap_or_default();
         Self {

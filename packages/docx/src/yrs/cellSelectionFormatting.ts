@@ -1,4 +1,4 @@
-import type { YrsAuthor, YrsInlineFormatDelta, YrsSession, YrsStoryRange, YrsTableRange } from './index';
+import type { YrsAuthor, YrsFormatReceipt, YrsInlineFormatDelta, YrsSession, YrsStoryRange, YrsTableRange } from './index';
 import { cellsInRange, tableAnchors, type TablePayload } from './storyPlainText';
 
 /** A run mark the selection context reports as on, off or mixed. @internal */
@@ -48,7 +48,7 @@ export function toggleAcross(
   ranges: readonly YrsStoryRange[],
   mark: YrsToggledMark,
   suggesting?: YrsAuthor
-): void {
+): YrsFormatReceipt[] {
   const carried = ranges.map((range) => session.selectionContext(range)[mark] === true);
   const off = carried.some(Boolean) && ranges.every((range, index) =>
     carried[index] || session.paragraphs(range.story).every((paragraph) => paragraph.text === ''));
@@ -57,5 +57,5 @@ export function toggleAcross(
     const counterpart = mark === 'superscript' ? 'subscript' : 'superscript';
     delta = { other: off ? { [mark]: null } : { [mark]: true, [counterpart]: null } };
   }
-  for (const range of ranges) session.formatRange(range, delta, suggesting);
+  return ranges.map((range) => session.formatRange(range, delta, suggesting));
 }

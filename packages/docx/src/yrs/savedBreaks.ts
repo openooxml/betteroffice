@@ -190,15 +190,16 @@ export interface WrittenAnew {
 
 /**
  * What of `part` to write anew for its breaks, whether a saved file has as many breaks as `document`, and whether the
- * `next` one, written so, is better than that one. Undefined where nothing differs, and where `document` does not hold
- * every break of the story: the source of a paragraph is then the better account.
+ * `next` one, written so, is better than that one. Undefined where nothing differs, null where it cannot be said, as
+ * where `document` does not hold every break of the story: the source of a paragraph is then the better account.
  */
 export function savedBreaks(
   session: YrsSession, document: Document, source: Readonly<Document> | null | undefined, plan: DocxParagraphSavePlan, part: string, file: ArrayBuffer
-): WrittenAnew & { holds: (saved: ArrayBuffer) => boolean; better: (next: ArrayBuffer, saved: ArrayBuffer) => boolean } | undefined {
+): WrittenAnew & { holds: (saved: ArrayBuffer) => boolean; better: (next: ArrayBuffer, saved: ArrayBuffer) => boolean } | null | undefined {
   const entry = plan.splicedParts?.find((spliced) => spliced.part.replace(/^\//, '') === part);
   const opened = source?.package.document.content;
-  if (!entry || !opened || !opened.every(ownBreaks)) return undefined;
+  if (!entry || !opened) return undefined;
+  if (!opened.every(ownBreaks)) return null;
   const sources = new Map<number, string>();
   for (const block of opened) {
     if (block.type === 'paragraph' && block.sourceOrdinal !== undefined) sources.set(block.sourceOrdinal, order(block));
@@ -224,12 +225,12 @@ export function savedBreaks(
   const paragraphs = differs.flatMap(([ordinal, key]) => stand.has(key) ? [] : [ordinal]);
   // The document can hold a break behind the table it stood in front of.
   const opens = (held: string | undefined) => /^(?:page|column)/.test(held ?? '');
-  if (entry.paragraphs.some(([ordinal, key]) => behindBlock.has(key) && !twice.has(key) && opens(written.get(key)) && !opens(sources.get(ordinal)))) return undefined;
+  if (entry.paragraphs.some(([ordinal, key]) => behindBlock.has(key) && !twice.has(key) && opens(written.get(key)) && !opens(sources.get(ordinal)))) return null;
   // Those in a table stay out of it: the document does not hold each of them, and no line there is written again.
   const openedXml = partXml(file, part);
   const [was, model, now] = [xmlBreaks(openedXml), ...[opened, content].map((blocks) => breaksIn(blocks.filter(({ type }) => type === 'paragraph')))] as [Breaks, Breaks, Breaks];
   const story = lines.reduce((all, { opens, front }) => plus(all, { page: front.page + Number(opens), column: front.column }), { page: 0, column: 0 });
-  if (!same(story, now)) return undefined;
+  if (!same(story, now)) return null;
   const wanted = { page: was.page - model.page + now.page, column: was.column - model.column + now.column };
   const off = (saved: ArrayBuffer) => {
     const { page, column } = minus(xmlBreaks(partXml(saved, part)), wanted);

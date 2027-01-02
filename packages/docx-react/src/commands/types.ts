@@ -1,7 +1,7 @@
 import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { ParagraphAlignment } from '@betteroffice/docx/types/document';
-import type { DocxEditRefusal } from '@betteroffice/docx/yrs';
+import type { DocxEditRefusal, DocxShapeChange, ShapeDraft } from '@betteroffice/docx/yrs';
 import type {
   CommandReason,
   CommandState,
@@ -185,6 +185,16 @@ export interface DocxCommandArgs {
   setRtl: null;
   insertLink: null;
   insertImage: null;
+  /** Puts a shape in place of the selection, in the text or floating. */
+  insertShape: ShapeDraft;
+  /** Changes the selected shape, or the one with a drawing `id`; what is left out stays. */
+  setShape: DocxShapeChange & { id?: string };
+  /**
+   * Puts an equation in place of the selection: inline from `m:oMath`, as a display equation from `m:oMathPara`.
+   * Word shows a display equation on a line of its own when its paragraph holds nothing else, the editor in the line.
+   * Only valid Office Math is accepted.
+   */
+  insertEquation: { omml: string };
   insertTable: { rows: number; columns: number };
   insertPageBreak: null;
   /** Adds an empty footnote after the selection and puts the caret in it. */
@@ -274,6 +284,9 @@ export interface DocxCommandValues {
   setRtl: null;
   insertLink: null;
   insertImage: null;
+  insertShape: null;
+  setShape: null;
+  insertEquation: null;
   insertTable: null;
   insertPageBreak: null;
   insertFootnote: null;

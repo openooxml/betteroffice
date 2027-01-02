@@ -13,7 +13,8 @@ use super::paragraph::is_safe_attribute_name;
 use super::s10::SerializerDeterminism;
 use super::xml_writer::escape_xml;
 
-/// The most kept paragraphs one save describes; its count covers them all.
+/// The most kept paragraphs one save describes, besides the first of each part. Its count covers
+/// them all.
 const KEPT_PARAGRAPH_LIMIT: usize = 200;
 
 /// A paragraph a save wrote as its source bytes because writing it would have dropped structure.
@@ -41,8 +42,10 @@ pub struct DroppedParagraph {
     pub dropped: Vec<String>,
 }
 
-/// A story part written whole with fewer structural elements than its source. The edits may
-/// account for them, as a deleted table row does.
+/// A story part written whole with fewer structural elements than its source, or written at all
+/// with fewer foreign elements, comments or processing instructions, the last two named `#comment`
+/// and `#processing-instruction`.
+/// The edits may account for them, as a deleted table row does.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedStructure {
@@ -187,6 +190,12 @@ pub struct SerializerContext {
     group_drawings: HashMap<String, String>,
     text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
+    /// The relationships of the part being written that lead to something else than a picture.
+    pub(crate) not_pictures: HashSet<String>,
+    /// Whether a picture of the part was written without its link to one of them.
+    pub(crate) unlinked_picture: bool,
+    /// Whether the part being written holds passages only some may edit.
+    pub(crate) holds_passages: bool,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -249,6 +258,9 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
+    /// By each paragraph joined with removed ones in front of it, the one whose text it begins
+    /// with: it holds the field characters of both.
+    pub(super) fronts: BTreeMap<u32, u32>,
     /// The empty paragraph written for each table cell without content and every paragraph of a
     /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
@@ -265,6 +277,9 @@ impl SerializerContext {
             group_drawings: HashMap::new(),
             text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
+            not_pictures: HashSet::new(),
+            unlinked_picture: false,
+            holds_passages: false,
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),
@@ -406,13 +421,24 @@ impl SerializerContext {
         *self.kept_unchanged.entry(part.to_owned()).or_default() += 1;
     }
 
-    /// Whether another kept paragraph's details fit in the save's report.
-    pub(crate) fn wants_kept_paragraph(&self) -> bool {
+    /// Whether the details of another kept paragraph of `part` go in the save's report.
+    pub(crate) fn wants_kept_paragraph(&self, part: &str) -> bool {
         self.kept_paragraphs.len() < KEPT_PARAGRAPH_LIMIT
+            || !self.kept_paragraphs.iter().any(|kept| kept.part == part)
     }
 
-    /// Reports a story part written whole with fewer structural elements than its source.
+    /// Reports a story part written with fewer structural elements than its source.
     pub(crate) fn add_structure_dropped(&mut self, dropped: DroppedStructure) {
+        let same = |reported: &&mut DroppedStructure| reported.part == dropped.part;
+        if let Some(reported) = self.structure_dropped.iter_mut().find(same) {
+            for name in dropped.dropped {
+                if !reported.dropped.contains(&name) {
+                    reported.dropped.push(name);
+                }
+            }
+            reported.paragraphs.extend(dropped.paragraphs);
+            return;
+        }
         self.structure_dropped.push(dropped);
     }
 

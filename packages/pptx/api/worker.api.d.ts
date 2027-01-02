@@ -2511,6 +2511,10 @@ export type CommandOutcome = {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled' | 'duplicate';
     reason?: string;
+    /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
+    declined?: true;
+    /** With `refused`: nothing hangs on it, so what was sent behind it goes on. Only the queue reads this; no ticket tells it. */
+    inert?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -2551,7 +2555,7 @@ export type CommandMethods<P, S, E, F> = {
     checkpoint(): Checkpoint;
 };
 /** @internal Local outcome; unsent cancellations have no sequence. */
-export type TicketOutcome = Omit<CommandOutcome, 'seq'> & {
+export type TicketOutcome = Omit<CommandOutcome, 'seq' | 'inert'> & {
     seq?: number;
 };
 /** @internal Non-rejecting presentation settlement for tickets and coverage waiters. */
@@ -2652,10 +2656,13 @@ export type ApplyContext = {
 export type ApplyResult<S, E> = {
     status: 'applied';
     committed?: false;
+    reason?: string;
     selection?: S;
     editState?: E;
 } | {
     status: 'noop';
+    reason?: string;
+    declined?: true;
     selection?: S;
     editState?: E;
 } | {
@@ -2666,6 +2673,7 @@ export type ApplyResult<S, E> = {
 } | {
     status: 'refused';
     reason: string;
+    inert?: true;
     selection?: S;
     editState?: E;
     affectedSeqs?: number[];
@@ -4668,8 +4676,6 @@ export class PptxRenderer {
     snapshotWithLayoutKeysJson(document: PptxDocument): string;
 }
 
-export function compileSlideJson(slide_json: string): string;
-
 /**
  * Decodes one font pack face (codec "zstd" or "woff2t+zstd") with this engine's linked decoder.
  * Returns owned bytes and an optional transformed payload. Non-zstd input passes through.
@@ -4715,7 +4721,6 @@ export interface InitOutput {
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
-    readonly compileSlideJson: (a: number, b: number) => [number, number, number, number];
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];
     readonly exportPptxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

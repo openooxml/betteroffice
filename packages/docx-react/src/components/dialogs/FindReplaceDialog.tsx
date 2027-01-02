@@ -322,6 +322,8 @@ export function FindReplaceDialog({
   const [searchFocused, setSearchFocused] = useState(false);
   const [replaceFocused, setReplaceFocused] = useState(false);
   const [opened, setOpened] = useState(0);
+  /** Matches the last replacement left as they were. */
+  const [kept, setKept] = useState(0);
 
   // Refs
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -353,6 +355,7 @@ export function FindReplaceDialog({
     setReplaceText('');
     setShowReplace(replaceMode);
     setResult(null);
+    setKept(0);
     setOpened((count) => count + 1);
   }, [isOpen, initialSearchText, replaceMode]);
 
@@ -398,6 +401,7 @@ export function FindReplaceDialog({
 
   useEffect(() => {
     if (!isOpen) return;
+    setKept(0);
 
     if (!searchText.trim()) {
       onFindRef.current(searchText, { matchCase, matchWholeWord });
@@ -498,8 +502,12 @@ export function FindReplaceDialog({
   const handleReplace = useCallback(() => {
     if (!result || result.totalCount === 0) return;
 
+    setKept(0);
     void Promise.resolve(onReplace(replaceText)).then((success) => {
-      if (!success) return;
+      if (!success) {
+        setKept(1);
+        return;
+      }
       const newResult = onFind(searchText, { matchCase, matchWholeWord });
       setResult(newResult);
       if (newResult?.matches && onHighlightMatches) {
@@ -532,16 +540,19 @@ export function FindReplaceDialog({
 
   const handleReplaceAll = useCallback(() => {
     if (!searchText.trim()) return;
+    const total = result?.totalCount ?? 0;
 
+    setKept(0);
     void Promise.resolve(
       onReplaceAll(searchText, replaceText, { matchCase, matchWholeWord })
     ).then((count) => {
+      setKept(Math.max(0, total - count));
       if (count > 0) {
         setResult(null);
         onClearHighlightsRef.current?.();
       }
     });
-  }, [searchText, replaceText, matchCase, matchWholeWord, onReplaceAll]);
+  }, [result, searchText, replaceText, matchCase, matchWholeWord, onReplaceAll]);
 
   const toggleReplaceMode = useCallback(() => {
     focusReplaceRef.current = true;
@@ -667,6 +678,12 @@ export function FindReplaceDialog({
           {noMatches && (
             <div className="docx-find-replace-dialog-status" style={NO_RESULTS_STYLE}>
               {t('dialogs.findReplace.noResults')}
+            </div>
+          )}
+
+          {kept > 0 && (
+            <div className="docx-find-replace-dialog-kept" role="status" style={NO_RESULTS_STYLE}>
+              {t('dialogs.findReplace.notChanged', { count: kept })}
             </div>
           )}
 

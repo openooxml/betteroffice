@@ -213,8 +213,11 @@ mod tests {
             (word, "propose", read::<docx::ProposeRequest>),
             (word, "dryRun", read::<DryRunRequest<docx_edit::EditStep>>),
             (word, "accept", read::<docx::AcceptOptions>),
+            (word, "verify", read::<crate::VerifyOptions>),
             (word, "comments", read::<CommentOptions>),
             (word, "outline", read::<docx::OutlineOptions>),
+            (word, "overview", read::<docx::OverviewOptions>),
+            (word, "list", read::<docx::ListOptions>),
             (word, "grep", read::<GrepOptions>),
             (word, "read", read::<ReadOptions>),
             (word, "readFrom", read::<ReadFrom<docx::Anchor>>),
@@ -239,8 +242,9 @@ mod tests {
             (excel, "comments", read::<CommentOptions>),
             (excel, "compare", read::<CompareOptions>),
             (excel, "outline", read::<xlsx::OutlineOptions>),
+            (excel, "list", read::<xlsx::ListOptions>),
             (excel, "grep", read::<GrepOptions>),
-            (excel, "read", read::<ReadOptions>),
+            (excel, "read", read::<xlsx::ReadOptions>),
             (excel, "readFrom", read::<xlsx::ReadFrom>),
             (excel, "check", read::<CheckRequest<xlsx::Anchor>>),
             (excel, "renderAround", read::<xlsx::RenderAround>),
@@ -257,8 +261,10 @@ mod tests {
                 read::<DryRunRequest<betteroffice_pptx::EditStep>>,
             ),
             (slides, "comments", read::<CommentOptions>),
+            (slides, "addComment", read::<pptx::NewComment>),
             (slides, "compare", read::<CompareOptions>),
             (slides, "outline", read::<pptx::OutlineOptions>),
+            (slides, "list", read::<pptx::ListOptions>),
             (slides, "grep", read::<GrepOptions>),
             (slides, "read", read::<ReadOptions>),
             (slides, "readFrom", read::<ReadFrom<pptx::Anchor>>),
@@ -406,13 +412,16 @@ mod tests {
             ("expect", json!(null)),
             ("suggest", json!(null)),
             ("copyFrom", copied),
+            ("match", json!("m1")),
         ];
         let Some(step) = value["edits"][0].as_object() else {
             return Vec::new();
         };
+        // Beside another short edit, which has no kind, the fields of that one are refused.
+        let kind = step.contains_key("op") || step.contains_key("type");
         let new = named
             .into_iter()
-            .filter(|(name, _)| !step.contains_key(*name));
+            .filter(|(name, _)| !step.contains_key(*name) && (kind || *name != "match"));
         let with = new.map(|(name, held)| {
             let mut value = value.clone();
             value["edits"][0][name] = held;

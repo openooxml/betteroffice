@@ -89,7 +89,7 @@ const REL_OFFICE_DOCUMENT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 const REL_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-const NS_DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const NS_DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const NS_STRICT_DML: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 
 /// Generated relationship attributes always use this prefix. A source prefix

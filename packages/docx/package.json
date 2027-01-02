@@ -254,7 +254,7 @@
     "@betteroffice/fonts": "workspace:^"
   },
   "devDependencies": {
-    "hyperfly": "1.1.0",
+    "hyperfly": "1.1.2",
     "typescript": "^6.0.3",
     "@types/bun": "^1.0.0",
     "@types/node": "^26.0.0"

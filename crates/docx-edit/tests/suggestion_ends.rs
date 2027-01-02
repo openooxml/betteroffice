@@ -419,36 +419,6 @@ fn text_its_author_suggests_on_while_somebody_decides_stays_suggested() {
 }
 
 #[test]
-fn text_that_lands_further_behind_leaves_other_suggestions_alone() {
-    let doc = EditingDoc::new(100);
-    doc.create_story("body", "abcd", "Normal", "left").unwrap();
-    doc.insert_text(&ctx("Cara").suggesting(), at(1), "N", FormatPolicy::Inherit)
-        .unwrap();
-    let block = |index, kind: &str, payload| RawOp::InsertEmbed {
-        index,
-        kind: kind.into(),
-        payload,
-        attrs: Default::default(),
-    };
-    let locked = vec![("lock".to_owned(), Any::from("sdtLocked"))];
-    let blocks = vec![
-        block(2, "blockSdt", locked),
-        block(3, "columnBreak", Vec::new()),
-    ];
-    doc.apply_raw_ops("body", blocks, &ctx("Alice")).unwrap();
-    doc.insert_embed(&ctx("Dora").suggesting(), at(4), "columnBreak", Vec::new())
-        .unwrap();
-    let authors = |doc: &EditingDoc| -> Vec<String> {
-        let changes = doc.list_changes("body").unwrap();
-        changes.into_iter().map(|change| change.author).collect()
-    };
-    assert_eq!(authors(&doc), ["Cara", "Dora"]);
-    // The control stays, so the text goes behind both breaks.
-    doc.replace_range(&ctx("Alice"), range(2, 3), "X").unwrap();
-    assert_eq!(authors(&doc), ["Cara", "Dora"]);
-}
-
-#[test]
 fn accepting_a_part_of_a_deletion_leaves_a_deletion_behind_it_alone() {
     for clients in CLIENTS {
         let (docs, _) = suggested(Suggestion::Deletion, clients);

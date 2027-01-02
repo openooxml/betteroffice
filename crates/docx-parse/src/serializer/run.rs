@@ -594,18 +594,19 @@ fn serialize_run_content(
                 .attribute("w:char", char)
                 .end_element();
         }
-        RunContent::FootnoteRef { id, .. } => {
-            writer
-                .start_element("w:footnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
-        RunContent::EndnoteRef { id, .. } => {
-            writer
-                .start_element("w:endnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
+        RunContent::FootnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(
+            &mut writer,
+            "w:footnoteReference",
+            *id,
+            *custom_mark_follows,
+        ),
+        RunContent::EndnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(&mut writer, "w:endnoteReference", *id, *custom_mark_follows),
         RunContent::FootnoteRefMark => {
             writer.start_element("w:footnoteRef").end_element();
         }
@@ -863,8 +864,16 @@ pub fn serialize_shape_content(
             "uri",
             "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         )
-        .start_element("wps:wsp")
-        .start_element("wps:cNvSpPr");
+        .start_element("wps:wsp");
+    // A shape that no file has held yet can go into a part that declares neither prefix.
+    let new = shape.id.is_none() && shape.name.is_none();
+    if new {
+        graphic.attribute(
+            "xmlns:wps",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        );
+    }
+    graphic.start_element("wps:cNvSpPr");
     if is_text_box {
         graphic.attribute("txBox", "1");
     }
@@ -927,12 +936,11 @@ pub fn serialize_shape_content(
                 .start_element("wps:txbx")
                 .start_element("w:txbxContent");
             for value in &text_body.content {
-                let block: BlockContent =
-                    serde::Deserialize::deserialize(value).map_err(|error| {
-                        ParseError::Canonical(format!(
-                            "shape text body contains an invalid block: {error}"
-                        ))
-                    })?;
+                let block: BlockContent = crate::json::read_model_tree(value).map_err(|error| {
+                    ParseError::Canonical(format!(
+                        "shape text body contains an invalid block: {error}"
+                    ))
+                })?;
                 let block = super::sdt::serialize_block_content(&block, context)?;
                 append_generated(&mut graphic, &block);
             }
@@ -944,10 +952,17 @@ pub fn serialize_shape_content(
     let graphic = graphic.finish();
 
     let mut writer = XmlWriter::with_capacity(graphic.len() + 512);
-    writer.start_element("w:drawing");
+    writer
+        .start_element("w:drawing")
+        .start_element(if floating { "wp:anchor" } else { "wp:inline" });
+    if new {
+        writer.attribute(
+            "xmlns:wp",
+            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        );
+    }
     if floating {
         let wrap = wrap.expect("floating shapes always have wrap properties");
-        writer.start_element("wp:anchor");
         write_distances(&mut writer, Some(wrap));
         writer
             .attribute("simplePos", "0")
@@ -972,7 +987,6 @@ pub fn serialize_shape_content(
         write_effect_extent(&mut writer, shape.effect_extent.as_ref());
         write_wrap(&mut writer, wrap);
     } else {
-        writer.start_element("wp:inline");
         match wrap {
             Some(wrap) => write_distances(&mut writer, Some(wrap)),
             None => {
@@ -1062,15 +1076,24 @@ fn write_auto_fit(writer: &mut XmlWriter, shape: &Shape) {
     }
 }
 
+/// The place of the note `id`: its number, or none where the text behind it is its `own_mark`.
+fn write_note_reference(
+    writer: &mut XmlWriter,
+    name: &'static str,
+    id: f64,
+    own_mark: Option<bool>,
+) {
+    writer.start_element(name);
+    if own_mark == Some(true) {
+        writer.attribute("w:customMarkFollows", "1");
+    }
+    writer.attribute("w:id", &js_number(id)).end_element();
+}
+
 /// The `a:ext` uri Office writes a blip's SVG relationship under.
 pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
-fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContext) -> String {
-    let relationship_id = if image.relationship_id.is_empty() {
-        "rId1"
-    } else {
-        &image.relationship_id
-    };
+fn serialize_picture_graphic(image: &Image, id: &str, context: &mut SerializerContext) -> String {
     let name = image
         .filename
         .as_deref()
@@ -1104,8 +1127,12 @@ fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContex
         .end_element()
         .end_element()
         .start_element("pic:blipFill")
-        .start_element("a:blip")
-        .attribute("r:embed", relationship_id);
+        .start_element("a:blip");
+    if context.not_pictures.contains(&image.relationship_id) {
+        context.unlinked_picture = true;
+    } else if !image.relationship_id.is_empty() {
+        writer.attribute("r:embed", &image.relationship_id);
+    }
     if image.opacity.is_some_and(|opacity| opacity < 1.0) {
         let amount = image.opacity.unwrap_or_default().clamp(0.0, 1.0) * 100_000.0;
         writer

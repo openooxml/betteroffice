@@ -98,7 +98,13 @@ export function createCommandReplay() {
       const { steps } = answer;
       if (!first) {
         // Refused as it would have been without all this: who sent it is told.
-        if (!keep(command, ack, { ...answer, steps: there + steps - before })) return ack;
+        if (!keep(command, ack, { ...answer, steps: there + steps - before })) {
+          if (!('found' in payload && payload.found)) return ack;
+          // The words Find showed are gone: what was typed on them is left out with them, and told.
+          cut = seq;
+          discardCommandPresentation(ack.frame);
+          throw new SessionFailure('crash', `Command ${seq} (${kind}) no longer finds its words`);
+        }
       } else {
         // Steps are taken back to where they were taken back to. One that began before the checkpoint is a shorter one here.
         const undone = kind === 'undo' || kind === 'redo' || first.steps < there;

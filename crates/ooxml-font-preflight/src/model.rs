@@ -56,7 +56,10 @@ impl Parts<'_> {
         complete: &mut bool,
     ) -> Result<Vec<Relationship>, PreflightError> {
         let (directory, file) = source.rsplit_once('/').unwrap_or(("", source));
-        let path = format!("{directory}/_rels/{file}.rels");
+        let path = match directory {
+            "" => format!("_rels/{file}.rels"),
+            _ => format!("{directory}/_rels/{file}.rels"),
+        };
         let root = self.part(&path, complete)?;
         if root.as_ref().is_some_and(Node::has_alternate_content) {
             *complete = false;

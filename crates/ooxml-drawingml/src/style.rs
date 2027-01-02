@@ -13,7 +13,7 @@ const DEFAULT_STYLE_LINE_WIDTH_EMU: f64 = 9_525.0;
 const BACKGROUND_FILL_INDEX_BASE: u32 = 1_001;
 
 /// Theme style lists with stable, one-based slots.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeFormatScheme {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -50,7 +50,7 @@ impl ThemeFormatScheme {
 }
 
 /// A style index and its placeholder colour.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct StyleReference {
     pub index: u32,
@@ -59,7 +59,7 @@ pub struct StyleReference {
 }
 
 /// Theme references and unsupported explicit fills.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]

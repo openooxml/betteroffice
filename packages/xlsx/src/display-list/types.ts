@@ -146,6 +146,11 @@ export interface TextRun {
   /** resolved font color (`#rrggbb`). */
   color?: string;
   baseline?: 'superscript' | 'subscript';
+  /**
+   * The level of the run's writing direction (UAX #9), odd from right to left. Set on every run of a text with a
+   * right-to-left character, and then the runs cover all of it.
+   */
+  bidiLevel?: number;
 }
 
 /**
@@ -189,6 +194,12 @@ export interface TextCmd {
   rotationBox?: Rect;
   rotationValign?: 'top' | 'center' | 'bottom';
   stacked?: boolean;
+  /** whether each line of the text runs from right to left. */
+  rtl?: boolean;
+  /** the reading order the cell sets; absent when its text decides. */
+  readingOrder?: 'ltr' | 'rtl';
+  /** the cell sets the side its text stands at; otherwise its value decides. */
+  explicitAlign?: true;
   wrap?: TextWrap;
   /** Spans of `text` in fonts of their own; absent when the cell has no source runs, does not paint its stored text as it is, or its row has no room for the runs' layout. */
   runs?: TextRun[];
@@ -210,9 +221,16 @@ export interface ImageCrop {
   bottom?: number;
 }
 
+/** A picture mirrored, then turned clockwise, about the middle of its rect; absent members are `0` and `false`. */
+export interface ImageTurn {
+  rotationDeg?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+}
+
 /**
  * A worksheet picture: the image part `assetId` names, its `crop` discarded and
- * the rest stretched over the rect. The host supplies the image, for example
+ * the rest stretched over the rect, then turned. The host supplies the image, for example
  * from `XlsxDocument.mediaBytes(assetId)`.
  */
 export interface ImageCmd {
@@ -223,6 +241,7 @@ export interface ImageCmd {
   h: number;
   assetId: string;
   crop?: ImageCrop;
+  turn?: ImageTurn;
   clip?: Rect;
 }
 
@@ -327,6 +346,8 @@ export interface PictureRegion {
   movable: boolean;
   /** Whether an edit can resize it. */
   resizable: boolean;
+  /** The corners of a turned picture in order around it, where they are not those of `rect`, which then lies around them. */
+  corners?: [number, number][];
   /** Where it lies among the frame's charts and pictures, the topmost highest. */
   order?: number;
 }

@@ -16,17 +16,22 @@ use crate::styles::{
 use crate::theme::{apply_theme_font_lang, parse_theme};
 use crate::xml::{ParseBudget, ParseError, ParseLimits};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+crate::json::pairs! { StyleList of StylePair (String, Style) }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S3Projection {
     pub styles: Option<StyleDefinitions>,
+    #[hyperfly(via = "StyleList")]
     pub style_map_entries: Vec<(String, Style)>,
     pub style_defaults: StyleDefaults,
     pub numbering: NumberingDefinitions,
     pub numbering_resolutions: Vec<NumberingResolution>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct StyleDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph: Option<String>,
@@ -36,14 +41,14 @@ pub struct StyleDefaults {
     pub table: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct NumberingResolution {
     pub num_id: f64,
     pub levels: Vec<ResolvedNumberingLevel>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedNumberingLevel {
     pub ilvl: f64,
@@ -54,7 +59,7 @@ pub struct ResolvedNumberingLevel {
     pub is_bullet: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S3WireEnvelope {
     pub wire_version: u8,

@@ -24,6 +24,14 @@ pub enum TextValign {
     Bottom,
 }
 
+/// The direction a cell sets for the lines of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadingOrder {
+    Ltr,
+    Rtl,
+}
+
 /// wrapped cell text: the painter breaks the run into lines no wider than
 /// `width` and steps their baselines by `line_height`, the block anchored by
 /// `valign` on the single-line baseline `y`. `max_lines` is the most lines the
@@ -76,6 +84,10 @@ pub struct TextRun {
     pub color: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<TextRunBaseline>,
+    /// The level of the run's writing direction (UAX #9), odd from right to left. Set on every run
+    /// of a text with a right-to-left character, and then the runs cover all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bidi_level: Option<u8>,
 }
 
 impl TextRun {
@@ -125,6 +137,53 @@ pub struct ImageCrop {
 impl ImageCrop {
     pub fn is_whole(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// a picture mirrored, then turned clockwise by `rotation_deg`, about the middle of its rect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageTurn {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation_deg: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_h: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_v: bool,
+}
+
+impl ImageTurn {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `[a, b, c, d]` of `x' = a x + c y`, `y' = b x + d y`, exact for quarter turns.
+    pub fn matrix(&self) -> [f32; 4] {
+        let degrees = self.rotation_deg.rem_euclid(360.0);
+        let (sin, cos) = if degrees == 90.0 {
+            (1.0, 0.0)
+        } else if degrees == 180.0 {
+            (0.0, -1.0)
+        } else if degrees == 270.0 {
+            (-1.0, 0.0)
+        } else {
+            degrees.to_radians().sin_cos()
+        };
+        let side = |flip| if flip { -1.0 } else { 1.0 };
+        let (x, y) = (side(self.flip_h), side(self.flip_v));
+        [cos * x, sin * x, -sin * y, cos * y]
+    }
+
+    /// The upright box around a picture of `rect` once it is turned.
+    pub fn bounds(&self, rect: Rect) -> Rect {
+        let [a, b, c, d] = self.matrix().map(f32::abs);
+        let (w, h) = (a * rect.w + c * rect.h, b * rect.w + d * rect.h);
+        Rect {
+            x: rect.x + (rect.w - w) / 2.0,
+            y: rect.y + (rect.h - h) / 2.0,
+            w,
+            h,
+        }
     }
 }
 
@@ -224,6 +283,15 @@ pub enum DrawCmd {
         rotation_valign: Option<TextValign>,
         #[serde(default, skip_serializing_if = "is_false")]
         stacked: bool,
+        /// whether each line of the text runs from right to left.
+        #[serde(default, skip_serializing_if = "is_false")]
+        rtl: bool,
+        /// the reading order the cell sets; absent when its text decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading_order: Option<ReadingOrder>,
+        /// whether the cell sets the side its text stands at; otherwise its value decides.
+        #[serde(default, skip_serializing_if = "is_false")]
+        explicit_align: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wrap: Option<TextWrap>,
         /// spans of `text` in fonts of their own; empty when the cell has no
@@ -233,7 +301,8 @@ pub enum DrawCmd {
         runs: Vec<TextRun>,
     },
     /// a picture: the image part `asset_id` names, its `crop` discarded and the
-    /// rest stretched over the rect. The host supplies the encoded bytes.
+    /// rest stretched over the rect, then turned. The host supplies the encoded
+    /// bytes.
     Image {
         x: f32,
         y: f32,
@@ -242,6 +311,8 @@ pub enum DrawCmd {
         asset_id: Arc<str>,
         #[serde(default, skip_serializing_if = "ImageCrop::is_whole")]
         crop: ImageCrop,
+        #[serde(default, skip_serializing_if = "ImageTurn::is_none")]
+        turn: ImageTurn,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clip: Option<Rect>,
     },
@@ -353,6 +424,10 @@ pub struct PictureRegion {
     pub clip: Rect,
     pub movable: bool,
     pub resizable: bool,
+    /// The corners of a turned picture in order around it, where they are not those of `rect`, which
+    /// then lies around them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<[[f32; 2]; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
 }
@@ -484,6 +559,9 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 rotation_box,
                 rotation_valign,
                 stacked,
+                rtl,
+                reading_order,
+                explicit_align,
                 wrap,
                 runs,
             } => DrawCmd::Text {
@@ -513,6 +591,9 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 rotation_box: rotation_box.map(|rect| scale_rect(rect, factor)),
                 rotation_valign,
                 stacked,
+                rtl,
+                reading_order,
+                explicit_align,
                 wrap: wrap.map(|wrap| TextWrap {
                     width: wrap.width * factor,
                     line_height: wrap.line_height * factor,
@@ -534,6 +615,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 h,
                 asset_id,
                 crop,
+                turn,
                 clip,
             } => DrawCmd::Image {
                 x: x * factor,
@@ -542,6 +624,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 h: h * factor,
                 asset_id,
                 crop,
+                turn,
                 clip: clip.map(|clip| scale_rect(clip, factor)),
             },
         })
@@ -599,6 +682,9 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
             .map(|picture| PictureRegion {
                 rect: scale_rect(picture.rect, factor),
                 clip: scale_rect(picture.clip, factor),
+                corners: picture
+                    .corners
+                    .map(|corners| corners.map(|corner| corner.map(|at| at * factor))),
                 ..picture
             })
             .collect(),
@@ -742,6 +828,9 @@ mod tests {
                     rotation_box: None,
                     rotation_valign: None,
                     stacked: false,
+                    rtl: false,
+                    reading_order: None,
+                    explicit_align: false,
                     wrap: Some(TextWrap {
                         width: 8.0,
                         line_height: 18.0,
@@ -759,6 +848,10 @@ mod tests {
                     crop: ImageCrop {
                         left: 0.25,
                         ..ImageCrop::default()
+                    },
+                    turn: ImageTurn {
+                        rotation_deg: 30.0,
+                        ..ImageTurn::default()
                     },
                     clip: Some(Rect {
                         x: 5.0,
@@ -807,6 +900,36 @@ mod tests {
             }],
             pictures: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_image_without_a_turn_says_nothing_of_one() {
+        let image = |turn| DrawCmd::Image {
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+            asset_id: "a".into(),
+            crop: ImageCrop::default(),
+            turn,
+            clip: None,
+        };
+        let plain = serde_json::to_string(&image(ImageTurn::default())).unwrap();
+        assert_eq!(
+            plain,
+            r#"{"op":"image","x":1.0,"y":2.0,"w":3.0,"h":4.0,"assetId":"a"}"#
+        );
+        let turned = image(ImageTurn {
+            rotation_deg: 90.0,
+            flip_h: true,
+            flip_v: false,
+        });
+        let json = serde_json::to_string(&turned).unwrap();
+        assert!(
+            json.contains(r#""turn":{"rotationDeg":90.0,"flipH":true}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<DrawCmd>(&json).unwrap(), turned);
     }
 
     #[test]
@@ -884,9 +1007,15 @@ mod tests {
         }
         match &dl.commands[4] {
             DrawCmd::Image {
-                x, w, crop, clip, ..
+                x,
+                w,
+                crop,
+                turn,
+                clip,
+                ..
             } => {
                 assert_eq!((*x, *w, crop.left), (10.0, 14.0, 0.25));
+                assert_eq!(turn.rotation_deg, 30.0);
                 assert_eq!(clip.map(|clip| clip.w), Some(6.0));
             }
             _ => panic!("expected image"),
@@ -948,6 +1077,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: Some(TextWrap {
                 width: 8.0,
                 line_height: 18.0,

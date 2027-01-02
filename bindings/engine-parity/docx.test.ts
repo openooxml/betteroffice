@@ -9,6 +9,7 @@ import initPreflight, { font_preflight as wasmFontPreflight } from '../../packag
 import * as wasmYrs from '../../packages/docx/src/yrs';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import { readTableFragment, type ClipboardTableReader } from '../../packages/docx/src/yrs/clipboardFragment';
+import { type SaveRequest, writeSaveMessage } from '../../packages/docx/src/docx/saveMessage';
 import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelection';
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
@@ -126,6 +127,7 @@ let twinCommentFixture: Uint8Array;
 let compareOriginal: Uint8Array;
 let compareRevised: Uint8Array;
 let repeatingFixture: Uint8Array;
+let lockedFixture: Uint8Array;
 let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
@@ -175,6 +177,15 @@ const REPEATING_SECTION = `<w:sdt><w:sdtPr><w:id w:val="11"/><w15:repeatingSecti
 
 function repeatingParts(): Record<string, string> {
   return { 'word/document.xml': patched('word/document.xml', FINAL_PARAGRAPH, `${REPEATING_SECTION}${FINAL_PARAGRAPH}`) };
+}
+
+const LOCKED_CONTENTS = '<w:sdt><w:sdtPr><w:id w:val="13"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>' +
+  '<w:p w14:paraId="10000009"><w:r><w:t>Locked words</w:t></w:r></w:p>' +
+  '<w:sdt><w:sdtPr><w:id w:val="14"/></w:sdtPr><w:sdtContent><w:p w14:paraId="1000000A"><w:r><w:t>Open field</w:t></w:r></w:p></w:sdtContent></w:sdt>' +
+  '<w:p w14:paraId="1000000B"><w:r><w:t>Locked end</w:t></w:r></w:p></w:sdtContent></w:sdt>';
+
+function lockedParts(): Record<string, string> {
+  return { 'word/document.xml': patched('word/document.xml', FINAL_PARAGRAPH, `${LOCKED_CONTENTS}${FINAL_PARAGRAPH}`) };
 }
 
 const FINAL_RUN = '<w:r><w:t>Final paragraph.</w:t></w:r>';
@@ -249,6 +260,7 @@ beforeAll(async () => {
   compareOriginal = await buildFixture(compareParts('The quick fox jumps.'));
   compareRevised = await buildFixture(compareParts('The quick brown fox jumps.'));
   repeatingFixture = await buildFixture(repeatingParts());
+  lockedFixture = await buildFixture(lockedParts());
   effectFixture = await buildFixture(effectParts());
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
@@ -615,6 +627,10 @@ function saveRequest(engine: DocxEngine): string {
     document: { content, finalSectionProperties },
     options: { updateModifiedDate: false },
   });
+}
+
+function saveMessage(engine: DocxEngine): Uint8Array {
+  return writeSaveMessage(JSON.parse(saveRequest(engine)) as SaveRequest)!;
 }
 
 const DETERMINISM = { seed: '0'.repeat(64), now: '2000-01-01T00:00:00.000Z' };
@@ -1189,6 +1205,12 @@ function decodedPng(png: Uint8Array, width: number): Uint8Array {
   return png;
 }
 
+function shapeAt(s: Docx['session']): string {
+  const para = paraId(s, 'Second body');
+  s.insert_shape('body', para, 0, para, 0, JSON.stringify({ preset: 'rect', width: 914400, height: 457200 }));
+  return para;
+}
+
 const rows: Row<Docx>[] = [
   { method: 'EditSession.open_docx_preview', call: ({ fresh }) => fresh().open_docx_preview(fixture, 4) },
   { method: 'EditSession.open_docx_preview_with_budget', call: ({ fresh }) => fresh().open_docx_preview_with_budget(fixture, 4, 2) },
@@ -1339,6 +1361,21 @@ const rows: Row<Docx>[] = [
     call: ({ engine }, display) => engine.range_rects_json(display, 1, 6),
   }),
   { method: 'EditSession.insert_text', mutates: true, call: ({ session: s }) => s.insert_text('body', paraId(s, 'Second body'), 0, 'Inserted ') },
+  { method: 'EditSession.insert_shape', mutates: true, call: ({ session: s }) => s.insert_shape(...span(s, 'Second body', 0, 6), JSON.stringify({ preset: 'ellipse', width: 914400, height: 457200, fill: '4472C4', text: 'Label' })) },
+  defineRow({
+    method: 'EditSession.set_shape_at',
+    mutates: true,
+    setup: ({ session: s }: Docx) => shapeAt(s),
+    call: ({ session: s }, at) => s.set_shape_at('body', at, 0, JSON.stringify({ width: 1828800, fill: 'FFC000', position: { x: 0 } })),
+  }),
+  defineRow({
+    method: 'EditSession.shape_properties_at',
+    setup: ({ session: s }: Docx) => shapeAt(s),
+    call: ({ session: s }, at) => s.shape_properties_at('body', at, 0),
+  }),
+  { method: 'EditSession.set_shape', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.set_shape('404', '{}') },
+  { method: 'EditSession.shape_properties', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.shape_properties('404') },
+  { method: 'EditSession.insert_equation', mutates: true, call: ({ session: s }) => s.insert_equation(...span(s, 'Second body', 0, 6), '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>') },
   { method: 'EditSession.insert_line_break', mutates: true, call: ({ session: s }) => s.insert_line_break('body', paraId(s, 'Second body'), 3) },
   { method: 'EditSession.insert_table', mutates: true, call: ({ session: s }) => s.insert_table('body', paraId(s, 'Final'), 0, 1, 2) },
   { method: 'EditSession.format_range', mutates: true, call: ({ session: s }) => s.format_range(...span(s, 'First body', 0, 5), JSON.stringify({ bold: true })) },
@@ -1376,6 +1413,34 @@ const rows: Row<Docx>[] = [
     masked: [sessionVersion('baseVersion')],
     call: ({ session: s }) => JSON.parse(s.validate_edits_json(editRequest(s))) as unknown,
   },
+  defineRow({
+    method: 'EditSession.replace_places_json',
+    mutates: true,
+    masked: [sessionVersion('plain.version'), sessionVersion('suggested.version'), sessionVersion('kept.version'), sessionVersion('refused.version')],
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: ({ session: s }, f) => {
+      type Answer = { ok: boolean; replaced?: number; kept?: number };
+      const place = (story: string, id: string, from: number, to: number) =>
+        ({ story, view: 'accepted', start: { paraId: id, offset: from }, end: { paraId: id, offset: to } });
+      const replace = (of: Session, targets: unknown[], more: object = {}) =>
+        JSON.parse(of.replace_places_json(JSON.stringify({ expectVersion: of.version(), targets, text: 'Parity', ...more }))) as Answer;
+      const [first, second] = [paraId(s, 'First body'), paraId(s, 'Second body')];
+      const plain = replace(s, [place('body', first, 0, 5), place('body', second, 0, 6)]);
+      const suggested = replace(s, [place('body', first, 7, 11)], { suggest: { author: 'Parity', date: DATE } });
+      const refused = replace(s, [place('body', second, 0, 6), place('body', 'missing', 0, 5)]);
+      const everywhere = f.story_ids().flatMap((story) => (JSON.parse(f.paragraphs(story)) as { paraId: string; text: string }[])
+        .filter(({ text }) => text === 'Locked words' || text === 'Open field').map(({ paraId: id }) => place(story, id, 0, 4)));
+      const kept = replace(f, everywhere);
+      if (plain.replaced !== 2 || suggested.replaced !== 1 || refused.ok || !kept.replaced || !kept.kept) {
+        throw new Error(`the replacements were ${JSON.stringify({ plain, suggested, refused, kept })}`);
+      }
+      return { plain, suggested, refused, kept, texts: f.story_ids().map((story) => f.paragraphs(story)) };
+    },
+  }),
   { method: 'EditSession.read_paragraphs_json', call: ({ session: s }) => s.read_paragraphs_json(JSON.stringify({ story: 'body', view: 'accepted' })) },
   { method: 'EditSession.read_stories_json', call: ({ session: s }) => s.read_stories_json(JSON.stringify({ view: 'accepted' })) },
   { method: 'EditSession.paragraphs', call: ({ session: s }) => s.paragraphs('body') },
@@ -1384,6 +1449,43 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
   { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
+  { method: 'EditSession.open_parts', call: ({ session: s }) => s.open_parts(...span(s, 'Second body', 0, 6)) },
+  defineRow({
+    method: 'EditSession.open_parts',
+    name: 'EditSession.open_parts in locked contents',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const texts = (story: string) => (JSON.parse(f.paragraphs(story)) as { paraId: string; text: string }[]);
+      const locked = f.story_ids().find((story) => f.content_locked(story) && texts(story)[0]?.text === 'Locked words');
+      if (!locked) throw new Error('no locked story');
+      const [first, last] = [texts(locked)[0]!, texts(locked).at(-1)!];
+      const parts = JSON.parse(f.open_parts(locked, first.paraId, 2, last.paraId, 3)) as { story: string }[];
+      if (parts.map(({ story }) => texts(story)[0]!.text).join() !== 'Open field') throw new Error(`open parts were ${JSON.stringify(parts)}`);
+      return parts;
+    },
+  }),
+  { method: 'EditSession.paragraph_parts', call: ({ session: s }) => s.paragraph_parts(...span(s, 'Second body', 0, 6)) },
+  defineRow({
+    method: 'EditSession.paragraph_parts',
+    name: 'EditSession.paragraph_parts over cells and controls',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const body = JSON.parse(f.paragraphs('body')) as { paraId: string; text: string }[];
+      const last = body.at(-1)!;
+      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, last.paraId, last.text.length)) as { parts: { story: string }[]; locked: boolean };
+      const texts = found.parts.map(({ story }) => (JSON.parse(f.paragraphs(story)) as { text: string }[])[0]!.text);
+      if (!found.locked || !texts.includes('Open field') || texts.includes('Locked words')) throw new Error(`paragraph parts were ${JSON.stringify(texts)}`);
+      return found;
+    },
+  }),
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
@@ -1600,6 +1702,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.story_paragraph_ids', call: ({ session: s }) => s.story_paragraph_ids('body') },
   { method: 'write_docx_s13_wasm', call: ({ engine }) => new ZipReturn(engine.write_docx_s13_wasm(saveRequest(engine), fixture)) },
   { method: 'write_docx_s13_wasm_with_warnings', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_wasm_with_warnings(saveRequest(engine), fixture)) },
+  { method: 'write_docx_s13_message', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_message(saveMessage(engine), fixture)) },
   { method: 'parse_docx_s9', call: ({ engine }) => engine.parse_docx_s9(fixture, '') },
   { method: 'export_docx_structured_json', call: ({ engine }) => engine.export_docx_structured_json(fixture, EXPORT) },
   { method: 'export_docx_markdown_json', call: ({ engine }) => engine.export_docx_markdown_json(fixture, EXPORT) },
@@ -3276,6 +3379,49 @@ const rows: Row<Docx>[] = [
     name: 'EditSession.encode_sticky_position (unknown paragraph)',
     throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
     call: ({ session: s }) => s.encode_sticky_position('body', '7FFFFFFF', 0),
+  },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    call: ({ session: s }) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return [[near, far], [far, near], [far, far]].map(([anchor, head]) => s.encode_sticky_selection(...anchor!, head![1], head![2]));
+    },
+  },
+  {
+    method: 'EditSession.mark_selection_emptied',
+    mutates: true,
+    call: ({ session: s }) => {
+      const [story, para, offset] = stickyAt(s, 'Second body', 6);
+      s.set_selection(story, para, offset, para, offset);
+      s.mark_selection_emptied();
+      return s.selection();
+    },
+  },
+  defineRow({
+    method: 'EditSession.resolve_sticky_selection',
+    mutates: true,
+    setup: ({ session: s }: Docx) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return JSON.parse(s.encode_sticky_selection(...near, far[1], far[2])) as { anchor: number[]; head: number[]; since: [number, number] };
+    },
+    call: ({ session: s }, { anchor, head, since }) => {
+      const now = () => s.resolve_sticky_selection('body', Uint8Array.from(anchor), Uint8Array.from(head), ...since);
+      const before = now();
+      peerEdit(s, 'Second body', 'Moved ');
+      return { before, after: now() };
+    },
+  }),
+  {
+    method: 'EditSession.resolve_sticky_selection',
+    name: 'EditSession.resolve_sticky_selection (malformed position)',
+    throws: { name: 'string', reason: 'a sticky position that does not decode is refused' },
+    call: ({ session: s }) => s.resolve_sticky_selection('body', MALFORMED_UPDATE, MALFORMED_UPDATE, 0, 0),
+  },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    name: 'EditSession.encode_sticky_selection (unknown paragraph)',
+    throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
+    call: ({ session: s }) => s.encode_sticky_selection('body', '7FFFFFFF', 0, '7FFFFFFF', 1),
   },
   defineRow({
     method: 'EditSession.resolve_sticky_position',

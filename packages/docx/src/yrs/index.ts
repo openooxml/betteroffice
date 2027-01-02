@@ -1,3 +1,4 @@
+import type { DocxShapeChange, DocxShapeProperties, DocxShapeTarget, ShapeDraft } from './shapeDraft';
 import type { SectionInfo, SectionPropertyPatch, SectionStartKind } from './sections';
 export { DocxSectionError } from './sections';
 export { SuggestedFormattingOverContainerError } from './formattingError';
@@ -123,6 +124,8 @@ export * from './readTypes';
 export * from './findParagraphs';
 export { findBodyMatches, type DocxFindDisplayMatch } from './findMatches';
 export { breakRefusedWhileSuggesting } from './sectionBreak';
+/** @internal */
+export { keepSelection, keptSelection } from './encodedSelection';
 export * from './structuredExport';
 export * from './pagedExport';
 export * from './inputPositionMap';
@@ -132,8 +135,23 @@ export * from './storyPlainText';
 export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
+export { planResidentListChanges } from './residentCommandLists';
+export { writeParagraphRun } from './paragraphRuns';
+export { planTabStopRemoval } from './tabStops';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
+export { equationRefusal } from './equationRefusal';
 export { isLockedContentRefusal } from './lockedControls';
+export { selectedShape, shapeRefusal } from './shapeDraft';
+export type {
+  DocxShapeChange,
+  DocxShapeOutlineChange,
+  DocxShapeProperties,
+  DocxShapeTarget,
+  ShapeDraft,
+  ShapeDraftArrow,
+  ShapeDraftOutline,
+  ShapeDraftPosition,
+} from './shapeDraft';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -223,6 +241,7 @@ export {
   type DocxSavedParagraph,
   type DocxSessionSave,
 } from './saveYrsDocx';
+export { withUsualPartNames } from '../docx/usualPartNames';
 export { headerFooterDisplayRIds, headerFooterStory, sessionSourcePackage } from './sessionInternals';
 export { PeerMetadataError, peerMetadataTags } from './peerMetadata';
 export {
@@ -283,6 +302,18 @@ export interface YrsLoc {
 export interface YrsStickyPosition {
   story: string;
   encoded: Uint8Array;
+}
+
+/** @internal Both ends of a selection. `since`, of a range, tells its session what came after it was chosen, from others and from itself. */
+export interface YrsKeptSelection {
+  anchor: YrsStickyPosition;
+  head: YrsStickyPosition;
+  since?: readonly [number, number];
+}
+
+/** @internal Where a kept selection stands now. `cut`: its two positions stand for more than is left of it. */
+export interface YrsStandingSelection extends YrsSelection {
+  cut?: true;
 }
 
 /** A paragraph-addressed position without the story (used inside {@link YrsStoryRange}). */
@@ -628,7 +659,8 @@ export interface YrsReplaceReceipt extends YrsRevisionReceipt {
 
 /**
  * Receipt of {@link YrsSession.splitParagraph}. The first half keeps the
- * original paraId and the second half is re-minted; suggesting
+ * original paraId and the second half is re-minted, or the other way round where
+ * the paragraph closes a section; suggesting
  * mode stamps a `pPrIns` revision on the first half.
  */
 export interface YrsSplitReceipt {
@@ -740,7 +772,7 @@ export interface YrsCommentInfo {
 export type YrsChangeTarget = { revisionId: string } | YrsStoryRange;
 
 /**
- * Why formatting through a table or a block content control kept a paragraph unchanged: saving it
+ * Why formatting kept a paragraph unchanged: a content control locks it (`locked`), or saving it
  * rewritten would drop content of its source, such as a text box, a page break or a nested field.
  */
 export type YrsKeptReason =
@@ -749,11 +781,12 @@ export type YrsKeptReason =
   | 'contentControl'
   | 'field'
   | 'hyperlinkMarker'
+  | 'locked'
   | 'unreadable';
 
 /** Receipt of {@link YrsSession.toggleMark}, {@link YrsSession.formatRange} and {@link YrsSession.clearFormatting}. */
 export interface YrsFormatReceipt {
-  /** The table-cell and content-control paragraphs left unchanged, counted by reason; empty when none were. */
+  /** The paragraphs left unchanged, counted by reason; empty when none were. */
   keptUnchanged: Partial<Record<YrsKeptReason, number>>;
 }
 
@@ -767,6 +800,8 @@ export interface YrsResolveReceipt {
 export interface YrsSelection {
   anchor: YrsLoc;
   head: YrsLoc;
+  /** @internal It is a caret because another peer deleted all of the range that was chosen. */
+  emptied?: true;
 }
 
 export interface YrsResidentCaretRect {
@@ -1375,10 +1410,16 @@ export interface YrsSession extends CollaborationReplica {
 
   /** Encode one location as a binary Yrs sticky position. */
   encodeStickyPosition(loc: YrsLoc): YrsStickyPosition;
+  /** @internal Encode both ends of a selection, without selecting it. */
+  encodeStickySelection?(anchor: YrsLoc, head: YrsLoc): YrsKeptSelection;
+  /** @internal Resolve a range from `encodeStickySelection` against this replica. */
+  resolveStickySelection?(kept: YrsKeptSelection): YrsStandingSelection | null;
   /** Resolve a binary Yrs sticky position against this replica. */
   resolveStickyPosition(position: YrsStickyPosition): YrsLoc | null;
   /** Store this peer's awareness selection as sticky positions. */
   setSelection(anchor: YrsLoc, head?: YrsLoc): void;
+  /** @internal The caret that is set is all that is left of a range other peers deleted: the next delete only ends that. */
+  markSelectionEmptied?(): void;
   /** Resolve this peer's current sticky selection, or null before initialization. */
   selection(): YrsSelection | null;
   /** Encode the current selection as binary Yrs sticky indices. */
@@ -1469,18 +1510,41 @@ export interface YrsSession extends CollaborationReplica {
   insertText(at: YrsLoc, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   insertLineBreak(at: YrsLoc, suggesting?: YrsAuthor): YrsReplaceReceipt;
   /**
+   * Puts a shape in place of a range. A shape that is not valid, or a range in a footnote or
+   * endnote, throws before anything changes.
+   */
+  insertShape(range: YrsStoryRange, shape: ShapeDraft, suggesting?: YrsAuthor): YrsReplaceReceipt;
+  /**
+   * Puts an equation in place of a range: inline from `m:oMath`, or as a display equation from
+   * `m:oMathPara`. Word shows a display equation on a line of its own when its paragraph holds
+   * nothing else, the editor in the line.
+   * Invalid OMML throws before anything changes.
+   */
+  insertEquation(range: YrsStoryRange, omml: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
+  /**
    * Deletes a range (plain) or marks it as a suggested deletion (suggesting).
    * A range spanning paragraphs also merges them (pilcrow-as-character).
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
    */
   deleteRange(range: YrsStoryRange, suggesting?: YrsAuthor): YrsReplaceReceipt;
-  /** Replaces a range with text in one transaction (one shared revision when suggesting). */
+  /**
+   * Replaces a range with text in one transaction (one shared revision when suggesting).
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
+   */
   replaceRange(range: YrsStoryRange, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   /**
    * Splits a paragraph by inserting one pilcrow. The FIRST half keeps the
-   * original paraId; the SECOND half is re-minted (`secondParaId`).
+   * original paraId; the SECOND half is re-minted (`secondParaId`). Where the
+   * paragraph closes a section, the SECOND half can keep both: the receipt
+   * names the two.
    */
   splitParagraph(at: YrsLoc, suggesting?: YrsAuthor): YrsSplitReceipt;
-  /** Merges `paraId` with the FOLLOWING paragraph. Errors on the final paragraph. */
+  /**
+   * Merges `paraId` with the FOLLOWING paragraph. Errors on the final paragraph.
+   * The paraId of the one that closes a section stays, else that of the first.
+   */
   mergeParagraphs(story: string, paraId: string, suggesting?: YrsAuthor): YrsRevisionReceipt;
   /**
    * Toggles one run mark across a range: removes it when every unit already
@@ -1488,15 +1552,19 @@ export interface YrsSession extends CollaborationReplica {
    * vice versa.
    */
   toggleMark(range: YrsStoryRange, mark: YrsRunMark, suggesting?: YrsAuthor): YrsFormatReceipt;
-  /** Applies set-valued direct formatting; omitted fields are kept and `null` fields clear. */
+  /**
+   * Applies set-valued direct formatting; omitted fields are kept and `null` fields clear.
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
+   */
   formatRange(range: YrsStoryRange, delta: YrsInlineFormatDelta, suggesting?: YrsAuthor): YrsFormatReceipt;
   /** Sets or clears the protected hyperlink attribute over a non-empty range. */
   setHyperlink(range: YrsStoryRange, hyperlink: YrsHyperlinkAttrs | null, suggesting?: YrsAuthor): void;
   /** Clears direct formatting while retaining hyperlinks and tracked-change stamps. */
   clearFormatting(range: YrsStoryRange, suggesting?: YrsAuthor): YrsFormatReceipt;
-  /** Applies a paragraph style id to every paragraph intersecting the range. */
+  /** Applies a paragraph style id to every paragraph intersecting the range, in its table cells and content controls too. */
   applyParagraphStyle(range: YrsStoryRange, styleId: string, suggesting?: YrsAuthor): void;
-  /** Applies tri-state paragraph properties to every paragraph intersecting the range. */
+  /** Applies tri-state paragraph properties to every paragraph intersecting the range, in its table cells and content controls too. */
   setParagraphAttrs(range: YrsStoryRange, attrs: YrsParagraphAttrs, suggesting?: YrsAuthor): void;
   /** Inserts one inline image embed, optionally as a tracked insertion. */
   insertImage(
@@ -1520,6 +1588,14 @@ export interface YrsSession extends CollaborationReplica {
   setImageGeometry(embedId: string, geometry: YrsImageGeometry): void;
   /** Commits image geometry at a paragraph-keyed position; reaches images that share an id. */
   setImageGeometryAt(at: YrsLoc, geometry: YrsImageGeometry): void;
+  /**
+   * Changes a shape's size, place, wrapping, fill or outline in one step. Like image geometry it is
+   * never a suggestion. A change that is not valid, or that could not be saved without losing part
+   * of the shape, throws before anything changes.
+   */
+  setShape(target: DocxShapeTarget, change: DocxShapeChange): void;
+  /** The current values of what {@link setShape} changes; throws when the target is no shape. */
+  shapeProperties(target: DocxShapeTarget): DocxShapeProperties;
   /**
    * Inserts a native page-break embed at a paragraph-keyed location, past the
    * paragraph's leading blocks; inside a paragraph it splits the paragraph
@@ -1590,6 +1666,17 @@ export interface YrsSession extends CollaborationReplica {
   hasStory(story: string): boolean;
   /** Whether the nearest content control around the contents of `story` locks them. @internal */
   contentLocked(story: string): boolean;
+  /**
+   * The parts of `range` that no content control locks: `range` itself, or where one locks it the open controls that it covers.
+   * @internal
+   */
+  openParts(range: YrsStoryRange): YrsStoryRange[];
+  /**
+   * The open text that `range` covers, in itself and then in every table cell and content control, and whether it covers
+   * locked text too.
+   * @internal
+   */
+  paragraphParts(range: YrsStoryRange): { parts: YrsStoryRange[]; locked: boolean };
   /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
   storyLength(story: string): number;
   /** Returns the story's canonical-stream checksum. */
@@ -1849,7 +1936,7 @@ export interface YrsSession extends CollaborationReplica {
    */
   renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
   /** @internal */
-  exportPdf?(displayListJson: string, optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> }>;
+  exportPdf?(displayListJson: string, optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'alt_text_missing' | 'other'; name: string | null }> }>;
   /** The native engine's rasterizer; the wasm engine has none. @internal */
   renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
   /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */

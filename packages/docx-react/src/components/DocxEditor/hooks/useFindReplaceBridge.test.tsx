@@ -53,7 +53,7 @@ function mount(viewer = true, text = 'word Word wording', fieldAt?: number) {
     },
     selection: () => selection,
     setSelection: mock((anchor: YrsLoc, head = anchor) => { selection = { anchor, head }; }),
-    replaceRange: mock(() => ({ revisionId: null })),
+    replaceRange: mock(() => ({ revisionId: null })), contentLocked: () => false,
   } as unknown as YrsSession;
   const editor = {
     isWorkerViewer: mock(() => viewer),
@@ -261,4 +261,11 @@ test('editor find remains synchronous and maps and selects Yrs ranges', () => {
   expect(editor.scrollToPosition).toHaveBeenCalledWith(1);
   expect(editor.readViewerFindMatches).not.toHaveBeenCalled();
   expect(editor.setSelection).not.toHaveBeenCalled();
+});
+
+test('Replace All leaves locked text', async () => {
+  const { hook, session } = mount(false, 'word word');
+  session.contentLocked = () => true;
+  expect(await hook.result.current.handleReplaceAll('word', 'new', options)).toBe(0);
+  expect(session.replaceRange).not.toHaveBeenCalled();
 });

@@ -2571,28 +2571,31 @@ fn numbered_restyle_after_repeated_prefix_insertion_keeps_run_xml() {
 
 #[test]
 fn paragraph_style_change_replaces() {
-    let doc = open(
-        r#"<w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>abc</w:t></w:r>"#,
-    );
-    let para_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
-    doc.apply_edits(
-        &EditRequest {
-            expect_version: doc.version(),
-            source: EditSource::Host,
-            history: EditHistory::Separate,
-            steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
-                target: ParagraphTarget {
-                    story: "body".to_owned(),
-                    para_id,
-                },
-                style_id: "Strong".to_owned(),
-            })],
-        },
-        &UndoSession::new(),
-    )
-    .unwrap()
-    .unwrap();
-    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "restyle:");
+    // Only the model reads the unpreserved space, which does not hide the reason.
+    for text in ["abc", "abc "] {
+        let doc = open(&format!(
+            r#"<w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>{text}</w:t></w:r>"#,
+        ));
+        let para_id = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        doc.apply_edits(
+            &EditRequest {
+                expect_version: doc.version(),
+                source: EditSource::Host,
+                history: EditHistory::Separate,
+                steps: vec![EditStep::new(EditOperation::SetParagraphStyle {
+                    target: ParagraphTarget {
+                        story: "body".to_owned(),
+                        para_id,
+                    },
+                    style_id: "Strong".to_owned(),
+                })],
+            },
+            &UndoSession::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "restyle:");
+    }
 }
 
 fn assert_legacy(doc: &EditingDoc, code: PatchErrorCode, prefix: &str) {
@@ -3543,7 +3546,8 @@ fn edits_strictly_between_bookmarks_keep_the_markers() {
     assert_insertion_patch(&inserted, 1);
     let touching = open(source);
     replace(&touching, 0, 1, "X");
-    assert_legacy(&touching, PatchErrorCode::UnsupportedStructure, "marker:");
+    let detail = "ambiguous: mutation or touch";
+    assert_legacy(&touching, PatchErrorCode::UnsupportedStructure, detail);
 }
 
 #[test]

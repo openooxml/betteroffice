@@ -67,10 +67,28 @@ enum Within {
 
 /// Which fields of the opened file those of a line are, as a session knows them: the ordinal of the
 /// line each was opened in, its rank there and how many that line had.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct FieldOrigins {
     pub part: String,
+    #[hyperfly(via = "FieldRanks")]
     pub fields: Vec<(u32, u32, u32)>,
+}
+
+/// The fields of [`FieldOrigins`] for a message, whose lists hold one type.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub struct FieldRanks(Vec<[u32; 3]>);
+
+impl From<Vec<(u32, u32, u32)>> for FieldRanks {
+    fn from(fields: Vec<(u32, u32, u32)>) -> Self {
+        Self(fields.into_iter().map(Into::into).collect())
+    }
+}
+
+impl From<FieldRanks> for Vec<(u32, u32, u32)> {
+    fn from(FieldRanks(fields): FieldRanks) -> Self {
+        fields.into_iter().map(Into::into).collect()
+    }
 }
 
 /// The data one field holds: the code of the field, and the data at each of its marks.
@@ -122,8 +140,8 @@ const END: char = '\u{3}';
 const SIMPLE: char = '\u{4}';
 const CLOSE: char = '\u{5}';
 
-/// A text between two tags as the parser reads it: without the comments and CDATA in it.
-fn text_in(mut xml: &str) -> String {
+/// A text between two tags as the parser reads it: without the comments in it, CDATA as text.
+pub(super) fn text_in(mut xml: &str) -> String {
     let mut text = String::new();
     loop {
         let (plain, other) = xml.split_at(xml.find('<').unwrap_or(xml.len()));
@@ -134,7 +152,9 @@ fn text_in(mut xml: &str) -> String {
             other if other.starts_with("<![CDATA[") => "]]>",
             _ => "?>",
         };
-        xml = other.split_once(close).map_or("", |(_, rest)| rest);
+        let (inside, rest) = other.split_once(close).unwrap_or((other, ""));
+        text.push_str(inside.strip_prefix("<![CDATA[").unwrap_or_default());
+        xml = rest;
     }
 }
 
@@ -1129,7 +1149,7 @@ mod tests {
         expected[4].1 = text("Last!");
         let (xml, lost) = saved(&source, &part(&written), None, &[4]);
         assert_eq!((&xml, lost), (&part(&expected), vec![]));
-        assert!(!crate::xml::reads_as_written(source.as_bytes()));
+        assert!(crate::xml::reads_as_written(source.as_bytes()));
         assert!(crate::xml::reads_as_written(xml.as_bytes()));
         // Everything in the paragraph that was touched stays bare and is named.
         written[1].1 = text("Onex ") + &cite("[1]", "");
@@ -1560,9 +1580,9 @@ mod tests {
         let source = lines(&doe("\n", "MTEx"), &doe(" ", "MjIy"));
         let written = lines("", &doe(" ", ""));
         assert_eq!(saved(&source, &written, None, &[0]).0, written);
-        // A save leaves out the comment in a text.
+        // A save leaves out the comment in a text and writes CDATA as text.
         let source = lines(
-            &cite("(1)<!--x--><![CDATA[y]]>", "MTEx"),
+            &cite("(<!--x--><![CDATA[1]]>)", "MTEx"),
             &cite("(1)", "MjIy"),
         );
         let written = lines("", &bare);

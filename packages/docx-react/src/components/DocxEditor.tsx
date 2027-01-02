@@ -34,6 +34,7 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
+  DocxShapeProperties,
   DocxTextRange,
   DocxValidationResult,
   YrsLoc,
@@ -208,7 +209,7 @@ import type { DocxRevision } from './DocxEditor/revisionGroups';
 export interface DocxEditorSaveInfo {
   /** Paragraphs saved as they were, without their new formatting, so that no structure is lost. */
   keptUnchanged?: { structure: number; paragraphs: unknown[] };
-  /** Parts written whole with less structure than their source, outside what the edits touched. */
+  /** Parts that hold less structure, or fewer XML comments and the like, than their source. The edits may account for it. */
   structureDropped?: unknown[];
 }
 
@@ -688,6 +689,12 @@ export interface DocxEditorRef {
   getProposals: () => Promise<DocxProposalSnapshot>;
   /** Reads proposals and their document and preview versions together. */
   readProposals(): Promise<DocxProposalSnapshot & { ok: true }>;
+  /**
+   * Flushes pending input, then reads the size, place, wrapping, fill and outline of the selected
+   * shape, or of the one with a drawing `id`. The shape is null when there is none. Change it with
+   * the `setShape` command.
+   */
+  readShape: (options?: { id?: string }) => Promise<{ version: string; shape: DocxShapeProperties | null }>;
   /**
    * Flushes pending input, then lists the document's content controls with the version they were
    * read at. Fill text controls with `setContentControlText` steps through {@link applyEdits}.

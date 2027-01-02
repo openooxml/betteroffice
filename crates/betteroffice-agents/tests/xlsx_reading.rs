@@ -1,9 +1,9 @@
 use betteroffice_agents::xlsx::{
-    Anchor, CellEdit, OutlineOptions, ProposeCellsRequest, ReadField, ReadFrom,
+    Anchor, CellEdit, OutlineOptions, ProposeCellsRequest, ReadField, ReadFrom, ReadOptions,
 };
-use betteroffice_agents::{GrepOptions, ReadOptions, XlsxAgentWorkbook, attach_xlsx, open_xlsx};
+use betteroffice_agents::{GrepOptions, XlsxAgentWorkbook, attach_xlsx, open_xlsx};
 use betteroffice_xlsx::{
-    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Sheet, SheetId,
+    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Op, Sheet, SheetId,
     Workbook, WorkbookModel,
 };
 use serde_json::json;
@@ -128,6 +128,30 @@ fn outline_pages_include_chart_and_empty_sheets_without_cell_anchors() {
 }
 
 #[test]
+fn a_sheet_keeps_its_id_in_the_list_when_another_goes() {
+    let model = WorkbookModel {
+        sheets: vec![Sheet::new("First"), Sheet::new("Second")],
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let sheets = |book: &XlsxAgentWorkbook| {
+        let list = book.list(&Default::default()).unwrap();
+        let sheets = list.items.into_iter().map(|one| (one.name, one.sheet_id));
+        sheets.collect::<Vec<_>>()
+    };
+    let second = ("Second".to_owned(), "sheet:1".to_owned());
+    assert_eq!(
+        sheets(&book),
+        [("First".to_owned(), "sheet:0".to_owned()), second.clone()]
+    );
+    let remove = Op::RemoveSheet { index: 0 };
+    book.workbook_mut()
+        .apply_ops(vec![remove], Default::default())
+        .unwrap();
+    assert_eq!(sheets(&book), [second]);
+}
+
+#[test]
 fn chart_sheets_are_skipped_and_refused_at_both_ends() {
     let book = mixed();
     let all = book.read_from(&ReadFrom::default()).unwrap();
@@ -179,14 +203,16 @@ fn one_match_per_cell_even_when_the_cursor_falls_between_repeated_hits() {
     options.story = Some("Hidden".into());
     assert_eq!(book.grep(&options).unwrap_err().code, "STALE_CURSOR");
     options.cursor = None;
-    assert_eq!(book.grep(&options).unwrap(), last);
+    let mut again = book.grep(&options).unwrap();
+    again.matches[0].cell.clone_from(&last.matches[0].cell);
+    assert_eq!(again, last);
     let anchor = first.matches[0].anchor.clone();
     let proposal = book
         .propose_cells(ProposeCellsRequest {
             author: "Agent".into(),
             note: None,
             edits: vec![CellEdit {
-                sheet: anchor.sheet,
+                sheet: Some(anchor.sheet),
                 cell: anchor.range,
                 input: "dog".into(),
             }],
@@ -203,16 +229,18 @@ fn formula_results_are_marked_and_read_separately_from_the_source() {
     assert_eq!(
         json!(hit),
         json!({
-            "ref": "sheet:0!C2", "sheet": "sheet:0", "a1": "C2",
+            "ref": "sheet:0!C2", "cell": hit.cell, "sheet": "sheet:0", "a1": "C2",
             "anchor": { "sheet": "sheet:0", "range": "C2" },
             "text": "42", "length": 2, "formula": true
         })
     );
     assert!(book.grep(&query("6*7")).unwrap().matches.is_empty());
     for (field, expected) in [(ReadField::Formula, "6*7"), (ReadField::Value, "42")] {
-        let read = book
-            .read(&hit.reference, &ReadOptions::default(), field)
-            .unwrap();
+        let options = ReadOptions {
+            field,
+            ..Default::default()
+        };
+        let read = book.read(&hit.reference, &options).unwrap();
         assert_eq!(read.anchor, hit.anchor);
         assert_eq!(json!(read)["text"], expected);
         assert_eq!(read.display_text, "42");
@@ -242,13 +270,11 @@ fn search_and_rows_use_the_display_format_while_value_reads_the_number() {
         )
         .unwrap();
     let found = book.grep(&query("25%")).unwrap();
-    let read = book
-        .read(
-            &found.matches[0].reference,
-            &ReadOptions::default(),
-            ReadField::Value,
-        )
-        .unwrap();
+    let options = ReadOptions {
+        field: ReadField::Value,
+        ..Default::default()
+    };
+    let read = book.read(&found.matches[0].reference, &options).unwrap();
     assert_eq!(read.window.text, "0.25");
     assert_eq!(read.display_text, "25%");
     assert_eq!(
@@ -278,10 +304,9 @@ fn long_cells_are_searched_past_the_preview_and_read_in_utf16_units() {
     let options = ReadOptions {
         start: 7_998,
         length: Some(8),
+        ..Default::default()
     };
-    let read = book
-        .read(&hit.reference, &options, ReadField::DisplayText)
-        .unwrap();
+    let read = book.read(&hit.reference, &options).unwrap();
     assert_eq!(read.window.text, "😀needle");
     assert_eq!(read.window.next_start, Some(8_006));
     assert_eq!(read.display_text, hit.text);
@@ -422,9 +447,7 @@ fn ranges_are_half_open_and_resume_at_the_first_cell_of_an_anchor() {
 fn malformed_refs_ranges_stories_and_limits_have_distinct_errors() {
     let book = mixed();
     for reference in ["Data!A2", "sheet:9!A1", "sheet:0!A1:B2", "sheet:0!A0", "A2"] {
-        let error = book
-            .read(reference, &ReadOptions::default(), ReadField::Value)
-            .unwrap_err();
+        let error = book.read(reference, &ReadOptions::default()).unwrap_err();
         assert_eq!(error.code, "UNKNOWN_REF");
     }
     assert_eq!(

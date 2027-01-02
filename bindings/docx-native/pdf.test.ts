@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { expect, test } from 'bun:test';
 import { createYrsSession } from '@betteroffice/docx-native/yrs';
 import pageEnd from '../../crates/docx-edit/tests/fixtures/page-end.json';
@@ -18,6 +19,7 @@ const KNOWN_WARNING_KINDS = [
   'vertical_text_unsupported',
   'op_unsupported',
   'text_unmapped',
+  'alt_text_missing',
   'other',
 ] as const;
 type PdfResult = { bytes: Buffer; warnings: Array<{ page: number | null; kind: typeof KNOWN_WARNING_KINDS[number]; name: string | null }> };
@@ -85,11 +87,23 @@ function caughtValue(call: () => unknown): unknown {
   throw new Error('Expected the engine call to throw');
 }
 
+/** The PDF as text, with the objects its object streams hold. */
+function pdfText(bytes: Uint8Array): string {
+  const pdf = Buffer.from(bytes);
+  let text = pdf.toString('latin1');
+  for (const { index } of text.matchAll(/\/ObjStm/g)) {
+    const length = Number(/^\/Length (\d+)/.exec(text.slice(text.lastIndexOf('/Length ', index)))![1]);
+    const start = text.indexOf('stream\n', index) + 'stream\n'.length;
+    text += inflateSync(pdf.subarray(start, start + length)).toString('latin1');
+  }
+  return text;
+}
+
 function pageCount(bytes: Uint8Array): number {
   const text = Buffer.from(bytes).toString('latin1');
   expect(text.startsWith('%PDF-')).toBe(true);
   expect(text.trimEnd().endsWith('%%EOF')).toBe(true);
-  return (text.match(/\/Type \/Page(?!s)/g) ?? []).length;
+  return (pdfText(bytes).match(/\/Type \/Page(?!s)/g) ?? []).length;
 }
 
 test('native package session and PDF paginate the final empty paragraph', async () => {
@@ -125,13 +139,13 @@ test('native PDF uses the session language, bookmarks and outline without changi
     const input = JSON.stringify({ ...layout, fontChains });
     const list = session.buildDisplayListJson(input);
     const result = await session.exportPdf!(list, '{}');
-    const pdf = Buffer.from(result.bytes).toString('latin1');
+    const pdf = pdfText(result.bytes);
     expect(pdf).toContain('/Lang (de-CH)');
     expect(pdf).toContain('/S /GoTo');
     expect(pdf).toContain('/Title (Chapter)');
     expect(session.buildDisplayListJson(input)).toBe(list);
     const first = await session.exportPdf!(list, '{"pages":[0]}');
-    expect(Buffer.from(first.bytes).toString('latin1')).not.toContain('/Subtype /Link');
+    expect(pdfText(first.bytes)).not.toContain('/Subtype /Link');
     expect(first.warnings.filter(({ kind }) => kind === 'destination_missing')).toEqual([
       { page: 0, kind: 'destination_missing', name: 'Spot' },
     ]);
@@ -159,7 +173,7 @@ test('native PDF takes places from the edited document, and only for pages of it
     const build = (layout = paginate()) => session.buildDisplayListJson(JSON.stringify({ ...layout, fontChains }));
     const places = async (list: string) => {
       const { bytes, warnings } = await session.exportPdf!(list, '{}');
-      const pdf = Buffer.from(bytes).toString('latin1');
+      const pdf = pdfText(bytes);
       // A link has one area for each word.
       const links = [...pdf.matchAll(/\/Rect \[([^\]]+)\][\s\S]*?\/S \/GoTo\s+\/D \((b\d+)\)/g)];
       expect(new Set(links.map(([, area]) => area)).size).toBe(links.length);
@@ -215,7 +229,7 @@ test('native docx exports its laid-out pages as a PDF with metadata', async () =
     const exported = await exportPdf(session, list, { title: 'Synthetic Title', author: 'Synthetic Author' });
     expect(Buffer.isBuffer(exported.bytes)).toBe(true);
     expect(pageCount(exported.bytes)).toBe(2);
-    const text = exported.bytes.toString('latin1');
+    const text = pdfText(exported.bytes);
     expect(text).toContain('Synthetic Title');
     expect(text).toContain('Synthetic Author');
     for (const warning of exported.warnings) {
@@ -274,6 +288,17 @@ test('native docx PDF embeds a synthetic PNG picture from the document', async (
     expect(pageCount(exported.bytes)).toBe(1);
     expect(exported.bytes.toString('latin1')).toContain('/Subtype /Image');
     expect(exported.warnings.some((warning) => warning.kind === 'image_undecodable')).toBe(false);
+    const withoutText = (warnings: typeof exported.warnings) =>
+      warnings.filter(({ kind }) => kind === 'alt_text_missing').map(({ page }) => page);
+    expect(withoutText(exported.warnings)).toEqual([0]);
+    expect(pdfText(exported.bytes)).toContain('/StructTreeRoot');
+    const plain = await exportPdf(session, list, { tagged: false });
+    expect(withoutText(plain.warnings)).toEqual([]);
+    expect(pdfText(plain.bytes)).not.toContain('/StructTreeRoot');
+    expect(pageCount(plain.bytes)).toBe(1);
+    const described = JSON.parse(list);
+    described.pages[0].primitives[0].altText = 'A dot';
+    expect(withoutText((await exportPdf(session, JSON.stringify(described))).warnings)).toEqual([]);
   } finally {
     session.free();
   }
@@ -430,7 +455,7 @@ async function navigation(body: string, use: (tools: {
     };
     const places = async (json: string) => {
       const { bytes, warnings } = await session.exportPdf!(json, '{}');
-      const pdf = Buffer.from(bytes).toString('latin1');
+      const pdf = pdfText(bytes);
       return {
         targets: pdf.match(/\(b\d+\) \[\d+ 0 R \/XYZ/g)?.length ?? 0,
         titles: pdf.match(/\/Title \(/g)?.length ?? 0,

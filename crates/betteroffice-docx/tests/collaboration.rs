@@ -677,7 +677,7 @@ fn a_line_deleted_by_a_peer_beside_a_like_citation_is_taken_and_edited_on() {
     let xml = document_xml(&document.save().unwrap());
     assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
     assert!(xml.contains("Epsilon plain later"), "{xml}");
-    assert!(!xml.contains("fldData"), "{xml}");
+    assert!(xml.contains("QkJC") && !xml.contains("QUFB"), "{xml}");
 }
 
 #[test]
@@ -1252,17 +1252,43 @@ fn same_source_full_state_accepts_more_than_65536_seed_structs() {
     assert_eq!(b.save().unwrap(), source);
 }
 
-#[test]
-fn textbox_replacement_is_refused_in_collaboration() {
-    let source = with_body_xml(|xml| {
+/// A document that ends in a paragraph with a text box, as `around` holds it.
+fn with_text_box(around: impl FnOnce(&str) -> String) -> Vec<u8> {
+    with_body_xml(|xml| {
         let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
         xml.replacen(
             "<w:document ",
             r#"<w:document xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" "#,
             1,
         )
-        .replace("<w:sectPr>", &format!("{text_box}<w:sectPr>"))
-    });
+        .replace("<w:sectPr>", &format!("{}<w:sectPr>", around(text_box)))
+    })
+}
+
+#[test]
+fn a_text_box_takes_new_words_whatever_the_control_around_it_locks() {
+    for lock in ["sdtLocked", "contentLocked", "sdtContentLocked"] {
+        let source = with_text_box(|held| {
+            format!(
+                r#"<w:sdt><w:sdtPr><w:lock w:val="{lock}"/></w:sdtPr><w:sdtContent>{held}</w:sdtContent></w:sdt>"#
+            )
+        });
+        let mut document = Document::open(&source).unwrap();
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"), "{lock}: {xml}");
+        assert!(
+            xml.contains(&format!(r#"<w:lock w:val="{lock}"/>"#)),
+            "{lock}"
+        );
+    }
+}
+
+#[test]
+fn textbox_replacement_is_refused_in_collaboration() {
+    let source = with_text_box(str::to_owned);
     let mut standalone = Document::open(&source).unwrap();
     let mut a = Document::open_collaborative(&source, 7).unwrap();
     standalone
@@ -1542,7 +1568,7 @@ fn a_cell_is_edited_beside_a_line_that_took_over_a_like_citation() {
         if !cell_first {
             let saved = parts(&document.save().unwrap());
             let xml = String::from_utf8(saved["word/document.xml"].clone()).unwrap();
-            assert!(!xml.contains("fldData"), "{xml}");
+            assert!(xml.contains("QkJC") && !xml.contains("QUFB"), "{xml}");
             edit(&mut document, in_cell);
         }
         let saved = parts(&document.save().unwrap());

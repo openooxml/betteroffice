@@ -1,5 +1,6 @@
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/xlsx/src/wasm/generated/preflight/xlsx_preflight.js';
 import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/fontPreflight';
+import { linkedElsewhere } from '../../packages/xlsx/src/wasm/__fixtures__/linkedWorkbook';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -165,6 +166,22 @@ function runScript(doc: EngineDocument) {
 }
 
 describe('xlsx native engine parity', () => {
+  test('renderPng tells which pictures it leaves out', async () => {
+    const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');
+    await entry.initWasm();
+    const zip = await JSZip.loadAsync(readFileSync(new URL('../../crates/betteroffice-xlsx/tests/fixtures/every-part.xlsx', import.meta.url)));
+    const told = async () => {
+      const diagnostics: unknown[] = [];
+      const workbook = entry.openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+      try { await workbook.renderPng({ sheet: 0, range: 'A1:P30' }, { onDiagnostic: (given) => { diagnostics.push(given); } }); } finally { workbook.dispose(); }
+      return diagnostics;
+    };
+    zip.file('xl/media/image1.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQcEgAAAFEAMELjZZCAAAAAElFTkSuQmCC', { base64: true });
+    expect(await told()).toEqual([]);
+    zip.file('xl/media/image1.png', 'no picture');
+    expect(await told()).toEqual([{ code: 'picture-unavailable', pictures: [{ id: 'xl/media/image1.png', reason: 'decode-failed' }] }]);
+  });
+
   describe('renderPng fonts option', () => {
     test('follows the outcome table shared with the browser engine', async () => {
       const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');
@@ -649,6 +666,20 @@ describe('xlsx native engine parity', () => {
     } finally {
       wasmDoc.free();
       nativeDoc.free();
+    }
+  });
+
+  test('the linked workbook opens on both engines whatever its name', async () => {
+    const linked = await linkedElsewhere(new Uint8Array(fixture));
+    const docs = [WasmDocument.open(linked.slice()), native.XlsxDocument.open(linked.slice()), native.XlsxDocument.open(new Uint8Array(fixture))] as EngineDocument[];
+    try {
+      const sheets = docs.map((doc) => withoutVersion(doc.sheetInfoJson()));
+      expect(sheets[1]).toBe(sheets[2]);
+      expect(sheets[0]).toBe(sheets[2]);
+      const saved = docs.map((doc) => { doc.editCellJson(JSON.stringify({ sheet: 0, row: 30, col: 1, input: 'typed' })); return new Uint8Array(doc.saveBytes()); });
+      expect(saved[1]).toEqual(saved[0]!);
+    } finally {
+      for (const doc of docs) doc.free();
     }
   });
 

@@ -218,3 +218,38 @@ test('remote merges mark their stories for the next save projection', async () =
     expect(marked).toContain('body');
   } finally { a.buffer.dispose(); b.buffer.dispose(); }
 }, TIMEOUT);
+
+test('the deletion of a cut takes the chosen words where another person has moved them, as an undo step of its own', async () => {
+  const a = await replica();
+  const b = await replica(a.arm.engine.encodeState(), 9102);
+  try {
+    const { paraId } = a.arm.engine.paragraphs('body')[0]!;
+    await a.run('select', { selection: selection(paraId, 1, 3) });
+    const chosen = a.hooks.selection()!;
+    await b.run('insertText', { text: 'New ' });
+    expect(await a.run('applyRemoteUpdate', { update: b.buffer.drain()!.updates[0]!.slice(0) })).toMatchObject({ status: 'applied' });
+    expect(texts(a.arm)).toEqual(['New Seed']);
+    expect(await a.run('replaceSelection', { text: '', cut: true, selection: chosen })).toMatchObject({ status: 'applied' });
+    expect(texts(a.arm)).toEqual(['New Sd']);
+    await a.run('insertText', { text: 'x' });
+    expect(texts(a.arm)).toEqual(['New Sxd']);
+    await a.run('undo', {});
+    expect(texts(a.arm)).toEqual(['New Sd']);
+    await a.run('undo', {});
+    expect(texts(a.arm)).toEqual(['New Seed']);
+  } finally { a.buffer.dispose(); b.buffer.dispose(); }
+}, TIMEOUT);
+
+test('a paste that begins with an empty line and takes the place of chosen words is one undo step', async () => {
+  const a = await replica();
+  try {
+    const { paraId } = a.arm.engine.paragraphs('body')[0]!;
+    await a.run('select', { selection: selection(paraId, 1, 3) });
+    await a.run('replaceSelection', { text: '' });
+    await a.run('paragraphBreak', {});
+    await a.run('insertText', { text: 'new' });
+    expect(texts(a.arm)).toEqual(['S', 'newd']);
+    await a.run('undo', {});
+    expect(texts(a.arm)).toEqual(['Seed']);
+  } finally { a.buffer.dispose(); }
+}, TIMEOUT);

@@ -191,6 +191,7 @@ struct PdfRequest {
     title: Option<String>,
     author: Option<String>,
     max_bytes: Option<u64>,
+    tagged: bool,
 }
 
 fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
@@ -202,10 +203,10 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
         .ok_or_else(|| invalid("options must be an object"))?;
     if !object
         .keys()
-        .all(|key| ["pages", "title", "author", "maxBytes"].contains(&key.as_str()))
+        .all(|key| ["pages", "title", "author", "maxBytes", "tagged"].contains(&key.as_str()))
     {
         return Err(invalid(
-            "options may only hold pages, title, author and maxBytes",
+            "options may only hold pages, title, author, maxBytes and tagged",
         ));
     }
     let pages = match object.get("pages") {
@@ -242,11 +243,18 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
                 .ok_or_else(|| invalid("maxBytes must be a non-negative integer"))?,
         ),
     };
+    let tagged = match object.get("tagged") {
+        None => true,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("tagged must be a boolean"))?,
+    };
     Ok(PdfRequest {
         pages,
         title: text("title")?,
         author: text("author")?,
         max_bytes,
+        tagged,
     })
 }
 
@@ -1147,6 +1155,9 @@ impl EditSession {
             let mut painter =
                 docx_layout::pdf::PdfPainter::new(language, Some(&images), Some(raster_ref));
             painter.set_navigation(navigation);
+            if !request.tagged {
+                painter = painter.untagged();
+            }
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }
@@ -1178,6 +1189,13 @@ impl EditSession {
                 (warning.page, kind, name)
             })
             .collect();
+        // the writer has no word on these, of which there may be one for each picture
+        let missing_text = docx_layout::pdf::pdf_warning_kind_name(
+            &docx_layout::pdf::PdfWarningKind::AltTextMissing,
+        );
+        let missing: Vec<_> = entries
+            .extract_if(.., |(_, kind, _)| *kind == missing_text)
+            .collect();
         for warning in output.warnings {
             let (kind, name) =
                 pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::from_writer(warning.kind));
@@ -1190,6 +1208,7 @@ impl EditSession {
                 entries.push(entry);
             }
         }
+        entries.extend(missing);
         let reports: Vec<PdfWarningReport> =
             entries.into_iter().map(pdf_warning_entry_report).collect();
         Ok(PdfExportReport {
@@ -1944,6 +1963,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "replace_places_json")]
+    pub fn replace_places_json(&self, env: Env, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .replace_places_json(&request)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_host_update")]
     pub fn apply_host_update(&self, env: Env, update: Uint8Array) -> Result<()> {
         let _call = EngineCall::new(env);
@@ -2465,6 +2492,23 @@ impl EditSession {
             .and_then(|bytes| byte_result(env, bytes))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "encode_sticky_selection")]
+    pub fn encode_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor_para: String,
+        anchor_offset: u32,
+        head_para: String,
+        head_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .encode_sticky_selection(&story, &anchor_para, anchor_offset, &head_para, head_offset)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "encoded_selection")]
     pub fn encoded_selection(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -2690,6 +2734,38 @@ impl EditSession {
         Ok(self.document(env)?.content_locked(&story))
     }
 
+    #[napi(catch_unwind, js_name = "paragraph_parts")]
+    pub fn paragraph_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "open_parts")]
+    pub fn open_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .open_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]
     pub fn header_footer_aliases_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -2736,6 +2812,35 @@ impl EditSession {
                 &para_id,
                 offset,
                 &payload_json,
+                author_name,
+                author_date,
+            )
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "insert_equation")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        omml: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_equation(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &omml,
                 author_name,
                 author_date,
             )
@@ -2799,6 +2904,35 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .insert_section_break(&story, &para_id, offset, &break_type)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "insert_shape")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_shape(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        shape_json: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_shape(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &shape_json,
+                author_name,
+                author_date,
+            )
             .map_err(|error| map_error(env, error))
     }
 
@@ -3012,6 +3146,14 @@ impl EditSession {
         self.document(env)?
             .merge_cells(&range_json)
             .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "mark_selection_emptied")]
+    pub fn mark_selection_emptied(&self, env: Env) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?.mark_selection_emptied();
+        Ok(())
     }
 
     #[napi(catch_unwind, js_name = "merge_paragraphs")]
@@ -3408,6 +3550,23 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document_unclocked(env)?
             .resolve_sticky_position(&story, &position)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "resolve_sticky_selection")]
+    pub fn resolve_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor: Uint8Array,
+        head: Uint8Array,
+        age: u32,
+        clock: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .resolve_sticky_selection(&story, &anchor, &head, age, clock)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3855,6 +4014,51 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_image_geometry(&embed_id, &geometry_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_shape")]
+    pub fn set_shape(&self, env: Env, shape_id: String, change_json: String) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape(&shape_id, &change_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_shape_at")]
+    pub fn set_shape_at(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        offset: u32,
+        change_json: String,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_at(&story, &para_id, offset, &change_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "shape_properties")]
+    pub fn shape_properties(&self, env: Env, shape_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shape_properties(&shape_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "shape_properties_at")]
+    pub fn shape_properties_at(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shape_properties_at(&story, &para_id, offset)
             .map_err(|error| map_error(env, error))
     }
 
@@ -4875,6 +5079,18 @@ pub fn write_docx_s13_wasm_with_warnings(
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
     docx_engine::write_docx_s13_wasm_with_warnings(&request_json, &original_docx)
+        .map_err(|error| map_error(env, error))
+        .and_then(|bytes| byte_result(env, bytes))
+}
+
+#[napi(catch_unwind, js_name = "write_docx_s13_message")]
+pub fn write_docx_s13_message(
+    env: Env,
+    message: Uint8Array,
+    original_docx: Uint8Array,
+) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
+    docx_engine::write_docx_s13_message(&message, &original_docx)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }

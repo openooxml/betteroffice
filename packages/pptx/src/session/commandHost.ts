@@ -18,6 +18,7 @@ import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
+import { letterUnder, staysAtLetter } from '../../../../shared/pptxLineLetters';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
@@ -81,6 +82,8 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
+/** How many of the last pictures of a changed slide are kept: a press may still mean one of them. */
+const SEEN_FRAMES = 16;
 const MAX_FONT_BYTES = 64 * 1024 * 1024;
 /** The renderer draws no text with more paragraphs, and finds out only after an edit was written. */
 const MAX_TEXT_PARAGRAPHS = 20_000;
@@ -148,6 +151,12 @@ export function registerPresentationCommandHandlers(
     selection: PresentationCommandSelection;
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
+    /** A range by its first and its last letter, and the state of the document it was chosen in, which tells what others have put there since. */
+    letters?: { storyId: string; first: string; last: string; seen: string };
+    /** A caret where others have taken out all that was selected: the first key that would delete it finds nothing. */
+    spent?: boolean;
+    /** A program of the person has written since the letters were chosen: its text is no letter of the choice, and goes with it while it stands right beside it. */
+    beside?: boolean;
   };
   type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
@@ -175,6 +184,9 @@ export function registerPresentationCommandHandlers(
       text: string; style?: TextStyle };
   type Mutation = { seq: number; story: string; start: number; deleted: number; inserted: number;
     version: string; beforeText: string };
+  type StoryUnits = { storyId: string; units: [client: number, clock: number, length: number][] };
+  /** The letters of a text by their ids, and the person's own changes up to then: a press on an older picture finds its place by them. */
+  type LeftText = { units: StoryUnits; mutations: Pick<Mutation, 'seq' | 'start' | 'deleted' | 'inserted'>[] };
   type FormattingProjection = { formatting: TextStyleSnapshot; alignment: ParagraphAlignment | null };
   type CachedStory = { text: PptxStoryText; snapshot: StorySnapshot; echoRanges: { start: number; end: number }[];
     canResize: boolean;
@@ -269,10 +281,16 @@ export function registerPresentationCommandHandlers(
   const storedMarks: TextStyle = {};
   const draftStyles = new Map<string, TextStyleSnapshot>();
   let lastEditState: PresentationCommandEditState | undefined;
-  let composition: { id: string; selection: PresentationCommandSelection; committed: boolean } | undefined;
+  let composition: { id: string; selection: PresentationCommandSelection; committed: boolean; kept: AnchoredSelection } | undefined;
+  /** What is kept of the present selection: a range stays as it was chosen, whatever others change. */
+  let kept: AnchoredSelection | null = null;
+  /** What is kept of the selection that the command at hand names. */
+  let named: AnchoredSelection | null = null;
   let typing: { target: string; group: string; time: number; kind: string; position: number } | undefined;
   let initialUpdate = false;
   let historyThroughSeq = 0;
+  /** The last command that changed a text by itself. */
+  let typedSeq = 0;
   const versions = new Map<string, number>();
   const projection = createPresentationCommandProjection();
   let retainedBasis: { version: string; seq: number } | undefined;
@@ -376,7 +394,10 @@ export function registerPresentationCommandHandlers(
 
   const frames = new Map<string, {
     tag: PresentationCommandFrameTag; geometry: CommandHitGeometryIndex; version: string;
+    /** Once others, an undo or a program have changed the slide since this picture. */
+    left?: ReadonlyMap<string, LeftText>;
   }>();
+  const storyUnits = new WeakMap<PptxStoryText, StoryUnits | null>();
 
   const layouts = new Map<string, { slideIndex: number; revision: number;
     list: SlideDisplayList; geometry: CommandHitGeometryIndex }>();
@@ -552,6 +573,42 @@ export function registerPresentationCommandHandlers(
     }
   }
 
+  /** What `shownTexts` read right before the step at hand, for the pictures of that state. */
+  let leaving: { slideId: string; texts: ReadonlyMap<string, LeftText> } | undefined;
+
+  /** The texts of the slide that is shown, to be read before a change by others, an undo or a program. */
+  function shownTexts(): typeof leaving {
+    const context = presentationContexts.get(presentation()), slideId = activeSlideId, texts = new Map<string, LeftText>();
+    if (!context || slideId === null || ![...frames.values()].some(({ left, tag }) => !left && tag.slideId === slideId)) return undefined;
+    for (const key of slideStoryKeys.get(slideId) ?? []) {
+      const text = stories.get(key)?.text;
+      if (!text) continue;
+      let units = storyUnits.get(text);
+      if (units === undefined) {
+        units = context.jsonWasmCall(() => context.doc.anchorCaretJson(JSON.stringify({ storyId: text.storyId, index: 0, units: true }))) as StoryUnits | null;
+        storyUnits.set(text, units);
+      }
+      if (units) texts.set(key, { units,
+        mutations: [...storyMutations.get(key)?.values() ?? []].map(({ seq, start, deleted, inserted }) => ({ seq, start, deleted, inserted })) });
+    }
+    return { slideId, texts };
+  }
+
+  /** Where the two letters beside a place of an older picture stand now, and null for one that is gone. */
+  function besidePlace({ units, mutations }: LeftText, place: number, seenSeq: number): [before: number | null, behind: number | null] {
+    // A letter that the person took out themselves since is not among them: an undo brings it back as a new one.
+    const letter = (index: number): number | null => {
+      for (const { seq, start, deleted, inserted } of mutations) {
+        if (seq <= seenSeq || index < start) continue;
+        if (index < start + deleted) return null;
+        index += inserted - deleted;
+      }
+      return index;
+    };
+    const context = presentationContexts.get(presentation()), places = [place > 0 ? letter(place - 1) : null, letter(place)];
+    return context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...units, places }))) : [null, null];
+  }
+
   function refreshHistory(seq: number, receipt: PresentationHistoryReceipt, selectAppeared = false): string[] {
     const opened = presentation();
     const dirty = new Set(receipt.changedSlideIds);
@@ -589,8 +646,12 @@ export function registerPresentationCommandHandlers(
     mutations.clear();
     storyMutations.clear();
     selections.clear();
-    for (const [key, frame] of frames) {
+    for (const [key, frame] of [...frames].slice(0, -SEEN_FRAMES)) {
       if (dirty.has(frame.tag.slideId)) frames.delete(key);
+    }
+    // Only to the pictures of that state: one of another slide, or from before an earlier change, showed other letters.
+    for (const frame of frames.values()) {
+      if (leaving && frame.tag.slideId === leaving.slideId && frame.tag.coversThroughSeq >= historyThroughSeq) frame.left ??= leaving.texts;
     }
     historyThroughSeq = seq;
     objectTokens.clear();
@@ -765,11 +826,48 @@ export function registerPresentationCommandHandlers(
       focus: opened.anchorCaret(value.storyId, value.focus) };
   }
 
+  /**
+   * Keeps the present selection, which is where `was` stands now: a range by its own letters, without what others have put beside them
+   * since it was chosen. Once others have taken them all out, it is a caret like any other that is `spent`.
+   */
+  function keep(value: PresentationCommandSelection, was: AnchoredSelection | null): AnchoredSelection {
+    const kept = anchor(value), context = presentationContexts.get(presentation());
+    if (value.kind !== undefined || !context) return kept;
+    if (value.anchor === value.focus) return was?.letters || was?.spent ? { ...kept, spent: true } : kept;
+    const [index, to] = was?.beside && chosenLeft(was) || [Math.min(value.anchor, value.focus), Math.max(value.anchor, value.focus)];
+    const letters: NonNullable<AnchoredSelection['letters']> = context.jsonWasmCall(() =>
+      context.doc.anchorCaretJson(JSON.stringify({ storyId: value.storyId, index, to, seen: was?.letters?.seen })));
+    return was?.letters ? { ...was, selection: kept.selection, letters } : { ...kept, letters };
+  }
+
+  /** Where the chosen letters themselves stand, and null once none is left. */
+  function chosenLeft({ letters }: AnchoredSelection): [from: number, to: number] | null {
+    const context = presentationContexts.get(presentation());
+    const range: [number, number] | null = letters && context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify(letters))) : null;
+    return range && range[0] < range[1] ? range : null;
+  }
+
+  /** The earlier choices whose letters all stand in this stretch of a story. Since the last change of a text a choice stands where it was made. */
+  function choicesWithin(at: PresentationCommandSelection, start: number, end: number): number[] {
+    const changed = Math.max(historyThroughSeq, typedSeq);
+    return [...selections].flatMap(([seq, value]) => {
+      if (!value?.letters || storyKey(value.selection) !== storyKey(at)) return [];
+      const { anchor, focus } = value.selection, left = seq < changed || value.beside ? chosenLeft(value) : [Math.min(anchor, focus), Math.max(anchor, focus)];
+      return left && left[0]! >= start && left[1]! <= end ? [seq] : [];
+    });
+  }
+
   function resolve(value: AnchoredSelection): PresentationCommandSelection | null {
-    const opened = presentation();
-    const anchor = opened.resolveCaretAnchor(value.anchor);
-    const focus = opened.resolveCaretAnchor(value.focus);
+    const opened = presentation(), context = presentationContexts.get(opened), { letters } = value;
+    let anchor = opened.resolveCaretAnchor(value.anchor), focus = opened.resolveCaretAnchor(value.focus);
     if (anchor === null || focus === null) return null;
+    if (letters && context) {
+      const within = [Math.min(anchor, focus), Math.max(anchor, focus)];
+      const range: [number, number] | null = context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...letters, within })));
+      if (!range) return null;
+      if (range[0] === range[1] || value.beside && !chosenLeft(value)) anchor = focus;
+      else [anchor, focus] = value.selection.anchor < value.selection.focus ? range : [range[1], range[0]];
+    }
     const result = { ...value.selection, anchor, focus };
     if (anchor !== value.selection.anchor || focus !== value.selection.focus) delete result.goalX;
     return result;
@@ -1095,6 +1193,7 @@ export function registerPresentationCommandHandlers(
   }
 
   function admit(command: PresentationCommandEnvelope): Admission | PresentationCommandRefusalReason {
+    named = null;
     const remote = command.kind === 'collabPipe' || command.kind === 'applyRemoteUpdate';
     if (!command.basis || command.basis.epoch !== documentEpoch ||
       !remote && (typeof command.basis.version !== 'string' || command.basis.version.length === 0)) return 'stale-basis';
@@ -1158,7 +1257,7 @@ export function registerPresentationCommandHandlers(
       ? retainedBasis.seq : versions.get(command.basis.version);
     const predecessorRelative = reference?.source === 'afterSeq' &&
       (command.kind !== 'setSelection' || command.payload.selection === null);
-    const basisSeq = retainedSeq ?? (predecessorRelative ? throughSeq : undefined);
+    const basisSeq = retainedSeq ?? (predecessorRelative || command.kind === 'selectAtPoint' ? throughSeq : undefined);
     if (basisSeq === undefined) return 'stale-basis';
     if (command.kind === 'activateSlide') {
       refreshMetadata();
@@ -1328,24 +1427,45 @@ export function registerPresentationCommandHandlers(
     }
     let pointBasis: number | undefined;
     let point: PresentationCommandSelection | undefined;
+    // How far behind the start of the letter it is on the point's position lies.
+    let intoLetter = 0;
+    // Whether the point lies in a picture from before a change by others, an undo or a program.
+    let ontoOlder = false;
     if (command.kind === 'selectAtPoint') {
       if (!reference && command.payload.extend) return 'invalid-payload';
       const { frame: tag, x, y } = command.payload;
       if (tag.slideId !== activeSlideId || tag.incarnation !== identity!.incarnation ||
         tag.documentEpoch !== documentEpoch || !revisions.has(tag.slideId) ||
-        tag.slideRevision > revisions.get(tag.slideId)! || tag.coversThroughSeq > throughSeq ||
-        tag.coversThroughSeq < historyThroughSeq) return 'stale-basis';
-      const retained = frames.get(frameKey(tag));
+        tag.slideRevision > revisions.get(tag.slideId)! || tag.coversThroughSeq > throughSeq) return 'stale-basis';
+      const retained = frames.get(frameKey(tag)), left = tag.coversThroughSeq < historyThroughSeq ? retained?.left : undefined;
+      if (tag.coversThroughSeq < historyThroughSeq && !left) return 'stale-basis';
       const geometry = retained?.geometry ?? authoritativeGeometry(tag.slideId);
       if (!geometry) return 'stale-basis';
       const previous = reference?.source === 'afterSeq' ? selections.get(reference.seq) : undefined;
       const dragTarget = command.payload.drag ? reference?.source === 'confirmed' ? reference.selection
         : previous ? resolve(previous) : null : undefined;
+      // The other end of a longer selection has to be carried as well, or it would take letters that nobody chose.
+      if ((command.payload.extend || command.payload.drag) && (reference?.source === 'confirmed' ? retainedSeq === undefined
+        : command.payload.drag ? !dragTarget : left && previous && !resolve(previous))) return 'stale-basis';
       const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, dragTarget));
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
-      pointBasis = retained ? tag.coversThroughSeq : throughSeq;
+      intoLetter = hit.position - (letterUnder.get(hit) ?? hit.position);
+      pointBasis = retained && !left ? tag.coversThroughSeq : throughSeq;
+      if (left) {
+        const seen = left.get(storyKey(point));
+        const [before, behind] = seen && stories.has(storyKey(point)) ? besidePlace(seen, hit.position, tag.coversThroughSeq) : [null, null];
+        if (before === null && behind === null) return 'stale-basis';
+        point.anchor = point.focus = behind ?? before! + 1;
+        if ((command.payload.granularity ?? 'character') !== 'character') {
+          // Which letter was under the pointer is known in lines of both directions only; otherwise the two have to be neighbours still.
+          const under = letterUnder.has(hit) ? intoLetter > 0 ? before : behind : behind === (before ?? -1) + 1 ? behind : null;
+          if (under === null) return 'stale-basis';
+          intoLetter = point.focus - under + (intoLetter > 0 ? intoLetter - 1 : 0);
+        }
+        ontoOlder = true;
+      }
     }
     if (command.kind === 'setReadOnly') {
       return typeof command.payload.readOnly === 'boolean'
@@ -1370,8 +1490,8 @@ export function registerPresentationCommandHandlers(
       else if (reference.source === 'afterSeq') {
         if (reference.seq !== command.afterSeq) return 'invalid-payload';
         if (!selections.has(reference.seq)) return 'stale-basis';
-        const previous = selections.get(reference.seq);
-        at = previous ? resolve(previous) : null;
+        named = selections.get(reference.seq) ?? null;
+        at = named && resolve(named);
       } else return 'invalid-payload';
     }
     const extension = at;
@@ -1413,18 +1533,21 @@ export function registerPresentationCommandHandlers(
     if (!boundary(story.text, at.anchor) || !boundary(story.text, at.focus)) return 'invalid-offset';
     if (at.kind !== undefined && at.kind !== 'shape') return 'invalid-payload';
     if (at.kind === 'shape') at = { ...at, anchor: 0, focus: story.text.length };
+    if (!point && reference?.source === 'confirmed' && selection && at.kind === selection.kind && storyKey(at) === storyKey(selection) &&
+      at.anchor === selection.anchor && at.focus === selection.focus) named = kept;
     if (at.affinity !== 'upstream' && at.affinity !== 'downstream') return 'invalid-payload';
     if (at.goalX !== undefined && !Number.isFinite(at.goalX)) return 'invalid-payload';
     if (command.kind === 'setSelection') return { kind: 'selection', selection: { ...at } };
     if (command.kind === 'selectAtPoint') {
       const boundaries = [...graphemeBoundaries(story.text)];
       const focus = at.focus;
+      if (ontoOlder && !boundaries.includes(focus)) return 'stale-basis';
       at.focus = boundaries.reduce((best, offset) =>
         Math.abs(offset - focus) < Math.abs(best - focus) ? offset : best, 0);
       at.anchor = at.focus;
       const granularity = command.payload.granularity ?? 'character';
       if (granularity !== 'character') {
-        const range = textRangeAt(story.text, at.focus, granularity);
+        const range = textRangeAt(story.text, at.focus - intoLetter, granularity);
         if (command.payload.drag) {
           const initial = pointerRange?.group === command.payload.undoGroup ? resolve(pointerRange.selection) : null;
           if (!initial || storyKey(initial) !== storyKey(at)) return 'bad-target';
@@ -1533,10 +1656,12 @@ export function registerPresentationCommandHandlers(
         break;
       case 'deleteBackward':
       case 'deleteForward': {
-        const count = command.payload.count ?? 1;
+        let count = command.payload.count ?? 1;
         if (command.payload.unit !== 'codePoint' || !Number.isSafeInteger(count) || count < 1) {
           return 'invalid-payload';
         }
+        // Others have taken out all that was selected: nothing is left for the first key, and a caret stays.
+        if (start === end && (named?.letters || named?.spent) && --count === 0) return { kind: 'selection', selection: { ...at } };
         if (start === end) {
           for (let index = 0; index < count; index += 1) {
             if (command.kind === 'deleteBackward') {
@@ -1640,7 +1765,7 @@ export function registerPresentationCommandHandlers(
       if (position === dependencySeq) continue;
       selections.delete(position);
     }
-    const mutationFloor = Math.min(seq, ...[...frames.values()].map((entry) => entry.tag.coversThroughSeq));
+    const mutationFloor = Math.min(seq, ...[...frames.values()].filter(({ left }) => !left).map((entry) => entry.tag.coversThroughSeq));
     for (const [position, mutation] of mutations) {
       if (position > mutationFloor) break;
       mutations.delete(position);
@@ -1670,9 +1795,10 @@ export function registerPresentationCommandHandlers(
     const opened = presentation();
     recovering &&= admitted.kind === 'remote' && admitted.journal === true;
     if (admitted.kind === 'noop') return false;
+    leaving = admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'batch' || admitted.kind === 'invoke' ? shownTexts() : undefined;
     if (admitted.kind === 'remote') {
-      const selected = selection ? anchor(selection) : null;
-      const composed = composition ? anchor(composition.selection) : null;
+      const selected = kept = selection && keep(selection, kept);
+      const composed = composition && keep(composition.selection, composition.kept);
       const retained = new Map(selections);
       if (!admitted.pipe) { pointerRange = undefined; closeTyping(); }
       const before = opened.version();
@@ -1690,7 +1816,7 @@ export function registerPresentationCommandHandlers(
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
       if (composition && composed) {
         const next = resolve(composed);
-        if (next && target(next)) composition = { ...composition, selection: next }; else composition = undefined;
+        if (next && target(next)) composition = { ...composition, selection: next, kept: composed }; else composition = undefined;
       }
       objectSelection = null;
       clearMarks();
@@ -1754,6 +1880,7 @@ export function registerPresentationCommandHandlers(
       if (layoutSlideId !== undefined) metadataVersion = after;
       if (admitted.method === 'insertSlide' || admitted.method === 'duplicateSlide') activeSlideId = (admitted.result as { slideId: string }).slideId;
       selection = selected ? resolve(selected) : null;
+      if (!kept?.spent) kept = selection && kept && chosenLeft(kept) && { ...kept, ...anchor(selection), beside: true };
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
       objectSelection = object && object.slideId === activeSlideId ? selectedObject(object.slideId, object.shapeId) : null;
       clearMarks();
@@ -1784,6 +1911,7 @@ export function registerPresentationCommandHandlers(
         slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
+      if (!kept?.spent) kept = selection && kept && chosenLeft(kept) && { ...kept, ...anchor(selection), beside: true };
       objectSelection = null;
       clearMarks();
       return true;
@@ -1860,7 +1988,7 @@ export function registerPresentationCommandHandlers(
       if (marksAt(admitted.selection) !== storedMarks) clearMarks();
       selection = admitted.selection;
       activeSlideId = selection.slideId;
-      composition = { id: admitted.id, selection: { ...selection }, committed: false };
+      composition = { id: admitted.id, selection: { ...selection }, committed: false, kept: named ?? anchor(selection) };
       return false;
     }
     if (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet') {
@@ -1913,7 +2041,11 @@ export function registerPresentationCommandHandlers(
       if (grouped) typing = { target: storyKey(at), group, time, kind: command.kind, position: start + text.length };
       else { opened.addUndoBoundary(); typing = undefined; }
     }
-    selection = { ...at, anchor: start + text.length, focus: start + text.length, affinity: 'downstream' };
+    // Between two writing directions the caret stays at the letter just written.
+    const beside = stories.get(storyKey(at))!.text;
+    const paragraph = beside.paragraphs.find((value) => start >= value.start && start <= value.end);
+    selection = { ...at, anchor: start + text.length, focus: start + text.length,
+      affinity: staysAtLetter(text, beside.text.slice(paragraph?.start, paragraph?.end)) ? 'upstream' : 'downstream' };
     delete selection.goalX;
     activeSlideId = at.slideId;
     if (command.kind === 'compositionCommit') composition!.committed = true;
@@ -1972,7 +2104,7 @@ export function registerPresentationCommandHandlers(
       if (text === undefined) return refuse('bad-target');
       if (!boundary(text, next.anchor) || !boundary(text, next.focus)) return refuse('invalid-offset');
     }
-    const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
+    const previous = { version, selection, kept, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
         ? presentation().listProposals().length : undefined };
@@ -1982,7 +2114,13 @@ export function registerPresentationCommandHandlers(
     let committed = false;
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
+      const taken = admitted.kind === 'text' && admitted.end > admitted.start ? choicesWithin(admitted.selection, admitted.start, admitted.end) : [];
       committed = apply(command, admitted);
+      // A choice that the person takes out themselves is a caret like any other for a later key that names it.
+      if (committed) for (const seq of taken) {
+        const { selection, anchor, focus } = selections.get(seq)!;
+        selections.set(seq, { selection, anchor, focus });
+      }
       if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       // A 'noop' that moved the version: the shared command host of the other editors throws on one.
       const takenBack = admitted.kind === 'history' && admitted.takenBack;
@@ -2016,11 +2154,16 @@ export function registerPresentationCommandHandlers(
         const mutation: Mutation = { seq: command.seq, story, start: admitted.start,
           deleted: admitted.end - admitted.start, inserted: admitted.text.length, version, beforeText };
         mutations.set(command.seq, mutation);
+        typedSeq = command.seq;
         const records = storyMutations.get(story) ?? new Map<number, Mutation>();
         records.set(command.seq, mutation);
         storyMutations.set(story, records);
       }
-      selections.set(command.seq, selection ? anchor(selection) : null);
+      if (['format', 'alignment', 'bullet', 'compositionStart'].includes(admitted.kind)) kept = named;
+      else if (!['remote', 'invoke', 'batch', 'noop', 'observer', 'mode', 'font', 'compositionEnd'].includes(admitted.kind) &&
+        !(command.kind === 'compositionCommit' && command.payload.text === '')) kept = null;
+      kept = selection && keep(selection, kept);
+      selections.set(command.seq, kept);
       trim();
       const dirtySlideIds = admitted.kind === 'font' ? [...revisions.keys()] : admitted.kind === 'batch' && admitted.result?.ok
         ? admitted.result.changedSlides : historyDirtySlideIds ?? (committed && activeSlideId !== null ? [activeSlideId] : []);
@@ -2057,6 +2200,7 @@ export function registerPresentationCommandHandlers(
       if (version !== previous.version) versions.delete(version);
       version = previous.version;
       selection = previous.selection;
+      kept = previous.kept;
       objectSelection = previous.objectSelection;
       artworkFrame = previous.artworkFrame;
       activeSlideId = previous.activeSlideId;

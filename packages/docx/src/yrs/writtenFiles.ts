@@ -7,15 +7,17 @@ export function writtenFiles(session: object): Set<string> {
   return files;
 }
 
-/** Lets `session`, opened for one save, share the written files of `owner`, which stays. */
-export function shareWrittenFiles(owner: object, session: object): void {
-  written.set(session, writtenFiles(owner));
-}
-
 /** Undefined where the platform offers no digest, as on a page without a secure context. */
 export async function fileDigest(file: ArrayBufferLike): Promise<string | undefined> {
   const digest = await globalThis.crypto?.subtle?.digest('SHA-256', new Uint8Array(file as ArrayBuffer));
   return digest && Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Keeps the digest of `saved`, a file a later save of `session` can go on from. */
+export async function keepWrittenFile<T extends { bytes: Uint8Array }>(session: object, saved: T): Promise<T> {
+  const digest = await fileDigest(saved.bytes.buffer);
+  if (digest) writtenFiles(session).add(digest);
+  return saved;
 }
 
 export function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {

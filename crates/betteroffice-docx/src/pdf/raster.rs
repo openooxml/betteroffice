@@ -8,6 +8,36 @@ mod tests {
     use ooxml_text::FontStore;
 
     #[test]
+    fn every_photo_past_the_pixel_cap_of_a_page_is_written_smaller() {
+        let (width, height) = (8200_u32, 4100_u32);
+        let photos = [60_u8, 120, 180].map(|shade| {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![shade; (width * height) as usize])
+                .unwrap();
+            image(&inline_picture("image/png", &bytes), 10.0, 10.0)
+        });
+        let mut raster = PdfPictureRaster::new();
+        let raster: &mut dyn PictureRaster = &mut raster;
+        let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster)).untagged();
+        let page = display_page(photos.to_vec());
+        painter
+            .paint_page(&page, 0, &FontStore::default(), &Default::default())
+            .unwrap();
+        let (document, warnings) = painter.finish();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let output = ooxml_pdf::write(&document, &Default::default()).unwrap();
+        assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+        let size = b"/Width 4096";
+        let written = output.bytes.windows(size.len());
+        assert_eq!(written.filter(|window| window == size).count(), 3);
+    }
+
+    #[test]
     fn vector_refusals_do_not_poison_later_pages() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
         let reference = inline_picture("image/svg+xml", svg);
@@ -40,7 +70,8 @@ mod tests {
         assert!(raster.render_raster_picture().is_some());
 
         let raster_ref: &mut dyn PictureRaster = &mut raster;
-        let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
+        let mut painter =
+            docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref)).untagged();
         painter.set_next_picture_spent(docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS - 1, 0, 0);
         painter
             .paint_page(

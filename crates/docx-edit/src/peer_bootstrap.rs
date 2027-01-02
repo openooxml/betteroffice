@@ -694,7 +694,7 @@ pub(crate) mod numbering {
         deserializer: D,
     ) -> Result<Arc<docx_parse::NumberingMap>, D::Error> {
         Ok(Arc::new(docx_parse::NumberingMap {
-            definitions: Deserialize::deserialize(deserializer)?,
+            definitions: docx_parse::json::by_message(deserializer)?,
         }))
     }
 }
@@ -1155,6 +1155,8 @@ mod tests {
         let source: PackageBytes = fixture::Package::new(body).bytes().into();
         let digest = seed::package_digest(&source);
         let worker = worker(&source, &digest, 7).unwrap();
+        let read = worker.source_metadata().unwrap();
+        assert!(!read.lacks_table_styles("body:t0:r0c0"));
         let metadata = worker.encode_peer_metadata().unwrap();
         let unreadable: PackageBytes = fixture::Package::new("<").bytes().into();
         let digest = seed::package_digest(&unreadable);
@@ -1167,6 +1169,8 @@ mod tests {
         let decoded = decode(&metadata, unreadable, &digest).unwrap();
         assert!(!decoded.index.seed_states_initialized());
         assert!(decoded.source.patch_table_styles().is_empty());
+        assert!(decoded.source.lacks_table_styles("body:t0:r0c0"));
+        assert!(!decoded.source.lacks_table_styles("body"));
     }
 
     #[test]

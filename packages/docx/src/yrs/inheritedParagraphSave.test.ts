@@ -392,9 +392,10 @@ for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', '
         reopened.seedFromDocx(bytes);
         const saved = spacing(reopened);
         for (const value of live) {
-          const after = edit === 'setParagraphAttrs' ? 0 : 160;
+          const compact = style === 'Compact';
+          const after = compact || edit === 'setParagraphAttrs' ? 0 : 160;
           expect(value?.after ?? 0).toBeCloseTo(after / 15, 6);
-          expect(value?.line).toBeCloseTo(278 / 240, 9);
+          expect(value?.line).toBeCloseTo((compact ? 240 : 278) / 240, 9);
         }
         if (style === 'Plain') {
           for (const value of saved) {
@@ -542,7 +543,7 @@ test('toolbar restyling with direct numId zero leaves the live left indent unset
   }
 });
 
-test('clearing numId zero treats an explicit first-line zero as inherited (known limit)', async () => {
+test('clearing numId zero keeps an explicit first-line zero', async () => {
   const properties = '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>';
   const bytes = fixture(properties, '<w:ind w:left="720" w:firstLine="180"/>', '', {
     firstProperties: properties,
@@ -558,12 +559,12 @@ test('clearing numId zero treats an explicit first-line zero as inherited (known
     setFirst(session, { numPr: null });
     const live = session.paragraphs('body')[0]!.properties;
     expect(live.numPr).toBeUndefined();
-    expect(live).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+    expect(live).toMatchObject({ indentLeft: 0, indentFirstLine: 0 });
 
     reopened.seedFromDocx((await saveYrsDocx(session)).bytes);
     const saved = reopened.paragraphs('body')[0]!.properties;
     expect(saved.numPr).toBeUndefined();
-    expect(saved).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+    expect(saved).toMatchObject({ indentLeft: 0, indentFirstLine: 0 });
   } finally {
     reopened.destroy();
     session.destroy();
@@ -976,8 +977,7 @@ for (const edit of ['add numbering', 'clear spaceAfter', 'set spaceAfter to 160'
       expect(first).toContain('Finding QA');
       if (edit === 'add numbering') {
         expect(first).toContain('<w:numPr>');
-        expect(first).toContain('w:after="160"');
-        expect(first).toContain('w:line="278"');
+        expect(first).not.toContain('<w:spacing');
       } else {
         expect(first).not.toContain('w:after=');
       }

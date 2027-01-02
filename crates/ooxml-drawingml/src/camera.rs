@@ -28,21 +28,17 @@ pub struct UprightPhoto {
     pub crop: [f32; 4],
 }
 
+/// The EXIF orientation of a JPEG, 1 to 8, or `None` where there is none.
+pub fn orientation(bytes: &[u8]) -> Option<u8> {
+    head(bytes)?
+        .orientation
+        .filter(|note| (1..=8).contains(note))
+}
+
 impl QuarterTurn {
     /// The quarter turn noted in `bytes`, or `None` for every other picture.
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
-        let (mut orientation, mut size) = (None, None);
-        while let Some((kind, segment, behind)) = next_segment(rest) {
-            rest = behind;
-            match kind {
-                0xe1 if orientation.is_none() => orientation = exif_orientation(segment),
-                0xc0..=0xcf if size.is_none() && !matches!(kind, 0xc4 | 0xc8 | 0xcc) => {
-                    size = frame_size(segment);
-                }
-                _ => {}
-            }
-        }
+        let Head { orientation, size } = head(bytes)?;
         let (width, height) = size.filter(|&(width, height)| width > 0 && height > 0)?;
         orientation
             .filter(|turn| (5..=8).contains(turn))
@@ -100,6 +96,28 @@ impl QuarterTurn {
             crop: [crop_left, crop_top, crop_right, crop_bottom],
         })
     }
+}
+
+/// What is noted in front of the pixels of a JPEG.
+struct Head {
+    orientation: Option<u8>,
+    size: Option<(u16, u16)>,
+}
+
+fn head(bytes: &[u8]) -> Option<Head> {
+    let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
+    let (mut orientation, mut size) = (None, None);
+    while let Some((kind, segment, behind)) = next_segment(rest) {
+        rest = behind;
+        match kind {
+            0xe1 if orientation.is_none() => orientation = exif_orientation(segment),
+            0xc0..=0xcf if size.is_none() && !matches!(kind, 0xc4 | 0xc8 | 0xcc) => {
+                size = frame_size(segment);
+            }
+            _ => {}
+        }
+    }
+    Some(Head { orientation, size })
 }
 
 /// The next segment in front of a photo's pixels: its kind, its content and what follows it.
@@ -236,6 +254,21 @@ mod tests {
         }
         assert_eq!(QuarterTurn::read(&photo(None, true, 240, 120)), None);
         assert_eq!(QuarterTurn::read(b"\x89PNG\r\n\x1a\n"), None);
+    }
+
+    #[test]
+    fn every_orientation_of_a_jpeg_is_read() {
+        for little in [true, false] {
+            for note in 1..=8 {
+                let photo = photo(Some(note), little, 240, 120);
+                assert_eq!(orientation(&photo), Some(note as u8));
+            }
+            for note in [0, 9, 0x0106] {
+                assert_eq!(orientation(&photo(Some(note), little, 240, 120)), None);
+            }
+        }
+        assert_eq!(orientation(&photo(None, true, 240, 120)), None);
+        assert_eq!(orientation(b"\x89PNG\r\n\x1a\n"), None);
     }
 
     #[test]

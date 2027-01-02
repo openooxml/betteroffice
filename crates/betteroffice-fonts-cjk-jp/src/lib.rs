@@ -1,4 +1,4 @@
-pub const MANIFEST: &str = include_str!(env!("FONT_PACK_MANIFEST"));
+pub const MANIFEST: &str = include_str!("manifest.json");
 
 static FACE_0: &[u8] = include_bytes!(concat!(
     env!("FONT_PACK_ASSETS"),

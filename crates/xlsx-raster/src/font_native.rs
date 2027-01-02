@@ -28,6 +28,18 @@ struct Segment<'a> {
     glyphs: Vec<ShapedGlyph>,
 }
 
+/// How a piece in a style of its own stands in its line.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InLine<'a> {
+    /// The one direction of all its text, controls in the line heeded; `None` for a text of its
+    /// own, which takes its directions from its letters.
+    pub direction: Option<ShapeDirection>,
+    /// Whether the line of a text of its own runs from right to left.
+    pub rtl: bool,
+    /// The letters next to it, which it joins with.
+    pub around: ShapeContext<'a>,
+}
+
 /// A piece of a line in one face and one writing direction.
 struct Piece {
     face: usize,
@@ -35,14 +47,20 @@ struct Piece {
     direction: ShapeDirection,
 }
 
-/// The parts of a line from left to right, for a line that starts at the left as on the screen.
-fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Segment<'a>> {
-    let shaped = |face, text: &str, direction| {
+/// The parts of a line, or of a piece of it, from left to right.
+fn segments<'a>(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &'a str,
+    line: InLine<'_>,
+) -> Vec<Segment<'a>> {
+    let shaped = |face, text: &str, direction, around| {
         with_face(faces, stack, face, |face| {
-            shape_towards(face, text, direction)
+            shape_towards(face, text, direction, around)
         })
     };
-    if !xlsx_render::has_right_to_left(text) {
+    let falls = line.rtl || line.direction == Some(ShapeDirection::Rtl);
+    if !falls && !xlsx_render::has_right_to_left(text) {
         let mut start = 0;
         let parts = by_face(faces, stack, text).into_iter();
         return parts
@@ -51,14 +69,14 @@ fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Seg
                     face,
                     start,
                     text,
-                    glyphs: shaped(face, text, ShapeDirection::Auto),
+                    glyphs: shaped(face, text, ShapeDirection::Auto, ShapeContext::default()),
                 };
                 start += text.len();
                 part
             })
             .collect();
     }
-    let pieces = visual_pieces(faces, stack, text);
+    let pieces = visual_pieces(faces, stack, text, line);
     let mut segments = Vec::new();
     for neighbours in pieces.chunk_by(|a, b| a.face == b.face) {
         for part in text_parts(neighbours) {
@@ -67,7 +85,13 @@ fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Seg
             let mut glyphs = Vec::new();
             for piece in part {
                 let offset = (piece.text.start - start) as u32;
-                let shaped = shaped(piece.face, &text[piece.text.clone()], piece.direction);
+                let (first, last) = (piece.text.start == 0, piece.text.end == text.len());
+                let around = ShapeContext {
+                    before: if first { line.around.before } else { "" },
+                    after: if last { line.around.after } else { "" },
+                };
+                let part = &text[piece.text.clone()];
+                let shaped = shaped(piece.face, part, piece.direction, around);
                 glyphs.extend(shaped.into_iter().map(|glyph| ShapedGlyph {
                     cluster: glyph.cluster + offset,
                     ..glyph
@@ -104,31 +128,49 @@ fn text_parts(pieces: &[Piece]) -> Vec<&[Piece]> {
     parts
 }
 
-fn visual_pieces(faces: &[FontFace], stack: &FontStack, text: &str) -> Vec<Piece> {
+fn visual_pieces(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &str,
+    line: InLine<'_>,
+) -> Vec<Piece> {
+    let mut runs = Vec::new();
+    let base = if line.rtl {
+        BaseDirection::Rtl
+    } else {
+        BaseDirection::Ltr
+    };
+    if let Some(direction) = line.direction {
+        runs.push((0..text.len(), direction));
+    } else {
+        for paragraph in bidi_paragraphs(text, base) {
+            let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
+            runs.extend(visual_order_for_levels(&levels).into_iter().map(|index| {
+                let run = paragraph.runs[index];
+                let direction = if run.is_rtl() {
+                    ShapeDirection::Rtl
+                } else {
+                    ShapeDirection::Ltr
+                };
+                (run.start..run.end, direction)
+            }));
+        }
+    }
     let mut pieces = Vec::new();
-    for paragraph in bidi_paragraphs(text, BaseDirection::Ltr) {
-        let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
-        for index in visual_order_for_levels(&levels) {
-            let run = paragraph.runs[index];
-            let direction = if run.is_rtl() {
-                ShapeDirection::Rtl
-            } else {
-                ShapeDirection::Ltr
-            };
-            let first = pieces.len();
-            let mut start = run.start;
-            for (face, part) in by_face(faces, stack, &text[run.start..run.end]) {
-                let text = start..start + part.len();
-                start = text.end;
-                pieces.push(Piece {
-                    face,
-                    text,
-                    direction,
-                });
-            }
-            if run.is_rtl() {
-                pieces[first..].reverse();
-            }
+    for (run, direction) in runs {
+        let first = pieces.len();
+        let mut start = run.start;
+        for (face, part) in by_face(faces, stack, &text[run]) {
+            let text = start..start + part.len();
+            start = text.end;
+            pieces.push(Piece {
+                face,
+                text,
+                direction,
+            });
+        }
+        if direction == ShapeDirection::Rtl {
+            pieces[first..].reverse();
         }
     }
     pieces
@@ -192,10 +234,21 @@ pub(crate) fn measure_text_with_fonts(
     text: &str,
     size: f32,
 ) -> f32 {
+    measure_piece(faces, stack, text, size, InLine::default())
+}
+
+/// [`measure_text_with_fonts`] for a piece of a line.
+pub(crate) fn measure_piece(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &str,
+    size: f32,
+    line: InLine<'_>,
+) -> f32 {
     if faces.is_empty() {
         return measure_text(text, size);
     }
-    segments(faces, stack, text)
+    segments(faces, stack, text, line)
         .into_iter()
         .map(|segment| {
             with_face(faces, stack, segment.face, |face| {
@@ -225,16 +278,37 @@ pub struct TextRun<'a> {
     pub strike: bool,
     pub highlight: Option<Color>,
     pub dashed_underline: bool,
+    /// The line runs from right to left.
+    pub rtl: bool,
+}
+
+impl TextRun<'_> {
+    fn line(&self) -> InLine<'static> {
+        InLine {
+            rtl: self.rtl,
+            ..InLine::default()
+        }
+    }
+
+    /// What `text` measures as a line of this one's fonts and direction, as it is painted.
+    pub(crate) fn measure(&self, text: &str) -> f32 {
+        measure_piece(self.faces, self.stack, text, self.font_size_pt, self.line())
+    }
 }
 
 /// paint one shaped, single-line run, clipped strictly to the run's clip rect.
 pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
+    paint_piece(pixmap, run, run.line());
+}
+
+/// [`paint_text`] for a piece of a line.
+pub(crate) fn paint_piece(pixmap: &mut impl TextTarget, run: &TextRun, line: InLine<'_>) {
     pixmap.line_begins();
     if run.faces.is_empty() {
         with_embedded(|face| paint_text_face(pixmap, run, &shape(face, run.text), face));
         return;
     }
-    let segments = segments(run.faces, run.stack, run.text);
+    let segments = segments(run.faces, run.stack, run.text, line);
     let advances: Vec<f32> = segments
         .iter()
         .map(|segment| {
@@ -295,10 +369,16 @@ fn paint_text_face(
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
-    let fully_inside = pen >= run.clip.x
-        && pen + run_width <= run.clip.x + run.clip.w
-        && run.y - ascent >= run.clip.y
-        && run.y - descent <= run.clip.y + run.clip.h;
+    // Made bold, the outlines reach past the letters' own box.
+    let reach = if run.bold {
+        run.font_size_pt * PX_PER_PT * EMBOLDEN_EM_PER_SIDE
+    } else {
+        0.0
+    };
+    let fully_inside = pen - reach >= run.clip.x
+        && pen + run_width + reach <= run.clip.x + run.clip.w
+        && run.y - ascent - reach >= run.clip.y
+        && run.y - descent + reach <= run.clip.y + run.clip.h;
 
     if fully_inside {
         paint_run(
@@ -352,7 +432,7 @@ fn paint_rotated_text_with_face(
                 run.align,
                 None,
                 pixmap.fill_limit(),
-                |literal| measure_text_with_fonts(run.faces, run.stack, literal, run.font_size_pt),
+                |literal| run.measure(literal),
                 |literal, x| raw.push((literal.to_owned(), x)),
             );
             if !fits {
@@ -360,17 +440,12 @@ fn paint_rotated_text_with_face(
                 return;
             }
             if raw.is_empty() {
-                (
-                    vec![(run.text.to_owned(), 0.0)],
-                    measure_text_with_fonts(run.faces, run.stack, run.text, run.font_size_pt),
-                )
+                (vec![(run.text.to_owned(), 0.0)], run.measure(run.text))
             } else {
                 let min_x = raw.iter().map(|(_, x)| *x).fold(f32::INFINITY, f32::min);
                 let max_x = raw
                     .iter()
-                    .map(|(text, x)| {
-                        x + measure_text_with_fonts(run.faces, run.stack, text, run.font_size_pt)
-                    })
+                    .map(|(text, x)| x + run.measure(text))
                     .fold(f32::NEG_INFINITY, f32::max);
                 let segments = raw
                     .into_iter()
@@ -379,10 +454,7 @@ fn paint_rotated_text_with_face(
                 (segments, (max_x - min_x).max(0.0))
             }
         }
-        None => (
-            vec![(run.text.to_owned(), 0.0)],
-            measure_text_with_fonts(run.faces, run.stack, run.text, run.font_size_pt),
-        ),
+        None => (vec![(run.text.to_owned(), 0.0)], run.measure(run.text)),
     };
     let ascent = face.ascender() as f32 * scale;
     let descent = -face.descender() as f32 * scale;
@@ -432,7 +504,7 @@ fn paint_rotated_text_with_face(
         for (segment, segment_offset) in &segments {
             let mut span_offset = *segment_offset;
             scratch.line_begins();
-            for segment in self::segments(run.faces, run.stack, segment) {
+            for segment in self::segments(run.faces, run.stack, segment, run.line()) {
                 scratch.text_starts_at(segment.start);
                 let selected = run.faces.get(segment.face);
                 let advance = with_face(run.faces, run.stack, segment.face, |face| {
@@ -539,6 +611,7 @@ pub fn paint_stacked_text(
             strike: run.strike,
             highlight: run.highlight,
             dashed_underline: run.dashed_underline,
+            rtl: false,
         };
         paint_text(pixmap, &sub);
     }
@@ -568,7 +641,7 @@ mod tests {
             w: 400.0,
             h: 40.0,
         };
-        let paint = |parts: &[&str]| {
+        let paint = |parts: &[&str], rtl: bool| {
             let mut pixels = Pixmap::new(400, 40).unwrap();
             let mut x = 4.0;
             for part in parts {
@@ -589,6 +662,7 @@ mod tests {
                     strike: false,
                     highlight: None,
                     dashed_underline: false,
+                    rtl,
                 };
                 paint_text(&mut pixels, &run);
                 x += measure_text_with_fonts(&faces, &stack, part, 18.0);
@@ -606,7 +680,15 @@ mod tests {
             ),
             ("א1", &["1", "א"]),
         ] {
-            assert!(paint(&[text]) == paint(parts), "{text}");
+            assert!(paint(&[text], false) == paint(parts, false), "{text}");
+        }
+        for (text, parts) in [
+            ("שלום Excel abc!", &["!", "Excel abc", " ", "שלום"][..]),
+            ("(12) שלום", &["שלום", " ", "(12)"]),
+            ("abc שלום.", &[".", "שלום", " ", "abc"]),
+            ("abc 12!", &["!", "abc 12"]),
+        ] {
+            assert!(paint(&[text], true) == paint(parts, false), "{text}");
         }
     }
 }

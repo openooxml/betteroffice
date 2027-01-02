@@ -808,6 +808,10 @@ jobs:
           "$RUNNER_TEMP/pdfium-venv/bin/python" -m pip install --only-binary=:all: --require-hashes --no-deps -r scripts/office-quality/requirements-pdfium.txt
           "$RUNNER_TEMP/pdfium-venv/bin/python" scripts/office-quality/check_ooxml_pdf.py "$out"
 
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
+
   rust-gate:
     name: Rust gate
     needs: [route, rust, rust-integration, rust-features, rust-features-xlsx-wasm]
@@ -1332,7 +1336,7 @@ jobs:
       - name: Check native and wasm parity
         if: matrix.shard == 'pptx'
         run: |
-          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/threads.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts bindings/pptx-native/pdf.test.ts
+          bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/ bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/pptx-native/pdf.test.ts
           bun test bindings/raw-surface.test.ts
 
       - name: Check runtimes

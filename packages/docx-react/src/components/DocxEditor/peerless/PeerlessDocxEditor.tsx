@@ -38,6 +38,7 @@ import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/crea
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
 import { DocxEditorShell } from '../DocxEditorShell';
+import { tellOutcome } from '../../commandNotice';
 import { tellRefusedReview } from '../../reviewNotice';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
@@ -56,7 +57,7 @@ import { reviewPlacementMatches } from './workerReview';
 import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevisions';
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
-import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
+import { clipboardAnswer, copyWorkerSelection, createClipboardPrefetch, holdsClipboardCapture, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
 import { hasOversizedPicture } from '../internals/pictureSize';
 import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
@@ -1212,6 +1213,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
     onLeftOut: () => { toast(t('errors.changesNotRestored')); },
+    onOutcome: (kind, outcome) => tellOutcome(kind, outcome, t),
   } : null, [source, openConnection, recovery, workerCollaboration.openOptions, canvasForPage, prepareGeometry, rescaleGeometry, reportError, reportRecoverableError, controller, t]);
   useEffect(() => {
     if (shellState.status !== 'ready' || !previewJob) return;
@@ -1232,26 +1234,33 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         readCapture: () => current.clipboard!.read(),
         writeNative: (capture) => {
           const input = host.current?.querySelector('.paged-editor__input');
-          if (!data || active.current !== current || document.activeElement !== input || !navigator.userActivation?.isActive ||
-            current.clipboard?.take() !== capture) return false;
+          if (active.current !== current || document.activeElement !== input || !navigator.userActivation?.isActive ||
+            (!queuedCut && (!data || current.clipboard?.take() !== capture))) return false;
           const replay = { capture, written: false };
           clipboardReplay.current = replay;
+          // A copy handler of the page may put other words there, and a cut deletes only what the clipboard has.
+          let intact = !cut;
+          const check = (event: ClipboardEvent) => { intact = holdsClipboardCapture(event.clipboardData, capture); };
+          if (cut) window.addEventListener('copy', check);
           let completed = false;
-          try { completed = document.execCommand('copy'); } catch {} finally { clipboardReplay.current = null; }
-          return completed && replay.written;
+          try { completed = document.execCommand('copy'); } catch {} finally {
+            clipboardReplay.current = null;
+            window.removeEventListener('copy', check);
+          }
+          return completed && replay.written && intact;
         },
         readSelection: (selection) => controller.read({ kind: 'rawSelectionInfo', selection }),
         readClipboardSlice: async (selection, cells) => {
           const request = { kind: 'clipboardSlice' as const, selection, cells };
           return queuedCut ? (await read<'clipboardSlice'>(request)).value : controller.read(request);
         },
-        write: (text) => navigator.clipboard.writeText(text),
+        write: (text) => clipboardAnswer(navigator.clipboard.writeText(text)),
         writeSlice: async (text, html) => {
           if (typeof ClipboardItem === 'undefined' || !navigator.clipboard.write) throw new Error('ClipboardItem unavailable');
-          await navigator.clipboard.write([new ClipboardItem({
+          await clipboardAnswer(navigator.clipboard.write([new ClipboardItem({
             'text/plain': new Blob([text], { type: 'text/plain' }),
             'text/html': new Blob([html], { type: 'text/html' }),
-          })]);
+          })]));
         } });
       if (copied) { if (cut) props.onCut?.(); else props.onCopy?.(); }
     } catch (error) {
@@ -1259,6 +1268,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
     }
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
+  const clipboardReady = useCallback(() => !!active.current?.clipboard?.take(), []);
   const notifyPasteRefused = useCallback((message?: string) => { toast(message ?? t('editor.pasteFailed')); }, [t]);
   const refuseOversizedPaste = useCallback((fragment: DocxClipboardFragment) => {
     if (!props.collaboration || !hasOversizedPicture(fragment)) return false;
@@ -1568,13 +1578,35 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const nativeIds = new Map(snapshot?.revisions.map(revision => [yrsIdToNumericId(revision.revisionId), revision.revisionId]));
       const revisions = shown.filter(item => !item.review!.proposalId);
       const unresolved = revisions.filter(item => !reviewRevisionIds(item.review!.change).some(id => nativeIds.has(id)));
+      const settled = (result: DocxCommandResult) => {
+        // One decision can take a later one along, such as the rows of a deleted table.
+        if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+      };
       for (const id of new Set(revisions.flatMap(item => reviewRevisionIds(item.review!.change)))) {
         const revisionId = nativeIds.get(id);
-        if (revisionId) {
-          const result = await controller.commands.store.execute('reviewAccept', { revisionId });
-          // One decision can take a later one along, such as the rows of a deleted table.
-          if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+        if (revisionId) settled(await controller.commands.store.execute('reviewAccept', { revisionId }));
+      }
+      // What somebody else wrote in a new fraction of an equation is listed once that one is accepted,
+      // before the list on the page shows it. A change of the file has a plain number, one just made
+      // in an editor has not. A list read while somebody types is read again, and one that cannot be
+      // read is told once the proposals are accepted.
+      const known = new Set(snapshot?.revisions.map(revision => revision.revisionId));
+      let unread: unknown;
+      for (let more = revisions.length > 0, tries = 0; more;) {
+        const listed = await controller.query<'reviewSnapshot'>({ kind: 'reviewSnapshot' }, { selectionIndependent: true })
+          .catch(error => { unread = error; });
+        if (!listed?.value) {
+          more = (tries += 1) < 10;
+          if (!more) unread ??= new Error('The changes that are left could not be listed.');
+          continue;
         }
+        unread = undefined;
+        const next = listed.value.revisions.filter(({ revisionId }) => /^\d+$/.test(revisionId) && !known.has(revisionId));
+        for (const { revisionId } of next) {
+          known.add(revisionId);
+          settled(await controller.submit({ kind: 'acceptRevision', payload: { revisionId } }));
+        }
+        more = next.length > 0;
       }
       const proposals = [...new Set(shown.flatMap(item => item.review!.proposalId ? [item.review!.proposalId] : []))];
       if (proposals.length) {
@@ -1584,6 +1616,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         if (!result.ok) throw new Error(result.failure.message ?? result.failure.code);
       }
       if (unresolved.length) throw new Error(`Accept all could not resolve revisions ${unresolved.map(item => item.review!.change.revisionId).join(', ')}`);
+      if (unread) throw unread;
     })().catch(reportRecoverableError);
   }, [reviewItems, controller, reportRecoverableError]);
   const showOutlineButton = props.showOutlineButton ?? true;
@@ -1627,7 +1660,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         onFindNext={() => { search.host.searchNext(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onFindPrevious={() => { search.host.searchPrevious(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onReplace={(text) => search.replace(text).then(count => count > 0).catch((error) => { reportRecoverableError(error); return false; })}
-        onReplaceAll={async (query, text, options) => { try { await search.find(query, options); return await search.replace(text, true); }
+        onReplaceAll={async (query, text, options) => { try { return await search.replaceAll(query, options, text); }
           catch (error) { reportRecoverableError(error instanceof Error ? error : new Error(String(error))); return 0; } }} /></>} fileInputs={<><input ref={fileIO.imageInput} type="file" accept="image/*" hidden data-testid="docx-image-input" onChange={fileIO.imageChange} /><input ref={fileIO.input} type="file" accept=".docx" hidden data-testid="docx-file-input" onChange={fileIO.change} /></>}
       loadingIndicator={opening && (!shellState.previewPainted || typingPaused) ? <>
         {!shellState.previewPainted && (loadingIndicator ?? <DefaultLoadingIndicator />)}
@@ -1679,7 +1712,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         : <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
-          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
+          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} clipboardReady={clipboardReady} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
           pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>
             {partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} />

@@ -1,6 +1,7 @@
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import type { HeaderFooter, NumberingDefinitions, Paragraph, Relationship } from '../types/document';
+import { namedRelationshipIds } from '../utils/namedRelationshipIds';
 import { xmlText } from '../utils/xmlText';
 import type { YrsSession } from './index';
 
@@ -447,7 +448,7 @@ function numberingPart(parts: Readonly<Record<string, Uint8Array>>) {
   const related = listed.find(relationship => relationship.type.endsWith('/numbering') && relationship.targetMode !== 'External');
   const target = related?.target;
   const path = target === undefined ? `${folder}numbering.xml` : resolvedRelationshipTarget(relationshipsPath, target);
-  return { folder, relationshipsPath, relationships, ids: listed.map(relationship => relationship.id), related: related !== undefined, path };
+  return { main, folder, relationshipsPath, relationships, ids: listed.map(relationship => relationship.id), related: related !== undefined, path };
 }
 
 /** The numIds and abstractNumIds of a numbering part. */
@@ -467,6 +468,21 @@ const openedIds = new WeakMap<YrsSession, NumberingIds>();
 export function forgetSavedListDefinitions(session: YrsSession): void {
   assigned.delete(session);
   openedIds.delete(session);
+}
+
+interface SavedListIds {
+  given?: ReadonlyMap<string, DocxListDefinitionIds>;
+  opened?: NumberingIds;
+}
+
+/** What the saves of `session` leave for those of another session of the same document: the ids of its created lists and of the package it opened. */
+export const savedListIds = (session: YrsSession): object => ({ given: assigned.get(session), opened: openedIds.get(session) } satisfies SavedListIds);
+
+/** Lets the saves of `session` give its created lists the ids `savedListIds` read. */
+export function restoreSavedListIds(session: YrsSession, ids: object): void {
+  const { given, opened } = ids as SavedListIds;
+  if (given) assigned.set(session, given);
+  if (opened) openedIds.set(session, opened);
 }
 
 /** The ids the numbering part of the package `parts` holds, as this module reads them. */
@@ -704,6 +720,7 @@ export function writeListDefinitionParts(parts: Record<string, Uint8Array>, defi
     const taken = new Set([
       ...located.ids,
       ...startTags(relationships, 'Relationship').flatMap(tag => attributeOf(tag, 'Id') ?? []),
+      ...namedRelationshipIds(decode(parts[located.main])),
     ]);
     let next = 1;
     while (taken.has(`rId${next}`)) next += 1;

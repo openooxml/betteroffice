@@ -13,7 +13,7 @@ pub use ooxml_drawingml::{
     ImageSize,
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageWrap {
     #[serde(rename = "type")]
@@ -46,7 +46,7 @@ impl ImageWrap {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ImageWrapPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x: Option<f64>,
@@ -54,7 +54,7 @@ pub struct ImageWrapPoint {
     pub y: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePosition {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,7 +73,7 @@ pub struct ImagePosition {
     pub vertical: PositionAxis,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct OptionalPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x: Option<f64>,
@@ -81,7 +81,7 @@ pub struct OptionalPoint {
     pub y: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionAxis {
     pub relative_to: String,
@@ -105,7 +105,7 @@ impl PositionAxis {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
     #[serde(rename = "type")]
@@ -422,7 +422,9 @@ fn apply_common_image_fields(
 }
 
 /// Where a `w:drawing` sits in its paragraph.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawingPlacement {
     Inline,
@@ -430,7 +432,9 @@ pub enum DrawingPlacement {
 }
 
 /// What a `w:drawing` paints, from its `a:graphicData` child.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawingType {
     Picture,
@@ -443,7 +447,7 @@ pub enum DrawingType {
 }
 
 /// The drawing's own `wp:docPr` plus its placement and kind.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawingProperties {
     pub doc_pr_id: Option<String>,

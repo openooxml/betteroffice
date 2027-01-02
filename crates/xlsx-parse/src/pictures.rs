@@ -3,7 +3,7 @@
 
 use ooxml_drawingml::chart::parse_anchored_shapes;
 use xlsx_model::styles::Theme;
-use xlsx_model::{PictureContent, PictureCrop, SheetPicture};
+use xlsx_model::{PictureContent, PictureCrop, PictureTurn, SheetPicture};
 
 use crate::MAX_CHART_ANCHORS;
 use crate::cell_pictures::sheet_cell_pictures;
@@ -158,7 +158,7 @@ fn image(
         alt_text: properties
             .and_then(|properties| properties.attribute_local("descr"))
             .map(str::to_owned),
-        turned: transformed(pic),
+        turn: turn(pic),
         wrapped,
     })
 }
@@ -204,17 +204,28 @@ fn drawing_id(sheet: &PreservedSheet) -> Result<String, crate::ParseError> {
     Err(unreadable())
 }
 
-fn transformed(pic: &Element) -> bool {
-    pic.child("spPr")
-        .and_then(|sp| sp.child("xfrm"))
-        .is_some_and(|xfrm| {
-            xfrm.attribute_local("rot")
-                .is_some_and(|v| v.parse::<i64>() != Ok(0))
-                || ["flipH", "flipV"].iter().any(|key| {
-                    xfrm.attribute_local(key)
-                        .is_some_and(|v| matches!(v, "1" | "true"))
-                })
-        })
+pub(crate) fn turn(pic: &Element) -> PictureTurn {
+    const FULL: i64 = 360 * 60_000;
+    let mut properties = pic
+        .child("spPr")
+        .into_iter()
+        .flat_map(Element::child_elements);
+    let Some(xfrm) = properties.find(|child| child.is(crate::write::NS_DML, "xfrm")) else {
+        return PictureTurn::default();
+    };
+    let flip = |name| {
+        let value = xfrm.attribute(None, name).map(str::trim);
+        matches!(value, Some("1" | "true"))
+    };
+    let rotation = xfrm
+        .attribute(None, "rot")
+        .and_then(|rot| rot.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    PictureTurn {
+        rotation: rotation.rem_euclid(FULL) as u32,
+        flip_h: flip("flipH"),
+        flip_v: flip("flipV"),
+    }
 }
 
 impl PreservedPackage {
@@ -444,7 +455,7 @@ mod tests {
                 ..PictureCrop::default()
             },
             alt_text: None,
-            turned: false,
+            turn: PictureTurn::default(),
             wrapped: false,
         };
         assert_eq!(
@@ -777,5 +788,26 @@ mod tests {
                 .iter()
                 .all(|picture| picture.drawing == "xl/drawings/drawing1.xml")
         );
+    }
+
+    #[test]
+    fn a_turn_is_read_as_excel_reads_it() {
+        let read = |attributes: &str| {
+            let xml = format!(
+                "<xdr:pic xmlns:xdr=\"{NS_SPREADSHEET_DRAWING}\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><xdr:spPr><xdr:xfrm rot=\"60000\"/><a:xfrm{attributes}/></xdr:spPr></xdr:pic>"
+            );
+            let turn = turn(&parse_tree(xml.as_bytes()).unwrap());
+            (turn.rotation / 60_000, turn.flip_h, turn.flip_v)
+        };
+        for (attributes, expected) in [
+            ("", (0, false, false)),
+            (" rot=\"5400000\"", (90, false, false)),
+            (" rot=\"-5400000\" flipH=\"1\"", (270, true, false)),
+            (" rot=\"27000000\" flipV=\" true \"", (90, false, true)),
+            (" rot=\"21600000\" flipH=\"0\"", (0, false, false)),
+            (" xdr:rot=\"5400000\" xdr:flipH=\"1\"", (0, false, false)),
+        ] {
+            assert_eq!(read(attributes), expected, "{attributes}");
+        }
     }
 }

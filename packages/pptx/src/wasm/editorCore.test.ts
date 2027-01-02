@@ -2,9 +2,9 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { exportPptxStructured, initWasm, openPresentation, renderPptxMarkdown } from '../index';
+import { expectNestedGroups } from './__fixtures__/nestedGroups';
 import { sessionWasmAssetUrl, wasmAssetUrl } from './asset';
 import { engineKind } from './engine';
-import { compileSlideJson } from './generated/pptx_wasm.js';
 
 const root = resolve(import.meta.dir, '../../../..');
 let deck: Uint8Array;
@@ -25,6 +25,8 @@ describe.skipIf(engineKind === 'native')('editor core', () => {
     deck = pptx;
     font = face;
   });
+
+  test('groups nest as deep as the editor allows, and a deeper deck leaves the engine as it was', expectNestedGroups, 30_000);
 
   test('opens, lays out, edits and saves', () => {
     const handle = openPresentation(deck, { clientId: 9301, fonts: [{ family: 'Liberation Sans', bytes: font }] });
@@ -50,9 +52,8 @@ describe.skipIf(engineKind === 'native')('editor core', () => {
     expect(structured.slides.length).toBeGreaterThan(0);
   });
 
-  test('refuses the one-shot slide compiler and Markdown renderer', async () => {
+  test('refuses the one-shot Markdown renderer', async () => {
     const structured = await exportPptxStructured(deck);
     await expect(renderPptxMarkdown(structured)).rejects.toThrow('not available in the editor core');
-    expect(() => compileSlideJson('{}')).toThrow('not available in the editor core');
   });
 });

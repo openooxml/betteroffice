@@ -25,10 +25,12 @@ use crate::xml::{ParseBudget, ParseError, ParseLimits, XmlElement, parse_xml};
 const MAX_PROJECTION_DEPTH: usize = 64;
 const MAX_DRAWING_LEAVES: usize = 100_000;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S4Projection {
+    #[hyperfly(via = "crate::s9::MediaList")]
     pub media_entries: Vec<(String, Arc<MediaFile>)>,
+    #[hyperfly(via = "crate::s9::ChartList")]
     pub chart_entries: Vec<(String, Chart)>,
     pub xml_parts: Vec<S4XmlPart>,
     pub smart_art_warnings: Vec<String>,
@@ -36,7 +38,7 @@ pub struct S4Projection {
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S4XmlPart {
     pub path: String,
@@ -46,14 +48,14 @@ pub struct S4XmlPart {
     pub watermark: Option<Watermark>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct DrawingLeaf {
     pub element: String,
     pub kind: String,
     pub value: serde_json::Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S4WireEnvelope {
     pub wire_version: u8,

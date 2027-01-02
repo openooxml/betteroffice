@@ -2,7 +2,8 @@ import { test, expect, type Page, type TestInfo } from 'playwright/test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 
-type Paragraph = { runs: string[]; pageBreakBefore?: boolean };
+/** `xml` stands for the whole paragraph in the file. */
+type Paragraph = { runs: string[]; pageBreakBefore?: boolean; xml?: string };
 
 const dialog = (page: Page) => page.getByTestId('find-replace-dialog');
 const findInput = (page: Page) => dialog(page).getByRole('textbox', { name: 'Find text', exact: true });
@@ -30,7 +31,7 @@ async function fixture(paragraphs: Paragraph[]) {
     '</Relationships>');
   zip.file('word/document.xml',
     '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
-    paragraphs.map(({ runs, pageBreakBefore }) => '<w:p>' +
+    paragraphs.map(({ runs, pageBreakBefore, xml }) => xml ?? '<w:p>' +
       (pageBreakBefore ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : '') +
       runs.map((text, index) => '<w:r>' + (index % 2 ? '<w:rPr><w:b/></w:rPr>' : '') +
         '<w:t xml:space="preserve">' + escapeXml(text) + '</w:t></w:r>').join('') + '</w:p>').join('') +
@@ -371,6 +372,66 @@ test('docx: Replace All is one undo step separate from earlier typing', async ({
   await expect(highlights(page)).toHaveCount(0);
   await closeFind(page);
   await expectHistoryAndReopen(page, info, before, after);
+});
+
+test('docx: Replace All takes 200 matches in one undo step', async ({ page }, info) => {
+  const before = Array.from({ length: 10 }, () => Array(20).fill('cat').join(' '));
+  const after = before.map(line => line.replaceAll('cat', 'dog'));
+  await open(page, before.map(text => ({ runs: [text] })));
+  await openFind(page, true);
+  await find(page, 'cat', 200);
+  await replaceInput(page).fill('dog');
+  await dialog(page).getByRole('button', { name: 'Replace All', exact: true }).click();
+  await expectRendered(page, after);
+  await closeFind(page);
+  await expectHistoryAndReopen(page, info, before, after);
+});
+
+test('docx: Replace All goes through tracked changes and counts the matches in locked text', async ({ page }, info) => {
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  await open(page, [{ runs: ['a cat'] }, { runs: ['new cat'], xml: `<w:p>${run('new ')}<w:ins w:id="3" w:author="Ada">${run('cat')}</w:ins></w:p>` },
+    { runs: ['locked cat'], xml: `<w:sdt><w:sdtPr><w:id w:val="5"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p>${run('locked cat')}</w:p>
+      <w:sdt><w:sdtPr><w:id w:val="6"/></w:sdtPr><w:sdtContent><w:p>${run('field cat')}</w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt>` }, { runs: ['field cat'], xml: ' ' }, { runs: ['end'] }]);
+  await openFind(page, true);
+  await find(page, 'cat', 4);
+  await replaceInput(page).fill('dog');
+  await dialog(page).getByRole('button', { name: 'Replace All', exact: true }).click();
+  await expect(dialog(page).getByRole('status')).toHaveText('Matches that could not be changed: 1');
+  await save(page, info, 'locked', ['a dog', 'new dog', 'locked cat', 'field dog', 'end']);
+});
+
+test('docx: Find and Replace All reach a suggested table row, whole words too', async ({ page }, info) => {
+  const cell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const mark = 'w:id="3" w:author="Ada" w:date="2026-02-01T00:00:00Z"';
+  await open(page, [{ runs: ['a cat'] }, { runs: ['cell cat'], xml: `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell('cell cat')}</w:tr>
+    <w:tr><w:trPr><w:ins ${mark}/></w:trPr>${cell('row cat catapult')}</w:tr></w:tbl>` }, { runs: ['row cat catapult'], xml: ' ' }, { runs: ['end cat'] }]);
+  await openFind(page, true);
+  await find(page, 'cat', 5);
+  await dialog(page).getByRole('checkbox', { name: 'Whole words', exact: true }).check();
+  await expectMatches(page, 1, 4);
+  await replaceInput(page).fill('dog');
+  await dialog(page).getByRole('button', { name: 'Replace All', exact: true }).click();
+  await save(page, info, 'suggested-row', ['a dog', 'cell dog', 'row dog catapult', 'end dog']);
+  await expect(dialog(page).getByRole('status')).toHaveCount(0);
+});
+
+test('docx: Replace All leaves matches that a pending deletion runs through, and replaces the others', async ({ page }, info) => {
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const mark = 'w:id="3" w:author="Ada" w:date="2026-02-01T00:00:00Z"';
+  await open(page, [{ runs: ['a cat'] }]);
+  await page.locator('input[type=file]').last().setInputFiles({ name: 'review.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await fixture([{ runs: ['one cat'] },
+      { runs: [], xml: `<w:p><w:pPr><w:rPr><w:del ${mark}/></w:rPr></w:pPr>${run('joined cat')}</w:p>` }, { runs: ['next cat'] },
+      { runs: [], xml: `<w:p>${run('c')}<w:del ${mark}><w:r><w:delText>at</w:delText></w:r></w:del>${run('at hidden')}</w:p>` }, { runs: ['last cat'] }]) });
+  await expect(page.locator('[data-docx-worker-editor] .canvas-page-mirror').first()).toContainText('last cat');
+  await expect(documentInput(page)).toBeEditable();
+  await openFind(page, true);
+  await findInput(page).fill('cat');
+  await expect(status(page)).toContainText('matches');
+  await replaceInput(page).fill('dog');
+  await dialog(page).getByRole('button', { name: 'Replace All', exact: true }).click();
+  await expect(dialog(page).getByRole('status')).toContainText('Matches that could not be changed: ');
+  await save(page, info, 'review', ['one dog', 'joined cat', 'next cat', 'cat hidden', 'last dog']);
 });
 
 test('docx: Replace All respects Match case and Whole words together', async ({ page }, info) => {

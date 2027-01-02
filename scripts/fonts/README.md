@@ -32,6 +32,7 @@ Fetch the pinned, SHA-256-verified static OTF sources, then build the pack:
 ```sh
 scripts/fonts/fetch-cjk.sh <dir>
 cargo run -p betteroffice-fonts --features build --bin fontpack -- build --src <dir> --out packages/fonts-cjk/assets --pack cjk --version <fonts-cjk version> --codec zstd
+bun scripts/rust-font-packs.mjs --manifests
 ```
 
 For offline sources, pass a directory containing the five OTF basenames as the

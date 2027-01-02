@@ -9,7 +9,7 @@ export interface DocxSavedParagraph {
     session: DocxSessionParagraphAnchor;
     persisted: DocxPersistedParagraphAnchor;
 }
-/** A story part written whole with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
+/** A story part written with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
 export interface DocxDroppedStructure {
     part: string;
     dropped: string[];
@@ -62,7 +62,9 @@ export interface DocxSavedDocument {
     /**
      * Story parts this save had to write whole, which hold fewer structural elements than their
      * source, such as after an edit to a table's rows that no paragraph splice can record. The edits
-     * may account for them, as a deleted row does; absent when no part lost any.
+     * may account for them, as a deleted row does. Any part that holds fewer foreign
+     * elements, XML comments or processing instructions than its source is listed too, the last
+     * two as `#comment` and `#processing-instruction` in `dropped`. Absent when no part lost any.
      */
     structureDropped?: DocxDroppedStructure[];
 }
@@ -104,6 +106,14 @@ export declare function captureSessionSave(session: YrsSession, identities?: Doc
  * @internal
  */
 export declare function writeSessionSave(session: YrsSession, document: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer, options?: DocxSaveOptions, patches?: (part: string) => boolean, skipMutations?: boolean, splices?: (part: string) => boolean, yieldSave?: () => Promise<void>): Promise<DocxSavedDocument>;
+/** The parts a written file holds as in its source, but for the sections of the text. @internal */
+export declare const untouchedParts: WeakMap<Uint8Array<ArrayBufferLike>, ReadonlySet<string>>;
+/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. @internal */
+export declare function writeSessionSaveInternal(session: YrsSession, document: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer, options?: DocxSaveOptions, patches?: (part: string) => boolean, skipMutations?: boolean | 'check', splices?: (part: string) => boolean, yieldSave?: () => Promise<void>, 
+/** Whether `originalBuffer` is the source, the file the plan names paragraphs of. */
+own?: boolean, 
+/** Whether a line of which only the formatting changed is written as it is now even where it loses something the model does not hold. */
+formatted?: boolean): Promise<DocxSavedDocument>;
 /**
  * Saves a session opened from DOCX bytes and reports each saved paragraph's
  * persisted anchor, read from the same projection the bytes are written

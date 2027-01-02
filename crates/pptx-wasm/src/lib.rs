@@ -338,19 +338,6 @@ pub fn render_pptx_markdown_json(content: &str, options: &str) -> Result<String,
     }
 }
 
-#[wasm_bindgen(js_name = compileSlideJson)]
-pub fn compile_slide_json(slide_json: &str) -> Result<String, JsValue> {
-    #[cfg(feature = "oneshot")]
-    {
-        pptx_engine::compile_slide_json(slide_json).map_err(js_error)
-    }
-    #[cfg(not(feature = "oneshot"))]
-    {
-        let _ = slide_json;
-        Err(JsValue::from_str(EDITOR_CORE_UNAVAILABLE))
-    }
-}
-
 #[wasm_bindgen(js_name = rendererVersion)]
 pub fn renderer_version() -> String {
     pptx_engine::renderer_version().to_owned()

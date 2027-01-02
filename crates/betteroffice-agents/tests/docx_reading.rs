@@ -1,4 +1,4 @@
-use betteroffice_agents::docx::{Anchor, OutlineKind, OutlineOptions};
+use betteroffice_agents::docx::{Anchor, List, OutlineKind, OutlineOptions, ParagraphList};
 use betteroffice_agents::{
     DocxAgentDocument, GrepOptions, ReadFormat, ReadFrom, ReadOptions, open_docx,
 };
@@ -156,6 +156,240 @@ fn matches_in_notes_headers_and_cells_bound_their_own_root_blocks() {
     }
     assert_eq!(markdown(&doc), 3);
     assert_eq!(read_every_place(&doc, "find"), 5);
+}
+
+#[test]
+fn paragraphs_are_counted_in_their_own_story() {
+    let word =
+        |id: u32| format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>Word {id}</w:t></w:r></w:p>"#);
+    let body = format!(
+        r#"{}{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>{}"#,
+        word(1),
+        word(2),
+        word(3),
+        word(4),
+        word(5)
+    );
+    let doc = open(&body, &[]);
+    let numbers = |options: &GrepOptions| {
+        let mut found = doc.grep(options).unwrap().matches;
+        found.sort_by(|a, b| a.reference.cmp(&b.reference));
+        for m in &found {
+            let read = doc.read(&m.reference, &Default::default()).unwrap();
+            assert_eq!(read.paragraph, m.paragraph);
+        }
+        found.iter().map(|m| m.paragraph).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&query("word")), [1, 2, 1, 2, 3]);
+    let cell = doc.read("00000004", &Default::default()).unwrap().story;
+    for (story, expected) in [("body".to_owned(), vec![1, 2, 3]), (cell, vec![1, 2])] {
+        let options = GrepOptions {
+            story: Some(story),
+            ..query("word")
+        };
+        assert_eq!(numbers(&options), expected);
+    }
+}
+
+fn listed(doc: &DocxAgentDocument, options: serde_json::Value) -> ParagraphList {
+    match doc.list(&serde_json::from_value(options).unwrap()).unwrap() {
+        List::Paragraphs(list) => list,
+        List::Comments(_) => panic!("not the paragraphs"),
+    }
+}
+
+#[test]
+fn the_list_names_headings_sections_and_long_paragraphs() {
+    let long = format!("x{}", "😀".repeat(100));
+    let body = format!(
+        r#"<w:p w14:paraId="00000001"><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Costs</w:t></w:r></w:p>
+        <w:p w14:paraId="00000002"><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="720" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>{long}</w:t></w:r></w:p>
+        <w:p w14:paraId="00000003"><w:r><w:t>After</w:t></w:r></w:p>"#
+    );
+    let doc = open(&body, &[]);
+    let list = listed(&doc, json!({ "limit": 2 }));
+    assert_eq!((list.total, list.next_offset), (3, Some(2)));
+    assert_eq!(list.items[0].heading_level, Some(2));
+    let second = &list.items[1];
+    assert_eq!((second.heading_level, second.length), (None, 201));
+    assert_eq!(second.text, format!("x{}", "😀".repeat(59)));
+    let ends = list.sections.items.iter().map(|one| {
+        let page = (one.orientation.as_str(), one.page_width, one.margins.top);
+        (
+            one.first_paragraph.as_deref(),
+            one.last_paragraph.as_deref(),
+            page,
+        )
+    });
+    assert_eq!(
+        ends.collect::<Vec<_>>(),
+        [
+            (
+                Some("00000001"),
+                Some("00000002"),
+                ("landscape", 15_840, 720)
+            ),
+            (
+                Some("00000003"),
+                Some("00000003"),
+                ("portrait", 12_240, 1440)
+            )
+        ]
+    );
+    let headings = listed(&doc, json!({ "headingsOnly": true, "sectionOffset": 1 }));
+    assert_eq!(
+        (headings.total, headings.items[0].reference.as_str()),
+        (1, "00000001")
+    );
+    assert_eq!(
+        (
+            headings.sections.items[0].number,
+            headings.sections.next_offset
+        ),
+        (2, None)
+    );
+    for (at, next) in [(0, Some(1)), (1, None)] {
+        let list = listed(&doc, json!({ "sectionOffset": at, "sectionLimit": 1 }));
+        let page = list.sections;
+        assert_eq!((page.items[0].number, page.items.len()), (at + 1, 1));
+        assert_eq!((page.total, page.next_offset), (2, next));
+    }
+}
+
+#[test]
+fn cells_are_found_as_they_stand_in_their_table() {
+    let names = (1..=12).map(|row| (1..=12).map(move |column| format!("cell {row}.{column}")));
+    let row = |cells: Vec<String>| {
+        let cells = cells.iter();
+        let cells =
+            cells.map(|name| format!("<w:tc><w:p><w:r><w:t>{name}</w:t></w:r></w:p></w:tc>"));
+        format!("<w:tr>{}</w:tr>", cells.collect::<String>())
+    };
+    let rows: String = names.clone().map(|cells| row(cells.collect())).collect();
+    let grid = r#"<w:gridCol w:w="700"/>"#.repeat(12);
+    let doc = open(
+        &format!(
+            "<w:p><w:r><w:t>cell 0.0</w:t></w:r></w:p><w:tbl><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl><w:p/>"
+        ),
+        &[],
+    );
+    let (mut found, mut options) = (Vec::new(), query("cell"));
+    loop {
+        let page = doc.grep(&options).unwrap();
+        found.extend(page.matches.into_iter().map(|one| one.hit.context));
+        options.cursor = page.next_cursor;
+        if options.cursor.is_none() {
+            break;
+        }
+    }
+    let all: Vec<_> = ["cell 0.0".to_owned()]
+        .into_iter()
+        .chain(names.flatten())
+        .collect();
+    assert_eq!(found, all);
+    let listed = [0, 100].map(|offset| listed(&doc, json!({ "offset": offset, "limit": 100 })));
+    let listed = listed.into_iter().flat_map(|page| page.items);
+    let listed = listed.map(|one| one.text).filter(|text| !text.is_empty());
+    assert_eq!(listed.collect::<Vec<_>>(), all);
+}
+
+#[test]
+fn a_line_joined_to_the_next_is_named_by_the_paragraph_it_reads_in() {
+    let gone = r#"<w:pPr><w:rPr><w:del w:id="7" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>"#;
+    let body = format!(
+        r#"<w:p w14:paraId="00000001">{gone}<w:commentRangeStart w:id="0"/><w:r><w:t>A</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p><w:p w14:paraId="00000002"><w:r><w:t>B</w:t></w:r></w:p>"#
+    );
+    let comments = format!(
+        r#"<w:comments {NS}><w:comment w:id="0" w:author="Ann"><w:p><w:r><w:t>Why?</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
+    let doc = open(&body, &[("comments", &comments)]);
+    let list = listed(&doc, json!({}));
+    let joined = Some("00000002");
+    assert_eq!((list.total, list.items[0].text.as_str()), (1, "A\u{fffc}B"));
+    let section = &list.sections.items[0];
+    assert_eq!(
+        (
+            section.first_paragraph.as_deref(),
+            section.last_paragraph.as_deref()
+        ),
+        (joined, joined)
+    );
+    let comments = doc.list(&serde_json::from_value(json!({ "story": "comments" })).unwrap());
+    let List::Comments(comments) = comments.unwrap() else {
+        panic!("not the comments")
+    };
+    assert_eq!(comments.items[0].anchor.as_deref(), joined);
+}
+
+#[test]
+fn a_part_beside_the_body_is_refused_for_what_it_is() {
+    let line = |id: &str| format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>Go on</w:t></w:r></w:p>"#);
+    let lines = line("10000001") + &line("10000002");
+    let note = |kind: &str| {
+        format!(r#"<w:{kind}s {NS}><w:{kind} w:id="1">{lines}</w:{kind}></w:{kind}s>"#)
+    };
+    let body = format!(
+        r#"{lines}<w:p><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId--header"/><w:footerReference w:type="default" r:id="rId--footer"/></w:sectPr>"#
+    );
+    let mut doc = open(
+        &body,
+        &[
+            ("header", &format!("<w:hdr {NS}>{lines}</w:hdr>")),
+            ("footer", &format!("<w:ftr {NS}>{lines}</w:ftr>")),
+            ("footnotes", &note("footnote")),
+            ("endnotes", &note("endnote")),
+        ],
+    );
+    for story in ["hf:rId--header", "hf:rId--footer", "fn:1", "en:1"] {
+        let options = json!({ "query": "Go", "story": story });
+        let found = doc.grep(&serde_json::from_value(options).unwrap()).unwrap();
+        assert_eq!(found.matches.len(), 2, "{story}");
+        let span = |last: &str| {
+            json!({
+                "op": "deleteParagraphs", "story": story,
+                "firstParaId": "10000001", "lastParaId": last
+            })
+        };
+        for (edit, code) in [
+            (
+                json!({ "match": found.matches[1].found, "newText": "Stop" }),
+                "UNSUPPORTED",
+            ),
+            (span("10000002"), "UNSUPPORTED"),
+            (span("0F0F0F0F"), "missing-target"),
+        ] {
+            let request = json!({ "author": "Agent", "edits": [edit] });
+            let error = doc
+                .propose(serde_json::from_value(request).unwrap())
+                .unwrap_err();
+            assert_eq!(error.code, code, "{story}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn an_id_that_stands_twice_does_not_stop_a_search() {
+    let gone = r#"<w:pPr><w:rPr><w:del w:id="7" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>"#;
+    let line = |id: u32, gone: &str| {
+        format!(r#"<w:p w14:paraId="1000000{id}">{gone}<w:r><w:t>Go</w:t></w:r></w:p>"#)
+    };
+    for joined in [[gone, "", ""], ["", gone, ""], [gone, gone, ""]] {
+        let lines: String = [1, 2, 1]
+            .iter()
+            .zip(joined)
+            .map(|(id, gone)| line(*id, gone))
+            .collect();
+        let header = format!("<w:hdr {NS}>{lines}</w:hdr>");
+        let notes =
+            format!(r#"<w:footnotes {NS}><w:footnote w:id="1">{lines}</w:footnote></w:footnotes>"#);
+        let body = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc>{lines}</w:tc></w:tr></w:tbl><w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId--header"/></w:sectPr>"#
+        );
+        let doc = open(&body, &[("header", &header), ("footnotes", &notes)]);
+        let found = doc.grep(&query("Go")).unwrap().matches;
+        assert_eq!(found.len(), 9);
+        assert!(found.iter().all(|one| one.revision == 1));
+    }
 }
 
 #[test]
@@ -373,6 +607,12 @@ fn an_oversized_story_cannot_report_a_complete_search() {
 #[test]
 fn missing_stories_and_paragraphs_are_errors() {
     let doc = open("<w:p/>", &[]);
+    let story = Some("header".to_owned());
+    let error = doc.grep(&GrepOptions {
+        story,
+        ..query("x")
+    });
+    assert_eq!(error.unwrap_err().code, "UNKNOWN_STORY");
     let story = Some("missing".to_owned());
     assert_eq!(
         doc.grep(&GrepOptions {
@@ -475,6 +715,8 @@ fn markdown_keeps_a_lone_indented_item_and_a_body_without_paragraphs() {
         "1. Only\n"
     );
     assert_eq!(markdown(&doc), 1);
+    let item = &listed(&doc, json!({})).items[0];
+    assert_eq!(json!(item.list), json!({ "level": 1 }));
     let opaque = open(
         r#"<bofx:block xmlns:bofx="urn:fidelity" bofx:value="opaque"/>"#,
         &[],

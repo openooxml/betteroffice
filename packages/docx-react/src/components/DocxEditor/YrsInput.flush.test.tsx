@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import JSZip from 'jszip';
 import { cloneElement, createRef } from 'react';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
@@ -11,6 +12,7 @@ import {
   yrsLocToDisplayPosition,
   type YrsSession,
 } from '@betteroffice/docx/yrs';
+import { openedAsSet, readFieldsInChanges } from '../../../../docx/src/yrs/fieldsInChanges.support';
 import { YrsInput, type YrsInputProps, type YrsInputRef } from './YrsInput';
 import type { ResidentFrameApplyResult } from './hooks/useDisplayList';
 import type { DisplayListQuerySnapshot } from './hooks/displayListQueryEpochGate';
@@ -59,6 +61,7 @@ beforeAll(() =>
   30_000
 );
 afterEach(() => {
+  readFieldsInChanges?.(false);
   for (const restore of [...globalRestores].reverse()) restore();
   cleanup();
   for (const session of sessions.splice(0)) session.destroy();
@@ -160,6 +163,38 @@ async function pendingHydration() {
   return { session, input, replica, release, resident, changed, props, view, textarea,
     oldCalls, retire: () => { retired = true; } };
 }
+
+test.skipIf(!readFieldsInChanges)('Backspace and Delete leave the caret in the paragraph that still closes the section', async () => {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Seed</w:t></w:r></w:p></w:body></w:document>');
+  readFieldsInChanges!(true);
+  const session = openedAsSet(await createYrsSession());
+  sessions.push(session);
+  session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
+  const input = createRef<YrsInputRef>();
+  const view = render(inputFor(session, input));
+  const textarea = view.getByTestId('yrs-input');
+  const paraId = session.paragraphs('body')[0]!.paraId;
+  session.setParagraphAttr(paraId, 'sectPr', { marginLeft: 720 });
+  const caret = { story: 'body', paraId, offset: 2 };
+  const press = async (key: string) => {
+    fireEvent.keyDown(textarea, { key });
+    await act(async () => { await input.current!.flushPendingInput(); });
+  };
+  for (const key of ['Backspace', 'Delete']) {
+    session.setSelection(caret);
+    act(() => input.current!.applyStoredFormatting({ type: 'set', delta: { bold: true } }));
+    await press('Enter');
+    expect(session.selection()?.head).toEqual({ ...caret, offset: 0 });
+    act(() => input.current!.applyStoredFormatting({ type: 'set', delta: { bold: false } }));
+    if (key === 'Delete') session.setSelection({ ...caret, paraId: session.paragraphs('body')[0]!.paraId });
+    await press(key);
+    expect(session.selection()?.head).toEqual(caret);
+    expect(input.current!.storedFormatting()?.delta.bold).toBe(true);
+    expect(text(session)).toBe('Seed');
+  }
+});
 
 test('opening input holds both text paths, select-all, deletes and splits until replay', async () => {
   const preview = await seededSession();

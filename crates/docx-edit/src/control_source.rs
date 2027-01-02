@@ -314,6 +314,7 @@ pub(crate) struct SourceControl {
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     pub parent: Option<usize>,
     pub block: bool,
+    #[serde(deserialize_with = "docx_parse::json::by_message")]
     pub properties: docx_parse::SdtProperties,
 }
 

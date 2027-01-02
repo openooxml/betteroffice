@@ -82,3 +82,33 @@ test('worker picked images preserve the hybrid payload and refuse a moved select
   controller.empty();
   expect(await insert(image)).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
 });
+
+test('a worker shape submits its description and reports what the engine refuses', async () => {
+  const { controller, submit, parity } = toolbarFixture();
+  const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+  parity('insertShape', shape);
+  expect(await controller.commands.store.execute('insertShape', shape)).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'insertShape', payload: { shape } }, { fence: true });
+  parity('setShape', { width: 9525 });
+  expect(await controller.commands.store.execute('setShape', { width: 9525 })).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'setShape', payload: { change: { width: 9525 } } }, { fence: true });
+  expect(await controller.commands.store.execute('setShape', { id: '4', fill: null })).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'setShape', payload: { id: '4', change: { fill: null } } }, { fence: true });
+  const message = 'invalid shape: wrap needs a position';
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 2, status: 'refused', reason: message }) } })) as never);
+  expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  // What a lock refuses changes nothing for the next command, and the app that asked is told no.
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 3, status: 'noop', reason: 'locked-target', declined: true }) } })) as never);
+  expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'command-failed', message: 'locked-target' } });
+});
+
+test('a worker equation submits its OMML and reports what the engine refuses', async () => {
+  const { controller, submit, parity } = toolbarFixture();
+  const args = { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' };
+  parity('insertEquation', args);
+  expect(await controller.commands.store.execute('insertEquation', args)).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'insertEquation', payload: args }, { fence: true });
+  const message = 'invalid equation: m:oMath is empty';
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 2, status: 'refused', reason: message }) } })) as never);
+  expect(await controller.commands.store.execute('insertEquation', args)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+});

@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
-use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, LinkTarget, Op, Page};
+use ooxml_pdf::{Artifact, ArtifactKind, GlyphRun, Language, LinkTarget, Op, Page};
 use ooxml_text::{FontId, FontStore, SYNTHETIC_ITALIC_SHEAR};
 
 use super::budget::MAX_IMAGE_CACHE_BYTES;
 use super::geometry::{BoxPx, PT, clip, fill, line, number, optional, paint, stroke};
 use super::pictures::{PagePictures, Picture, PictureKey};
+use super::split_rows::{Held, Ink, LineKey, LinePiece, PageLines, Sight};
+use super::tags::{LinkAt, LinkPart, LinkTo, Piece, Tree, cell_of_clip, is_neutral};
 use super::{PdfAdapterError as Error, PdfWarning, PdfWarningKind, Result};
 use crate::display_list::{
-    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, LinePrimitive,
-    PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
+    DecorationPrimitive, DisplayBorderStyle, DisplayPage, DocAttrs, GlyphRunPrimitive,
+    LinePrimitive, LineRole, PageBorderPrimitive, PageBorderZOrder, Primitive, TableCellRef,
 };
 use crate::text_placement::{FontChains, FontSpecCache};
 
@@ -41,6 +43,11 @@ pub(super) struct Resources<'a> {
     pub collect_agreement: bool,
     pub unmapped_runs: usize,
     pub unmapped_pages: HashSet<u32>,
+    /// The structure of the pages painted so far, unless the PDF is to have none.
+    pub tree: Option<Tree>,
+    /// The page painted last, which the next one may take text from.
+    pub held: Option<Held>,
+    pub ink: HashMap<(FontId, u16), Option<Ink>>,
     #[cfg(any(test, feature = "test-support"))]
     pub next_picture_spent: Option<(u64, u64, u64)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -70,6 +77,9 @@ impl<'a> Resources<'a> {
             collect_agreement: false,
             unmapped_runs: 0,
             unmapped_pages: HashSet::new(),
+            tree: Some(Tree::default()),
+            held: None,
+            ink: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             next_picture_spent: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -78,8 +88,8 @@ impl<'a> Resources<'a> {
     }
 }
 
-#[derive(Clone, PartialEq)]
-enum ScopeKey {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum ScopeKey {
     Body,
     HeaderFooter(String),
     Notes(bool),
@@ -99,6 +109,10 @@ struct GlyphCandidate {
     line_index: Option<u64>,
     fragment_doc_start: Option<i64>,
     para_id: Option<String>,
+    /// The language, where the structure of the PDF tells it.
+    lang: Option<String>,
+    is_neutral: bool,
+    decorative: bool,
     blocked: bool,
     separator_before: bool,
     separator_after: bool,
@@ -153,6 +167,11 @@ pub(super) struct Painter<'a, 'r> {
     artifacts: Vec<Artifact>,
     glyph_candidates: Vec<GlyphCandidate>,
     merge_events: Vec<MergeEvent>,
+    pieces: Vec<Piece>,
+    /// The table cells that show something without a piece of their own, such as a border.
+    cells: Vec<Piece>,
+    languages: Vec<Language>,
+    split_rows: PageLines,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +181,8 @@ pub(super) enum Scope<'a> {
     Notes(bool),
 }
 
+/// Paints a page that no other one is compared with.
+#[cfg(test)]
 pub(super) fn paint_page(
     page: &DisplayPage,
     index: u32,
@@ -169,6 +190,18 @@ pub(super) fn paint_page(
     chains: &FontChains,
     resources: &mut Resources<'_>,
 ) -> Result<Page> {
+    let (page, held) = paint_held(page, index, fonts, chains, resources)?;
+    resources.add_to_structure(&page, held);
+    Ok(page)
+}
+
+pub(super) fn paint_held(
+    page: &DisplayPage,
+    index: u32,
+    fonts: &FontStore,
+    chains: &FontChains,
+    resources: &mut Resources<'_>,
+) -> Result<(Page, Held)> {
     let bounds = BoxPx::new(0.0, 0.0, number(&page.width)?, number(&page.height)?)?;
     let mut painter = Painter::new(bounds, index, fonts, chains, resources);
     painter
@@ -230,17 +263,48 @@ pub(super) fn paint_page(
     let rect = bounds.rect();
     painter.merge_glyph_runs();
     painter.assign_reading_indices()?;
+    painter.pieces.append(&mut painter.cells);
     #[cfg(any(test, feature = "test-support"))]
     {
         painter.resources.last_picture_spent = painter.pictures.spent();
     }
-    Ok(Page {
+    let held = Held {
+        index,
+        place: painter.resources.document.pages.len(),
+        pieces: painter.pieces,
+        languages: painter.languages,
+        lines: painter.split_rows,
+        warnings: painter.resources.warnings.len(),
+    };
+    let page = Page {
         width: rect.width,
         height: rect.height,
         label: page.page_label.clone(),
         ops: painter.ops,
         artifacts: painter.artifacts,
-    })
+    };
+    Ok((page, held))
+}
+
+/// Whether a run has an effect that the PDF leaves out or draws in another way.
+fn has_effects(run: &GlyphRunPrimitive) -> bool {
+    run.text_shadow.is_some()
+        || run.text_outline
+        || run.emphasis_mark.is_some()
+        || run.text_effect.is_some()
+        || run.attrs.modern_effects.is_some()
+        || run.attrs.leader_glyphs.is_some()
+        || !run.attrs.effects.is_empty()
+}
+
+impl Scope<'_> {
+    fn key(self) -> ScopeKey {
+        match self {
+            Scope::Body => ScopeKey::Body,
+            Scope::HeaderFooter(id) => ScopeKey::HeaderFooter(id.to_owned()),
+            Scope::Notes(endnote) => ScopeKey::Notes(endnote),
+        }
+    }
 }
 
 fn attrs(primitive: &Primitive) -> &DocAttrs {
@@ -253,6 +317,13 @@ fn attrs(primitive: &Primitive) -> &DocAttrs {
         Primitive::Shape(shape) => &shape.attrs,
         Primitive::Decoration(decoration) => &decoration.attrs,
     }
+}
+
+fn paints(op: &Op) -> bool {
+    !matches!(
+        op,
+        Op::PushState | Op::PopState | Op::Transform(_) | Op::Clip { .. }
+    )
 }
 
 impl<'a, 'r> Painter<'a, 'r> {
@@ -291,6 +362,10 @@ impl<'a, 'r> Painter<'a, 'r> {
             artifacts: Vec::new(),
             glyph_candidates: Vec::new(),
             merge_events: Vec::new(),
+            pieces: Vec::new(),
+            cells: Vec::new(),
+            languages: Vec::new(),
+            split_rows: PageLines::default(),
         }
     }
 
@@ -387,23 +462,13 @@ impl<'a, 'r> Painter<'a, 'r> {
         artifact: Option<ArtifactKind>,
         start: usize,
     ) {
-        let scope = match scope {
-            Scope::Body => ScopeKey::Body,
-            Scope::HeaderFooter(id) => ScopeKey::HeaderFooter(id.to_owned()),
-            Scope::Notes(endnote) => ScopeKey::Notes(endnote),
-        };
+        let scope = scope.key();
         let Primitive::GlyphRun(run) = primitive else {
             self.merge_events.push(MergeEvent::Barrier);
             return;
         };
         let clip = self.clip_key(primitive).ok().flatten();
-        let effects = run.text_shadow.is_some()
-            || run.text_outline
-            || run.emphasis_mark.is_some()
-            || run.text_effect.is_some()
-            || run.attrs.modern_effects.is_some()
-            || run.attrs.leader_glyphs.is_some()
-            || !run.attrs.effects.is_empty();
+        let effects = has_effects(run);
         let linked_or_field = run.attrs.href.is_some()
             || run.attrs.field.is_some()
             || run.attrs.list_marker == Some(true);
@@ -481,6 +546,13 @@ impl<'a, 'r> Painter<'a, 'r> {
             line_index: run.attrs.line_index,
             fragment_doc_start: run.attrs.fragment_doc_start,
             para_id: run.attrs.para_id.clone(),
+            lang: run
+                .attrs
+                .lang
+                .clone()
+                .filter(|_| self.resources.tree.is_some()),
+            is_neutral: is_neutral(&run.text),
+            decorative: self.resources.tree.is_some() && run.attrs.decorative == Some(true),
             blocked,
             separator_before: run.attrs.separator_before.is_some(),
             separator_after: run.attrs.separator_after.is_some(),
@@ -516,6 +588,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                 || candidate.line_index != first.line_index
                 || candidate.fragment_doc_start != first.fragment_doc_start
                 || candidate.para_id != first.para_id
+                || candidate.decorative != first.decorative
                 || candidate.rtl != first.rtl
         }) {
             return None;
@@ -723,9 +796,59 @@ impl<'a, 'r> Painter<'a, 'r> {
         Some(merged)
     }
 
+    /// The parts of a merged run that are in another language than its first one, which may name
+    /// none. Blanks, digits and signs go with the words around them. The run is shaped and placed
+    /// as without a structure.
+    fn foreign_parts(&self, items: &[MergeItem], op: usize) -> Vec<Language> {
+        let mut parts: Vec<Language> = Vec::new();
+        let mut first: Option<Option<&String>> = None;
+        let mut goes_on = false;
+        let mut at = 0;
+        for item in items {
+            let (length, lang, is_neutral) = match item {
+                MergeItem::Gap(gap) => (gap.text.len(), None, true),
+                MergeItem::Glyph(index) => {
+                    let candidate = &self.glyph_candidates[*index];
+                    let Op::GlyphRun(run) = &self.ops[candidate.op] else {
+                        continue;
+                    };
+                    let lang = candidate.lang.as_ref();
+                    (run.text.len(), lang, candidate.is_neutral)
+                }
+            };
+            let text = at..at + length as u32;
+            at = text.end;
+            if is_neutral {
+                continue;
+            }
+            let around = *first.get_or_insert(lang);
+            let is_foreign =
+                |lang: &&String| around.is_none_or(|around| !around.eq_ignore_ascii_case(lang));
+            let Some(lang) = lang.filter(is_foreign) else {
+                goes_on = false;
+                continue;
+            };
+            match parts.last_mut() {
+                Some(last) if goes_on && last.lang.eq_ignore_ascii_case(lang) => {
+                    last.text.end = text.end;
+                }
+                _ => parts.push(Language {
+                    page: 0,
+                    op,
+                    text,
+                    lang: lang.clone(),
+                }),
+            }
+            goes_on = true;
+        }
+        parts
+    }
+
     fn merge_glyph_runs(&mut self) {
         let mut merged_runs: HashMap<usize, GlyphRun> = HashMap::new();
         let mut skip: HashSet<usize> = HashSet::new();
+        let mut spans = Vec::new();
+        let mut runs = Vec::new();
         let mut dropped_reading_ops: HashSet<usize> = HashSet::new();
         let mut index = 0;
         while index < self.merge_events.len() {
@@ -767,6 +890,7 @@ impl<'a, 'r> Painter<'a, 'r> {
                     })
                     .collect();
                 let (first_op, last_op) = (*ops.first().unwrap(), *ops.last().unwrap());
+                spans.push((first_op, last_op));
                 for op in (first_op + 1)..=last_op {
                     skip.insert(op);
                 }
@@ -785,13 +909,19 @@ impl<'a, 'r> Painter<'a, 'r> {
                         }
                     }
                 }
+                if merged.level % 2 == 0 {
+                    let parts = self.foreign_parts(&items, first_op);
+                    self.languages.extend(parts);
+                }
                 merged_runs.insert(first_op, merged);
+                runs.push(ops);
             }
             index = end + 1;
         }
         if merged_runs.is_empty() {
             return;
         }
+        self.join_pieces(&spans);
         let mut kept_before = vec![0usize; self.ops.len() + 1];
         for (index, _) in self.ops.iter().enumerate() {
             kept_before[index + 1] = kept_before[index] + usize::from(!skip.contains(&index));
@@ -817,11 +947,178 @@ impl<'a, 'r> Painter<'a, 'r> {
                 true
             }
         });
+        self.split_rows.join(&runs);
+        // a run that became part of another one stands right behind it here
+        self.split_rows
+            .follow(|op| kept_before[op] - usize::from(skip.contains(&op)));
+        for part in &mut self.languages {
+            part.op = kept_before[part.op];
+        }
+        for piece in &mut self.pieces {
+            piece.ops = kept_before[piece.ops.start]..kept_before[piece.ops.end];
+            if let Some(LinkPart {
+                at: LinkAt::Op(op), ..
+            }) = &mut piece.link
+            {
+                *op = kept_before[*op];
+            }
+        }
         self.reading_runs
             .retain(|(_, _, op)| !dropped_reading_ops.contains(op));
         for (_, _, op) in &mut self.reading_runs {
             if remapped[*op] != usize::MAX {
                 *op = remapped[*op];
+            }
+        }
+    }
+
+    /// Makes one piece of those whose glyphs became one run. `spans` are the first and the last
+    /// operation of each such run, in their order.
+    fn join_pieces(&mut self, spans: &[(usize, usize)]) {
+        let mut spans = spans.iter().peekable();
+        let mut joined: Vec<Piece> = Vec::with_capacity(self.pieces.len());
+        for piece in std::mem::take(&mut self.pieces) {
+            let start = piece.ops.start;
+            while spans.next_if(|&&(_, last)| last < start).is_some() {}
+            let run = spans.peek().filter(|&&&(first, _)| first < start);
+            match joined.last_mut() {
+                Some(before) if run.is_some_and(|&&(first, _)| before.ops.contains(&first)) => {
+                    before.absorb(piece);
+                }
+                _ => joined.push(piece),
+            }
+        }
+        self.pieces = joined;
+    }
+
+    /// How many texts the page is expected to hold so far, and its text counts.
+    fn texts_so_far(&self) -> (usize, [usize; 4]) {
+        let (page, resources) = (self.page as usize, &self.resources);
+        let counts = resources.text_counts.get(page).copied();
+        let expected = resources.agreement.get(page).map_or(0, Vec::len);
+        (expected, counts.unwrap_or_default())
+    }
+
+    /// Notes a piece of text of a cut table row, drawn by the operations from `start` on, or that
+    /// the row holds something else.
+    fn record_split_row(
+        &mut self,
+        primitive: &Primitive,
+        (start, rank): (usize, usize),
+        visible: BoxPx,
+        (expected, mut counts): (usize, [usize; 4]),
+        link: Option<String>,
+    ) -> Result<()> {
+        let attrs = attrs(primitive);
+        let clip = attrs.clip_group.as_deref();
+        let clip = clip.filter(|clip| clip.clip.is_some());
+        let Some((table, row, column)) = clip.and_then(|clip| cell_of_clip(clip.id.as_deref()?))
+        else {
+            return Ok(());
+        };
+        let (text, slot) = match primitive {
+            Primitive::Text(run) => (Some(&run.text), run.paint_clip.as_ref()),
+            Primitive::GlyphRun(run) => (Some(&run.text), run.paint_clip.as_ref()),
+            Primitive::Image(_) | Primitive::Shape(_) => (None, None),
+            _ if attrs.chart.is_some() => (None, None),
+            _ => return Ok(()),
+        };
+        let own = attrs.table.as_deref();
+        let is_nested =
+            own.is_some_and(|own| own.table_id != table || own.parent_table_id.is_some());
+        // a cell that goes on in the next row is named by its first one, and only what stands in it
+        // directly knows how far it goes
+        let cell = attrs.cell.as_deref().filter(|_| !is_nested);
+        let end = cell.map_or(u64::MAX, |cell| row.saturating_add(cell.row_span.max(1)));
+        let is_plain = attrs.chart.is_none()
+            && cell.is_some_and(|cell| cell.row_span <= 1 && cell.continuation != Some(true));
+        let (Some(text), Some(key), true) = (text, LineKey::of(attrs), is_plain) else {
+            self.split_rows.keep(table, row..end);
+            return Ok(());
+        };
+        let mut runs = (start..self.ops.len())
+            .filter(|index| matches!(self.ops[*index], Op::GlyphRun(_) | Op::Group { .. }));
+        let (op, more) = (runs.next(), runs.next().is_some());
+        let written = match op.map(|op| &self.ops[op]) {
+            Some(Op::GlyphRun(run)) => Some(run),
+            _ => None,
+        };
+        let sight = match (primitive, written) {
+            _ if more || op.is_some() && written.is_none() => Sight::Unknown,
+            _ if !super::text::has_letters(text) => Sight::Blank,
+            (Primitive::GlyphRun(run), Some(written))
+                if !has_effects(run) && !written.text.is_empty() =>
+            {
+                let visible =
+                    slot.map_or(Ok(visible), |slot| super::text::in_slot(slot, visible))?;
+                let context = &self.ops[start..op.unwrap_or(start)];
+                let font = FontId::from_u32(run.font_id);
+                self.resources
+                    .sight(self.fonts, font, written, context, visible)
+            }
+            _ => Sight::Unknown,
+        };
+        // this painting may lack letters that the other one has
+        let written = written.map_or_else(String::new, |run| run.text.clone());
+        let (texts, now) = self.texts_so_far();
+        for (count, now) in counts.iter_mut().zip(now) {
+            *count = now - *count;
+        }
+        let piece = LinePiece {
+            source: text.clone(),
+            written,
+            sight,
+            link,
+            op: op.filter(|_| !more),
+            is_shared: false,
+            rank,
+            counts,
+            expected: (texts > expected).then_some(expected),
+        };
+        let cell = ((table.to_owned(), row), column);
+        self.split_rows.push(cell, key, piece);
+        Ok(())
+    }
+
+    /// Records what `primitive` painted from the operation `start` on for the structure.
+    fn record_piece(
+        &mut self,
+        primitive: &Primitive,
+        scope: Scope<'_>,
+        artifact: bool,
+        rank: usize,
+        start: usize,
+    ) {
+        let Some(tree) = &mut self.resources.tree else {
+            return;
+        };
+        if artifact {
+            return;
+        }
+        let attrs = attrs(primitive);
+        let end = if self.ops[start..].iter().any(paints) {
+            self.ops.len()
+        } else {
+            start
+        };
+        let scope_key = scope.key();
+        let stand = tree.stand(attrs, &scope_key);
+        let piece = Piece::new(primitive, attrs, &scope_key, stand, start..end, rank);
+        match piece {
+            Ok(piece) => self.pieces.push(piece),
+            Err(stand) => {
+                // the line a page break cuts a table with does not know what goes on from before
+                let is_cut = matches!(primitive, Primitive::Line(line)
+                    if line.role == Some(LineRole::TableCut));
+                if !is_cut
+                    && let Some(cell) = Piece::of_cell(stand, rank)
+                    && !self
+                        .cells
+                        .last()
+                        .is_some_and(|last| last.is_same_cell(&cell))
+                {
+                    self.cells.push(cell);
+                }
             }
         }
     }
@@ -972,6 +1269,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             * optional(attrs.primitive_opacity.as_ref(), 1.0)?.clamp(0.0, 1.0)
             * optional(group.and_then(|group| group.opacity.as_ref()), 1.0)?.clamp(0.0, 1.0);
         let start = self.ops.len();
+        let texts = self.texts_so_far();
         self.ops.push(Op::PushState);
         if emit_clip && group_clip.is_some() {
             self.ops.push(clip(visible.path()));
@@ -998,6 +1296,8 @@ impl<'a, 'r> Painter<'a, 'r> {
         };
         self.ops.push(Op::PopState);
         self.record_merge_event(primitive, scope, artifact.clone(), start);
+        self.record_piece(primitive, scope, artifact.is_some(), reading_index, start);
+        let is_text = matches!(scope, Scope::Body) && artifact.is_none();
         let page_field = matches!(scope, Scope::HeaderFooter(_))
             && attrs.field.as_ref().is_some_and(|field| {
                 [&field.category, &field.r#type]
@@ -1015,27 +1315,45 @@ impl<'a, 'r> Painter<'a, 'r> {
                 kind,
             });
         }
+        let mut link_to = None;
         if let Some(frame) = link_box {
             let frame = frame.intersect(visible);
-            if let Some(href) = &attrs.href {
-                self.link(href, frame);
+            let link = if let Some(href) = &attrs.href {
+                self.link(href, frame)
             } else if matches!(scope, Scope::Body) && attrs.field.is_some() {
                 self.resources
                     .navigation
-                    .field_link(self.page, attrs, frame);
-            }
+                    .field_link(self.page, attrs, frame)
+            } else {
+                None
+            };
+            link_to = link.as_ref().map(|link| match &link.to {
+                LinkTo::Uri(uri) => uri.clone(),
+                LinkTo::Bookmark(bookmark) => format!("#{bookmark}"),
+            });
+            self.record_link(link, start);
+        }
+        if is_text {
+            self.record_split_row(primitive, (start, reading_index), visible, texts, link_to)?;
         }
         Ok(())
     }
 
-    fn link(&mut self, href: &str, frame: BoxPx) {
+    /// Gives the link to the piece that the operations from `start` on make.
+    fn record_link(&mut self, link: Option<LinkPart>, start: usize) {
+        let last = self.pieces.last_mut();
+        if let Some(piece) = last.filter(|piece| piece.ops.start == start) {
+            piece.link = link;
+        }
+    }
+
+    fn link(&mut self, href: &str, frame: BoxPx) -> Option<LinkPart> {
         let href = href.trim();
         if frame.w == 0.0 || frame.h == 0.0 {
-            return;
+            return None;
         }
         if let Some(name) = href.strip_prefix('#') {
-            self.resources.navigation.link(self.page, name, frame);
-            return;
+            return Some(self.resources.navigation.link(self.page, name, frame));
         }
         let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
@@ -1049,12 +1367,16 @@ impl<'a, 'r> Painter<'a, 'r> {
             if self.rejected_links.insert(href.to_owned()) {
                 self.warn(PdfWarningKind::LinkSchemeRejected);
             }
-            return;
+            return None;
         };
         self.ops.push(Op::Link {
             rects: vec![frame.rect()],
             target,
         });
+        Some(LinkPart {
+            to: LinkTo::Uri(href.to_owned()),
+            at: LinkAt::Op(self.ops.len() - 1),
+        })
     }
 
     fn rule(&mut self, rule: &LinePrimitive, opacity: f32) -> Result<()> {

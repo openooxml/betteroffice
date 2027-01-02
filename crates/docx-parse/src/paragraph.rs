@@ -34,7 +34,7 @@ use crate::xml::{ParseBudget, ParseError, XmlElement, XmlNode, parse_javascript_
 
 const MAX_HEX_ID_EXCLUSIVE: u32 = 0x7fff_ffff;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct TrackedChangeInfo {
     pub id: f64,
     pub author: String,
@@ -42,7 +42,7 @@ pub struct TrackedChangeInfo {
     pub date: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphPropertyChange {
     #[serde(rename = "type")]
@@ -54,17 +54,19 @@ pub struct ParagraphPropertyChange {
     pub current_formatting: Option<ParagraphFormatting>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct TrackedInline {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: String,
     pub info: TrackedChangeInfo,
     pub content: Vec<InlineNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct RangeStart {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: String,
     pub id: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,23 +76,163 @@ pub struct RangeStart {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct RangeEnd {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: String,
     pub id: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct CommentRange {
     #[serde(rename = "type")]
+    #[hyperfly(skip)]
     pub node_type: String,
     pub id: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// The content of a paragraph as a message names it, by the `type` it has in JSON.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ParagraphContentByType {
+    Run(crate::inline::Run),
+    Hyperlink(Box<crate::inline::Hyperlink>),
+    BookmarkStart(crate::inline::BookmarkStart),
+    BookmarkEnd(crate::inline::BookmarkEnd),
+    SimpleField(Box<crate::inline::SimpleField>),
+    ComplexField(Box<crate::inline::ComplexField>),
+    InlineSdt(Box<crate::inline::InlineSdt>),
+    MathEquation(crate::inline::MathEquation),
+    RawXml(Box<crate::inline::RawInlineXml>),
+    Insertion(TrackedInline),
+    Deletion(TrackedInline),
+    MoveFrom(TrackedInline),
+    MoveTo(TrackedInline),
+    MoveFromRangeStart(RangeStart),
+    MoveToRangeStart(RangeStart),
+    MoveFromRangeEnd(RangeEnd),
+    MoveToRangeEnd(RangeEnd),
+    CommentRangeStart(CommentRange),
+    CommentRangeEnd(CommentRange),
+}
+
+impl ParagraphContent {
+    fn blank() -> Self {
+        Self::RangeEnd(RangeEnd {
+            node_type: String::new(),
+            id: 0.0,
+        })
+    }
+}
+
+impl From<ParagraphContentByType> for ParagraphContent {
+    fn from(content: ParagraphContentByType) -> Self {
+        use InlineNode as Node;
+        use ParagraphContentByType as By;
+        match content {
+            By::Run(node) => Self::Inline(Node::Run(node)),
+            By::Hyperlink(node) => Self::Inline(Node::Hyperlink(node)),
+            By::BookmarkStart(node) => Self::Inline(Node::BookmarkStart(node)),
+            By::BookmarkEnd(node) => Self::Inline(Node::BookmarkEnd(node)),
+            By::SimpleField(node) => Self::Inline(Node::SimpleField(node)),
+            By::ComplexField(node) => Self::Inline(Node::ComplexField(node)),
+            By::InlineSdt(node) => Self::Inline(Node::InlineSdt(node)),
+            By::MathEquation(node) => Self::Inline(Node::Math(node)),
+            By::RawXml(node) => Self::Inline(Node::RawXml(node)),
+            By::Insertion(mut node) => {
+                node.node_type = "insertion".to_owned();
+                Self::Tracked(node)
+            }
+            By::Deletion(mut node) => {
+                node.node_type = "deletion".to_owned();
+                Self::Tracked(node)
+            }
+            By::MoveFrom(mut node) => {
+                node.node_type = "moveFrom".to_owned();
+                Self::Tracked(node)
+            }
+            By::MoveTo(mut node) => {
+                node.node_type = "moveTo".to_owned();
+                Self::Tracked(node)
+            }
+            By::MoveFromRangeStart(mut node) => {
+                node.node_type = "moveFromRangeStart".to_owned();
+                Self::RangeStart(node)
+            }
+            By::MoveToRangeStart(mut node) => {
+                node.node_type = "moveToRangeStart".to_owned();
+                Self::RangeStart(node)
+            }
+            By::MoveFromRangeEnd(mut node) => {
+                node.node_type = "moveFromRangeEnd".to_owned();
+                Self::RangeEnd(node)
+            }
+            By::MoveToRangeEnd(mut node) => {
+                node.node_type = "moveToRangeEnd".to_owned();
+                Self::RangeEnd(node)
+            }
+            By::CommentRangeStart(mut node) => {
+                node.node_type = "commentRangeStart".to_owned();
+                Self::CommentRange(node)
+            }
+            By::CommentRangeEnd(mut node) => {
+                node.node_type = "commentRangeEnd".to_owned();
+                Self::CommentRange(node)
+            }
+        }
+    }
+}
+
+impl From<ParagraphContent> for ParagraphContentByType {
+    fn from(content: ParagraphContent) -> Self {
+        use InlineNode as Node;
+        match content {
+            ParagraphContent::Inline(Node::Run(node)) => Self::Run(node),
+            ParagraphContent::Inline(Node::Hyperlink(node)) => Self::Hyperlink(node),
+            ParagraphContent::Inline(Node::BookmarkStart(node)) => Self::BookmarkStart(node),
+            ParagraphContent::Inline(Node::BookmarkEnd(node)) => Self::BookmarkEnd(node),
+            ParagraphContent::Inline(Node::SimpleField(node)) => Self::SimpleField(node),
+            ParagraphContent::Inline(Node::ComplexField(node)) => Self::ComplexField(node),
+            ParagraphContent::Inline(Node::InlineSdt(node)) => Self::InlineSdt(node),
+            ParagraphContent::Inline(Node::Math(node)) => Self::MathEquation(node),
+            ParagraphContent::Inline(Node::RawXml(node)) => Self::RawXml(node),
+            ParagraphContent::Inline(Node::Tracked(node)) => {
+                Self::from(ParagraphContent::Tracked(*node))
+            }
+            ParagraphContent::Tracked(node) => match node.node_type.as_str() {
+                "deletion" => Self::Deletion(node),
+                "moveFrom" => Self::MoveFrom(node),
+                "moveTo" => Self::MoveTo(node),
+                _ => Self::Insertion(node),
+            },
+            ParagraphContent::RangeStart(node) => match node.node_type.as_str() {
+                "moveToRangeStart" => Self::MoveToRangeStart(node),
+                _ => Self::MoveFromRangeStart(node),
+            },
+            ParagraphContent::RangeEnd(node) => match node.node_type.as_str() {
+                "moveToRangeEnd" => Self::MoveToRangeEnd(node),
+                _ => Self::MoveFromRangeEnd(node),
+            },
+            ParagraphContent::CommentRange(node) => match node.node_type.as_str() {
+                "commentRangeEnd" => Self::CommentRangeEnd(node),
+                _ => Self::CommentRangeStart(node),
+            },
+        }
+    }
+}
+
+impl Paragraph {
+    fn kind() -> String {
+        "paragraph".to_owned()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, hyperfly_core::typed::Typed)]
+#[hyperfly(via = "ParagraphContentByType", blank = "ParagraphContent::blank")]
 #[serde(untagged)]
 pub enum ParagraphContent {
     Inline(InlineNode),
@@ -142,16 +284,17 @@ impl ParagraphContent {
 }
 
 /// One attribute kept exactly as authored, prefixed name and all.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct RawAttribute {
     pub name: String,
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Paragraph {
     #[serde(rename = "type")]
+    #[hyperfly(skip = "Paragraph::kind")]
     pub node_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub para_id: Option<String>,
@@ -548,19 +691,21 @@ fn parse_paragraph_mark_change(element: &XmlElement) -> Option<TrackedChangeInfo
 }
 
 pub(crate) fn parse_tracked_change_info(element: &XmlElement) -> TrackedChangeInfo {
-    let parsed = element
-        .attribute(Some("w"), "id")
+    let value = |name| element.attribute(Some("w"), name);
+    let (author, date) = (value("author"), value("date"));
+    tracked_change_info(
+        value("id"),
+        author.unwrap_or_default(),
+        date.unwrap_or_default(),
+    )
+}
+
+pub(crate) fn tracked_change_info(id: Option<&str>, author: &str, date: &str) -> TrackedChangeInfo {
+    let parsed = id
         .and_then(parse_javascript_integer_prefix)
         .filter(|id| id.fract() == 0.0 && *id >= crate::MIN_TRACKED_CHANGE_ID)
         .unwrap_or(0.0);
-    let author = element
-        .attribute(Some("w"), "author")
-        .unwrap_or_default()
-        .trim();
-    let date = element
-        .attribute(Some("w"), "date")
-        .unwrap_or_default()
-        .trim();
+    let (author, date) = (author.trim(), date.trim());
     TrackedChangeInfo {
         id: parsed,
         author: if author.is_empty() { "Unknown" } else { author }.to_owned(),

@@ -3,17 +3,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::Deserialize;
-
-use crate::catalog::{BundledFontFace, catalog};
+use crate::catalog::{BundledFontFace, catalog, manifest_version};
 use crate::{
     Decoded, FaceError, LastResortOffice, decode_font_face, resolution::calibri_stands_in,
     resolve_bundled_family_face, resolve_family_script_fallback_face, resolve_glyph_fallback_face,
     resolve_last_resort_choice, resolve_script_fallback_face,
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "lowercase"))]
 pub enum FontPack {
     Latin,
     Intl,
@@ -132,6 +131,7 @@ pub struct OpenOptions {
 pub struct FontManager {
     provider: Option<Arc<dyn FontProvider>>,
     packs: Option<Vec<FontPack>>,
+    asks_application: bool,
 }
 
 impl FontManager {
@@ -144,13 +144,18 @@ impl FontManager {
             return Ok(Self {
                 provider: Some(Arc::new(bundled)),
                 packs: Some(options.packs.clone()),
+                asks_application: false,
             });
         }
         let provider = source.provider()?;
         let packs = provider
             .as_ref()
             .and_then(|provider| provider.bundled_packs());
-        Ok(Self { provider, packs })
+        Ok(Self {
+            provider,
+            packs,
+            asks_application: matches!(source, FontSource::Provider(_)),
+        })
     }
 
     pub fn resolve(
@@ -217,6 +222,12 @@ impl FontManager {
             push(last);
         }
         (faces, glyph)
+    }
+
+    /// Whether an application's own source is asked, whose answers may change at any time.
+    #[doc(hidden)]
+    pub fn asks_application(&self) -> bool {
+        self.asks_application
     }
 
     /// Whether [`Self::resolve`] puts a face of `family` itself first, ahead of
@@ -623,15 +634,11 @@ fn pack_problem(pack: FontPack, directory: &Path) -> Option<FontPackProblem> {
             });
         }
     };
-    let manifest = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return Some(FontPackProblem::InvalidManifest {
-                reason: error.to_string(),
-            });
-        }
+    let version = match manifest_version(&bytes) {
+        Ok(version) => version,
+        Err(reason) => return Some(FontPackProblem::InvalidManifest { reason }),
     };
-    let found = manifest.get("version").and_then(serde_json::Value::as_str);
+    let found = version.as_deref();
     if let Some(expected) = faces
         .iter()
         .map(|face| face.version.as_str())

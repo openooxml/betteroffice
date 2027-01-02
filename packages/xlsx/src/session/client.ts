@@ -28,6 +28,7 @@ import {
   type WorkbookFrame,
   type WorkbookFrameOptions,
   type WorkbookInitialPaint,
+  type WorkbookPngReply,
   type WorkbookSessionEvents,
   type WorkbookSessionMethods,
   type WorkbookSessionOpenOptions,
@@ -149,8 +150,13 @@ function decodeWorkbookFrame(frame: WorkbookWireFrame): WorkbookFrame {
   };
 }
 
-async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
-  try { return new Uint8Array(await render); }
+async function pngBytes(render: Promise<WorkbookPngReply>, onDiagnostic: XlsxPngOptions['onDiagnostic']): Promise<Uint8Array> {
+  try {
+    const reply = await render;
+    if (!('png' in reply)) return new Uint8Array(reply);
+    onDiagnostic?.(reply.diagnostic);
+    return new Uint8Array(reply.png);
+  }
   catch (error) {
     if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') throw new WorkbookPngUnavailableError();
     if (error instanceof Error && error.name === 'PngExportError' && 'code' in error &&
@@ -467,7 +473,9 @@ export async function createWorkbookSession(
       const call = client.call[method] as (...args: unknown[]) => Promise<unknown>;
       try {
         if (method === 'renderPng') {
-          args = structuredClone([args[0], args[1] ?? {}]);
+          const { onDiagnostic, ...options } = (args[1] ?? {}) as XlsxPngOptions;
+          args = [...structuredClone([args[0], options])];
+          if (onDiagnostic) args[1] = { ...args[1] as XlsxPngOptions, onDiagnostic };
         } else if (method === 'exportStructured' || method === 'exportMarkdown' || method === 'printDisplayList') {
           args = structuredClone(args);
         }
@@ -621,13 +629,14 @@ export async function createWorkbookSession(
       saveWithWarnings,
       collaborationStateVector, collaborationStateAsUpdate,
       renderPng: (target, options = {}) => {
-        const { signal, ...wire } = options;
+        const { signal, onDiagnostic, ...wire } = options;
         if (signal?.aborted) return Promise.reject(signal.reason);
-        return pngBytes(renderPng(target, wire)).then((bytes) => { signal?.throwIfAborted(); return bytes; });
+        return pngBytes(renderPng(target, wire), onDiagnostic).then((bytes) => { signal?.throwIfAborted(); return bytes; });
       },
       renderPngFonts: (target, options = {}) => {
         const { fonts: _fonts, ...wire } = options as XlsxPngOptions;
         delete (wire as XlsxPngOptions).signal;
+        delete (wire as XlsxPngOptions).onDiagnostic;
         return renderPngFonts(target, wire);
       },
       printDisplayList: async (...args) => JSON.parse(new TextDecoder().decode(await printDisplayList(...args))),

@@ -231,7 +231,8 @@ export interface XlsxEditRequest {
 
 /**
  * `locked-target` covers any write to merged-cell followers, array-formula cells and locked
- * cells of protected sheets, and formats on protected sheets that do not allow formatting cells.
+ * cells of protected sheets, formats on protected sheets that do not allow formatting cells, and
+ * sheets added, removed, moved or renamed in a workbook whose structure is protected.
  * `read-only` comes only from an editor that does not accept edits.
  */
 export type XlsxEditFailureCode =

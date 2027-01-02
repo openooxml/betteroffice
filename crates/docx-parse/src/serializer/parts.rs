@@ -132,7 +132,7 @@ pub(crate) fn note_root_declares(name: &str, namespace: &str) -> bool {
 const MC_IGNORABLE: &str =
     "mc:Ignorable=\"w14 w15 w16se w16cid w16 w16cex w16sdtdh w16sdtfl w16du wp14\"";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentParaInfo {
     pub comment_id: f64,

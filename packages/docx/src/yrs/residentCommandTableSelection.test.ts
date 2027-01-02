@@ -445,6 +445,57 @@ test('a_tab_stop_change_over_several_paragraphs_keeps_the_other_stops_of_each', 
   expect(writes).toHaveBeenCalledTimes(1);
 }, TIMEOUT);
 
+test('a_tab_stop_change_behind_a_table_leaves_its_cells_and_one_over_it_keeps_the_other_stops_of_each', async () => {
+  const stop = (position: number) => ({ position, alignment: 'left' as const });
+  for (const over of [false, true]) {
+    const held = table([cell('In')]);
+    const arm = await openEngine([], { bodyXml: over ? paragraph('One') + held + paragraph('Two') : held + paragraph('One') + paragraph('Two') });
+    const { engine } = arm;
+    const [one, two] = engine.paragraphs('body').map(({ paraId }) => paraId) as [string, string];
+    const inside = engine.geometryReader.storyIds().find((story) => engine.paragraphs(story).some(({ text }) => text === 'In'))!;
+    for (const [story, paraId, tabs] of [['body', one, [stop(720)]], ['body', two, [stop(720)]], [inside, engine.paragraphs(inside)[0]!.paraId, [stop(720), stop(1440)]]] as const) {
+      const at = { paraId, offset: 0 };
+      engine.setParagraphAttrs({ story, start: at, end: at }, { tabs: [...tabs] });
+    }
+    // The table takes one place in front of the paragraph behind it.
+    execute(arm, command(arm, 'select', { selection: {
+      anchor: { story: 'body', paraId: one, offset: over ? 0 : 1 }, focus: { story: 'body', paraId: two, offset: over ? 4 : 3 } } }));
+    const change = (kind: 'removeTabStop' | 'setTabStops', payload: object) => {
+      expect(execute(arm, command(arm, kind, { ...payload, expectVersion: engine.proposalEngine.version() } as never)).status).toBe('applied');
+      return ['body', inside].map((story) => engine.paragraphs(story).map(({ properties }) => properties.tabs ?? []));
+    };
+    expect([over, change('removeTabStop', { positionTwips: 720 })]).toEqual([over, [[[], []], [over ? [stop(1440)] : [stop(720), stop(1440)]]]]);
+    expect([over, change('setTabStops', { tabs: [stop(2880)] })]).toEqual([over, [[[stop(2880)], [stop(2880)]],
+      [over ? [stop(1440), stop(2880)] : [stop(720), stop(1440)]]]]);
+    closeCommandEngines();
+  }
+}, TIMEOUT);
+
+test('a_tab_stop_change_writes_each_run_around_a_table_once_and_the_other_stops_as_they_were', async () => {
+  const stops = '<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="end" w:pos="1440"/><w:tab w:val="start" w:pos="2160" w:leader="dot"/></w:tabs></w:pPr>';
+  const line = `<w:p>${stops}<w:r><w:t>Line</w:t></w:r></w:p>`;
+  const arm = await openEngine([], { bodyXml: line.repeat(20) + table([`<w:tc><w:tcPr/>${line}</w:tc>`]) + line.repeat(20) });
+  const { engine } = arm, body = engine.paragraphs('body');
+  const stored = () => engine.geometryReader.storyIds().flatMap((story) => engine.paragraphs(story)).map(({ properties }) => properties.tabs as unknown[]);
+  const before = stored();
+  expect(before).toHaveLength(41);
+  expect(JSON.stringify(before[0])).toContain('"end"');
+  execute(arm, command(arm, 'select', { selection: {
+    anchor: { story: 'body', paraId: body[0]!.paraId, offset: 0 }, focus: { story: 'body', paraId: body.at(-1)!.paraId, offset: 4 } } }));
+  const writes = spyOn(engine, 'setParagraphAttrs');
+  const change = (kind: 'removeTabStop' | 'setTabStops', payload: object) => {
+    writes.mockClear();
+    expect(execute(arm, command(arm, kind, { ...payload, expectVersion: engine.proposalEngine.version() } as never)).status).toBe('applied');
+    // In front of the table, right behind it, the rest, and the cell.
+    expect(writes).toHaveBeenCalledTimes(4);
+    return stored();
+  };
+  expect(change('removeTabStop', { positionTwips: 720 })).toEqual(before.map((tabs) => tabs.slice(1)));
+  const added = { position: 2880, alignment: 'left' };
+  expect(change('setTabStops', { tabs: [{ position: 1440, alignment: 'right' }, { position: 2160, alignment: 'left', leader: 'dot' }, added] }))
+    .toEqual(before.map((tabs) => [...tabs.slice(1), added]));
+}, TIMEOUT);
+
 test('the_list_button_follows_the_caret_paragraph_when_every_selected_cell_starts_with_a_list', async () => {
   const two = `<w:tc><w:tcPr/>${paragraph('A')}${paragraph('A2')}</w:tc>`;
   const arm = await inCell(paragraph('Before') + table([two + cell('B'), cell('C') + cell('D')]) + paragraph('After'));
@@ -473,12 +524,12 @@ test('paragraph_formatting_of_selected_cells_keeps_the_stored_marks_of_the_caret
   expect(arm.state.storedMarks).toMatchObject({ delta: { italic: true } });
 }, TIMEOUT);
 
-test('paragraph_formatting_stays_in_the_caret_cell_inside_a_content_locked_control', async () => {
+test('paragraph_formatting_changes_no_selected_cell_inside_a_content_locked_control', async () => {
   const locked = (lock: string) => `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>${table([cell('A') + cell('B')])}</w:sdtContent></w:sdt>`;
-  for (const [lock, centered] of [['contentLocked', ['A']], ['sdtContentLocked', ['A']], ['sdtLocked', ['A', 'B']]] as const) {
+  for (const [lock, centered] of [['contentLocked', []], ['sdtContentLocked', []], ['sdtLocked', ['A', 'B']]] as const) {
     const arm = await inCell(paragraph('Before') + locked(lock) + paragraph('After'));
     expect(execute(arm, command(arm, 'selectTableCells', { target: 'row' })).status).toBe('noop');
-    expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+    expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe(centered.length > 0 ? 'applied' : 'refused');
     expect(arm.engine.geometryReader.storyIds().flatMap((story) => arm.engine.paragraphs(story))
       .filter(({ properties }) => properties.alignment === 'center').map(({ text }) => text).sort()).toEqual([...centered]);
   }
@@ -503,7 +554,7 @@ test('delete_and_paragraph_formatting_take_every_selected_cell_of_a_table_with_a
   }
 }, TIMEOUT);
 
-test('paragraph_formatting_of_selected_cells_keeps_the_caret_paragraph_in_a_nested_table', async () => {
+test('paragraph_formatting_of_selected_cells_reaches_the_table_in_one_of_them', async () => {
   const nested = `<w:tc><w:tcPr/>${table([cell('N1') + cell('N2')])}${paragraph('Tail')}</w:tc>`;
   const arm = await inCell(paragraph('Before') + table([nested + cell('B'), cell('C') + cell('D')]) + paragraph('After'), 'N1');
   const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
@@ -511,7 +562,7 @@ test('paragraph_formatting_of_selected_cells_keeps_the_caret_paragraph_in_a_nest
   expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
   const centered = arm.engine.geometryReader.storyIds().flatMap((story) => arm.engine.paragraphs(story))
     .filter(({ properties }) => properties.alignment === 'center').map(({ text }) => text);
-  expect(centered.sort()).toEqual(['B', 'N1', 'Tail']);
+  expect(centered.sort()).toEqual(['B', 'N1', 'N2', 'Tail']);
 }, TIMEOUT);
 
 test('select_table_cells_reports_merged_spans_and_targets_the_innermost_table', async () => {

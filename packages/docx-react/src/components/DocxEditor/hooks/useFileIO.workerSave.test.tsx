@@ -972,9 +972,9 @@ test('worker saves write a row deletion suggested on an inserted row beside the 
   expect(worker.requests.filter(type => type === 'save')).toHaveLength(2);
 });
 
-test('worker saves pass only the buffer to onSave unless the header loses its smart tag', async () => {
+test('worker saves pass only the buffer to onSave unless the header loses what stands around its words', async () => {
   const header = '<w:p w14:paraId="0000A001"><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Near </w:t></w:r>' +
-    '<w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="place"><w:r><w:t>Place</w:t></w:r></w:smartTag></w:p>';
+    '<w:customXml w:element="place"><w:r><w:t>Place</w:t></w:r></w:customXml></w:p>';
   const { hook, session, worker, onSave } = await workerOpened(false, false, zeroLengthBodyComment(header));
   await act(async () => { await requestWorkerOpenReplica(session); });
   const { core, io, host } = hook.result.current;
@@ -983,7 +983,7 @@ test('worker saves pass only the buffer to onSave unless the header loses its sm
   expect(onSave.mock.calls[0]).toStrictEqual([first]);
   const story = 'hf:rIdH1';
   const paraId = '0000A001';
-  session.clearFormatting({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 5 } });
+  session.formatRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 5 } }, { italic: true });
   core.publishDirectInput(story);
   const body = host!.document.package.document;
   body.finalSectionProperties = { ...body.finalSectionProperties, marginTop: 2000 };
@@ -993,7 +993,7 @@ test('worker saves pass only the buffer to onSave unless the header loses its sm
   expect(onSave).toHaveBeenCalledTimes(2);
   expect(onSave.mock.calls[1]?.[0]).toBe(second);
   expect(onSave.mock.calls[1]?.[1]?.structureDropped).toContainEqual(
-    expect.objectContaining({ part: 'word/header1.xml', dropped: ['w:smartTag'] })
+    expect.objectContaining({ part: 'word/header1.xml', dropped: ['w:customXml'] })
   );
 });
 

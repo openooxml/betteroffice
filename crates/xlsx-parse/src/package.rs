@@ -926,6 +926,32 @@ impl PreservedPackage {
                     })
                 })
     }
+
+    /// Whether the workbook locks its structure, as [`workbook_xml_locks_structure`] reads it.
+    #[doc(hidden)]
+    pub fn structure_is_locked(&self) -> bool {
+        locks_structure(&self.workbook_template)
+    }
+}
+
+/// Whether the workbook part `xml` locks the structure: the sheets stay as they are, with or
+/// without a password. One that cannot be read locks it.
+#[doc(hidden)]
+pub fn workbook_xml_locks_structure(xml: &[u8]) -> bool {
+    XmlTemplate::capture(xml).map_or(true, |template| locks_structure(&template))
+}
+
+fn locks_structure(workbook: &XmlTemplate) -> bool {
+    workbook
+        .child("workbookProtection")
+        .is_some_and(|protection| {
+            attributes_from_fragment(&protection.bytes).map_or(true, |attributes| {
+                attributes.iter().any(|attribute| {
+                    attribute.name == "lockStructure"
+                        && crate::read::is_truthy(attribute.value.trim())
+                })
+            })
+        })
 }
 
 #[cfg(test)]

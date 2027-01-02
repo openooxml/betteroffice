@@ -1,4 +1,6 @@
-use betteroffice_xlsx::{CalculationOptions, CellRef, SheetId, Workbook};
+use betteroffice_xlsx::{
+    CalculationOptions, CellRange, CellRef, NumberFormatMutation, SheetId, Workbook,
+};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -22,25 +24,43 @@ fn input(workbook: &Workbook, address: &str) -> String {
     workbook.cell(SheetId(0), cell(address)).unwrap().input
 }
 
-fn edit(source: &mut Workbook, edits: &[(&str, &str)]) -> Vec<Vec<u8>> {
+fn captured(source: &mut Workbook, change: impl FnOnce(&mut Workbook)) -> Vec<Vec<u8>> {
     let updates = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&updates);
     let _subscription = source
         .observe_update_v1(move |event| observed.lock().unwrap().push(event.update))
         .unwrap();
-    for (address, input) in edits {
-        source
-            .edit_cell(
-                SheetId(0),
-                cell(address),
-                input,
-                CalculationOptions::default(),
-            )
-            .unwrap();
-    }
-    let updates = updates.lock().unwrap().clone();
+    change(source);
+    updates.lock().unwrap().clone()
+}
+
+fn edit(source: &mut Workbook, edits: &[(&str, &str)]) -> Vec<Vec<u8>> {
+    let updates = captured(source, |source| {
+        for (address, input) in edits {
+            source
+                .edit_cell(
+                    SheetId(0),
+                    cell(address),
+                    input,
+                    CalculationOptions::default(),
+                )
+                .unwrap();
+        }
+    });
     assert_eq!(updates.len(), edits.len());
     updates
+}
+
+fn format(source: &mut Workbook, range: &str, format: NumberFormatMutation) -> Vec<u8> {
+    let (start, end) = range.split_once(':').unwrap();
+    let range = CellRange::new(cell(start), cell(end));
+    let updates = captured(source, |source| {
+        source
+            .set_range_number_format(SheetId(0), range, format, CalculationOptions::default())
+            .unwrap();
+    });
+    assert_eq!(updates.len(), 1);
+    updates.into_iter().next().unwrap()
 }
 
 fn deliver(target: Workbook, updates: &[&Vec<u8>]) -> Workbook {
@@ -194,4 +214,121 @@ fn a_held_update_carrying_an_older_schema_from_a_higher_client_settles() {
     let target = deliver(target, &[&source.encode_state_as_update_v1()]);
     assert_eq!(input(&source, "D1"), "two");
     assert_same_state(&target, &source);
+}
+
+#[test]
+fn updates_of_three_people_leave_the_same_workbook_in_any_order() {
+    let mut seed = 7_u32;
+    let mut random = move |below: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % below
+    };
+    let mut people = [open(851), open(852), open(853)];
+    let mut seen = [0; 3];
+    let mut updates: Vec<Vec<u8>> = Vec::new();
+    for step in 0..48 {
+        let person = random(3);
+        let known = seen[person] + random(updates.len() - seen[person] + 1);
+        for update in &updates[seen[person]..known] {
+            people[person]
+                .apply_update_v1(update, CalculationOptions::default())
+                .unwrap();
+        }
+        seen[person] = known;
+        let address = ["D1", "D2", "H20"][random(3)];
+        let number = step.to_string();
+        let text = ["", "text", "=B30", number.as_str()][random(4)];
+        if input(&people[person], address) != text {
+            updates.extend(edit(&mut people[person], &[(address, text)]));
+        }
+    }
+    let joined: Vec<_> = (0..updates.len() - 3)
+        .step_by(5)
+        .map(|index| merge(&[&updates[index], &updates[index + 3]]))
+        .collect();
+    assert!(updates.len() > 30);
+    let in_order = deliver(open(854), &updates.iter().collect::<Vec<_>>());
+    assert_projects_its_state(&in_order, 855);
+    for order in 0..12 {
+        let mut shuffled: Vec<_> = updates.iter().chain(&joined).collect();
+        for index in (1..shuffled.len()).rev() {
+            shuffled.swap(index, random(index + 1));
+        }
+        let target = deliver(open(860 + order), &shuffled);
+        assert_same_state(&target, &in_order);
+    }
+}
+
+#[test]
+fn a_refused_update_takes_no_waiting_one_with_it() {
+    let mut early = open(871);
+    let first = edit(&mut early, &[("D1", "one")]);
+    let doc = Doc::with_client_id(871);
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(&early.encode_state_as_update_v1()).unwrap())
+        .unwrap();
+    let known = doc.transact().state_vector();
+    let meta = doc.get_or_insert_map("xlsx");
+    meta.insert(&mut doc.transact_mut(), "not of a workbook", 1);
+    let refused = doc.transact().encode_diff_v1(&known);
+
+    let mut later = open(872);
+    later
+        .apply_update_v1(&first[0], CalculationOptions::default())
+        .unwrap();
+    let follows = edit(&mut later, &[("D1", "two"), ("D2", "three")]);
+    let target = deliver(open(873), &[&refused, &follows[1], &follows[0], &first[0]]);
+    assert_eq!(input(&target, "D1"), "two");
+    assert_same_state(&target, &later);
+}
+
+#[test]
+fn an_update_whose_format_is_not_known_yet_is_taken_in_once_it_is() {
+    let mut first = open(881);
+    let defines = format(&mut first, "H20:H20", NumberFormatMutation::Percent);
+    let mut second = open(882);
+    second
+        .apply_update_v1(&defines, CalculationOptions::default())
+        .unwrap();
+    let uses = format(&mut second, "H21:H21", NumberFormatMutation::Percent);
+    let between = edit(&mut second, &[("H22", "between")]);
+    let after = edit(&mut second, &[("H23", "after")]);
+    let holed = merge(&[&uses, &after[0]]);
+
+    let target = deliver(open(883), &[&holed, &between[0]]);
+    assert_eq!(input(&target, "H22"), "");
+    let target = deliver(target, &[&defines]);
+    assert_eq!(input(&target, "H22"), "between");
+    assert_eq!(input(&target, "H23"), "after");
+    assert_same_state(&target, &second);
+}
+
+#[test]
+fn an_update_that_needs_a_format_of_one_taken_in_by_parts_is_kept() {
+    let apply = |workbook: &mut Workbook, update: &[u8]| {
+        workbook
+            .apply_update_v1(update, CalculationOptions::default())
+            .unwrap();
+    };
+    let (mut writer, mut formatter, mut later) = (open(891), open(892), open(893));
+    let start = edit(&mut writer, &[("D1", "start")]);
+    apply(&mut formatter, &start[0]);
+    let over = edit(&mut formatter, &[("D1", "over")]);
+    apply(&mut later, &start[0]);
+    apply(&mut later, &over[0]);
+    let over_again = edit(&mut later, &[("D1", "over again")]);
+    let defines = format(&mut formatter, "H20:H20", NumberFormatMutation::Scientific);
+    let between = edit(&mut formatter, &[("H22", "between")]);
+    let after = edit(&mut formatter, &[("H23", "after")]);
+    for update in [&defines, &between[0], &after[0]] {
+        apply(&mut later, update);
+    }
+    let uses = format(&mut later, "H21:H21", NumberFormatMutation::Scientific);
+    let holed = merge(&[&defines, &after[0]]);
+
+    let arrivals = [&over[0], &holed, &over_again[0], &uses, &start[0]];
+    let target = deliver(open(895), &arrivals);
+    assert_eq!(input(&target, "D1"), "over again");
+    let target = deliver(target, &[&between[0]]);
+    assert_same_state(&target, &later);
 }

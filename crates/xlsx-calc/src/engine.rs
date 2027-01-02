@@ -4028,6 +4028,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["Qty".into()],
                 style: Vec::new(),
+                filtered: false,
                 created: None,
             });
             for sheet in [s, SheetId(1)] {

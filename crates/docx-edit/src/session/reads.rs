@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use yrs::{ReadTxn, Transact};
 
-use super::args::{attrs_value, find_para_span, json_to_any, parse_inline_format_delta};
+use super::args::{attrs_value, find_para_span, json_to_any, loc_index, parse_inline_format_delta};
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::{
@@ -96,6 +96,19 @@ impl EditSessionCore {
                 .map_err(EngineError::message)?,
             Err(refusal) => Err(refusal),
         };
+        outcome_json(&outcome).map_err(EngineError::message)
+    }
+
+    /// Replaces many places as one step, all or none:
+    /// `{"expectVersion","targets","text","suggest"?}` ->
+    /// `{"ok":true,"version","applied","replaced","kept","changedStories"}`.
+    pub fn replace_places_json(&self, request: &str) -> EngineResult<String> {
+        let request = serde_json::from_str(request).map_err(EngineError::message)?;
+        let outcome = self
+            .engine
+            .doc()
+            .replace_places(&request, &self.undo)
+            .map_err(EngineError::message)?;
         outcome_json(&outcome).map_err(EngineError::message)
     }
 
@@ -233,8 +246,63 @@ impl EditSessionCore {
     /// Whether the nearest content control around the contents of `story` locks them.
     #[doc(hidden)]
     pub fn content_locked(&self, story: &str) -> bool {
+        self.engine.doc().contents_locked(story)
+    }
+
+    /// `[{"story","start","end"}]`: the parts of a range that no content control locks, which is the
+    /// range itself unless one locks it.
+    #[doc(hidden)]
+    pub fn open_parts_json(
+        &self,
+        story: &str,
+        (start_para, start_offset): (&str, u32),
+        (end_para, end_offset): (&str, u32),
+    ) -> EngineResult<String> {
         let doc = self.engine.doc();
-        crate::policy::content_locked_around(doc, &doc.yrs_doc().transact(), story)
+        if !doc.contents_locked(story) {
+            return Ok(json!([{
+                "story": story,
+                "start": { "paraId": start_para, "offset": start_offset },
+                "end": { "paraId": end_para, "offset": end_offset },
+            }])
+            .to_string());
+        }
+        let start = loc_index(doc, story, start_para, start_offset)?;
+        let end = loc_index(doc, story, end_para, end_offset)?;
+        let parts = doc.open_parts(crate::StoryRange::new(story, start, end));
+        Ok(Value::from(self.parts_json(&parts)?).to_string())
+    }
+
+    /// `{"parts":[{"story","start","end"}],"locked"}`: the open text that a range covers, the
+    /// range itself and then every cell and content control in it, and whether it covers locked
+    /// text too.
+    #[doc(hidden)]
+    pub fn paragraph_parts_json(
+        &self,
+        story: &str,
+        (start_para, start_offset): (&str, u32),
+        (end_para, end_offset): (&str, u32),
+    ) -> EngineResult<String> {
+        let doc = self.engine.doc();
+        let start = loc_index(doc, story, start_para, start_offset)?;
+        let end = loc_index(doc, story, end_para, end_offset)?;
+        let (parts, locked) = doc.paragraph_parts(crate::StoryRange::new(story, start, end));
+        Ok(json!({ "parts": self.parts_json(&parts)?, "locked": locked }).to_string())
+    }
+
+    fn parts_json(&self, parts: &[crate::StoryRange]) -> EngineResult<Vec<Value>> {
+        let txn = self.engine.doc().yrs_doc().transact();
+        let mut ranges = Vec::new();
+        for part in parts {
+            let text = crate::story_ref(&txn, &part.story)?;
+            let at = crate::op::loc_range_in_txn(&part.story, &text, &txn, part.start, part.end)?;
+            ranges.push(json!({
+                "story": part.story,
+                "start": { "paraId": at.start.para, "offset": at.start.offset },
+                "end": { "paraId": at.end.para, "offset": at.end.offset },
+            }));
+        }
+        Ok(ranges)
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted

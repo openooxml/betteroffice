@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from 'playwright/test';
-import { photoFile, PHOTOS, STEP, type Photo } from '../photo-files';
+import { photoFile, PHOTOS, STANDING, STEP, type Photo } from '../photo-files';
 
 /** The quarters of each photo in a surface, from left to right; a line in one of the four colors, as of a frame, is none. */
 async function seen(page: Page, surface: Locator): Promise<string[]> {
@@ -46,11 +46,15 @@ async function open(page: Page, editor: keyof typeof SURFACES, photos: readonly 
   return { surface, shows };
 }
 
+/** Nothing here turns a picture of a sheet, so a turn in one is Excel's and shows the photo as it is stored. */
+const IN_A_SHEET = PHOTOS.map(([orientation, box, rotation, quarters]): Photo =>
+  [orientation, box, rotation, box === STANDING && rotation ? 'BRYG' : quarters]);
+
 for (const [editor, mode, query] of [
   ['docx', 'worker', '&peerless=1'], ['docx', 'page', '&peerless=0'], ['pptx', 'worker', ''], ['xlsx', 'worker', ''],
 ] as const) {
   test(`${editor} (${mode}): a photo of a file is turned by its box and never by its camera tag`, async ({ page }) => {
-    await open(page, editor, editor === 'xlsx' ? PHOTOS.filter(([, , rotation]) => !rotation) : PHOTOS, query);
+    await open(page, editor, editor === 'xlsx' ? IN_A_SHEET : PHOTOS, query);
   });
 }
 

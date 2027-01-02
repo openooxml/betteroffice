@@ -942,11 +942,23 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// namespace inside a `w` element, and an unprefixed attribute on a WordprocessingML element. It is
 /// refused too where a `w:t`, `w:delText`, `w:instrText`, `w:delInstrText` or `m:t` holds an
 /// element or, without `xml:space="preserve"` in scope, a leading or trailing space, and where
-/// other text that is not only whitespace between tags holds a carriage return. Other whitespace
+/// other text that is not only whitespace between tags holds a carriage return, but for the base64
+/// of a `w:fldData`, where white space means nothing and Word ends its lines so. Other whitespace
 /// (tabs, line breaks and inner runs of spaces in text, attribute-value normalization) is left as
 /// written: kept bytes read in Word as they did before the save.
 pub fn reads_as_written(xml: &[u8]) -> bool {
-    matches!(repaired(xml), std::borrow::Cow::Borrowed(_)) && PlainXml::new(xml).accepts()
+    unusual_spots(xml).is_some_and(|spots| spots.is_empty())
+}
+
+/// The offsets of what alone makes [`reads_as_written`] refuse `xml` though its bytes can be kept
+/// where nothing is edited: a comment, processing instruction or CDATA section without `<`, an
+/// element of another namespace inside a `w` element (both its tags), an unprefixed attribute
+/// other than `id` on a WordprocessingML element, and an element or an unpreserved outer space in
+/// a text element. `None` when `xml` is refused for any other reason.
+pub(crate) fn unusual_spots(xml: &[u8]) -> Option<Vec<usize>> {
+    matches!(repaired(xml), std::borrow::Cow::Borrowed(_))
+        .then(|| PlainXml::new(xml).scan())
+        .flatten()
 }
 
 /// Prefix, transitional namespace and Strict namespace.
@@ -1072,9 +1084,13 @@ struct OpenElement<'a> {
     preserve: bool,
     /// For a text element, where its content starts.
     text: Option<usize>,
+    /// Whether its namespace is not one a `w` element holds, and its parent is one.
+    foreign: bool,
+    /// Whether it is a `w:fldData`.
+    data: bool,
 }
 
-/// The scanner behind [`reads_as_written`].
+/// The scanner behind [`unusual_spots`].
 struct PlainXml<'a> {
     xml: &'a [u8],
     at: usize,
@@ -1083,6 +1099,7 @@ struct PlainXml<'a> {
     bindings: Vec<(&'a [u8], &'a [u8])>,
     attributes: Vec<PlainAttribute<'a>>,
     names: Vec<(&'a [u8], &'a [u8])>,
+    spots: Vec<usize>,
 }
 
 impl<'a> PlainXml<'a> {
@@ -1094,10 +1111,15 @@ impl<'a> PlainXml<'a> {
             bindings: Vec::new(),
             attributes: Vec::new(),
             names: Vec::new(),
+            spots: Vec::new(),
         }
     }
 
-    fn accepts(mut self) -> bool {
+    fn scan(mut self) -> Option<Vec<usize>> {
+        self.accepts().then_some(self.spots)
+    }
+
+    fn accepts(&mut self) -> bool {
         let xml = self.xml;
         if std::str::from_utf8(xml).is_err()
             || xml.iter().enumerate().any(|(index, &byte)| {
@@ -1126,7 +1148,9 @@ impl<'a> PlainXml<'a> {
                 }
             } else if run.windows(3).any(|window| window == b"]]>")
                 || (run.contains(&b'\r')
-                    && self.open.last().is_some_and(|open| open.text.is_none())
+                    && self.open.last().is_some_and(|open| {
+                        open.text.is_none() && !(open.data && run.iter().all(is_base64_or_space))
+                    })
                     && !(run.iter().all(is_xml_space)
                         && xml.get(self.at) == Some(&b'<')
                         && xml[..start].last() == Some(&b'>')))
@@ -1144,6 +1168,8 @@ impl<'a> PlainXml<'a> {
                     self.at += 1;
                     let accepted = if self.eat(b"/") {
                         self.end_tag()
+                    } else if matches!(xml.get(self.at), Some(b'!' | b'?')) {
+                        self.aside()
                     } else {
                         if self.open.is_empty() {
                             roots += 1;
@@ -1183,7 +1209,41 @@ impl<'a> PlainXml<'a> {
         self.eat(b"?>")
     }
 
+    /// A comment, processing instruction or CDATA section that holds no `<`, so that no reader of
+    /// the part's tags can take its content for markup.
+    fn aside(&mut self) -> bool {
+        let start = self.at - 1;
+        let (comment, terminator): (bool, &[u8]) = if self.eat(b"!--") {
+            (true, b"-->")
+        } else if !self.open.is_empty() && self.eat(b"![CDATA[") {
+            (false, b"]]>")
+        } else if self.eat(b"?") {
+            let Some(target) = self.ncname() else {
+                return false;
+            };
+            if target.eq_ignore_ascii_case(b"xml")
+                || !(self.xml[self.at..].starts_with(b"?>") || self.space())
+            {
+                return false;
+            }
+            (false, b"?>")
+        } else {
+            return false;
+        };
+        let rest = &self.xml[self.at..];
+        let Some(length) = memchr::memmem::find(rest, terminator) else {
+            return false;
+        };
+        let content = &rest[..length];
+        self.at += length + terminator.len();
+        self.spots.push(start);
+        !content.contains(&b'<')
+            && !(comment
+                && (content.ends_with(b"-") || memchr::memmem::find(content, b"--").is_some()))
+    }
+
     fn start_tag(&mut self) -> bool {
+        let start = self.at - 1;
         let Some((name, prefix, local)) = self.qname() else {
             return false;
         };
@@ -1244,21 +1304,32 @@ impl<'a> PlainXml<'a> {
         if prefix == b"xmlns"
             || (!prefix.is_empty() && self.resolve(prefix).is_none())
             || !Self::name_reads_as_written(prefix, local, namespace, false)
-            || parent.is_some_and(|parent| {
-                parent.text.is_some()
-                    || (parent.namespace == namespaces::W.as_bytes()
-                        && !STANDARD_NAMESPACES
-                            .iter()
-                            .any(|standard| standard.transitional.as_bytes() == namespace))
-            })
-            || (STANDARD_NAMESPACES.iter().any(|standard| {
-                WORD_PREFIXES.contains(&standard.prefix.as_bytes())
-                    && standard.transitional.as_bytes() == namespace
-            }) && attributes
-                .iter()
-                .any(|&(key_prefix, key_local, _)| key_prefix.is_empty() && key_local != b"xmlns"))
         {
             return false;
+        }
+        let foreign = parent.is_some_and(|parent| {
+            parent.namespace == namespaces::W.as_bytes()
+                && !STANDARD_NAMESPACES
+                    .iter()
+                    .any(|standard| standard.transitional.as_bytes() == namespace)
+        });
+        let mut unusual = foreign || parent.is_some_and(|parent| parent.text.is_some());
+        if STANDARD_NAMESPACES.iter().any(|standard| {
+            WORD_PREFIXES.contains(&standard.prefix.as_bytes())
+                && standard.transitional.as_bytes() == namespace
+        }) {
+            for &(key_prefix, key_local, _) in &attributes {
+                if key_prefix.is_empty() && key_local != b"xmlns" {
+                    // Range and note IDs are compared by their prefixed name.
+                    if key_local == b"id" {
+                        return false;
+                    }
+                    unusual = true;
+                }
+            }
+        }
+        if unusual {
+            self.spots.push(start);
         }
         let mut names = std::mem::take(&mut self.names);
         names.clear();
@@ -1303,6 +1374,8 @@ impl<'a> PlainXml<'a> {
                 mark,
                 preserve,
                 text,
+                foreign,
+                data: namespace == namespaces::W.as_bytes() && local == b"fldData",
             });
         }
         true
@@ -1318,11 +1391,14 @@ impl<'a> PlainXml<'a> {
             return false;
         };
         self.bindings.truncate(open.mark);
-        open.name == name
-            && self.eat(b">")
-            && open
+        if open.foreign
+            || open
                 .text
-                .is_none_or(|start| self.text_reads_as_written(start, close, open.preserve))
+                .is_some_and(|start| !self.text_reads_as_written(start, close, open.preserve))
+        {
+            self.spots.push(close);
+        }
+        open.name == name && self.eat(b">")
     }
 
     /// Whether the text content `xml[start..end]` starts and ends with something other than a
@@ -1510,6 +1586,10 @@ impl<'a> PlainXml<'a> {
         }
         found
     }
+}
+
+fn is_base64_or_space(byte: &u8) -> bool {
+    is_xml_space(byte) || byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
 }
 
 fn is_xml_space(byte: &u8) -> bool {
@@ -1712,6 +1792,29 @@ pub(crate) fn strict_namespace(namespace: &str) -> Option<&'static str> {
         .iter()
         .find(|standard| standard.transitional == namespace)
         .and_then(|standard| standard.strict)
+}
+
+/// Whether `xml` binds `prefix`, or the default namespace for an empty one, to a standard namespace.
+pub(crate) fn binds_standard_namespace(xml: &str, prefix: &str) -> bool {
+    let declaration = match prefix {
+        "" => "xmlns".to_owned(),
+        prefix => format!("xmlns:{prefix}"),
+    };
+    xml.match_indices(&declaration).any(|(at, _)| {
+        let value = xml[at + declaration.len()..].trim_start();
+        let Some(value) = value.strip_prefix('=').map(str::trim_start) else {
+            return false;
+        };
+        let Some(uri) = value
+            .get(1..)
+            .and_then(|rest| rest.split(['"', '\'']).next())
+        else {
+            return false;
+        };
+        STANDARD_NAMESPACES
+            .iter()
+            .any(|standard| uri == standard.transitional || standard.strict == Some(uri))
+    })
 }
 
 /// Whether `element` binds a standard prefix to a foreign namespace.
@@ -2313,12 +2416,19 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     let mut output: Option<Vec<u8>> = None;
     let mut start = 0;
     let mut semicolon = 0;
+    let mut aside = 0..0;
     for index in memchr::memchr_iter(b'&', xml) {
         if semicolon <= index {
             semicolon =
                 memchr::memchr(b';', &xml[index..]).map_or(xml.len(), |offset| index + offset);
         }
         if semicolon < xml.len() && is_entity_body(&xml[index + 1..semicolon]) {
+            continue;
+        }
+        while aside.end <= index && aside.start < xml.len() {
+            aside = next_aside(xml, aside.end);
+        }
+        if aside.contains(&index) {
             continue;
         }
         let output = output.get_or_insert_with(|| Vec::with_capacity(xml.len()));
@@ -2332,6 +2442,27 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     } else {
         std::borrow::Cow::Borrowed(xml)
     }
+}
+
+/// The first comment, processing instruction or CDATA section of `xml` from `from` on, or its end.
+/// A `&` in one stands for itself.
+fn next_aside(xml: &[u8], from: usize) -> std::ops::Range<usize> {
+    for offset in memchr::memchr_iter(b'<', &xml[from..]) {
+        let start = from + offset;
+        let rest = &xml[start..];
+        let terminator: &[u8] = if rest.starts_with(b"<!--") {
+            b"-->"
+        } else if rest.starts_with(b"<![CDATA[") {
+            b"]]>"
+        } else if rest.starts_with(b"<?") {
+            b"?>"
+        } else {
+            continue;
+        };
+        let end = memchr::memmem::find(rest, terminator);
+        return start..end.map_or(xml.len(), |end| start + end + terminator.len());
+    }
+    xml.len()..xml.len()
 }
 
 pub(crate) fn is_legal_xml_character(character: char) -> bool {
@@ -2781,6 +2912,9 @@ mod tests {
             part("<w:p w:val=\"a\tb\r\nc\"/>"),
             part("<w:p>\r\n<w:r/>\r\n</w:p>"),
             part("<w:p><w:r><w:t>a\tb\r\nc&#10;d&#x9;e</w:t></w:r></w:p>"),
+            part(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">QUFB\r\nQk+/QkI=\r\n</w:fldData></w:fldChar></w:r></w:p>",
+            ),
         ] {
             assert!(reads_as_written(xml.as_bytes()), "{xml}");
         }
@@ -2880,8 +3014,15 @@ mod tests {
             ("unprefixed element in a w element", part("<w:p><r/></w:p>")),
             (
                 "unprefixed attribute on a WordprocessingML element",
+                part("<w:p val=\"1\"/>"),
+            ),
+            (
+                "unprefixed ID on a WordprocessingML element",
                 part("<w:bookmarkStart id=\"1\" w:name=\"b\"/>"),
             ),
+            ("markup in a comment", part("<!-- <w:p/> -->")),
+            ("double hyphen in a comment", part("<!-- a--b -->")),
+            ("unclosed comment", part("<!-- a")),
             (
                 "element in text",
                 part("<w:p><w:r><w:t>a<w:b/></w:t></w:r></w:p>"),
@@ -2905,6 +3046,20 @@ mod tests {
                 ),
             ),
             ("carriage return in other text", part("<w:p>a\r</w:p>")),
+            (
+                "carriage return in field data that is no base64",
+                part("<w:p><w:r><w:fldChar><w:fldData>a-b\r\n</w:fldData></w:fldChar></w:r></w:p>"),
+            ),
+            (
+                "carriage return in the field data of another namespace",
+                part("<w:p><x:fldData xmlns:x=\"urn:x\">QUFB\r\n</x:fldData></w:p>"),
+            ),
+            (
+                "carriage return in other text beside field data",
+                part(
+                    "<w:p>a\r<w:r><w:fldChar><w:fldData>QUFB\r\n</w:fldData></w:fldChar></w:r></w:p>",
+                ),
+            ),
             ("unbound element", part("<x:p/>")),
             ("unbound attribute", part("<w:p x:a=\"1\"/>")),
             ("element with the xmlns prefix", part("<xmlns:p/>")),
@@ -2930,6 +3085,21 @@ mod tests {
             ("reference after the root", format!("{}&amp;", part(""))),
         ] {
             assert!(!reads_as_written(xml.as_bytes()), "{case}");
+            let copied = [
+                "processing instruction",
+                "comment",
+                "CDATA section",
+                "element of another namespace in a w element",
+                "unprefixed element in a w element",
+                "unprefixed attribute on a WordprocessingML element",
+                "element in text",
+                "leading space without preserve",
+                "leading referenced space without preserve",
+                "trailing referenced space without preserve",
+                "preserve overridden by default",
+            ];
+            let kept = unusual_spots(xml.as_bytes()).is_some();
+            assert_eq!(kept, copied.contains(&case), "{case}");
         }
         let mut latin1 = part("<w:p w:val=\"#\"/>").into_bytes();
         let at = latin1.iter().position(|&byte| byte == b'#').unwrap();
@@ -3206,6 +3376,27 @@ mod tests {
             assert!(matches!(repaired, std::borrow::Cow::Borrowed(_)));
             assert_eq!(repaired.as_ptr(), bytes.as_ptr());
         }
+    }
+
+    #[test]
+    fn ampersand_repair_leaves_comments_instructions_and_cdata() {
+        for (xml, expected) in [
+            ("<a><![CDATA[b & c]]></a>", None),
+            ("<a><!-- b & c --><?d e & f?></a>", None),
+            (
+                "<a>&<![CDATA[&]]>&<!-- <![CDATA[ & -->&</a>",
+                Some("<a>&amp;<![CDATA[&]]>&amp;<!-- <![CDATA[ & -->&amp;</a>"),
+            ),
+        ] {
+            let repaired = escape_stray_ampersands(xml.as_bytes());
+            assert_eq!(repaired.as_ref(), expected.unwrap_or(xml).as_bytes());
+            assert_eq!(
+                matches!(repaired, std::borrow::Cow::Borrowed(_)),
+                expected.is_none()
+            );
+        }
+        let doc = parse("<w:p><![CDATA[a & b &amp; c]]></w:p>").unwrap();
+        assert_eq!(doc.root().unwrap().text_content(), "a & b &amp; c");
     }
 
     #[test]

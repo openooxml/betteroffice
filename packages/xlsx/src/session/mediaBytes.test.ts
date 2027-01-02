@@ -35,7 +35,7 @@ beforeAll(async () => {
 });
 
 for (const kind of ['movePicture', 'resizePicture'] as const) {
-  test(`${kind} refuses a ${kind === 'movePicture' ? 'pinned' : 'rotated'} picture without ending the session`, async () => {
+  test(`${kind} refuses a ${kind === 'movePicture' ? 'pinned' : 'slanted'} picture without ending the session`, async () => {
     const zip = await JSZip.loadAsync(bytes);
     const path = 'xl/drawings/drawing1.xml';
     const drawing = await zip.file(path)!.async('string');
@@ -43,7 +43,7 @@ for (const kind of ['movePicture', 'resizePicture'] as const) {
       ? drawing.replace(/<xdr:twoCellAnchor>[\s\S]*?<\/xdr:to>/,
         '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="914400" cy="457200"/>')
         .replace('</xdr:twoCellAnchor>', '</xdr:absoluteAnchor>')
-      : drawing.replace('<xdr:spPr/>', '<xdr:spPr><a:xfrm rot="5400000"/></xdr:spPr>'));
+      : drawing.replace('<xdr:spPr/>', '<xdr:spPr><a:xfrm rot="1800000"/></xdr:spPr>'));
     const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
     try {
       const saved = await session.save();

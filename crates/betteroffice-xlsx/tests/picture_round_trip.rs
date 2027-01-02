@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_xlsx::{
-    CellRef, CellState, CellValue, DrawCmd, Error, ImageCrop, Op, Rect, SheetId, Viewport, Workbook,
+    CellRef, CellState, CellValue, DrawCmd, Error, ImageCrop, ImageTurn, Op, Rect, SheetId,
+    Viewport, Workbook,
 };
 use ooxml_fidelity::parse_part;
 use ooxml_opc::{parse_content_types, rezip_parts, unzip_parts};
@@ -789,12 +790,21 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
                 w,
                 h,
                 crop: drawn,
+                turn,
                 clip,
             } = cmd
             else {
                 continue;
             };
-            let rect = Rect { x, y, w, h };
+            let rect = turn.bounds(Rect { x, y, w, h });
+            let turned = ImageTurn {
+                rotation_deg: 90.0,
+                flip_h: true,
+                flip_v: false,
+            };
+            if turn.is_none() == (case.layout == Transform) || !(turn.is_none() || turn == turned) {
+                return Err(format!("{name} unexpected turn {turn:?}").into());
+            }
             if images.iter().any(|image| image.1 == rect) {
                 return Err(format!("{name} duplicate picture rect {rect:?}").into());
             }
