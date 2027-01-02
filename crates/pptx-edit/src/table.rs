@@ -1,3 +1,4 @@
+use ooxml_drawingml::json::to_text;
 use pptx_parse::{
     GraphicFrameData, Table, TableCell, TableProperties, TableRow, TableRowSource, TableStructure,
     TextBody, TextParagraph,
@@ -644,12 +645,7 @@ impl DeckSession {
                     if text.is_some()
                         && let Some(run) = snapshot.paragraphs[paragraph_index].runs.first()
                     {
-                        marker.insert(
-                            &mut txn,
-                            "emptyStyleJson",
-                            serde_json::to_string(&run.style)
-                                .map_err(|error| EditError::Json(error.to_string()))?,
-                        );
+                        marker.insert(&mut txn, "emptyStyleJson", to_text(&run.style));
                     }
                     paragraph_index += 1;
                 }
