@@ -187,6 +187,7 @@
       "findNextTitle": "הבא (Enter)",
       "matchCount": "{current} מתוך {total} תוצאות",
       "noResults": "לא נמצאו תוצאות",
+      "notChanged": "תוצאות שלא ניתן היה לשנות: {count}",
       "replaceLabel": "החלפה:",
       "replacePlaceholder": "הזן טקסט להחלפה...",
       "replaceAriaLabel": "טקסט להחלפה",

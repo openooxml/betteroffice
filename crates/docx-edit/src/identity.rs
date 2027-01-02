@@ -29,6 +29,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, UnusualSpots, allocate_paragraph_id_where, format_paragraph_id,
     holds_only_text, paragraph_occurrences, parse_paragraph_id,
@@ -69,6 +71,9 @@ pub(crate) const SOURCE_PARAGRAPH_IDS: &str = "sourceParagraphIds";
 /// Root map holding the opening generation.
 pub(crate) const SESSION: &str = "session";
 pub(crate) const GENERATION: &str = "generation";
+/// Tells the file a document was filled from, if that holds data of fields; see
+/// [`SourceIndex::field_source`].
+const FIELD_SOURCE: &str = "fieldSource";
 
 fn fresh_generation(document: &EditingDoc) -> String {
     let [high, low] = draw_entropy(Some(document));
@@ -675,6 +680,37 @@ struct SeedStates {
     stories: HashMap<String, Arc<StoryState>>,
     patch_table_styles: crate::seed::PatchTableStyles,
     raw_marks: Option<SeedRawMarks>,
+    fills: Option<Fills>,
+}
+
+/// What a session wrote into the stories of a document when it opened the file.
+pub(crate) struct Fills {
+    /// The clock of the first unit of each story, and how many there are.
+    ranges: BTreeMap<String, (u32, u32)>,
+    /// Digest of `ranges`, and of where the lines of each story end.
+    digest: [u8; 32],
+}
+
+impl Fills {
+    /// `txn` reads the document right after its stories were filled.
+    fn read<T: ReadTxn>(txn: &T, ranges: BTreeMap<String, (u32, u32)>) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for (name, (clock, len)) in &ranges {
+            let story = crate::story_text(txn, name);
+            let lines = story.map_or_else(Vec::new, |story| crate::op::para_bounds(&story, txn));
+            digest.update((name.len() as u64).to_le_bytes());
+            digest.update(name);
+            let ends = lines.iter().map(|line| line.pilcrow);
+            for number in [*clock, *len, lines.len() as u32].into_iter().chain(ends) {
+                digest.update(number.to_le_bytes());
+            }
+        }
+        Self {
+            ranges,
+            digest: digest.finalize().into(),
+        }
+    }
 }
 
 type SeedRawMarks = Vec<(usize, crate::ResolvedRawMark)>;
@@ -936,6 +972,53 @@ impl SourceIndex {
                 .is_some_and(|xml| xml.contains(FIELD_DATA))
         };
         *part.field_data.get_or_init(read)
+    }
+
+    fn holds_any_field_data(&self) -> bool {
+        self.parts.iter().any(|part| self.holds_field_data(part))
+    }
+
+    /// [`Self::field_source`] of `document`, whose stories were just filled from this file, and
+    /// where they are.
+    pub(crate) fn field_source_of(
+        &self,
+        document: &EditingDoc,
+        ranges: &HashMap<String, (u32, u32)>,
+    ) -> Option<(String, Fills)> {
+        // Whoever joins such a one fills it alike, with a number that comes from the file.
+        let seed = document.client_id() >= crate::SEED_CLIENT_START;
+        if seed || !self.holds_any_field_data() {
+            return None;
+        }
+        let ranges = ranges.iter().map(|(name, range)| (name.clone(), *range));
+        let fills = Fills::read(&document.yrs_doc().transact(), ranges.collect());
+        let entry = self.field_source(document.yrs_doc().client_id(), &fills)?;
+        Some((entry, fills))
+    }
+
+    /// What `opener` leaves in a document it filled from this file, for others to tell whether they
+    /// hold the same one: 128 bits of the parts a save takes the data of fields from, of who filled
+    /// it, and of where its units are. `None` for a file without such data.
+    fn field_source(&self, opener: yrs::block::ClientID, fills: &Fills) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let parts = self.parts.iter().filter(|part| self.holds_field_data(part));
+        let mut parts: Vec<_> = parts.collect();
+        if parts.is_empty() {
+            return None;
+        }
+        parts.sort_unstable_by_key(|part| &part.uri);
+        let mut digest = Sha256::new();
+        digest.update(opener.get().to_le_bytes());
+        digest.update(fills.digest);
+        for part in parts {
+            // Two headers can change places without a change in either.
+            digest.update((part.roots.len() as u64).to_le_bytes());
+            for name in part.roots.iter().chain([&part.uri, &part.sha256]) {
+                digest.update((name.len() as u64).to_le_bytes());
+                digest.update(name);
+            }
+        }
+        Some(URL_SAFE_NO_PAD.encode(&digest.finalize()[..16]))
     }
 
     fn part_xml(&self, part: &SourcePart) -> Option<String> {
@@ -1469,6 +1552,9 @@ impl SourceIndex {
         let stories = story_states_within(&scratch, &txn, None).unwrap_or_default();
         let mut seeded = scratch.live_save_seed_states(stories);
         seeded.raw_marks = selective.then(|| scratch.save_raw_marks(&txn));
+        seeded.fills = (scratch.source_metadata())
+            .filter(|_| (scratch.source_index()).is_some_and(|file| file.holds_any_field_data()))
+            .map(|metadata| Fills::read(&txn, metadata.seed_identities()));
         seeded
     }
 
@@ -4263,9 +4349,25 @@ impl EditingDoc {
         self.projection.lock().unwrap().reset_opening();
         let generation = generation.map_or_else(|| fresh_generation(self), str::to_owned);
         let mut txn = self.transact_for(&EditCtx::system(""));
-        txn.get_map(SESSION)
-            .expect("session root is declared by EditingDoc::new")
-            .insert(&mut txn, GENERATION, generation);
+        let session = txn
+            .get_map(SESSION)
+            .expect("session root is declared by EditingDoc::new");
+        session.insert(&mut txn, GENERATION, generation);
+        // Behind all else an opening writes: a version that does not know the entry ends one short.
+        // Beside the text of another session the entry is theirs to leave.
+        let own = crate::story_text(&txn, "body").is_some_and(|body| {
+            let client = self.yrs_doc().client_id();
+            matches!(AsRef::<Branch>::as_ref(&body).id(), BranchID::Nested(id) if id.client == client)
+        });
+        let filled = self.source_metadata().filter(|_| own);
+        let filled = filled
+            .as_ref()
+            .and_then(|source| source.field_source.as_ref());
+        if let Some((entry, _)) = filled {
+            if crate::map_string(&session, &txn, FIELD_SOURCE).as_ref() != Some(entry) {
+                session.insert(&mut txn, FIELD_SOURCE, entry.as_str());
+            }
+        }
     }
 
     #[cfg(any(
@@ -5141,6 +5243,7 @@ impl EditingDoc {
                 .map(|metadata| metadata.patch_table_styles().clone())
                 .unwrap_or_default(),
             raw_marks: None,
+            fills: None,
         }
     }
 
@@ -5828,8 +5931,9 @@ impl EditingDoc {
             first
         };
         let living = OnceCell::new();
-        // What this session wrote into a story when it opened the file. It alone keeps that, and
-        // nothing else tells it: a guest, a restored state and a copy of the document do without.
+        // What was written into a story when the file was opened. The session that did so keeps that,
+        // and so does one that joined by filling a seed of the same file.
+        // Another one knows it too if it holds the same file, which the entry of the first tells.
         let nested = |branch: &Branch| match branch.id() {
             BranchID::Nested(id) => Some(id),
             BranchID::Root(_) => None,
@@ -5837,9 +5941,33 @@ impl EditingDoc {
         let filled = |name: &str| {
             let (clock, len) = metadata.as_ref()?.seed_identity(name)?;
             let story = nested(crate::story_text(&txn, name)?.as_ref())?;
-            let own = story.client.get() == self.client_id() && story.clock < clock;
+            let client = story.client.get();
+            let own = (client == self.client_id() || self.joined_as_seeded(client))
+                && story.clock < clock;
             let first = yrs::ID::new(story.client, clock);
             own.then_some(crate::provenance::Fill { first, len })
+        };
+        let same_file = RefCell::new(HashMap::new());
+        let filled = |name: &str| {
+            let told = || {
+                // A session that filled a document itself and then met this one noted them as well.
+                let noted = metadata.as_ref().and_then(|own| own.field_source.as_ref());
+                let read = || source.seed_states.get()?.fills.as_ref();
+                let fills = noted.map(|(_, fills)| fills).or_else(read)?;
+                let (clock, len) = *fills.ranges.get(name)?;
+                let story = nested(crate::story_text(&txn, name)?.as_ref())?;
+                let same = || {
+                    let entry = crate::map_string(&txn.get_map(SESSION)?, &txn, FIELD_SOURCE);
+                    Some(entry? == source.field_source(story.client, fills)?)
+                };
+                let mut known = same_file.borrow_mut();
+                let same = *known
+                    .entry(story.client)
+                    .or_insert_with(|| same() == Some(true));
+                let first = yrs::ID::new(story.client, clock);
+                (same && story.clock < clock).then_some(crate::provenance::Fill { first, len })
+            };
+            filled(name).or_else(told)
         };
         let shown_changes = RefCell::new(HashMap::new());
         let unread = self.unread_headers(&source, &live);

@@ -4438,6 +4438,14 @@ fn splice_story_part_inner(
         let opened = super::permissions::opened(&source, &output, recorded, placed, &merged, &lost);
         let mut opened = match opened {
             Some(opened) => opened,
+            // Without the plan for the tables the same text is written, with all its markers. One that
+            // stands beside a line may take in what was joined to that line.
+            None if short => {
+                let beside = super::permissions::beside_lines(&source)?;
+                let mut opened = super::permissions::for_columns(&output)?;
+                opened.retain(|id| beside.contains(id));
+                opened
+            }
             None if placed => {
                 let mut opened = super::permissions::for_columns(&output)?;
                 opened.extend(lost);

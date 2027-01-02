@@ -187,6 +187,7 @@
       "findNextTitle": "Find Next (Enter)",
       "matchCount": "{current} of {total} matches",
       "noResults": "No results found",
+      "notChanged": "Matches that could not be changed: {count}",
       "replaceLabel": "Replace:",
       "replacePlaceholder": "Enter replacement text...",
       "replaceAriaLabel": "Replace text",

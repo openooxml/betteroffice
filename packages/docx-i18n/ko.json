@@ -187,6 +187,7 @@
       "findNextTitle": "다음 찾기 (Enter)",
       "matchCount": "{total}개 중 {current}번째 일치",
       "noResults": "검색 결과가 없습니다",
+      "notChanged": "변경할 수 없는 일치 항목: {count}개",
       "replaceLabel": "바꿀 내용:",
       "replacePlaceholder": "바꿀 텍스트를 입력하세요...",
       "replaceAriaLabel": "텍스트 바꾸기",

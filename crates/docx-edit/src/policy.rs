@@ -242,6 +242,13 @@ impl Ownership {
         self.owners.contains_key(story)
     }
 
+    /// Whether the nearest content control around `story` locks its contents, and `None` where the
+    /// owners cannot be told.
+    pub fn locks(&self, story: &str) -> Option<bool> {
+        let chain = self.chain(story).ok()?;
+        Some(deciding(&chain).is_some_and(Owner::content_locked))
+    }
+
     /// The owners of `story`, nearest first; errors on a cycle, excessive nesting, or when
     /// more than one container references `story` or a story owning it.
     pub fn chain(&self, story: &str) -> Result<Vec<&Owner>, (EditFailureCode, String)> {
@@ -312,9 +319,7 @@ pub(crate) fn content_locked_around<T: ReadTxn>(doc: &EditingDoc, txn: &T, story
             Some((_, owner)) if owner.decides() => return owner.content_locked(),
             Some((parent, _)) => current = parent,
             None => {
-                return Ownership::build(doc, txn)
-                    .chain(current)
-                    .is_ok_and(|chain| deciding(&chain).is_some_and(Owner::content_locked));
+                return Ownership::build(doc, txn).locks(current) == Some(true);
             }
         }
     }

@@ -99,6 +99,19 @@ impl EditSessionCore {
         outcome_json(&outcome).map_err(EngineError::message)
     }
 
+    /// Replaces many places as one step, all or none:
+    /// `{"expectVersion","targets","text","suggest"?}` ->
+    /// `{"ok":true,"version","applied","replaced","kept","changedStories"}`.
+    pub fn replace_places_json(&self, request: &str) -> EngineResult<String> {
+        let request = serde_json::from_str(request).map_err(EngineError::message)?;
+        let outcome = self
+            .engine
+            .doc()
+            .replace_places(&request, &self.undo)
+            .map_err(EngineError::message)?;
+        outcome_json(&outcome).map_err(EngineError::message)
+    }
+
     /// The headings of `story` in document order, classified as the structured export
     /// classifies them: `[{"paraId","heading":{"outlineLevel","source"}}]`.
     pub fn headings_json(&self, story: &str) -> EngineResult<String> {

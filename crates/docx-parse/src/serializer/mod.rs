@@ -27,6 +27,7 @@ pub mod s13;
 pub mod sdt;
 pub mod section;
 mod section_patch;
+mod settings_patch;
 pub mod shape_edit;
 mod single_marks;
 mod smart_art;

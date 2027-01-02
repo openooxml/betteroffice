@@ -1660,7 +1660,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         onFindNext={() => { search.host.searchNext(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onFindPrevious={() => { search.host.searchPrevious(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onReplace={(text) => search.replace(text).then(count => count > 0).catch((error) => { reportRecoverableError(error); return false; })}
-        onReplaceAll={async (query, text, options) => { try { await search.find(query, options); return await search.replace(text, true); }
+        onReplaceAll={async (query, text, options) => { try { return await search.replaceAll(query, options, text); }
           catch (error) { reportRecoverableError(error instanceof Error ? error : new Error(String(error))); return 0; } }} /></>} fileInputs={<><input ref={fileIO.imageInput} type="file" accept="image/*" hidden data-testid="docx-image-input" onChange={fileIO.imageChange} /><input ref={fileIO.input} type="file" accept=".docx" hidden data-testid="docx-file-input" onChange={fileIO.change} /></>}
       loadingIndicator={opening && (!shellState.previewPainted || typingPaused) ? <>
         {!shellState.previewPainted && (loadingIndicator ?? <DefaultLoadingIndicator />)}

@@ -187,6 +187,7 @@
       "findNextTitle": "Nächstes suchen (Eingabe)",
       "matchCount": "{current} von {total} Treffern",
       "noResults": "Keine Ergebnisse gefunden",
+      "notChanged": "Treffer, die nicht geändert werden konnten: {count}",
       "replaceLabel": "Ersetzen durch:",
       "replacePlaceholder": "Ersetzungstext eingeben...",
       "replaceAriaLabel": "Ersetzungstext",
