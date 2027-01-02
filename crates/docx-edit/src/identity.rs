@@ -6594,7 +6594,7 @@ impl EditingDoc {
                         (RefCell::new(HashMap::new()), Vec::new());
                     let other_fields = |ordinal: u32| told.contains(&ordinal);
                     // Why each such line cannot be written from the source of the one in front.
-                    let mut refused = HashMap::new();
+                    let mut front_refused = HashMap::new();
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
@@ -6935,7 +6935,7 @@ impl EditingDoc {
                                     }
                                 }
                                 Err(reason) if !edited.contains(&own) => {
-                                    refused.insert(own, reason);
+                                    front_refused.insert(own, reason);
                                 }
                                 _ => {}
                             }
@@ -6993,18 +6993,6 @@ impl EditingDoc {
                         }
                         told.lines.sort_unstable_by_key(|(at, ..)| *at);
                     }
-                    for line in &mut spliced.legacy_paragraphs {
-                        line.front = front_of(line.ordinal).map(|front| front.ordinal);
-                        // Its own reason may write the whole part where that of the one in front
-                        // does not.
-                        let whole = crate::paragraph_patch_plan::writes_whole_part;
-                        if let Some(reason) = refused.remove(&line.ordinal)
-                            && whole(line)
-                            && !whole(&reason)
-                        {
-                            (line.code, line.detail) = (reason.code, reason.detail);
-                        }
-                    }
                     // A line written for what its fields held keeps the reason its own edit gives.
                     spliced
                         .format_only
@@ -7020,19 +7008,31 @@ impl EditingDoc {
                         spliced.format_only.iter().all(|ordinal| {
                             let patch = patches.get(ordinal).copied();
                             !rewrite_loses_source_runs(&[*ordinal], holds_more_than_words)
-                                || patch.zip(source_at(*ordinal)).is_some_and(
-                                    |(patch, (source, start))| {
-                                        source.patched(start, patch, depth).is_some()
-                                    },
-                                )
+                                || patch.is_some_and(|patch| {
+                                    source_at(patch.front.unwrap_or(*ordinal)).is_some_and(
+                                        |(source, start)| {
+                                            source.patched(start, patch, depth).is_some()
+                                        },
+                                    )
+                                })
                         })
                     };
                     let mut refused = spliced.legacy_paragraphs.iter();
                     let alone = refused.any(crate::paragraph_patch_plan::is_alone)
                         && !every
                         && keeps_formats();
-                    for legacy in &mut spliced.legacy_paragraphs {
-                        crate::paragraph_patch_plan::settle(legacy, alone);
+                    for line in &mut spliced.legacy_paragraphs {
+                        use crate::paragraph_patch_plan::{settle, writes_whole_part as whole};
+                        settle(line, alone);
+                        line.front = front_of(line.ordinal).map(|front| front.ordinal);
+                        // Its own reason may write the whole part where that of the one in front
+                        // does not.
+                        if let Some(mut reason) = front_refused.remove(&line.ordinal) {
+                            settle(&mut reason, alone);
+                            if whole(line) && !whole(&reason) {
+                                (line.code, line.detail) = (reason.code, reason.detail);
+                            }
+                        }
                     }
                     let legacy = spliced.legacy_paragraphs.iter_mut();
                     for legacy in legacy.filter(|legacy| told.contains(&legacy.ordinal)) {

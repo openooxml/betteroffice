@@ -915,6 +915,24 @@ for (const [who, accepts, saves] of [['one person alone', 0, 0], ['one of two, w
   }, 30_000);
 }
 
+for (const [what, tag] of [['a line break', '<w:br/>'], ['a picture', '<w:drawing>']] as const) for (const beside of ['', 'beside text only some may edit'] as const) for (const one of [true, false])
+  (one ? test : shared)(`every other line stays as it was when ${what} goes into a line joined with a section's last line that has a comment${beside && `, ${beside}`}, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`${beside && open(line(6, 'Passage'))}<w:p w14:paraId="10000005">${text('Front')}</w:p>`));
+    const xml = await opened.file('word/document.xml')!.async('string');
+    opened.file('word/document.xml', xml.replace(text('Second'), `${note('RangeStart')}${text('Second')}${noted}`));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const at = { story: 'body', paraId: session.paragraphs('body').find(line => line.text.startsWith('Front'))!.paraId, offset: 2 };
+      if (what === 'a picture') session.insertImage(at, { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 10, height: 10 });
+      else session.insertLineBreak(at);
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      for (const kept of [tag, section(1300, 'rId7', 3), note('RangeStart'), note('RangeEnd'), note('Reference'), ...(beside ? ['<w:permStart ', '<w:permEnd '] : [UNKNOWN])])
+        expect([kept, saved.split(kept).length]).toEqual([kept, 2]);
+    } finally { session.destroy(); }
+  }, 30_000);
+
 /** What goes from the file unless the line that holds it is written from its own source. */
 const HELD_IN_FRONT: Record<string, [line: string, kept: string]> = {
   ...Object.fromEntries(Object.entries(SUGGESTED).map(([name, [suggested, kept]]) => [`${name} somebody suggests`, [text('See') + INSERTED(suggested), kept]])),
