@@ -11,7 +11,6 @@ import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
-import { addedFootnoteIds } from './addedFootnotes';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -1439,7 +1438,7 @@ function inlineContentForItem(
     case 'break':
       return { type: 'run', content: [{ type: 'break' }] };
     case 'tab':
-      return tabRun(item.attributes, format);
+      return atomRun({ type: 'tab' }, item.attributes, format);
     case 'image':
       return imageRunFromPayload(item.payload);
     case 'horizontalRule':
@@ -1463,29 +1462,24 @@ function inlineContentForItem(
       return inlineSdtFromPayload(item.payload, recovery, format);
     case 'noteRef': {
       const footnote = item.payload.footnoteRefId;
-      const endnote = item.payload.endnoteRefId;
-      return {
-        type: 'run',
-        // A reference from the file is written bare; one to an added note keeps its style.
-        ...(footnote !== undefined && recovery.addedNotes.has(Number(footnote)) ? { formatting: format(item.attributes) } : {}),
-        content: [
-          footnote !== undefined
-            ? { type: 'footnoteRef', id: revisionId(footnote) }
-            : { type: 'endnoteRef', id: revisionId(endnote) },
-        ],
-      };
+      const type = footnote !== undefined ? 'footnoteRef' : 'endnoteRef';
+      const id = revisionId(footnote ?? item.payload.endnoteRefId);
+      // All numbers read alike: which run of the file is its own only the note can tell.
+      const _sourceRunFormatting = recovery.noteRuns.get(`${type}:${id}`)?.formatting;
+      return atomRun({ type, id }, { ...item.attributes, _sourceRunFormatting }, format);
     }
     default:
       return null;
   }
 }
 
-function tabRun(attributes: Attrs, format: RunFormatter): Run {
+/** The run of a tab or a note reference, with its own properties as a run of text has them. */
+function atomRun(content: RunContent, attributes: Attrs, format: RunFormatter): Run {
   const formatting = format(attributes);
   return {
     type: 'run',
     ...runPropertyChanges(attributes, format),
-    content: [{ type: 'tab' }],
+    content: [content],
     ...(Object.keys(formatting).length > 0 ? { formatting } : {}),
     ...directionScopes(attributes),
   };
@@ -1498,7 +1492,7 @@ function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inCont
     child = inlineSdtContent(ordinary ? [ordinary] : [])[0] ?? { type: 'run', content: [] };
   } else if (item.kind === 'embed' && item.embedKind === 'sdt') child = inlineSdtFromPayload(item.payload, recovery, format);
   else if (item.kind === 'embed' && item.embedKind === 'image') child = imageRunFromPayload(item.payload);
-  else if (item.kind === 'embed' && item.embedKind === 'tab') child = tabRun(item.attributes, format);
+  else if (item.kind === 'embed' && item.embedKind === 'tab') child = atomRun({ type: 'tab' }, item.attributes, format);
   else if (item.kind === 'embed' && item.embedKind === 'horizontalRule')
     child = horizontalRuleRun(item.payload, item.attributes, format);
   else if (item.kind === 'embed' && item.embedKind === 'shape')
@@ -1551,7 +1545,7 @@ function addToHyperlink(
   if (item.kind === 'text') child = createTextRun(item.text, item.attributes, format);
   else if (item.embedKind === 'break') {
     child = { type: 'run', content: [{ type: 'break' }] };
-  } else if (item.embedKind === 'tab') child = tabRun(item.attributes, format);
+  } else if (item.embedKind === 'tab') child = atomRun({ type: 'tab' }, item.attributes, format);
   else if (item.embedKind === 'horizontalRule') {
     child = horizontalRuleRun(item.payload, item.attributes, format);
   } else if (item.embedKind === 'image') child = imageRunFromPayload(item.payload);
@@ -4187,9 +4181,9 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story, and the footnotes its file does not have. */
+/** Chart placements recoverable from the base document, keyed per story, and the runs of its note numbers. */
 interface ChartRecovery {
-  addedNotes: ReadonlySet<number>;
+  noteRuns: ReadonlyMap<string, Run>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -5264,9 +5258,10 @@ class SaveContext {
   private readonly hasCommentReferenceStyle: boolean;
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
+  /** By type and ID. Word opens no file with two numbers of one note. */
+  private readonly noteRuns = new Map<string, Run>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
-  private readonly addedNotes: ReadonlySet<number>;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
   /** Per comment, whether this save writes its source range across stories whole. */
   private readonly whole = new Map<number, boolean>();
@@ -5334,6 +5329,7 @@ class SaveContext {
           if (entry.type === 'commentReference' && entry.id !== undefined) {
             this.referenceRuns.set(entry.id, run);
           }
+          if (entry.type === 'footnoteRef' || entry.type === 'endnoteRef') this.noteRuns.set(`${entry.type}:${entry.id}`, run);
         }
       }
     }
@@ -5344,7 +5340,6 @@ class SaveContext {
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
-    this.addedNotes = addedFootnoteIds(base);
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
     const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
     this.repliedWithoutRange = new Set(
@@ -6035,7 +6030,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
-      addedNotes: this.addedNotes,
+      noteRuns: this.noteRuns,
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),

@@ -371,3 +371,19 @@ test('structure check cost on a large document', async () => {
   expect(warm.structure!.ok).toBe(true);
   console.log(`VERIFY-COST paragraphs=4000 plain=${plainMs.toFixed(0)}ms structure-first=${checkedMs.toFixed(0)}ms structure-warm=${warmMs.toFixed(0)}ms compare=${warm.structure!.ms}ms`);
 }, 120_000);
+
+test('the lines of a control that holds text alone may be saved as one paragraph', async () => {
+  const held = (kind: string, lines: string) => `<w:sdt><w:sdtPr>${kind}</w:sdtPr><w:sdtContent>${lines}</w:sdtContent></w:sdt><w:p/>`;
+  const two = '<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>';
+  const one = '<w:p><w:r><w:t>One</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Two</w:t></w:r></w:p>';
+  const model = (paragraphs: number) => counts({}, { paragraphs, drawings: 0, controls: 1 });
+  const lost = async (kind: string, lines: [string, string], paragraphs: [number, number]) => {
+    const [from, to] = await Promise.all(lines.map(line => source(held(kind, line))));
+    return (await compareDocxStructure(from!, to!, model(paragraphs[0]), model(paragraphs[1]))).lost;
+  };
+  const single = '<w:p><w:r><w:t>One</w:t></w:r></w:p>';
+  expect(await lost('<w:text/>', [two, one], [3, 3])).toEqual([]);
+  expect(await lost('<w:text/>', [single, one], [2, 3])).toEqual([]);
+  expect(await lost('', [two, one], [3, 3])).toHaveLength(1);
+  expect(await lost('<w:text/>', [two, single], [3, 3])).toHaveLength(1);
+});

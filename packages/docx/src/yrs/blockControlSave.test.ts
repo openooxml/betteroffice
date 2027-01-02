@@ -57,7 +57,7 @@ const targetRange = (session: YrsSession): Range => {
 };
 const SIBLING = '<w:p w:rsidR="00DD0000" w:rsidRDefault="00DD0000"><w:proofErr w:type="spellStart"/><w:r w:rsidR="00DD0001"><w:rPr><w:noProof/></w:rPr><w:t>Sibling</w:t></w:r><w:proofErr w:type="spellEnd"/></w:p>';
 const sdt = (content: string, properties = '<w:id w:val="5"/><w:alias w:val="Field"/><w:tag w:val="field"/>') => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
-const BOUND = '<w:id w:val="6"/><w:dataBinding w:xpath="/root[1]/name[1]" w:storeItemID="{11111111-2222-3333-4444-555555555555}"/><w:text/>';
+const BOUND = '<w:id w:val="6"/><w:dataBinding w:xpath="/root[1]/name[1]" w:storeItemID="{11111111-2222-3333-4444-555555555555}"/>';
 const cellOf = (content: string) => TABLE.replace(/<w:p>[\s\S]*?<\/w:p>(?=<\/w:tc>)/, content);
 
 const CONTROLS: Array<[string, string]> = [

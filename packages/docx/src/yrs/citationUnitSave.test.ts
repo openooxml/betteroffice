@@ -58,6 +58,18 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
     return { cited: cited(documentXml(new Uint8Array(bytes))), named };
   };
   const ONE = '[1]=[1]+[1]', TWO = '[2]=[2]+[2]', THREE = '(3)=(3)+(3)', NINES = ['(9)=nine+nine', '(9)=ninth+ninth'];
+
+  test.each(['who opened the file', 'who joined'])('a letter in one line leaves the bytes of all others, the line ends in their data too: %s', async (who) => {
+    const source = sourceOf(false), opener = await open(undefined, source), session = who === 'who joined' ? await open(opener, source) : opener;
+    for (const typed of [1, 4]) {
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[typed]!.paraId, offset: 0 }, 'X');
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const written = documentXml(new Uint8Array(bytes)).split('</w:p>'), before = documentXml(source).split('</w:p>');
+      const kept = (lines: string[]) => lines.filter((_, index) => index !== 1 && (typed === 1 || index !== 4));
+      expect(kept(written)).toEqual(kept(before));
+      expect(cited(written.join(''))).toEqual(cited(before.join('')));
+    }
+  });
   const own = [ONE, TWO, THREE, ...NINES];
   const at = (session: YrsSession, start: string, offset: number) => {
     const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith(start))!;

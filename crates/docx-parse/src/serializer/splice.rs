@@ -1621,18 +1621,24 @@ impl<'a> Fragment<'a> {
         names
     }
 
-    /// The bytes of each run of the fragment, in document order and at any depth, that holds a
-    /// note reference tag, with the names of the elements that enclose it.
-    fn note_reference_runs(&self) -> Vec<(Vec<&'a str>, &'a str)> {
-        let xml = self.xml;
+    /// Each run of the fragment, in document order and at any depth, that holds a note reference
+    /// tag.
+    fn note_reference_runs(&self) -> Vec<usize> {
         let holders = self.reference_holders();
         (0..self.elements.len())
             .filter(|index| holders[*index] && self.tag(*index).name == "w:r")
-            .map(|index| {
-                let bytes = &xml[self.elements[index].range.clone()];
-                (self.enclosing_names(index), bytes)
-            })
             .collect()
+    }
+
+    /// Whether the run `written_run` of `written` is the run `run` of this fragment with all of its
+    /// properties, and maybe more.
+    fn keeps_formatting(&self, run: usize, written: &Self, written_run: usize) -> bool {
+        let own = self.reference_run(run, true);
+        let rewritten = written.reference_run(written_run, true);
+        own.zip(rewritten)
+            .is_some_and(|((own, note), (now, same))| {
+                note == same && own.iter().all(|property| now.contains(property))
+            })
     }
 
     /// Whether the run `run` holds one note reference tag and otherwise only `w:rPr` and
@@ -1657,11 +1663,18 @@ impl<'a> Fragment<'a> {
 }
 
 /// Whether the runs of `written` that hold a note reference tag have, in document order, the
-/// bytes and the enclosing element names of those of `source`.
+/// enclosing element names of those of `source` and their bytes, or more formatting than they had.
 fn keeps_reference_runs(source: &str, written: &str) -> Option<bool> {
     let source = Fragment::new(source, tags(source)?)?;
     let written = Fragment::new(written, tags(written)?)?;
-    Some(source.note_reference_runs() == written.note_reference_runs())
+    let (runs, written_runs) = (source.note_reference_runs(), written.note_reference_runs());
+    let kept = |(&run, &written_run): (&usize, &usize)| {
+        let bytes = &source.xml[source.elements[run].range.clone()];
+        let same = bytes == &written.xml[written.elements[written_run].range.clone()];
+        source.enclosing_names(run) == written.enclosing_names(written_run)
+            && (same || source.keeps_formatting(run, &written, written_run))
+    };
+    Some(runs.len() == written_runs.len() && runs.iter().zip(&written_runs).all(kept))
 }
 
 /// The number of `w:ins` and of `w:del` elements the paragraph `written` would hold if each note
@@ -1748,27 +1761,36 @@ fn base_dropped_revisions(source: &str, written: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the element `counterpart` of `written` holds the runs of the element `element` of
-/// `source`, with or without their `w:rStyle`.
-fn same_reference_runs<'a>(
+/// Whether somebody formatted a reference in the element `counterpart` of `written`, which holds
+/// the runs of the element `element` of `source`, with or without their `w:rStyle`; `None` where
+/// it does not hold them, or one of them has less formatting.
+fn formats_references<'a>(
     source: &Fragment<'a>,
     element: usize,
     written: &Fragment<'a>,
     counterpart: usize,
-) -> bool {
+) -> Option<bool> {
     let runs = &source.elements[element].children;
     let written_runs = &written.elements[counterpart].children;
-    runs.len() == written_runs.len()
-        && runs.iter().zip(written_runs).all(|(&run, &written_run)| {
-            let rewritten = written.reference_run(written_run, true);
-            rewritten.is_some()
-                && (rewritten == source.reference_run(run, false)
-                    || rewritten == source.reference_run(run, true))
-        })
+    (runs.len() == written_runs.len()).then_some(())?;
+    let mut formats = false;
+    for (&run, &written_run) in runs.iter().zip(written_runs) {
+        let rewritten = written.reference_run(written_run, true);
+        rewritten.is_some().then_some(())?;
+        if rewritten != source.reference_run(run, false)
+            && rewritten != source.reference_run(run, true)
+        {
+            let kept = source.keeps_formatting(run, written, written_run);
+            kept.then_some(())?;
+            formats = true;
+        }
+    }
+    Some(formats)
 }
 
 /// The byte range in `written` of the counterpart of each of `revisions`, with the byte range in
-/// `source` that replaces it, ordered by position in `written`; `None` unless each revision is a
+/// `source` that replaces it, ordered by position in `written`, without those somebody formatted a
+/// reference in; `None` unless each revision is a
 /// child of the paragraph with a `w:id` no other of `revisions` of its name shares, and `written`
 /// holds exactly one element of its name and `w:id`, a child of the paragraph holding the same
 /// runs.
@@ -1804,11 +1826,11 @@ fn restorations(
         let (Some(counterpart), None) = (counterparts.next(), counterparts.next()) else {
             return None;
         };
-        if written.tag(counterpart).empty
-            || written_children.binary_search(&counterpart).is_err()
-            || !same_reference_runs(&source, element, &written, counterpart)
-        {
+        if written.tag(counterpart).empty || written_children.binary_search(&counterpart).is_err() {
             return None;
+        }
+        if formats_references(&source, element, &written, counterpart)? {
+            continue;
         }
         replacements.push((
             written.elements[counterpart].range.clone(),
@@ -7408,6 +7430,16 @@ mod tests {
             &revision("del", 1, &styled_reference("footnote")),
             &revision("del", 1, bold),
         );
+    }
+
+    #[test]
+    fn format_edit_writes_the_bold_of_a_reference_that_keeps_its_style() {
+        let bold = "<w:r><w:rPr><w:rStyle w:val=\"NoteReference\"/><w:b/></w:rPr><w:footnoteReference w:id=\"1\"/></w:r>";
+        let styled = styled_reference("footnote");
+        let source = format!("<w:p>{HEAD}{}{styled}</w:p>", revision("del", 1, &styled));
+        let written = format!("<w:p>{BOLD_HEAD}{}{bold}</w:p>", revision("del", 1, bold));
+        let result = format_edit(&source, &written).expect("the edit is written");
+        assert_eq!(result.into_owned(), written);
     }
 
     #[test]

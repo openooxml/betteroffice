@@ -4462,11 +4462,14 @@ fn build_paragraph(
     );
     let mut runs: Vec<XmlNode> = Vec::with_capacity(segments.len());
     let mut source_runs = source_runs.into_iter();
-    for element in source_runs.by_ref().take(front) {
+    for (element, segment) in source_runs.by_ref().take(front).zip(&segments) {
+        let element = sized_line_break(element, segment, &paragraph, prefixes);
         runs.push(XmlNode::Element(element));
     }
     runs.extend(rebuilt);
-    for element in source_runs.skip(tail_start - front) {
+    let tail = &segments[segments.len() - back..];
+    for (element, segment) in source_runs.skip(tail_start - front).zip(tail) {
+        let element = sized_line_break(element, segment, &paragraph, prefixes);
         runs.push(XmlNode::Element(element));
     }
     let position = paragraph
@@ -4478,6 +4481,59 @@ fn build_paragraph(
         .unwrap_or(paragraph.children.len());
     paragraph.children.splice(position..position, runs);
     paragraph
+}
+
+/// A run of the file as it is, or a line break with the size it was given: a line break draws
+/// nothing, but its size makes its line higher. One that holds anything but its properties stays as
+/// it is.
+fn sized_line_break(
+    mut element: XmlElement,
+    segment: &RunSegment<'_>,
+    paragraph: &XmlElement,
+    prefixes: &Prefixes,
+) -> XmlElement {
+    let source = parse_run_properties(element.child("rPr")).font_size_pt;
+    let size = segment.properties.font_size_pt;
+    let (true, Some(size)) = (segment.line_break && size != source, size) else {
+        return element;
+    };
+    let plain = is_drawing(&element, "br", &[&element, paragraph], prefixes)
+        && element.child_elements().count() < 2
+        && element.children.iter().all(|child| match child {
+            XmlNode::Element(own) => is_drawing(own, "rPr", &[own, &element, paragraph], prefixes),
+            XmlNode::Text(text) => text.trim().is_empty(),
+        });
+    if !plain {
+        return element;
+    }
+    if element.child_elements().next().is_none() {
+        let prefix = element.name.strip_suffix("br").unwrap_or_default();
+        let properties = XmlNode::Element(XmlElement::new(format!("{prefix}rPr")));
+        element.children.insert(0, properties);
+    }
+    if let Some(properties) = element.child_mut("rPr") {
+        properties.set_attribute("sz", format_fixed(size * 100.0));
+    }
+    element
+}
+
+/// Whether `element` is the DrawingML element `local`. Its prefix is the one a scope declares for it,
+/// the nearest first, or else the one the slide uses.
+fn is_drawing(
+    element: &XmlElement,
+    local: &str,
+    scopes: &[&XmlElement],
+    prefixes: &Prefixes,
+) -> bool {
+    let (prefix, name) = element.name.split_once(':').unwrap_or(("", &element.name));
+    let declaration = match prefix {
+        "" => "xmlns".to_owned(),
+        prefix => format!("xmlns:{prefix}"),
+    };
+    let declared = scopes
+        .iter()
+        .find_map(|scope| scope.attribute(&declaration));
+    name == local && declared.map_or(prefix == prefixes.drawing, |space| space == DRAWINGML_NS)
 }
 
 /// Target slice rebuilt onto one source run.

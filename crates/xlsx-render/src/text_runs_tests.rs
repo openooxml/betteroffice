@@ -7,7 +7,9 @@ use xlsx_model::{
     SheetId, VAlign, Workbook,
 };
 
-use crate::display_list::{DisplayList, DrawCmd, Rect, TextRun, TextRunBaseline, TextWrap};
+use crate::display_list::{
+    Align, DisplayList, DrawCmd, ReadingOrder, Rect, TextRun, TextRunBaseline, TextWrap,
+};
 use crate::{
     TextPiece, Viewport, build_display_list, build_display_list_with_text_runs, piece_places,
     run_pieces, wrap_run_lines,
@@ -275,7 +277,8 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
     assert_eq!(built, plain);
 }
 
-/// Each run as its first and last UTF-16 offset, whether it is bold, and its level.
+/// Each run as its first and last UTF-16 offset, whether it is bold, and its level, in a cell that
+/// reads from left to right.
 fn levels(stored: &str, bold: std::ops::Range<u32>) -> Vec<(u32, u32, bool, Option<u8>)> {
     let bytes = |unit: u32| {
         let units = stored.encode_utf16().take(unit as usize);
@@ -286,7 +289,15 @@ fn levels(stored: &str, bold: std::ops::Range<u32>) -> Vec<(u32, u32, bool, Opti
     let source = [rich_run(bytes(bold.start), bytes(bold.end), |style| {
         style.bold = Some(true);
     })];
-    let list = with_runs(&workbook(vec![("A1", text(stored))]), &[("A1", &source)]);
+    let mut workbook = workbook(vec![("A1", styled(stored, 0))]);
+    workbook.styles.cell_xfs.push(Xf {
+        alignment: Some(Alignment {
+            reading_order: Some(1),
+            ..Alignment::default()
+        }),
+        ..Xf::default()
+    });
+    let list = with_runs(&workbook, &[("A1", &source)]);
     let runs = runs_of(&list, stored).iter();
     runs.map(|run| (run.start, run.end, run.bold == Some(true), run.bidi_level))
         .collect()
@@ -1222,6 +1233,110 @@ fn wrapped_pieces_break_inside_the_second_run() {
             vec![("AB", 10.0, true, black)],
             vec![("CDE", 20.0, false, blue.clone())],
             vec![("FG", 20.0, false, blue)]
+        ]
+    );
+}
+
+/// The side and the order Excel 16.118 for Mac gives these cells.
+#[test]
+fn cells_with_right_to_left_letters_stand_and_read_as_in_excel() {
+    const LEFT: Align = Align::Left;
+    const RIGHT: Align = Align::Right;
+    let cell = |value: &str, alignment: Alignment| {
+        let mut workbook = workbook(vec![("A1", styled(value, 0))]);
+        workbook.styles.cell_xfs.push(Xf {
+            alignment: Some(alignment),
+            ..Xf::default()
+        });
+        let list = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();
+        let DrawCmd::Text {
+            align,
+            rtl,
+            reading_order,
+            explicit_align,
+            ..
+        } = command(&list, value)
+        else {
+            unreachable!()
+        };
+        (*align, *rtl, *reading_order, *explicit_align)
+    };
+    for (value, side, rtl, turned) in [
+        ("שלום abc!", RIGHT, true, true),
+        (" שלום abc", RIGHT, true, true),
+        ("عام 2027 abc", RIGHT, true, true),
+        ("שלום abc!\nabc שלום!", RIGHT, true, true),
+        ("1 שלום abc", RIGHT, false, true),
+        ("١٢ שלום!", RIGHT, false, true),
+        ("(שלום) abc", LEFT, false, true),
+        ("$5 שלום", LEFT, false, true),
+        ("- שלום", LEFT, false, true),
+        ("abc שלום", LEFT, false, true),
+        ("١٢ abc!", LEFT, false, true),
+        ("12", LEFT, false, false),
+        ("plain", LEFT, false, false),
+    ] {
+        let ordered = |reading_order| Alignment {
+            reading_order,
+            ..Alignment::default()
+        };
+        for context in [None, Some(0)] {
+            let own = (side, rtl, None, false);
+            assert_eq!(cell(value, ordered(context)), own, "{value}");
+        }
+        let own = (side, false, Some(ReadingOrder::Ltr), false);
+        assert_eq!(cell(value, ordered(Some(1))), own, "{value}");
+        let own = (side, turned, Some(ReadingOrder::Rtl), false);
+        assert_eq!(cell(value, ordered(Some(2))), own, "{value}");
+    }
+    for (h, rotation, side, is_set) in [
+        (Some(HAlign::General), None, RIGHT, false),
+        (Some(HAlign::Left), None, LEFT, true),
+        (Some(HAlign::Center), None, Align::Center, true),
+        (Some(HAlign::Right), None, RIGHT, true),
+        (Some(HAlign::Justify), None, RIGHT, false),
+        (Some(HAlign::Fill), None, RIGHT, false),
+        (None, Some(45), LEFT, false),
+        (None, Some(90), RIGHT, false),
+    ] {
+        let alignment = Alignment {
+            h,
+            text_rotation: rotation,
+            ..Alignment::default()
+        };
+        let own = (side, true, None, is_set);
+        assert_eq!(cell("שלום abc!", alignment), own, "{h:?}");
+    }
+}
+
+#[test]
+fn a_long_right_to_left_text_runs_over_the_empty_cells_to_its_left() {
+    let long = "שלום ".repeat(30);
+    let workbook = workbook(vec![("C1", text(&long))]);
+    let list = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();
+    let DrawCmd::Text { x, clip, .. } = command(&list, &long) else {
+        unreachable!()
+    };
+    assert_eq!((clip.x, clip.x + clip.w), (0.0, 192.0));
+    assert_eq!(*x, 190.0);
+}
+
+#[test]
+fn styled_runs_take_their_levels_from_the_order_of_the_cell() {
+    let red = [rich_run(0, 8, |style| style.color = colour("FF0000"))];
+    let workbook = workbook(vec![("A1", text("שלום abc!"))]);
+    let list = with_runs(&workbook, &[("A1", &red)]);
+    let levels: Vec<_> = runs_of(&list, "שלום abc!")
+        .iter()
+        .map(|run| (run.start, run.end, run.bidi_level))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            (0, 4, Some(1)),
+            (4, 5, Some(1)),
+            (5, 8, Some(2)),
+            (8, 9, Some(1))
         ]
     );
 }

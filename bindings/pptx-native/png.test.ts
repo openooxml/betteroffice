@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
@@ -79,6 +80,51 @@ test('native pptx PNG rejects a slide with a picture it cannot draw', async () =
     renderer.registerFont('Arial', false, false, font);
     expect(() => slidePng(renderer, document, 0, 1)).toThrow('png-picture-unavailable: 1 picture(s) on this slide could not be drawn');
     expect(slidePng(renderer, document, 1, 1).length).toBeGreaterThan(8);
+  } finally {
+    renderer.free();
+    document.free();
+  }
+});
+
+/** A PNG of one color. */
+function solidPng(width: number, height: number, color: number[]): Uint8Array {
+  const chunk = (kind: string, data: Uint8Array) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [length, checksum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([1, 3], 8);
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    chunk('PLTE', Buffer.from(color)), chunk('IDAT', deflateSync(Buffer.alloc((1 + Math.ceil(width / 8)) * height))), chunk('IEND', Buffer.alloc(0))]));
+}
+
+test('native pptx PNG draws every one of eight photos of 12 megapixels', async () => {
+  const colors = Array.from({ length: 8 }, (_, index) => [index * 30, 200 - index * 20, 90 + index * 10]);
+  const zip = await JSZip.loadAsync(bytes());
+  const [path, links] = ['ppt/slides/slide1.xml', 'ppt/slides/_rels/slide1.xml.rels'];
+  const slide = await zip.file(path)!.async('string');
+  const picture = (index: number) => `<p:pic><p:nvPicPr><p:cNvPr id="${index + 2}" name="Photo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>` +
+    `<p:blipFill><a:blip r:embed="photo${index}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${index * 952_500}" y="0"/>` +
+    '<a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  zip.file(path, slide.replace(/(<\/p:grpSpPr>)[\s\S]*(<\/p:spTree>)/, `$1${colors.map((_, index) => picture(index)).join('')}$2`));
+  const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
+  zip.file(links, (await zip.file(links)!.async('string')).replace('</Relationships>',
+    `${colors.map((_, index) => `<Relationship Id="photo${index}" Type="${type}" Target="../media/photo${index}.png"/>`).join('')}</Relationships>`));
+  for (const [index, color] of colors.entries()) zip.file(`ppt/media/photo${index}.png`, solidPng(4000, 3000, color));
+  const document = raw.PptxDocument.openCollaborative(await zip.generateAsync({ type: 'uint8array' }), 413);
+  const renderer = new raw.PptxRenderer();
+  try {
+    const font = new Uint8Array(readFileSync(new URL('../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
+    renderer.registerFont('Arial', false, false, font);
+    const png = slidePng(renderer, document, 0, 1);
+    const width = Buffer.from(png).readUInt32BE(16);
+    const pixels = pngPixels(png);
+    expect(colors.map((_, index) => [...pixels.subarray((50 * width + index * 100 + 50) * 4).subarray(0, 3)])).toEqual(colors);
   } finally {
     renderer.free();
     document.free();

@@ -1025,6 +1025,18 @@ describe('Canvas2D text runs', () => {
     expect(fills[2]![2]).toBeGreaterThan(fills[0]![2] as number);
   });
 
+  it('draws a cell whose lines run from right to left in that direction', () => {
+    const wrap = { width: 400, lineHeight: 16, valign: 'top' } as const;
+    for (const cmd of [{}, { wrap }, { rotationDeg: 45 }, { align: 'right' as const }]) {
+      const text = 'שלום abc!';
+      const { calls } = record({ text, rtl: true, ...cmd });
+      const turned = calls.findIndex(([, name, value]) => name === 'direction' && value === 'rtl');
+      expect(turned).toBeGreaterThan(-1);
+      expect(turned).toBeLessThan(calls.findIndex(([name]) => name === 'fillText'));
+      expect(record({ text, ...cmd }).calls.some(([, name]) => name === 'direction')).toBe(false);
+    }
+  });
+
   it('paints right-to-left text whose runs carry no level as without runs', () => {
     for (const text of ['שלום עולם', 'abc אבג 123', 'مرحبا']) {
       expect(record({ text, runs: [redBold] }).calls).toEqual(record({ text }).calls);

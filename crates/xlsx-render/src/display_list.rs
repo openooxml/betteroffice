@@ -24,6 +24,14 @@ pub enum TextValign {
     Bottom,
 }
 
+/// The direction a cell sets for the lines of its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadingOrder {
+    Ltr,
+    Rtl,
+}
+
 /// wrapped cell text: the painter breaks the run into lines no wider than
 /// `width` and steps their baselines by `line_height`, the block anchored by
 /// `valign` on the single-line baseline `y`. `max_lines` is the most lines the
@@ -275,6 +283,15 @@ pub enum DrawCmd {
         rotation_valign: Option<TextValign>,
         #[serde(default, skip_serializing_if = "is_false")]
         stacked: bool,
+        /// whether each line of the text runs from right to left.
+        #[serde(default, skip_serializing_if = "is_false")]
+        rtl: bool,
+        /// the reading order the cell sets; absent when its text decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading_order: Option<ReadingOrder>,
+        /// whether the cell sets the side its text stands at; otherwise its value decides.
+        #[serde(default, skip_serializing_if = "is_false")]
+        explicit_align: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wrap: Option<TextWrap>,
         /// spans of `text` in fonts of their own; empty when the cell has no
@@ -542,6 +559,9 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 rotation_box,
                 rotation_valign,
                 stacked,
+                rtl,
+                reading_order,
+                explicit_align,
                 wrap,
                 runs,
             } => DrawCmd::Text {
@@ -571,6 +591,9 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 rotation_box: rotation_box.map(|rect| scale_rect(rect, factor)),
                 rotation_valign,
                 stacked,
+                rtl,
+                reading_order,
+                explicit_align,
                 wrap: wrap.map(|wrap| TextWrap {
                     width: wrap.width * factor,
                     line_height: wrap.line_height * factor,
@@ -805,6 +828,9 @@ mod tests {
                     rotation_box: None,
                     rotation_valign: None,
                     stacked: false,
+                    rtl: false,
+                    reading_order: None,
+                    explicit_align: false,
                     wrap: Some(TextWrap {
                         width: 8.0,
                         line_height: 18.0,
@@ -1051,6 +1077,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: Some(TextWrap {
                 width: 8.0,
                 line_height: 18.0,

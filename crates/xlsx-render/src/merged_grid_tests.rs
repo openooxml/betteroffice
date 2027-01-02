@@ -2672,7 +2672,7 @@ mod lookup_bounds {
                     underline: font.is_some_and(|f| f.underline),
                     underline_style: font.and_then(|f| f.underline_style),
                 };
-                let align = resolve_align(xf.h, &ghost.alignment_value);
+                let align = resolve_align(xf, &ghost.alignment_value);
                 emit_ghost(&mut commands, ghost, bx(at).unwrap(), font, align);
             }
         }

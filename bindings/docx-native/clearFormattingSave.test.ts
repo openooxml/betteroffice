@@ -462,7 +462,7 @@ for (const [engine, yrs] of [['wasm', wasmYrs], ['native', nativeYrs as unknown 
     expect(await peerClearsInControl(body, '00000091', '00000093', markers, 87)).toEqual({
       story: 'body:t0:r0c0:sdt0',
       session: [kept, kept, kept],
-      saved: ['<w:b/>', null, '<w:b/>'],
+      saved: ['<w:b/>', null, null],
       reopened: [kept, kept, kept],
     });
   });

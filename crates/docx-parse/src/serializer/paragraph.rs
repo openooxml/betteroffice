@@ -1050,9 +1050,15 @@ fn serialize_complex_field_with_end(
         output.push_str(source);
         return Ok(output);
     }
-    let formatting = field
-        .field_result
-        .first()
+    // The style of a note's number is for that number alone.
+    let is_note = |content: &RunContent| {
+        matches!(
+            content,
+            RunContent::FootnoteRef { .. } | RunContent::EndnoteRef { .. }
+        )
+    };
+    let formatting = (field.field_result.first())
+        .filter(|run| !run.content.iter().any(is_note))
         .and_then(|run| run.formatting.as_ref())
         .or(field.formatting.as_ref());
     let properties = serialize_text_formatting(formatting);
