@@ -26,8 +26,10 @@ import {
   type OneEngineOnly,
   type Row,
 } from './harness';
+import { anchors } from './pptxAnchors';
+import { deckSnapshot, publishChange, slideSnapshot } from './pptxDeck';
 import { runCommand } from './pptxEdits';
-import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideToSend, previewShapeRect, requestedFontFaces } from './pptxMessages';
+import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideToSend, previewShapeRect, requestedFontFaces, snapshotWithLayoutKeys } from './pptxMessages';
 
 type PptxEngine = typeof wasmPptx & { font_preflight: typeof wasmFontPreflight };
 type Doc = wasmPptx.PptxDocument;
@@ -190,7 +192,7 @@ interface Snapshot {
 }
 
 const json = (value: unknown) => JSON.stringify(value);
-const snapshot = (doc: Doc) => JSON.parse(doc.snapshotJson()) as Snapshot;
+const snapshot = (doc: Doc) => JSON.parse(deckSnapshot(doc)) as Snapshot;
 const slideId = (doc: Doc, index: number) => snapshot(doc).slides[index]!.id;
 const layoutPart = (doc: Doc) => snapshot(doc).slides[0]!.layoutPartPath;
 
@@ -219,7 +221,6 @@ const modernComment = (doc: Doc) => {
   return addComment(doc);
 };
 const FLAVOUR_FIXED = { name: 'string', reason: 'invalid comment: the comment flavour is fixed once a deck has comments' };
-const table = (doc: Doc, extra: Record<string, unknown>) => json({ ...ids(doc, 'Table'), ...extra });
 const editRequest = (doc: Doc) => {
   const body = shape(doc, 'Body');
   const closing = shape(doc, 'Closing');
@@ -238,7 +239,7 @@ const sessionState = (doc: Doc) => ({
   clientId: doc.clientId,
   canUndo: doc.canUndo(),
   undoCaptureMode: doc.undoCaptureMode(),
-  snapshot: JSON.parse(doc.snapshotJson()) as unknown,
+  snapshot: JSON.parse(deckSnapshot(doc)) as unknown,
 });
 const replayBaseline = (engine: PptxEngine) => engine.PptxDocument.openReplayBaseline(bytes(), CLIENT, undefined);
 const pinnedIdentity = (engine: PptxEngine) => scoped(replayBaseline(engine), (worker) =>
@@ -276,7 +277,7 @@ const command = <K extends CommandKind>(kind: K, args: (doc: Doc) => Commands[K]
 });
 
 const rows: Row<Pptx>[] = [
-  { method: 'PptxDocument.openCollaborative', call: ({ engine }) => scoped(engine.PptxDocument.openCollaborative(bytes(), CLIENT), (d) => [d.snapshotJson(), d.clientId]) },
+  { method: 'PptxDocument.openCollaborative', call: ({ engine }) => scoped(engine.PptxDocument.openCollaborative(bytes(), CLIENT), (d) => [deckSnapshot(d), d.clientId]) },
   {
     method: 'PptxDocument.openCollaborative',
     name: 'PptxDocument.openCollaborative (client 0)',
@@ -289,7 +290,7 @@ const rows: Row<Pptx>[] = [
       insertText(doc);
       return doc.encodeStateAsUpdate();
     },
-    call: ({ engine }, update) => scoped(engine.PptxDocument.openCollaborativeFromUpdate(update, CLIENT + 1, bytes()), (d) => [d.snapshotJson(), new ZipReturn(d.saveBytes())]),
+    call: ({ engine }, update) => scoped(engine.PptxDocument.openCollaborativeFromUpdate(update, CLIENT + 1, bytes()), (d) => [deckSnapshot(d), new ZipReturn(d.saveBytes())]),
   }),
   {
     method: 'PptxDocument.openReplayBaseline',
@@ -339,35 +340,66 @@ const rows: Row<Pptx>[] = [
   },
   { method: 'font_preflight', call: ({ engine }) => engine.font_preflight(bytes(), 0) },
   { method: 'rendererVersion', call: ({ engine }) => engine.rendererVersion() },
-  { method: 'PptxDocument.snapshotJson', call: ({ doc }) => doc.snapshotJson() },
+  { method: 'deckSnapshot', call: ({ doc }) => deckSnapshot(doc) },
+  { method: 'slideSnapshot', call: ({ doc }) => [slideSnapshot(doc, slideId(doc, 1)), slideSnapshot(doc, 'missing')] },
   {
-    method: 'PptxDocument.snapshotJson',
-    name: 'PptxDocument.snapshotJson after internal change snapshots',
+    method: 'publishChange',
     call: ({ doc }) => {
       runCommand(doc, 'addPicture', { slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 });
-      const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
-      const selection = internal.changeSnapshotJson(slideId(doc, 1));
-      const first = internal.changeSnapshotJson();
-      const second = internal.changeSnapshotJson();
+      const selection = slideSnapshot(doc, slideId(doc, 1));
+      const first = publishChange(doc);
+      const second = publishChange(doc);
       expect(selection).not.toContain(PNG_BASE64);
       expect(first).toContain(PNG_BASE64);
       expect(second).not.toContain(PNG_BASE64);
-      expect(doc.snapshotJson()).toContain(PNG_BASE64);
+      expect(deckSnapshot(doc)).toContain(PNG_BASE64);
       return [selection, first, second];
     },
   },
   { method: 'PptxDocument.readContentJson', call: ({ doc }) => [doc.readContentJson('{}'), doc.readContentJson(json({ slideIds: [slideId(doc, 1)] }))] },
   { method: 'PptxDocument.findTextJson', call: ({ doc }) => doc.findTextJson(json({ text: 'parity', limit: 10 })) },
   { method: 'PptxDocument.searchTextJson', call: ({ doc }) => [false, true].map((caseSensitive) => doc.searchTextJson(json({ query: 'Parity', caseSensitive, limit: 10 }))) },
-  { method: 'PptxDocument.storyJson', call: ({ doc }) => doc.storyJson(json({ storyId: story(doc) })) },
+  command('story', (doc) => ({ storyId: story(doc) })),
+  command('storyFormatting', (doc) => {
+    const { slideId: slide, shapeId, storyId } = shape(doc, 'Body');
+    return { slideId: slide, shapeId, storyId };
+  }),
+  command('comments', () => ({})),
+  { method: 'anchorCaret', call: ({ doc }) => anchors(doc).anchorCaret(doc as never, story(doc), 3) },
   {
-    method: 'PptxDocument.storyFormattingJson',
+    method: 'resolveCaret', mutates: true,
     call: ({ doc }) => {
-      const { slideId: slide, shapeId, storyId } = shape(doc, 'Body');
-      return doc.storyFormattingJson(json({ slideId: slide, shapeId, storyId }));
+      const { anchorCaret, resolveCaret } = anchors(doc), id = story(doc), places = [0, 3].map((index) => anchorCaret(doc as never, id, index));
+      runCommand(doc, 'insertText', { storyId: id, index: 1, text: 'ab' });
+      return [...places, { storyId: 'missing', position: places[0]!.position }].map((place) => resolveCaret(doc as never, place));
     },
   },
-  { method: 'PptxDocument.commentsJson', call: ({ doc }) => doc.commentsJson() },
+  { method: 'anchorRange', call: ({ doc }) => anchors(doc).anchorRange(doc as never, story(doc), 1, 4) },
+  {
+    method: 'resolveRange', mutates: true,
+    call: ({ doc }) => {
+      const { anchorRange, resolveRange } = anchors(doc), id = story(doc), range = anchorRange(doc as never, id, 1, 4);
+      runCommand(doc, 'insertText', { storyId: id, index: 2, text: 'ab' });
+      const found = [resolveRange(doc as never, range), resolveRange(doc as never, range, [0, 6])];
+      runCommand(doc, 'deleteText', { storyId: id, start: 0, end: 6 });
+      return [...found, resolveRange(doc as never, range), anchorRange(doc as never, id, 0, 1, range.seen).seen === range.seen];
+    },
+  },
+  {
+    method: 'anchorUnits',
+    call: ({ doc }) => {
+      const { storyId, units } = anchors(doc).anchorUnits(doc as never, story(doc))!;
+      return { storyId, units: Array.from(units as Float64Array | number[][]).flat() };
+    },
+  },
+  {
+    method: 'resolveUnits', mutates: true,
+    call: ({ doc }) => {
+      const { anchorUnits, resolveUnits } = anchors(doc), id = story(doc), units = anchorUnits(doc as never, id)!;
+      runCommand(doc, 'deleteText', { storyId: id, start: 1, end: 3 });
+      return resolveUnits(doc as never, units, [0, 1, 3, null, 100_000]);
+    },
+  },
   { method: 'PptxDocument.mediaBytes', call: ({ doc }) => doc.mediaBytes(shape(doc, 'Picture').mediaPartPath!) },
   { method: 'PptxDocument.metafileSvg', voidReason: 'a PNG is not a metafile, so there is no SVG', call: ({ doc }) => doc.metafileSvg(shape(doc, 'Picture').mediaPartPath!) },
   command('insertText', (doc) => ({ storyId: story(doc), index: 0, text: 'Inserted ', style: {} })),
@@ -392,10 +424,10 @@ const rows: Row<Pptx>[] = [
     name: 'insertTableColumn as wide as its neighbour',
   },
   command('deleteTableColumn', (doc) => ({ ...ids(doc, 'Table'), index: 1 })),
+  command('checkTableEdit', (doc) => ({ ...ids(doc, 'Table'), edit: 'deleteRow', index: 0 })),
   {
-    method: 'PptxDocument.checkTableEditJson',
-    voidReason: 'a valid edit passes by not throwing',
-    call: ({ doc }) => doc.checkTableEditJson(table(doc, { edit: 'deleteRow', index: 0 })),
+    ...command('checkTableEdit', (doc) => ({ ...ids(doc, 'Table'), edit: 'insertRow', index: 0 })),
+    name: 'checkTableEdit refuses an insert without a side', throws: { name: 'string', reason: 'position must be before or after' },
   },
   command('insertSlide', (doc) => ({ index: 1, layoutPartPath: layoutPart(doc) })),
   command('duplicateSlide', (doc) => ({ slideId: slideId(doc, 0), toIndex: 2 })),
@@ -492,34 +524,26 @@ const rows: Row<Pptx>[] = [
     throws: FLAVOUR_FIXED,
   },
   defineRow({
-    method: 'PptxDocument.undoJson',
-    mutates: true,
+    ...command('undo', () => ({})),
     setup: ({ doc }: Pptx) => insertText(doc),
-    call: ({ doc }) => doc.undoJson(),
   }),
   defineRow({
-    method: 'PptxDocument.redoJson',
-    mutates: true,
+    ...command('redo', () => ({})),
     setup: ({ doc }: Pptx) => {
       insertText(doc);
-      doc.undoJson();
+      runCommand(doc, 'undo', {});
     },
-    call: ({ doc }) => doc.redoJson(),
   }),
   defineRow({
-    method: 'PptxDocument.undoReceiptJson',
-    mutates: true,
+    ...command('undoReceipt', () => ({})),
     setup: ({ doc }: Pptx) => insertText(doc),
-    call: ({ doc }) => doc.undoReceiptJson(),
   }),
   defineRow({
-    method: 'PptxDocument.redoReceiptJson',
-    mutates: true,
+    ...command('redoReceipt', () => ({})),
     setup: ({ doc }: Pptx) => {
       insertText(doc);
-      doc.undoReceiptJson();
+      runCommand(doc, 'undoReceipt', {});
     },
-    call: ({ doc }) => doc.redoReceiptJson(),
   }),
   defineRow({
     method: 'PptxDocument.canUndo',
@@ -530,7 +554,7 @@ const rows: Row<Pptx>[] = [
     method: 'PptxDocument.canRedo',
     setup: ({ doc }: Pptx) => {
       insertText(doc);
-      doc.undoJson();
+      runCommand(doc, 'undo', {});
     },
     call: ({ doc }) => doc.canRedo(),
   }),
@@ -541,7 +565,7 @@ const rows: Row<Pptx>[] = [
       insertText(doc, 'One ');
       const result = doc.addUndoBoundary();
       insertText(doc, 'Two ');
-      return { result, after: doc.undoJson() };
+      return { result, after: runCommand(doc, 'undo', {}) };
     },
   },
   { method: 'PptxDocument.undoCaptureMode', call: ({ doc }) => doc.undoCaptureMode() },
@@ -558,7 +582,7 @@ const rows: Row<Pptx>[] = [
     method: 'previewShapeRect',
     call: ({ doc, renderer }) => {
       const target = shape(doc, 'Body');
-      const before = JSON.parse(doc.snapshotJson()) as unknown;
+      const before = JSON.parse(deckSnapshot(doc)) as unknown;
       const preview = JSON.parse(previewShapeRect(renderer, doc, {
         slideId: target.slideId,
         shapeId: target.shapeId,
@@ -567,7 +591,7 @@ const rows: Row<Pptx>[] = [
         width: 5486400,
         height: 1371600,
       })) as unknown;
-      const after = JSON.parse(doc.snapshotJson()) as unknown;
+      const after = JSON.parse(deckSnapshot(doc)) as unknown;
       expect(after).toStrictEqual(before);
       return { preview, before, after };
     },
@@ -593,7 +617,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc, renderer }) => [[100, 60], [5, 5]].map(([x, y]) => hitTestSlide(renderer, doc, slideId(doc, 0), x!, y!)),
   },
   { method: 'PptxRenderer.slideLayoutKey', call: ({ doc, renderer }) => [0, 1].map((index) => renderer.slideLayoutKey(doc, index)) },
-  { method: 'PptxRenderer.snapshotWithLayoutKeysJson', call: ({ doc, renderer }) => renderer.snapshotWithLayoutKeysJson(doc) },
+  { method: 'snapshotWithLayoutKeys', call: ({ doc, renderer }) => snapshotWithLayoutKeys(renderer, doc) },
   { method: 'requestedFontFaces', call: ({ doc, renderer }) => [requestedFontFaces(renderer, doc), requestedFontFaces(renderer, doc, slideId(doc, 1))] },
   defineRow({
     method: 'PptxRenderer.setActiveSlide',
@@ -640,7 +664,6 @@ const exclusions: Exclusion[] = [
   { method: 'PptxDocument.free', reason: 'releases the object; the harness frees every document itself' },
   { method: 'PptxRenderer.free', reason: 'releases the object; the harness frees every renderer itself' },
   { method: 'layoutSlideProfiled', reason: TIMINGS },
-  { method: 'PptxDocument.undoProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.documentVersion', reason: GOLDEN },
   { method: 'PptxDocument.exportMarkdownJson', reason: GOLDEN },
   { method: 'PptxDocument.exportStructuredJson', reason: GOLDEN },
@@ -650,10 +673,10 @@ const exclusions: Exclusion[] = [
 const knownDifferences: KnownDifference[] = [];
 
 const notYetCovered: string[] = [
-  'PptxDocument.acceptProposalJson', 'PptxDocument.anchorCaretJson', 'PptxDocument.applyUpdateJson', 'PptxDocument.clearUpdateObservation',
+  'PptxDocument.acceptProposalJson', 'applyUpdate', 'PptxDocument.clearUpdateObservation',
   'PptxDocument.drainUpdateEvent', 'PptxDocument.encodeDiff', 'PptxDocument.encodeStateAsUpdate', 'PptxDocument.encodeStateVector',
   'PptxDocument.listProposalsJson', 'PptxDocument.previewProposalJson', 'PptxDocument.proposalSlideStripJson', 'PptxDocument.proposeJson',
-  'PptxDocument.rejectProposalJson', 'PptxDocument.resolveCaretAnchorJson', 'PptxDocument.sessionMetadataJson', 'PptxDocument.setCollaborative',
+  'PptxDocument.rejectProposalJson', 'sessionMetadata', 'PptxDocument.setCollaborative',
   'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
   'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson',
   'decodeFontFace', 'decodeTiffPng',
@@ -665,15 +688,11 @@ const oneEngineOnly: OneEngineOnly[] = [
     { name: `PptxDocument.${name}`, side: 'native', reason: 'BY_DESIGN', note: reason })),
   ...[
     'exportSlideJson', 'hitTestJson', 'hitTestSlideJson', 'layoutProposalSlideJson', 'layoutSlideJson', 'layoutSlideProfiledJson', 'previewShapeRectJson',
-    'requestedFontFacesJson',
+    'requestedFontFacesJson', 'snapshotWithLayoutKeysJson',
   ].map((name): OneEngineOnly => (
     { name: `PptxRenderer.${name}`, side: 'native', reason: 'BY_DESIGN', note: pptxExtras.members.PptxRenderer.hitTestJson.reason })),
   ...Object.entries(pptxWasmOnly).map(([path, { reason }]): OneEngineOnly => (
     { name: path.replace('.prototype.', '.'), side: 'wasm', reason: 'BY_DESIGN', note: reason })),
-  {
-    name: 'PptxDocument.changeSnapshotJson', side: 'native', reason: 'BY_DESIGN',
-    note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
-  },
   {
     name: 'PptxRenderer.exportPdf', side: 'native', reason: 'BY_DESIGN',
     note: 'Only the native renderer includes the PDF painter.',
@@ -711,7 +730,7 @@ function pptxSurfaces() {
 describe('pptx native and wasm parity table', () => {
   test('every method on both engines is a row, an exclusion or not yet covered', () => {
     const { surface: shared, oneEngine } = pptxSurfaces();
-    const surface = [...shared, 'runCommand', 'runProfiledCommand', 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'layoutSlideToSend', 'previewShapeRect', 'requestedFontFaces'];
+    const surface = [...shared, 'runCommand', 'runProfiledCommand', 'applyUpdate', 'deckSnapshot', 'slideSnapshot', 'publishChange', 'sessionMetadata', 'anchorCaret', 'resolveCaret', 'anchorRange', 'resolveRange', 'anchorUnits', 'resolveUnits', 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'layoutSlideToSend', 'previewShapeRect', 'requestedFontFaces', 'snapshotWithLayoutKeys'];
     const plan = { rows, exclusions, notYetCovered, knownDifferences, oneEngineOnly };
     printParityCounts('pptx', surface, plan);
     expect(coverageProblems(surface, plan)).toEqual([]);
@@ -719,7 +738,7 @@ describe('pptx native and wasm parity table', () => {
   });
 
   test('the not yet covered list only shrinks', () => {
-    expect(notYetCovered.length).toBe(22);
+    expect(notYetCovered.length).toBe(20);
   });
 
   for (const row of rows) {

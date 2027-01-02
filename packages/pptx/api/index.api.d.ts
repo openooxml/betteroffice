@@ -3391,24 +3391,38 @@ export class PptxDocument {
     addUndoBoundary(): void;
     adoptPeerIdentity(): void;
     /**
-     * Anchors a caret offset so that later edits, undo and remote updates move it.
+     * The position of a caret as text; later edits, undo and remote updates move it.
      */
-    anchorCaretJson(args: string): string;
+    anchorCaret(story_id: string, index: number): string;
+    /**
+     * The first and the last unit of a range and the state it was made in, or `seen` for a range
+     * that is anchored anew.
+     */
+    anchorRange(story_id: string, from: number, to: number, seen?: string | null): string[];
+    /**
+     * The units of a story by their ids, as client, clock and length of each run.
+     */
+    anchorUnits(story_id: string): Float64Array | undefined;
     /**
      * Applies a batch all-or-nothing: `{"ok":true,"baseVersion","version","applied","source",
      * "changedSlides","changedStories","receipts"}`.
      */
     applyEditsJson(request: string): string;
-    applyUpdateJson(update: Uint8Array): string;
+    /**
+     * Applies a colleague's update and answers with the deck after it as a Hyperfly message.
+     */
+    applyUpdateMessage(update: Uint8Array): Uint8Array;
     canRedo(): boolean;
     canUndo(): boolean;
-    checkTableEditJson(args: string): void;
+    /**
+     * The deck as a change to the one this was asked for last.
+     */
+    changeMessage(): Uint8Array;
     clearUpdateObservation(): void;
     /**
      * Runs the command of a Hyperfly message and answers with its receipt as another.
      */
     commandMessage(message: Uint8Array, profiled?: boolean | null): Uint8Array;
-    commentsJson(): string;
     /**
      * The session-scoped version token of the committed deck state.
      */
@@ -3459,35 +3473,40 @@ export class PptxDocument {
      * `{"slideIds"?}` -> `{"ok":true,"version","slides","stories"}`.
      */
     readContentJson(request: string): string;
-    redoJson(): string;
-    redoReceiptJson(): string;
     registerPeerFontsJson(fonts_json: string): void;
     rejectProposalJson(args: string): string;
     replayJson(envelope: string): string;
     /**
-     * The current offset of an anchor from `anchorCaretJson`, or `null` once its story is gone.
+     * The offset of a position from `anchorCaret`, or nothing once its story is gone.
      */
-    resolveCaretAnchorJson(args: string): string;
+    resolveCaret(story_id: string, position: string): number | undefined;
+    /**
+     * Where a range from `anchorRange` stands. Its ends meet where nothing of it is left. `within`
+     * is the range between the two places it was made from, as they stand now.
+     */
+    resolveRange(story_id: string, first: string, last: string, seen: string, within?: Uint32Array | null): Uint32Array | undefined;
+    /**
+     * The offset of each of these units, and -1 for one that is gone.
+     */
+    resolveUnits(story_id: string, units: Float64Array, places: Float64Array): Float64Array;
     /**
      * Serializes the deck back to `.pptx` bytes, edits included.
      */
     saveBytes(): Uint8Array;
     searchTextJson(args: string): string;
-    sessionMetadataJson(): string;
+    sessionMetadataMessage(): Uint8Array;
     setCollaborative(): void;
     setUndoCaptureMode(mode: string): void;
-    snapshotJson(): string;
-    startUpdateObservation(): void;
-    storyFormattingJson(args: string): string;
-    storyJson(args: string): string;
-    undoCaptureMode(): string;
-    undoJson(): string;
     /**
-     * `undoJson` timed at its undo, snapshot and serialize boundaries, as
-     * `{"receipt": ..., "profile": {"undoMs", "snapshotMs", "serializeMs"}}`.
+     * The deck with only this slide and without unsaved picture texts.
      */
-    undoProfiledJson(): string;
-    undoReceiptJson(): string;
+    slideSnapshotMessage(slide_id: string): Uint8Array;
+    /**
+     * The deck as a Hyperfly message.
+     */
+    snapshotMessage(): Uint8Array;
+    startUpdateObservation(): void;
+    undoCaptureMode(): string;
     /**
      * Runs every check of `applyEditsJson`, staging included, without changing anything:
      * `{"ok":true,"baseVersion","wouldApply","previews"}`.
@@ -3534,7 +3553,7 @@ export class PptxRenderer {
      */
     shownPictures(): string[];
     slideLayoutKey(document: PptxDocument, slide_index: number): string;
-    snapshotWithLayoutKeysJson(document: PptxDocument): string;
+    snapshotWithLayoutKeysMessage(document: PptxDocument): Uint8Array;
 }
 
 /**
@@ -3572,6 +3591,7 @@ export function rendererVersion(): string;
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
+    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbg_pptxdocument_free: (a: number, b: number) => void;
@@ -3592,18 +3612,18 @@ export interface InitOutput {
     readonly pptxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_addUndoBoundary: (a: number) => void;
     readonly pptxdocument_adoptPeerIdentity: (a: number) => [number, number];
-    readonly pptxdocument_anchorCaretJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_anchorCaret: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly pptxdocument_anchorRange: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly pptxdocument_anchorUnits: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_applyUpdateJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_applyUpdateMessage: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_applyUpdates: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
-    readonly pptxdocument_changeSnapshotJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
+    readonly pptxdocument_changeMessage: (a: number) => [number, number, number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
     readonly pptxdocument_commandMessage: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly pptxdocument_commentsJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_documentVersion: (a: number) => [number, number];
     readonly pptxdocument_drainUpdateEvent: (a: number) => [number, number];
     readonly pptxdocument_encodeDiff: (a: number, b: number, c: number) => [number, number, number, number];
@@ -3625,25 +3645,21 @@ export interface InitOutput {
     readonly pptxdocument_proposeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_readCommandContentJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_readContentJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_redoJson: (a: number) => [number, number, number, number];
-    readonly pptxdocument_redoReceiptJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_registerPeerFontsJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_rejectProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_replayJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_resolveCaretAnchorJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_resolveCaret: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly pptxdocument_resolveRange: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
+    readonly pptxdocument_resolveUnits: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly pptxdocument_saveBytes: (a: number) => [number, number, number, number];
     readonly pptxdocument_searchTextJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_sessionMetadataJson: (a: number) => [number, number, number, number];
+    readonly pptxdocument_sessionMetadataMessage: (a: number) => [number, number, number, number];
     readonly pptxdocument_setCollaborative: (a: number) => [number, number];
     readonly pptxdocument_setUndoCaptureMode: (a: number, b: number, c: number) => [number, number];
-    readonly pptxdocument_snapshotJson: (a: number) => [number, number, number, number];
+    readonly pptxdocument_slideSnapshotMessage: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_snapshotMessage: (a: number) => [number, number, number, number];
     readonly pptxdocument_startUpdateObservation: (a: number) => [number, number];
-    readonly pptxdocument_storyFormattingJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxdocument_storyJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_undoCaptureMode: (a: number) => [number, number];
-    readonly pptxdocument_undoJson: (a: number) => [number, number, number, number];
-    readonly pptxdocument_undoProfiledJson: (a: number) => [number, number, number, number];
-    readonly pptxdocument_undoReceiptJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];
@@ -3665,7 +3681,7 @@ export interface InitOutput {
     readonly pptxrenderer_setBrowserCoverageFallback: (a: number, b: number) => void;
     readonly pptxrenderer_shownPictures: (a: number) => [number, number];
     readonly pptxrenderer_slideLayoutKey: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxrenderer_snapshotWithLayoutKeysJson: (a: number, b: number) => [number, number, number, number];
+    readonly pptxrenderer_snapshotWithLayoutKeysMessage: (a: number, b: number) => [number, number, number, number];
     readonly renderPptxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly rendererVersion: () => [number, number];
 }
@@ -4021,7 +4037,8 @@ export declare function presentationPeerMetadata(handle: PresentationPeerHandle)
 export declare function presentationPeerSlideToSend(handle: PresentationPeerHandle, slideIndex: number): SentSlide;
 /** @internal */
 export declare function replayPresentation(handle: PresentationPeerHandle, envelope: PresentationReplayEnvelope, captured?: (reply: PresentationReplayReply) => void): PresentationReplayReply;
-type PresentationMetadata = {
+/** @internal */
+export type PresentationMetadata = {
     slides: {
         id: string;
         index: number;

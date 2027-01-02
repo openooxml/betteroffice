@@ -58,8 +58,11 @@ export const renderPptxMarkdownJson = binding.renderPptxMarkdownJson;
 export const rendererVersion = binding.rendererVersion;
 export {
   exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, previewShapeRect, requestedFontFaces,
+  snapshotWithLayoutKeys,
 } from './renderer';
-export { runCommand, runProfiledCommand } from './edits';
+export { anchorCaret, anchorRange, anchorUnits, resolveCaret, resolveRange, resolveUnits } from './anchors';
+export { deckSnapshot, publishChange, sessionMetadata, slideSnapshot } from './deck';
+export { applyUpdate, runCommand, runProfiledCommand } from './edits';
 
 export const engineKind: 'wasm' | 'native' = 'native';
 

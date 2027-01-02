@@ -30,7 +30,10 @@ export const xlsxExtras = {
 
 const ANSWER_AS_TEXT: Extra = { reason: 'answers with JSON text; the browser engine answers the same question with a Hyperfly message', backs: 'the renderer functions of the engine module' };
 
+const DECK_AS_TEXT: Extra = { reason: 'answers with JSON text; the browser engine answers the same question with a Hyperfly message', backs: 'the deck functions of the engine module' };
+
 const COMMAND_AS_TEXT: Extra = { reason: 'takes a command as JSON text; the browser engine takes the same command as a Hyperfly message', backs: 'runCommand() and runProfiledCommand() of the engine module' };
+const PLACE_AS_TEXT: Extra = { reason: 'takes and gives places in a text as JSON text; the browser engine takes and gives them as plain values', backs: 'the anchor functions of the engine module' };
 
 export const pptxExtras = {
   functions: {
@@ -90,6 +93,21 @@ export const pptxExtras = {
       deleteTableRowJson: COMMAND_AS_TEXT,
       insertTableColumnJson: COMMAND_AS_TEXT,
       deleteTableColumnJson: COMMAND_AS_TEXT,
+      undoJson: COMMAND_AS_TEXT,
+      undoProfiledJson: COMMAND_AS_TEXT,
+      redoJson: COMMAND_AS_TEXT,
+      undoReceiptJson: COMMAND_AS_TEXT,
+      redoReceiptJson: COMMAND_AS_TEXT,
+      checkTableEditJson: COMMAND_AS_TEXT,
+      commentsJson: COMMAND_AS_TEXT,
+      storyJson: COMMAND_AS_TEXT,
+      storyFormattingJson: COMMAND_AS_TEXT,
+      anchorCaretJson: PLACE_AS_TEXT,
+      resolveCaretAnchorJson: PLACE_AS_TEXT,
+      applyUpdateJson: DECK_AS_TEXT,
+      snapshotJson: DECK_AS_TEXT,
+      changeSnapshotJson: DECK_AS_TEXT,
+      sessionMetadataJson: DECK_AS_TEXT,
     },
     PptxRenderer: {
       hitTestJson: ANSWER_AS_TEXT,
@@ -100,6 +118,7 @@ export const pptxExtras = {
       layoutSlideProfiledJson: ANSWER_AS_TEXT,
       layoutProposalSlideJson: ANSWER_AS_TEXT,
       previewShapeRectJson: ANSWER_AS_TEXT,
+      snapshotWithLayoutKeysJson: ANSWER_AS_TEXT,
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
       exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
@@ -135,10 +154,24 @@ export const docxWasmOnly = {
 
 const ANSWER_MESSAGE: Extra = { reason: 'answers with a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the renderer functions of the engine module' };
 
+const DECK_MESSAGE: Extra = { reason: 'answers with a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the deck functions of the engine module' };
+const PLACE_AS_VALUES: Extra = { reason: 'takes and gives places in a text as plain values; the native engine as JSON text', backs: 'the anchor functions of the engine module' };
+
 const COMMAND_MESSAGE: Extra = { reason: 'takes and gives a Hyperfly message; the native engine takes the same command as JSON text', backs: 'runCommand() and runProfiledCommand() of the engine module' };
 
 export const pptxWasmOnly = {
   'PptxDocument.prototype.commandMessage': COMMAND_MESSAGE,
+  'PptxDocument.prototype.applyUpdateMessage': DECK_MESSAGE,
+  'PptxDocument.prototype.snapshotMessage': DECK_MESSAGE,
+  'PptxDocument.prototype.slideSnapshotMessage': DECK_MESSAGE,
+  'PptxDocument.prototype.changeMessage': DECK_MESSAGE,
+  'PptxDocument.prototype.sessionMetadataMessage': DECK_MESSAGE,
+  'PptxDocument.prototype.anchorCaret': PLACE_AS_VALUES,
+  'PptxDocument.prototype.resolveCaret': PLACE_AS_VALUES,
+  'PptxDocument.prototype.anchorRange': PLACE_AS_VALUES,
+  'PptxDocument.prototype.resolveRange': PLACE_AS_VALUES,
+  'PptxDocument.prototype.anchorUnits': PLACE_AS_VALUES,
+  'PptxDocument.prototype.resolveUnits': PLACE_AS_VALUES,
   'PptxRenderer.prototype.hitTestMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.hitTestSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.requestedFontFacesMessage': ANSWER_MESSAGE,
@@ -148,6 +181,7 @@ export const pptxWasmOnly = {
   'PptxRenderer.prototype.layoutSlideProfiledMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.layoutProposalSlideMessage': ANSWER_MESSAGE,
   'PptxRenderer.prototype.previewShapeRectMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.snapshotWithLayoutKeysMessage': ANSWER_MESSAGE,
 } satisfies Record<string, Extra>;
 
 const QUERY_MESSAGE: Extra = { reason: 'takes or gives a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the display-list queries of the browser packages' };
@@ -237,7 +271,6 @@ export function rawAllowances(format: Format): Allowances {
   };
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};
-  if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
   if (format === 'pptx') sharedInternals['PptxDocument.prototype.applyUpdates'] = { reason: 'applies the updates of a recovered presentation in one step' };
   return {
     nativeOnly: flatten(extras),

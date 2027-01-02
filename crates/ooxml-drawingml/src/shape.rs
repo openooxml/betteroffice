@@ -85,10 +85,13 @@ pub struct OuterShadow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorValue>,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub blur_radius: i64,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub distance: i64,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub direction: i64,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub rotate_with_shape: bool,

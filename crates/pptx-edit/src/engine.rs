@@ -11,16 +11,19 @@ use yrs::{StateVector, StickyIndex, Subscription};
 
 #[cfg(feature = "messages")]
 mod messages;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub use messages::deck_message;
 
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
-    CaretAnchor, CommentFlavor, CommentReceipt, DeckSession, DeckSnapshot, EditCtx, EditRequest,
-    FindRequest, LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest,
-    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect,
-    ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideHiddenReceipt,
-    SlideReceipt, SlideSizeReceipt, SlideTransitionReceipt, StorySnapshot, TableDraft,
-    TableReceipt, TextReceipt, TextStyle, TextStylePatch, TransformReceipt, UngroupReceipt,
-    UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession, DeckSnapshot,
+    EditCtx, EditRequest, FindRequest, HistoryReceipt, LineDraft, MAX_REQUEST_BYTES, PictureDraft,
+    PresetShapeDraft, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt,
+    ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideHiddenReceipt, SlideReceipt, SlideSizeReceipt, SlideTransitionReceipt, StorySnapshot,
+    TableDraft, TableReceipt, TextReceipt, TextStyle, TextStylePatch, TransformReceipt,
+    UngroupReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -179,13 +182,13 @@ struct SearchTextArgs {
     limit: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct StoryArgs {
     story_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct StoryFormattingArgs {
     slide_id: String,
@@ -228,12 +231,15 @@ struct RangeAnchorJson {
     within: Option<(u32, u32)>,
 }
 
-/// The units of a story by their ids, in runs of client, clock and length.
+/// Units of a story that one client wrote one after the other: client, clock and length.
+pub type UnitRun = (u64, u32, u32);
+
+/// The units of a story by their ids.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UnitAnchorsJson {
     story_id: String,
-    units: Vec<(u64, u32, u32)>,
+    units: Vec<UnitRun>,
     /// To resolve them: which ones.
     #[serde(default, skip_serializing)]
     places: Vec<Option<u32>>,
@@ -468,7 +474,7 @@ struct AddPictureArgs {
     media_base64: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TableCheckArgs {
     edit: crate::TableEdit,
@@ -582,11 +588,14 @@ struct EditProfile {
     serialize_ms: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, hyperfly_core::typed::Encode)]
 #[serde(rename_all = "camelCase")]
 struct HistoryProfile {
+    #[hyperfly(null_if_not_finite)]
     undo_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     snapshot_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     serialize_ms: f64,
 }
 
@@ -752,12 +761,16 @@ impl Document {
     #[doc(hidden)]
     pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
         match slide_id {
-            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            Some(slide_id) => json(
+                self.session
+                    .slide_snapshot(slide_id)
+                    .map_err(message_error)?,
+            ),
             None => self
                 .session
-                .publish_change(&mut self.published.borrow_mut()),
+                .publish_change_json(&mut self.published.borrow_mut())
+                .map_err(message_error),
         }
-        .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -883,57 +896,38 @@ impl Document {
     }
 
     pub fn story_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: StoryArgs = parse_args(args)?;
-        json(self.session.story(&args.story_id).map_err(message_error)?)
+        json(self.story(parse_args(args)?)?)
     }
 
     pub fn story_formatting_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: StoryFormattingArgs = parse_args(args)?;
-        json(
-            self.session
-                .story_formatting(&args.slide_id, &args.shape_id, &args.story_id)
-                .map_err(message_error)?,
-        )
+        json(self.story_formatting(parse_args(args)?)?)
     }
 
     /// Anchors a caret offset so that later edits, undo and remote updates move it.
     pub fn anchor_caret_json(&self, args: &str) -> Result<String, EngineError> {
         let args: AnchorCaretArgs = parse_args(args)?;
-        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
         if args.units {
-            let runs = self
-                .session
-                .unit_runs(&args.story_id, args.index)
-                .map_err(message_error)?;
-            return json(runs.map(|units| UnitAnchorsJson {
+            let units = self.anchor_units(&args.story_id, args.index)?;
+            return json(units.map(|units| UnitAnchorsJson {
                 story_id: args.story_id,
                 units,
                 places: Vec::new(),
             }));
         }
         if let Some(to) = args.to {
-            let [first, last] = self
-                .session
-                .range_ends(&args.story_id, args.index, to)
-                .map_err(message_error)?
-                .map(|end| encode(&end.encode_v1()));
+            let [first, last, seen] =
+                self.anchor_range(&args.story_id, args.index, to, args.seen)?;
             return json(RangeAnchorJson {
                 story_id: args.story_id,
                 first,
                 last,
-                seen: args
-                    .seen
-                    .unwrap_or_else(|| encode(&self.session.encode_state_vector_v1())),
+                seen,
                 within: None,
             });
         }
-        let anchor = self
-            .session
-            .anchor_caret(&args.story_id, args.index)
-            .map_err(message_error)?;
         json(CaretAnchorJson {
-            position: encode(&anchor.position.encode_v1()),
-            story_id: anchor.story_id,
+            position: self.anchor_caret(&args.story_id, args.index)?,
+            story_id: args.story_id,
         })
     }
 
@@ -941,38 +935,98 @@ impl Document {
     /// For a range `[from, to]`, which meet where nothing of it is left, and for units the offset of
     /// each, or `null` once it is gone.
     pub fn resolve_caret_anchor_json(&self, args: &str) -> Result<String, EngineError> {
-        let decode = |text: &str| {
-            base64::engine::general_purpose::STANDARD
-                .decode(text)
-                .map_err(message_error)
-        };
-        let position = |text: &str| StickyIndex::decode_v1(&decode(text)?).map_err(message_error);
         match parse_args(args)? {
-            AnchorJson::Caret(caret) => {
-                let position = position(&caret.position)?;
-                json(self.session.resolve_caret_anchor(&CaretAnchor {
-                    story_id: caret.story_id,
-                    position,
-                }))
-            }
+            AnchorJson::Caret(caret) => json(self.resolve_caret(&caret.story_id, &caret.position)?),
             AnchorJson::Units(UnitAnchorsJson {
                 story_id,
                 units,
                 places,
-            }) => {
-                let place = |index: Option<u32>| self.session.unit_place(&story_id, &units, index?);
-                json(places.into_iter().map(place).collect::<Vec<_>>())
-            }
-            AnchorJson::Range(range) => {
-                let ends = [position(&range.first)?, position(&range.last)?];
-                let seen = StateVector::decode_v1(&decode(&range.seen)?).map_err(message_error)?;
-                let within = range.within.unwrap_or((u32::MAX, 0));
-                json(
-                    self.session
-                        .standing_range(&range.story_id, ends, &seen, within),
-                )
-            }
+            }) => json(self.resolve_units(&story_id, &units, places)),
+            AnchorJson::Range(range) => json(self.resolve_range(
+                &range.story_id,
+                [&range.first, &range.last],
+                &range.seen,
+                range.within,
+            )?),
         }
+    }
+
+    /// The position of a caret as base64 text; later edits, undo and remote updates move it.
+    pub fn anchor_caret(&self, story_id: &str, index: u32) -> Result<String, EngineError> {
+        let anchor = self.session.anchor_caret(story_id, index);
+        Ok(base64_text(
+            &anchor.map_err(message_error)?.position.encode_v1(),
+        ))
+    }
+
+    /// The offset of a position from `anchor_caret`, or `None` once its story is gone.
+    pub fn resolve_caret(
+        &self,
+        story_id: &str,
+        position: &str,
+    ) -> Result<Option<u32>, EngineError> {
+        Ok(self.session.resolve_caret_anchor(&CaretAnchor {
+            story_id: story_id.to_owned(),
+            position: sticky_index(position)?,
+        }))
+    }
+
+    /// The first and the last unit of a range and the state it was made in, or `seen` for a range
+    /// that is anchored anew.
+    #[doc(hidden)]
+    pub fn anchor_range(
+        &self,
+        story_id: &str,
+        from: u32,
+        to: u32,
+        seen: Option<String>,
+    ) -> Result<[String; 3], EngineError> {
+        let ends = self.session.range_ends(story_id, from, to);
+        let [first, last] = ends
+            .map_err(message_error)?
+            .map(|end| base64_text(&end.encode_v1()));
+        let seen = seen.unwrap_or_else(|| base64_text(&self.session.encode_state_vector_v1()));
+        Ok([first, last, seen])
+    }
+
+    /// Where a range from `anchor_range` stands. Its ends meet where nothing of it is left. `within`
+    /// is the range between the two places it was made from, as they stand now.
+    #[doc(hidden)]
+    pub fn resolve_range(
+        &self,
+        story_id: &str,
+        [first, last]: [&str; 2],
+        seen: &str,
+        within: Option<(u32, u32)>,
+    ) -> Result<Option<(u32, u32)>, EngineError> {
+        let ends = [sticky_index(first)?, sticky_index(last)?];
+        let seen = StateVector::decode_v1(&base64_bytes(seen)?).map_err(message_error)?;
+        let within = within.unwrap_or((u32::MAX, 0));
+        Ok(self.session.standing_range(story_id, ends, &seen, within))
+    }
+
+    /// The units of a story from `index` on by their ids, in runs of client, clock and length.
+    #[doc(hidden)]
+    pub fn anchor_units(
+        &self,
+        story_id: &str,
+        index: u32,
+    ) -> Result<Option<Vec<UnitRun>>, EngineError> {
+        self.session
+            .unit_runs(story_id, index)
+            .map_err(message_error)
+    }
+
+    /// The offset of each of these units, or `None` once it is gone.
+    #[doc(hidden)]
+    pub fn resolve_units(
+        &self,
+        story_id: &str,
+        units: &[UnitRun],
+        places: impl IntoIterator<Item = Option<u32>>,
+    ) -> Vec<Option<u32>> {
+        let place = |index: Option<u32>| self.session.unit_place(story_id, units, index?);
+        places.into_iter().map(place).collect()
     }
 
     pub fn media_bytes(&self, part_path: &str) -> Result<Vec<u8>, EngineError> {
@@ -1003,11 +1057,7 @@ impl Document {
     }
 
     pub fn apply_update_json(&self, update: &[u8]) -> Result<String, EngineError> {
-        json(
-            self.session
-                .apply_update_v1(update)
-                .map_err(message_error)?,
-        )
+        json(self.apply_update(update)?)
     }
 
     /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
@@ -1139,7 +1189,7 @@ impl Document {
     }
 
     pub fn comments_json(&self) -> Result<String, EngineError> {
-        json(self.session.comments().map_err(message_error)?)
+        json(self.comments()?)
     }
 
     pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1155,7 +1205,10 @@ impl Document {
     }
 
     pub fn check_table_edit_json(&self, args: &str) -> Result<(), EngineError> {
-        let args: TableCheckArgs = parse_args(args)?;
+        self.check_table_edit(parse_args(args)?)
+    }
+
+    fn check_table_edit(&self, args: TableCheckArgs) -> Result<(), EngineError> {
         let insert = matches!(
             args.edit,
             crate::TableEdit::InsertRow | crate::TableEdit::InsertColumn
@@ -1336,43 +1389,27 @@ impl Document {
     }
 
     pub fn undo_json(&self) -> Result<String, EngineError> {
-        json(HistoryResult {
-            applied: self.session.undo(),
-            snapshot: self.session.snapshot().map_err(message_error)?,
-        })
+        json(self.undo()?)
     }
 
     pub fn undo_receipt_json(&self) -> Result<String, EngineError> {
-        json(self.session.history_step(false).map_err(message_error)?)
+        json(self.history_step(false)?)
     }
 
     pub fn redo_receipt_json(&self) -> Result<String, EngineError> {
-        json(self.session.history_step(true).map_err(message_error)?)
+        json(self.history_step(true)?)
     }
 
     /// `undoJson` timed at its undo, snapshot and serialize boundaries, as
     /// `{"receipt": ..., "profile": {"undoMs", "snapshotMs", "serializeMs"}}`.
     pub fn undo_profiled_json(&self) -> Result<String, EngineError> {
-        let started = (self.host.timer_ms)();
-        let applied = self.session.undo();
-        let undone = (self.host.timer_ms)();
-        let snapshot = self.session.snapshot().map_err(message_error)?;
-        let snapshotted = (self.host.timer_ms)();
-        let receipt = json(HistoryResult { applied, snapshot })?;
-        let serialized = (self.host.timer_ms)();
-        let profile = json(HistoryProfile {
-            undo_ms: undone - started,
-            snapshot_ms: snapshotted - undone,
-            serialize_ms: serialized - snapshotted,
-        })?;
+        let (receipt, profile) = self.undo_timed(json)?;
+        let profile = json(profile)?;
         Ok(format!("{{\"receipt\":{receipt},\"profile\":{profile}}}"))
     }
 
     pub fn redo_json(&self) -> Result<String, EngineError> {
-        json(HistoryResult {
-            applied: self.session.redo(),
-            snapshot: self.session.snapshot().map_err(message_error)?,
-        })
+        json(self.redo()?)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1639,6 +1676,61 @@ impl Document {
             .map_err(message_error)
     }
 
+    fn story(&self, args: StoryArgs) -> Result<StorySnapshot, EngineError> {
+        self.session.story(&args.story_id).map_err(message_error)
+    }
+
+    fn story_formatting(&self, args: StoryFormattingArgs) -> Result<StorySnapshot, EngineError> {
+        self.session
+            .story_formatting(&args.slide_id, &args.shape_id, &args.story_id)
+            .map_err(message_error)
+    }
+
+    fn comments(&self) -> Result<Vec<CommentSnapshot>, EngineError> {
+        self.session.comments().map_err(message_error)
+    }
+
+    fn apply_update(&self, update: &[u8]) -> Result<DeckSnapshot, EngineError> {
+        self.session.apply_update_v1(update).map_err(message_error)
+    }
+
+    fn undo(&self) -> Result<HistoryResult, EngineError> {
+        Ok(HistoryResult {
+            applied: self.session.undo(),
+            snapshot: self.session.snapshot().map_err(message_error)?,
+        })
+    }
+
+    fn redo(&self) -> Result<HistoryResult, EngineError> {
+        Ok(HistoryResult {
+            applied: self.session.redo(),
+            snapshot: self.session.snapshot().map_err(message_error)?,
+        })
+    }
+
+    /// [`Document::undo`] timed at its undo, its snapshot and the writing of its receipt.
+    fn undo_timed<T>(
+        &self,
+        write: impl FnOnce(HistoryResult) -> Result<T, EngineError>,
+    ) -> Result<(T, HistoryProfile), EngineError> {
+        let started = (self.host.timer_ms)();
+        let applied = self.session.undo();
+        let undone = (self.host.timer_ms)();
+        let snapshot = self.session.snapshot().map_err(message_error)?;
+        let snapshotted = (self.host.timer_ms)();
+        let receipt = write(HistoryResult { applied, snapshot })?;
+        let profile = HistoryProfile {
+            undo_ms: undone - started,
+            snapshot_ms: snapshotted - undone,
+            serialize_ms: (self.host.timer_ms)() - snapshotted,
+        };
+        Ok((receipt, profile))
+    }
+
+    fn history_step(&self, redo: bool) -> Result<HistoryReceipt, EngineError> {
+        self.session.history_step(redo).map_err(message_error)
+    }
+
     fn add_shape(&self, args: AddShapeArgs) -> Result<ShapeReceipt, EngineError> {
         self.session
             .add_shape(&local_context(), &args.slide_id, &args.draft)
@@ -1863,6 +1955,20 @@ fn profiled<A: serde::de::DeserializeOwned, R: Serialize>(
 
 fn local_context() -> EditCtx {
     EditCtx::local("wasm")
+}
+
+fn base64_text(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn base64_bytes(text: &str) -> Result<Vec<u8>, EngineError> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(message_error)
+}
+
+fn sticky_index(text: &str) -> Result<StickyIndex, EngineError> {
+    StickyIndex::decode_v1(&base64_bytes(text)?).map_err(message_error)
 }
 
 fn parse_args<T: serde::de::DeserializeOwned>(args: &str) -> Result<T, EngineError> {

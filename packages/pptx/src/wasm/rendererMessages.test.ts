@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { frameAssetIds } from '../session/frame';
 import { fontPreflightFixture } from './__fixtures__/fontPreflight';
 import initWasm, {
-  engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces, runCommand,
+  anchorRange, deckSnapshot, engineKind, exportSlide, hitTest, hitTestSlide, layoutSlide, layoutSlideProfiled, layoutSlideToSend, PptxDocument, PptxRenderer, previewShapeRect, requestedFontFaces, runCommand,
 } from './engine';
 import { readSentSlide } from './rendererMessages';
 
@@ -13,7 +13,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwA
 interface Slide { id: string; shapes: { id: string; textStories: { id: string }[] }[] }
 
 const font = readFileSync(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
-const slideOf = (doc: PptxDocument) => (JSON.parse(doc.snapshotJson()) as { slides: Slide[] }).slides[0]!;
+const slideOf = (doc: PptxDocument) => deckSnapshot(doc).slides[0]!;
 let deck: Uint8Array;
 
 beforeAll(async () => {
@@ -84,6 +84,17 @@ test('another thread reads a slide from its own bytes alone, of either engine', 
   expect(JSON.stringify(readSentSlide(arrived))).toBe(drawn);
   expect(JSON.stringify(readSentSlide(new TextEncoder().encode(drawn).buffer))).toBe(drawn);
   expect(() => readSentSlide(arrived.slice(0, -1))).toThrow();
+}));
+
+test('a range between places that no text has is refused before it is anchored', () => withDeck((doc, _, slide) => {
+  const storyId = slide.shapes[0]!.textStories[0]!.id;
+  expect(anchorRange(doc, storyId, 0, 1).storyId).toBe(storyId);
+  // The JSON text of the native engine has no NaN.
+  for (const [from, to] of [[2 ** 32, 2 ** 32 + 1], [-1, 1], [0, 1.5], ...(engineKind === 'native' ? [] : [[0, Number.NaN]])]) {
+    let refusal: unknown;
+    try { anchorRange(doc, storyId, from!, to!); } catch (error) { refusal = error; }
+    expect(refusal).toBeDefined();
+  }
 }));
 
 test('a slide that is sent names its pictures', () => withDeck((doc, renderer, slide) => {

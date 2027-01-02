@@ -1,7 +1,8 @@
 // What the renderer answers as Hyperfly messages. rendererMessages.json is written by the test of
 // crates/pptx-engine/src/messages.rs from the Rust types.
 import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
-import type { HitTestResult, LayoutProfile, ProfiledLayout, SlideDisplayList } from '../types';
+import type { DeckSnapshot, HitTestResult, LayoutProfile, ProfiledLayout, SlideDisplayList } from '../types';
+import { readDeck } from './deckMessages';
 import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from './generated/pptx_wasm.js';
 import { answerReader } from './messages';
 import schemas from './rendererMessages.json';
@@ -10,6 +11,7 @@ import type { SentSlide } from './sentSlide';
 const faces = answerReader<RequestedFontFace[]>(schemas.faces);
 const hit = answerReader<HitTestResult | null>(schemas.hit);
 const slide = answerReader<SlideDisplayList>(schemas.slide);
+const keyed = answerReader<{ snapshot: Uint8Array; keys: Record<string, string> }>(schemas.keyed);
 const timed = answerReader<{ slide: Uint8Array; profile: LayoutProfile }>(schemas.timed);
 
 export const requestedFontFaces = (renderer: PptxRenderer, doc: PptxDocument, slideId?: string): RequestedFontFace[] =>
@@ -52,3 +54,9 @@ export const layoutProposalSlide = (renderer: PptxRenderer, doc: PptxDocument, i
 
 export const previewShapeRect = (renderer: PptxRenderer, doc: PptxDocument, request: ShapeRectPreviewRequest): SlideDisplayList =>
   slide(renderer.previewShapeRectMessage(doc, request));
+
+/** The deck, and the key of each slide's layout by the slide's id. */
+export const snapshotWithLayoutKeys = (renderer: PptxRenderer, doc: PptxDocument): { snapshot: DeckSnapshot; keys: Record<string, string> } => {
+  const { snapshot, keys } = keyed(renderer.snapshotWithLayoutKeysMessage(doc));
+  return { snapshot: readDeck(snapshot), keys };
+};

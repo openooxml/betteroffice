@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import * as fonts from '@betteroffice/fonts';
 import JSZip from 'jszip';
 import { initWasm, openPresentation } from '../index';
-import { engineKind, PptxDocument } from './engine';
+import { deckSnapshot, engineKind, PptxDocument } from './engine';
 import { defaultFontLayout } from './enginePngFonts';
 import { decodeFontFace } from './loader';
 
@@ -85,7 +85,7 @@ test.skipIf(engineKind === 'native')('PPTX PNG requests the Han script fallback 
   const document = PptxDocument.openCollaborative(await textDeck('Arial', false, 'Ab 漢字 cd'), 7401);
   const resolveScript = spyOn(fonts, 'resolveScriptFallbackFace');
   try {
-    const { slides } = JSON.parse(document.snapshotJson()) as { slides: { id: string }[] };
+    const { slides } = deckSnapshot(document);
     await defaultFontLayout(document, slides[0]!.id, [], [{ family: 'Arial', bytes }]);
     expect(resolveScript).toHaveBeenCalledWith('cjk-sc', false, false, 'Arial');
   } finally {

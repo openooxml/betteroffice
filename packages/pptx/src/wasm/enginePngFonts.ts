@@ -11,7 +11,7 @@ import {
 import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
-import { exportSlide, PptxRenderer, requestedFontFaces } from './engine';
+import { deckSnapshot, exportSlide, PptxRenderer, requestedFontFaces } from './engine';
 import { fontFaceBytes } from './fontFaceBytes';
 import { decodeFontFace } from './loader';
 
@@ -243,7 +243,7 @@ const current = (exporter: Exporter, measured: ExportFace[]) => exporter.measure
   measured.every((face, index) => exporter.measured[index] === face && exporter.sources[index] === face.bytes);
 
 function slideIndex(document: PptxDocument, slideId: string): number {
-  const { slides } = JSON.parse(document.snapshotJson()) as { slides: Array<{ id: string }> };
+  const { slides } = deckSnapshot(document);
   const index = slides.findIndex((candidate) => candidate.id === slideId);
   if (index < 0) throw new RangeError(`no slide with ID ${JSON.stringify(slideId)}`);
   return index;

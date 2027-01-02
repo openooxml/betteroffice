@@ -175,13 +175,13 @@ impl PptxRenderer {
         self.inner.set_active_slide(document.session(), id, key)
     }
 
-    #[wasm_bindgen(js_name = snapshotWithLayoutKeysJson)]
-    pub fn snapshot_with_layout_keys_json(
+    #[wasm_bindgen(js_name = snapshotWithLayoutKeysMessage)]
+    pub fn snapshot_with_layout_keys_message(
         &mut self,
         document: &PptxDocument,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .snapshot_with_layout_keys_json(document.session())
+            .snapshot_with_layout_keys_message(document.session())
             .map_err(js_error)
     }
 

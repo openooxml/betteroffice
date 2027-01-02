@@ -1,6 +1,9 @@
 import { upgradeExportFaces } from './exportFaces';
 import { fontFaceBytes } from './fontFaceBytes';
 import initWasmModule, {
+  anchorCaret,
+  applyUpdate,
+  deckSnapshot,
   decodeFontFace as decodePackedFontFace,
   decodeTiffPng,
   engineKind,
@@ -20,8 +23,11 @@ import initWasmModule, {
   previewShapeRect,
   renderPptxMarkdownJson,
   rendererVersion,
+  resolveCaret,
   runCommand,
   runProfiledCommand,
+  sessionMetadata,
+  snapshotWithLayoutKeys,
 } from './engine';
 import type { InitInput } from './generated/pptx_wasm.js';
 import type { SentSlide } from './sentSlide';
@@ -520,8 +526,8 @@ export function replayPresentation(
   return peerInternal(handle).replay(envelope, captured);
 }
 
-type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
-type PresentationMetadata = {
+/** @internal */
+export type PresentationMetadata = {
   slides: { id: string; index: number; name: string | null; layoutPartPath: string | null; hidden?: boolean }[];
   layouts?: {
     partPath: string;
@@ -532,14 +538,12 @@ type PresentationMetadata = {
   size: { width: number; height: number };
 };
 type PptxStoryFormattingTarget = { slideId: string; shapeId: string; storyId: string };
-type StoryFormattingDocument = PptxDocument & { storyFormattingJson(args: string): string };
 
 export function presentationStoryFormatting(handle: PresentationHandle, target: PptxStoryFormattingTarget): StorySnapshot {
   const context = presentationContexts.get(handle);
   if (!context) throw new Error('Presentation story formatting is unavailable');
-  return context.jsonWasmCall(() => (context.doc as StoryFormattingDocument).storyFormattingJson(JSON.stringify({
-    slideId: target.slideId, shapeId: target.shapeId, storyId: target.storyId,
-  })));
+  const { slideId, shapeId, storyId } = target;
+  return context.wasmCall(() => runCommand(context.doc, 'storyFormatting', { slideId, shapeId, storyId }));
 }
 
 export function presentationDeleteTextJoiningParagraphs(
@@ -567,7 +571,7 @@ const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
   const context = presentationContexts.get(handle);
   if (context) {
-    return context.jsonWasmCall(() => (context.doc as SessionMetadataDocument).sessionMetadataJson());
+    return context.wasmCall(() => sessionMetadata(context.doc));
   }
   const read = (handle as unknown as Record<symbol, (() => PresentationMetadata) | undefined>)[metadataSymbol];
   if (read) return read();
@@ -951,20 +955,16 @@ function openPresentationInternal(
       return wasmCall(() => doc.clientId);
     },
     snapshot(): DeckSnapshot {
-      return jsonWasmCall(() => doc.snapshotJson());
+      return wasmCall(() => deckSnapshot(doc));
     },
     story(storyId: string): StorySnapshot {
-      return jsonWasmCall(() => doc.storyJson(JSON.stringify({ storyId })));
+      return wasmCall(() => runCommand(doc, 'story', { storyId }));
     },
     anchorCaret(storyId, index): PptxCaretAnchor {
-      return jsonWasmCall(() => doc.anchorCaretJson(JSON.stringify({ storyId, index })));
+      return wasmCall(() => anchorCaret(doc, storyId, index));
     },
     resolveCaretAnchor(anchor): number | null {
-      return jsonWasmCall(() =>
-        doc.resolveCaretAnchorJson(
-          JSON.stringify({ storyId: anchor.storyId, position: anchor.position })
-        )
-      );
+      return wasmCall(() => resolveCaret(doc, anchor));
     },
     version(): string {
       return wasmCall(() => doc.documentVersion());
@@ -978,7 +978,7 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.readCommandContentJson(json));
     },
     historyStep(direction) {
-      return jsonWasmCall(() => direction === 'undo' ? doc.undoReceiptJson() : doc.redoReceiptJson(), true);
+      return wasmCall(() => runCommand(doc, direction === 'undo' ? 'undoReceipt' : 'redoReceipt', {}), true);
     },
     findText(request) {
       const json = requestJson(request);
@@ -1033,7 +1033,7 @@ function openPresentationInternal(
         if (typeof target !== 'object' || target === null || Object.keys(target).length !== 1 || !('slide' in target)) {
           throw new TypeError('target must be { slide } with a slide index or ID');
         }
-        const slides = jsonWasmCall<DeckSnapshot>(() => doc.snapshotJson()).slides;
+        const slides = wasmCall(() => deckSnapshot(doc)).slides;
         const key = target.slide;
         if (typeof key === 'string') {
           slide = slides.findIndex((candidate) => candidate.id === key);
@@ -1127,8 +1127,8 @@ function openPresentationInternal(
       return wasmCall(() => runCommand(doc, 'insertTableRow', { slideId, shapeId, index, position, cells }), true);
     },
     checkTableEdit(method, slideId, shapeId, index, position, cells, width): void {
-      const edit = { insertTableRow: 'insertRow', deleteTableRow: 'deleteRow', insertTableColumn: 'insertColumn', deleteTableColumn: 'deleteColumn' }[method];
-      wasmCall(() => doc.checkTableEditJson(JSON.stringify({ edit, slideId, shapeId, index, position, cells, width })));
+      const edit = ({ insertTableRow: 'insertRow', deleteTableRow: 'deleteRow', insertTableColumn: 'insertColumn', deleteTableColumn: 'deleteColumn' } as const)[method];
+      wasmCall(() => runCommand(doc, 'checkTableEdit', { edit, slideId, shapeId, index, position, cells, width }));
     },
     deleteTableRow(slideId, shapeId, index): TableReceipt {
       return wasmCall(() => runCommand(doc, 'deleteTableRow', { slideId, shapeId, index }), true);
@@ -1220,7 +1220,7 @@ function openPresentationInternal(
       return wasmCall(() => runCommand(doc, 'setCommentFlavor', { flavor }), true);
     },
     comments(): CommentSnapshot[] {
-      return jsonWasmCall(() => doc.commentsJson());
+      return wasmCall(() => runCommand(doc, 'comments', {}));
     },
     addTextBox(slideId, draft): ShapeReceipt {
       return wasmCall(() => runCommand(doc, 'addTextBox', { slideId, draft }), true);
@@ -1304,13 +1304,13 @@ function openPresentationInternal(
       wasmCall(() => doc.addUndoBoundary());
     },
     undo(): HistoryResult {
-      return jsonWasmCall(() => doc.undoJson(), true);
+      return wasmCall(() => runCommand(doc, 'undo', {}), true);
     },
     undoProfiled(): Profiled<HistoryResult, HistoryProfile> {
-      return jsonWasmCall(() => doc.undoProfiledJson(), true);
+      return wasmCall(() => runProfiledCommand(doc, 'undo', {}), true);
     },
     redo(): HistoryResult {
-      return jsonWasmCall(() => doc.redoJson(), true);
+      return wasmCall(() => runCommand(doc, 'redo', {}), true);
     },
     encodeStateVector(): Uint8Array {
       return wasmCall(() => doc.encodeStateVector());
@@ -1326,7 +1326,7 @@ function openPresentationInternal(
       return wasmCall(() => doc.encodeDiff(remoteStateVector));
     },
     applyUpdate(update): DeckSnapshot {
-      return jsonWasmCall(() => doc.applyUpdateJson(update), true);
+      return wasmCall(() => applyUpdate(doc, update), true);
     },
     onUpdate(listener): () => void {
       assertAlive();
@@ -1400,7 +1400,7 @@ function openPresentationInternal(
   Object.defineProperty(handle, Symbol.for('@betteroffice/pptx/slide-layout-cache'), {
     value: {
       snapshot: (): { snapshot: DeckSnapshot; keys: Record<string, string> } =>
-        jsonWasmCall(() => renderer.snapshotWithLayoutKeysJson(doc)),
+        wasmCall(() => snapshotWithLayoutKeys(renderer, doc)),
       key: (index: number): string =>
         wasmCall(() => renderer.slideLayoutKey(doc, index)),
       activate: (slideId: string, key: string): boolean =>
@@ -1430,7 +1430,7 @@ function openPresentationInternal(
     peerInternals.set(handle, {
       metadata() {
         requireStage('ready');
-        return jsonWasmCall(() => (doc as SessionMetadataDocument).sessionMetadataJson());
+        return wasmCall(() => sessionMetadata(doc));
       },
       slideToSend(slideIndex) {
         requireStage('ready');

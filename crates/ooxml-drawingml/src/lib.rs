@@ -15,6 +15,8 @@ mod geometry;
 pub mod json;
 #[cfg(feature = "tiff")]
 pub mod media;
+#[doc(hidden)]
+pub mod page_whole;
 mod picture;
 #[cfg(feature = "png")]
 pub mod png_encode;
