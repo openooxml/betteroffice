@@ -257,6 +257,9 @@ fn translate_command(
             rotation_box: _,
             rotation_valign: _,
             stacked,
+            rtl: _,
+            reading_order: _,
+            explicit_align: _,
             wrap,
             runs: text_runs,
         } => {
@@ -1063,6 +1066,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         });
@@ -1099,6 +1105,9 @@ mod tests {
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         }

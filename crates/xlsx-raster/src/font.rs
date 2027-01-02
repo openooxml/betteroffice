@@ -880,6 +880,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: true,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             paint_text(&mut pixels, &run);
         }
@@ -916,6 +918,8 @@ mod tests {
                     strike: false,
                     highlight: Some(Color::from_rgba8(252, 216, 32, 127)),
                     dashed_underline: false,
+                    #[cfg(feature = "fonts")]
+                    rtl: false,
                 };
                 let mut pixels = Pixmap::new(80, 48).unwrap();
                 if rotated {
@@ -995,6 +999,8 @@ mod tests {
                 strike: flags & 16 != 0,
                 highlight: (flags & 32 != 0).then_some(Color::from_rgba8(252, 216, 32, 127)),
                 dashed_underline: flags & 64 != 0,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
             let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
@@ -1038,6 +1044,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels(size, &run, &cell, 45.0, TextValign::Top, false);
         }
@@ -1074,6 +1082,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels((80, 48), &run, &cell, 90.0, TextValign::Top, true);
         }

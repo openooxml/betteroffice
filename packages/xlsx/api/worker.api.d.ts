@@ -402,6 +402,12 @@ export interface TextCmd {
     rotationBox?: Rect;
     rotationValign?: 'top' | 'center' | 'bottom';
     stacked?: boolean;
+    /** whether each line of the text runs from right to left. */
+    rtl?: boolean;
+    /** the reading order the cell sets; absent when its text decides. */
+    readingOrder?: 'ltr' | 'rtl';
+    /** the cell sets the side its text stands at; otherwise its value decides. */
+    explicitAlign?: true;
     wrap?: TextWrap;
     /** Spans of `text` in fonts of their own; absent when the cell has no source runs, does not paint its stored text as it is, or its row has no room for the runs' layout. */
     runs?: TextRun[];

@@ -55,8 +55,8 @@ pub use chart::{
 };
 pub use display_list::{
     Align, ChartA11yAttrs, ChartRegion, DisplayList, DrawCmd, GridMeta, HyperlinkRegion, ImageCrop,
-    ImageTurn, PathStroke, PictureRegion, Rect, TextRun, TextRunBaseline, TextValign, TextWrap,
-    border_dash, scaled,
+    ImageTurn, PathStroke, PictureRegion, ReadingOrder, Rect, TextRun, TextRunBaseline, TextValign,
+    TextWrap, border_dash, scaled,
 };
 pub use geometry::{
     GridGeometry, PrintMetrics, autofit_relevant, declared_row_height, default_col_width,
@@ -1507,6 +1507,9 @@ where
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         });
@@ -1535,7 +1538,7 @@ where
         let Some(bx) = cell_box(geom, &rows, &cols, &merge_index, at) else {
             continue;
         };
-        let align = resolve_align(xf.h, &ghost.alignment_value);
+        let align = resolve_align(&xf, &ghost.alignment_value);
         emit_ghost(&mut commands, ghost, bx, font, align);
     }
 
@@ -1683,6 +1686,9 @@ fn emit_ghost(
             rotation_box: None,
             rotation_valign: None,
             stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
             wrap: None,
             runs: Vec::new(),
         });
@@ -2680,6 +2686,7 @@ struct ResolvedXf {
     wrap_or_shrink: bool,
     wrap: bool,
     text_rotation: Option<u16>,
+    reading_order: Option<u32>,
 }
 
 impl ResolvedXf {
@@ -2936,9 +2943,9 @@ impl<'a> FrameStyles<'a> {
                     .as_ref()
                     .map(|edge| Self::resolve_edge(styles, edge)),
             });
-        let (h, v, indent, wrap_or_shrink, wrap, text_rotation) = style
+        let (h, v, indent, wrap_or_shrink, wrap, text_rotation, reading_order) = style
             .and_then(|s| styles.alignment_for(s))
-            .map_or((None, None, 0, false, false, None), |a| {
+            .map_or((None, None, 0, false, false, None, None), |a| {
                 let indent = match a.h {
                     Some(HAlign::Left | HAlign::Right) => a.indent.unwrap_or(0).min(MAX_INDENT),
                     _ => 0,
@@ -2950,6 +2957,7 @@ impl<'a> FrameStyles<'a> {
                     a.wrap_text || a.shrink_to_fit,
                     wrap::wraps(a),
                     a.text_rotation,
+                    a.reading_order,
                 )
             });
         ResolvedXf {
@@ -2963,6 +2971,7 @@ impl<'a> FrameStyles<'a> {
             wrap_or_shrink,
             wrap,
             text_rotation,
+            reading_order,
         }
     }
 
@@ -3065,7 +3074,7 @@ impl<'a> CellLabels<'a> {
             .and_then(|f| f.size_pt)
             .map(|p| p as f32)
             .unwrap_or_else(|| print.map_or(FONT_SIZE_PT, |m| m.font_size_pt));
-        let align = resolve_align(xf.h, &cell.value);
+        let align = resolve_align(xf, &cell.value);
         let valign = xf.v;
         let wraps = xf.wrap;
         let bold = conditional
@@ -3089,6 +3098,7 @@ impl<'a> CellLabels<'a> {
                 .map_or(text, |symbol| symbol.text.into()),
             _ => text,
         };
+        let rtl = text_runs::reads_right_to_left(xf.reading_order, &text);
         let runs = match (text_runs, &cell.value) {
             (Some(lookup), CellValue::Text { value })
                 if !hyperlink_only && parts.is_empty() && cell.formula.is_none() =>
@@ -3099,7 +3109,7 @@ impl<'a> CellLabels<'a> {
                             && resolve_text_rotation(xf.text_rotation) == (None, false) =>
                     {
                         let runs = text_runs::cell_runs(&text, runs, styles, use_link_style);
-                        text_runs::directed(&text, runs, false)
+                        text_runs::directed(&text, runs, rtl)
                     }
                     _ => Vec::new(),
                 }
@@ -3271,6 +3281,16 @@ impl<'a> CellLabels<'a> {
             rotation_box,
             rotation_valign,
             stacked,
+            rtl,
+            reading_order: match xf.reading_order {
+                Some(1) => Some(ReadingOrder::Ltr),
+                Some(2) => Some(ReadingOrder::Rtl),
+                _ => None,
+            },
+            explicit_align: !matches!(
+                xf.h,
+                None | Some(HAlign::General | HAlign::Fill | HAlign::Justify)
+            ),
             wrap,
             runs,
         })
@@ -3338,14 +3358,24 @@ pub fn display_text(
 
 /// horizontal anchor for a cell: an explicit xf alignment wins, otherwise the
 /// value type decides (numbers right, booleans center, text/errors left).
-fn resolve_align(h: Option<HAlign>, value: &CellValue) -> Align {
+fn resolve_align(xf: &ResolvedXf, value: &CellValue) -> Align {
+    let text_side = match value {
+        CellValue::Text { value }
+            if resolve_text_rotation(xf.text_rotation) == (None, false)
+                && text_runs::begins_at_the_right(value) =>
+        {
+            Align::Right
+        }
+        _ => Align::Left,
+    };
     let type_default = match value {
         CellValue::Number { .. } => Align::Right,
         CellValue::Bool { .. } => Align::Center,
-        _ => Align::Left,
+        _ => text_side,
     };
-    match h {
-        Some(HAlign::Left) | Some(HAlign::Fill) | Some(HAlign::Justify) => Align::Left,
+    match xf.h {
+        Some(HAlign::Left) => Align::Left,
+        Some(HAlign::Fill) | Some(HAlign::Justify) => text_side,
         Some(HAlign::Right) => Align::Right,
         Some(HAlign::Center) | Some(HAlign::CenterContinuous) | Some(HAlign::Distributed) => {
             Align::Center
@@ -4187,7 +4217,7 @@ mod tests {
 
     #[test]
     fn spill_measurements_share_text_and_stop_at_whole_clusters() {
-        let label = "א\u{05b0}".repeat(16_383);
+        let label = "a\u{05b0}".repeat(16_383);
         let mut sheet = Sheet::new("Data");
         for row in 0..4 {
             sheet.set_cell(CellRef::new(row, 0), text_cell(&label));
