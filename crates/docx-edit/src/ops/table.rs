@@ -4721,6 +4721,8 @@ mod tests {
         let CanonicalItem::Table { tbl_pr, grid, rows } = item else {
             panic!("expected canonical table");
         };
+        let [tbl_pr, grid, rows] =
+            [tbl_pr, grid, rows].map(|value| value.to_string().parse().unwrap());
         (tbl_pr, grid, rows)
     }
 

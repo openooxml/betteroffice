@@ -44,7 +44,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
-use serde_json::{Map as JsonMap, Value};
+use ooxml_drawingml::json::{Map as JsonMap, OldText, Value, to_text};
 use yrs::types::{ToJson, text::YChange};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
@@ -444,8 +444,7 @@ fn write_stream(out: &mut impl Write, items: &[CanonicalItem]) {
 }
 
 fn write_item(out: &mut impl Write, item: &CanonicalItem) {
-    serde_json::to_writer(&mut *out, &canonical_item_value(item))
-        .expect("canonical items contain only JSON values");
+    write_bytes(out, to_text(&canonical_item_value(item)).as_bytes());
     write_bytes(out, b"\n");
 }
 
@@ -499,22 +498,23 @@ impl StorySink for ChecksumSink {
         mut unit: u32,
         comments: &[Vec<(u32, u32)>],
     ) {
-        let marks = serde_json::to_vec(&canonical_map(&marks))
-            .expect("canonical marks contain only JSON values");
+        let marks = to_text(&canonical_map(&marks));
         let mut scalar = [0_u8; 4];
+        let mut quoted = String::new();
         for ch in text.chars() {
             let width = ch.len_utf16() as u32;
             let out = &mut self.0;
             write_bytes(out, b"{\"CharItem\":{\"ch\":");
-            serde_json::to_writer(&mut *out, &*ch.encode_utf8(&mut scalar))
-                .expect("a scalar serializes to JSON");
+            quoted.clear();
+            ch.encode_utf8(&mut scalar).write_text(&mut quoted);
+            write_bytes(out, quoted.as_bytes());
             let ids = covering_ordinals(comments, unit, width);
             if !ids.is_empty() {
                 write_bytes(out, b",\"commentIds\":");
-                serde_json::to_writer(&mut *out, &ids).expect("ordinals serialize to JSON");
+                write_bytes(out, to_text(&ids).as_bytes());
             }
             write_bytes(out, b",\"marks\":");
-            write_bytes(out, &marks);
+            write_bytes(out, marks.as_bytes());
             write_bytes(out, b"}}\n");
             unit += width;
         }
@@ -573,11 +573,7 @@ fn canonical_any_map(
 }
 
 fn canonical_any(value: &Any) -> Option<Value> {
-    let value: Value = serde_json::to_string(value)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .expect("yrs Any serializes to JSON");
-    normalize_value(&value)
+    normalize_value(&crate::deterministic::json_value(value))
 }
 
 fn canonical_out<T: ReadTxn>(value: Out, txn: &T) -> Option<Value> {
@@ -593,28 +589,20 @@ fn normalize_value(value: &Value) -> Option<Value> {
                 .map(|value| normalize_value(value).unwrap_or(Value::Null))
                 .collect(),
         )),
-        Value::Object(values) => {
-            let sorted: BTreeMap<String, Value> = values
-                .iter()
-                .filter_map(|(key, value)| normalize_value(value).map(|value| (key.clone(), value)))
-                .collect();
-            Some(Value::Object(sorted.into_iter().collect()))
-        }
+        Value::Object(values) => Some(canonical_map(values)),
         value => Some(value.clone()),
     }
 }
 
 fn canonical_map(values: &BTreeMap<String, Value>) -> Value {
-    let values: JsonMap<String, Value> = values
+    let values = values
         .iter()
-        .filter_map(|(key, value)| normalize_value(value).map(|value| (key.clone(), value)))
-        .collect();
-    Value::Object(values)
+        .filter_map(|(key, value)| normalize_value(value).map(|value| (key.clone(), value)));
+    Value::Object(values.collect())
 }
 
 fn object(entries: impl IntoIterator<Item = (String, Value)>) -> Value {
-    let sorted: BTreeMap<String, Value> = entries.into_iter().collect();
-    Value::Object(sorted.into_iter().collect())
+    Value::Object(entries.into_iter().collect())
 }
 
 fn canonical_item_value(item: &CanonicalItem) -> Value {
@@ -670,6 +658,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use ooxml_drawingml::json::json;
     use yrs::Any;
     use yrs::types::Attrs;
 
@@ -695,19 +684,15 @@ mod tests {
             multiple: bool,
         ) -> EditingDoc {
             let mut kind = "opaqueDrawing";
-            let mut payload = serde_json::json!({ "kind": "object", "xml": xml });
+            let mut payload = json!({ "kind": "object", "xml": xml });
             if let Some(preview) = preview {
                 payload.as_object_mut().unwrap().insert(
                     if multiple { "previews" } else { "preview" }.to_owned(),
-                    if multiple {
-                        serde_json::json!([preview])
-                    } else {
-                        preview
-                    },
+                    if multiple { json!([preview]) } else { preview },
                 );
             }
             for _ in 0..control_depth {
-                payload = serde_json::json!({
+                payload = json!({
                     "propertiesJson": "{}",
                     "content": [{ "kind": kind, "payload": payload, "attrs": {} }]
                 });
@@ -754,13 +739,13 @@ mod tests {
                 let original_bytes = to_canonical_bytes(&original_items);
                 let original_checksum = story_checksum(&original, "body").unwrap();
                 for preview in [
-                    serde_json::json!({
+                    json!({
                         "width": 96,
                         "height": 48,
                         "rId": "rIdImage",
                         "src": "data:image/png;base64,AA=="
                     }),
-                    serde_json::json!({
+                    json!({
                         "width": 192,
                         "height": 96,
                         "rId": "rIdRefreshed",
@@ -795,6 +780,41 @@ mod tests {
                 assert_ne!(original_checksum, story_checksum(&changed, "body").unwrap());
             }
         }
+    }
+
+    #[test]
+    fn a_value_deeper_than_json_readers_go_has_a_checksum() {
+        let nested =
+            |depth: usize| (0..depth).fold(Any::from("ש"), |inner, _| Any::from(vec![inner]));
+        let story = |depth: usize| {
+            let doc = EditingDoc::new(45);
+            doc.create_story("body", "a", "Normal", "left").unwrap();
+            {
+                let mut txn = doc.yrs_doc().transact_mut();
+                let story = story_ref(&txn, "body").unwrap();
+                story.format(
+                    &mut txn,
+                    0,
+                    1,
+                    Attrs::from([("deep".into(), nested(depth))]),
+                );
+            }
+            doc
+        };
+        let text = |depth: usize| format!("{}\"ש\"{}", "[".repeat(depth), "]".repeat(depth));
+        for depth in [3, 200] {
+            let doc = story(depth);
+            let items = project_story(&doc, "body").unwrap();
+            let CanonicalItem::CharItem { marks, .. } = &items[0] else {
+                panic!("the story begins with a letter");
+            };
+            assert_eq!(marks["deep"].to_string(), text(depth));
+            assert_eq!(story_checksum(&doc, "body").unwrap(), checksum(&items));
+        }
+        assert_ne!(
+            story_checksum(&story(200), "body").unwrap(),
+            story_checksum(&story(201), "body").unwrap()
+        );
     }
 
     #[test]

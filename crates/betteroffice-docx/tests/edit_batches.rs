@@ -1976,7 +1976,7 @@ fn empty_cell_insertion_matches_the_replica_across_batches() {
         .iter()
         .filter_map(|item| match item {
             CanonicalItem::CharItem { marks, .. } => {
-                Some(marks.get("bold").and_then(Value::as_bool) == Some(true))
+                Some(marks.get("bold").is_some_and(|bold| *bold == true))
             }
             _ => None,
         })
