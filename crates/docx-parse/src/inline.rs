@@ -904,6 +904,8 @@ const KNOWN_FIELD_TYPES: &[&str] = &[
     "INCLUDEPICTURE",
     "SYMBOL",
     "ADVANCE",
+    "MACROBUTTON",
+    "GOTOBUTTON",
 ];
 
 pub fn parse_field_type(instruction: &str) -> String {
