@@ -4182,15 +4182,16 @@ fn splice_story_part_inner(
         .filter(|(joined, front)| took_over(joined, front))
         .map(|(&joined, &front)| (front, joined))
         .collect();
+    // A line that goes takes its equations and content controls with it.
     let goes_alone = |ordinal: &u32| {
         let paragraph = &source[spans[ordinal].clone()];
         if recorded.moved_field_ends.contains(ordinal) || fronts.contains_key(ordinal) {
-            simple(&without_field_characters(paragraph, false, false)?)
+            pairs_within(&without_field_characters(paragraph, false, false)?)
         } else if options.field_data {
             let data = !paragraph.contains("fldData");
-            simple(&without_field_characters(paragraph, true, data)?)
+            pairs_within(&without_field_characters(paragraph, true, data)?)
         } else {
-            simple(paragraph)
+            pairs_within(paragraph)
         }
     };
     // Whether each line that goes with a table or comes with it could be written alone too.
