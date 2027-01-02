@@ -538,6 +538,14 @@
       "before": "段落前の間隔",
       "after": "段落後の間隔",
       "multiple": "倍数"
+    },
+    "tableFormula": {
+      "insert": "計算式の挿入",
+      "change": "計算式の変更",
+      "formula": "計算式",
+      "function": "関数",
+      "numberFormat": "表示形式",
+      "hint": "A1 は最初のセル、A1:B3 は範囲です。ABOVE、BELOW、LEFT、RIGHT は上、下、左、右のセルを表します。例: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "リスト表 4 アクセント 3",
       "gridTable4Accent5": "グリッド表 4 アクセント 5",
       "gridTable4Accent6": "グリッド表 4 アクセント 6"
+    },
+    "formula": {
+      "more": "計算式…",
+      "update": "計算式を更新",
+      "errors": {
+        "missingCell": "表にありません",
+        "noCells": "セルがありません",
+        "cycle": "循環参照",
+        "divideByZero": "ゼロ除算",
+        "notANumber": "数値ではありません",
+        "tooLarge": "数値が大きすぎます"
+      },
+      "reasons": {
+        "noFormulas": "表に計算式はありません。",
+        "singleCell": "カーソルを 1 つのセルに置いてください。",
+        "chooseFormula": "このセルには複数の計算式があります。変更する計算式にカーソルを置いてください。",
+        "locked": "このセルの数式はロックされています。",
+        "ambiguousNumber": "1,250 のように、千の位の区切りか小数か判断できない数値があります。千の位は区切り記号なしで入力してください。",
+        "syntax": "計算式を読み取れません。かっこと区切り記号を確認してください。",
+        "unknownFunction": "計算式に不明な関数が使われています。",
+        "argumentCount": "計算式の関数の引数の数が正しくありません。",
+        "picture": "表示形式を読み取れません。",
+        "unsupported": "ブックマークなど、ここでは計算できない内容が計算式に含まれています。",
+        "missingCell": "計算式が表にないセルを参照しています。",
+        "noCells": "計算に使えるほかのセルが見つかりません。",
+        "cycle": "計算式が直接、または別の計算式を通じて自分自身のセルを参照しています。",
+        "tooComplex": "数式が長すぎるか、互いに依存する数式が多すぎます。",
+        "inexact": "確実な結果を得られる精度で数式を計算できません。累乗根または累乗を ROUND で丸めてください。"
+      }
     }
   },
   "tableAdvanced": {

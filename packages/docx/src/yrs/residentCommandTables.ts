@@ -1,4 +1,4 @@
-import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
+import type { YrsCellLoc, YrsLoc, YrsStoryRange, YrsTableLoc, YrsTableRange } from './index';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellsInRange, embedPlainText, leadingHeaderRows, tableAnchors, tableRowGrid, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import { sortRows } from './tableSort';
@@ -13,6 +13,7 @@ import type {
 } from './residentCommandProtocol';
 import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTableSelection';
 import { isLockedContentRefusal } from './lockedControls';
+import { prepareFormulas, type FormulaEdit } from './tableFormulaCommand';
 import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUnavailable';
 
 export type TableCommandKind =
@@ -41,6 +42,7 @@ export interface DocxTableCommandTarget {
   order?: number[];
   /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
   fittedColumns?: number[] | null;
+  formulas?: FormulaEdit;
 }
 
 const TABLE_COMMANDS = {
@@ -137,7 +139,7 @@ type TableFormat = Extract<Extract<TableCommandIntent, { kind: 'setTableProperti
 function tableFormat(payload: Extract<TableCommandIntent, { kind: 'setTableProperties' }>['payload']): TableFormat {
   switch (payload.op) {
     case 'patch': return { table: payload.patch };
-    case 'equalRows': case 'sort': return {};
+    case 'equalRows': case 'sort': case 'formula': case 'updateFormulas': return {};
     case 'format': return payload.patch;
   }
 }
@@ -181,7 +183,8 @@ function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }
 export function preflightTableCommand(
   engine: DocxWorkerCommandEngine,
   command: TableCommandIntent,
-  selection: DocxCommandSelection
+  selection: DocxCommandSelection,
+  range: YrsStoryRange
 ): { target: DocxTableCommandTarget } | { reason: string } {
   let resolved = resolveTableTarget(engine, selection);
   if (!resolved) {
@@ -218,6 +221,10 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.op === 'sort') {
     const order = sortedOrder(engine, resolved, command.payload.patch);
     return typeof order === 'string' ? { reason: order } : { target: { ...resolved, near: null, order } };
+  }
+  if (command.kind === 'setTableProperties' && (command.payload.op === 'formula' || command.payload.op === 'updateFormulas')) {
+    const formulas = prepareFormulas(engine, resolved, command.payload.patch, range);
+    return 'reason' in formulas ? formulas : { target: { ...resolved, near: null, formulas } };
   }
   if (command.kind === 'autoFitTable') {
     return { target: { ...resolved, near: null, fittedColumns: engine.fittedColumnWidths(resolved.table) } };
@@ -403,6 +410,25 @@ function caretInCellStory(
   return paragraph ? { story, paraId: paragraph.paraId, offset: 0 } : null;
 }
 
+function writeFormulas(
+  engine: DocxWorkerCommandEngine,
+  edit: FormulaEdit,
+  keep: YrsLoc,
+  place: (at: YrsLoc | null) => void
+): void {
+  if ('update' in edit) {
+    if (edit.update.length) engine.updateFormulas(edit.update);
+    place(caretInCellStory(engine, keep.story, keep));
+    return;
+  }
+  const { range } = engine.insertFormula(edit.insert);
+  if (!range) throw new Error('Formula receipt lacks range');
+  // The text goes after the formula is in, so that the formula is formatted like it.
+  const removed = edit.over && engine.deleteRange(edit.over).range;
+  place(removed ? { story: removed.story, paraId: removed.start.paraId, offset: removed.start.offset + 1 }
+    : { story: range.story, ...range.end });
+}
+
 /** Runs inside the caller's discrete undo group. */
 export function applyTableCommand(
   engine: DocxWorkerCommandEngine,
@@ -479,6 +505,10 @@ export function applyTableCommand(
           if (command.payload.patch.rows === 'all') place(caretInCellStory(engine, keep.story, keep));
           else engine.setCellSelection(target.range);
         }
+        break;
+      }
+      if (target.formulas) {
+        writeFormulas(engine, target.formulas, keep, place);
         break;
       }
       const { table, cells } = tableFormat(command.payload);

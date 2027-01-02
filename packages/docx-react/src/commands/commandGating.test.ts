@@ -68,6 +68,9 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'autoFitContents' },
   { type: 'sortTable', keys: [{ column: 0, direction: 'ascending' }], header: true, rows: 'all' },
   { type: 'openTableSort' },
+  { type: 'tableFormula', formula: '=SUM(ABOVE)' },
+  { type: 'openTableFormula' },
+  { type: 'updateTableFormulas' },
 ];
 
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
@@ -82,6 +85,9 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'autoFitContents',
   'sortTable',
   'openTableSort',
+  'tableFormula',
+  'openTableFormula',
+  'updateTableFormulas',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS = new Set([

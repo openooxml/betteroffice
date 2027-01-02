@@ -538,6 +538,14 @@
       "before": "Espaçamento antes",
       "after": "Espaçamento depois",
       "multiple": "Múltiplos"
+    },
+    "tableFormula": {
+      "insert": "Inserir fórmula",
+      "change": "Alterar fórmula",
+      "formula": "Fórmula",
+      "function": "Função",
+      "numberFormat": "Formato de número",
+      "hint": "A1 é a primeira célula e A1:B3 um intervalo. ABOVE, BELOW, LEFT e RIGHT são as células acima, abaixo, à esquerda e à direita. Exemplos: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tabela de lista 4 destaque 3",
       "gridTable4Accent5": "Grade de tabela 4 destaque 5",
       "gridTable4Accent6": "Grade de tabela 4 destaque 6"
+    },
+    "formula": {
+      "more": "Fórmula...",
+      "update": "Atualizar fórmulas",
+      "errors": {
+        "missingCell": "Não está na tabela",
+        "noCells": "Nenhuma célula",
+        "cycle": "Referência circular",
+        "divideByZero": "Divisão por zero",
+        "notANumber": "Não é um número",
+        "tooLarge": "Número grande demais"
+      },
+      "reasons": {
+        "noFormulas": "A tabela não tem fórmulas.",
+        "singleCell": "Coloque o cursor em uma única célula.",
+        "chooseFormula": "Esta célula contém várias fórmulas. Posicione o cursor na que deseja alterar.",
+        "locked": "A fórmula desta célula está bloqueada.",
+        "ambiguousNumber": "Alguns números, como 1,250, podem ser milhares ou decimais. Escreva os milhares sem separador.",
+        "syntax": "Não é possível ler a fórmula. Verifique os parênteses e os separadores.",
+        "unknownFunction": "A fórmula usa uma função desconhecida.",
+        "argumentCount": "Uma função da fórmula tem o número errado de argumentos.",
+        "picture": "Não é possível ler o formato de número.",
+        "unsupported": "A fórmula contém algo que não pode ser calculado aqui, como um indicador.",
+        "missingCell": "A fórmula faz referência a uma célula que não está na tabela.",
+        "noCells": "A fórmula não encontra outras células para calcular.",
+        "cycle": "A fórmula faz referência à própria célula, diretamente ou por meio de outra fórmula.",
+        "tooComplex": "As fórmulas são longas demais ou muitas delas dependem umas das outras.",
+        "inexact": "Não é possível calcular a fórmula com exatidão suficiente para um resultado seguro. Arredonde a raiz ou a potência com ROUND."
+      }
     }
   },
   "tableAdvanced": {

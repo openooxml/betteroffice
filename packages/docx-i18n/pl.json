@@ -538,6 +538,14 @@
       "before": "Odstęp przed",
       "after": "Odstęp po",
       "multiple": "Wielokrotna"
+    },
+    "tableFormula": {
+      "insert": "Wstawianie formuły",
+      "change": "Zmiana formuły",
+      "formula": "Formuła",
+      "function": "Funkcja",
+      "numberFormat": "Format liczb",
+      "hint": "A1 to pierwsza komórka, a A1:B3 to zakres. ABOVE, BELOW, LEFT i RIGHT to komórki powyżej, poniżej, z lewej i z prawej. Przykłady: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tabela listowa 4 — akcent 3",
       "gridTable4Accent5": "Tabela z siatką 4 — akcent 5",
       "gridTable4Accent6": "Tabela z siatką 4 — akcent 6"
+    },
+    "formula": {
+      "more": "Formuła...",
+      "update": "Aktualizuj formuły",
+      "errors": {
+        "missingCell": "Brak komórki",
+        "noCells": "Brak komórek",
+        "cycle": "Odwołanie do samej siebie",
+        "divideByZero": "Dzielenie przez zero",
+        "notANumber": "To nie jest liczba",
+        "tooLarge": "Za duża liczba"
+      },
+      "reasons": {
+        "noFormulas": "W tabeli nie ma formuł.",
+        "singleCell": "Umieść kursor w jednej komórce.",
+        "chooseFormula": "W tej komórce jest kilka formuł. Umieść kursor przy tej, którą chcesz zmienić.",
+        "locked": "Formuła w tej komórce jest zablokowana.",
+        "ambiguousNumber": "Niektóre liczby, na przykład 1,250, mogą oznaczać tysiące albo ułamki. Zapisz tysiące bez separatora.",
+        "syntax": "Nie można odczytać formuły. Sprawdź nawiasy i separatory.",
+        "unknownFunction": "Formuła używa nieznanej funkcji.",
+        "argumentCount": "Funkcja w formule ma złą liczbę argumentów.",
+        "picture": "Nie można odczytać formatu liczby.",
+        "unsupported": "Formuła zawiera element, którego nie można tu obliczyć, na przykład zakładkę.",
+        "missingCell": "Formuła odwołuje się do komórki, której nie ma w tabeli.",
+        "noCells": "Formuła nie znajduje innych komórek do obliczenia.",
+        "cycle": "Formuła odwołuje się do własnej komórki, bezpośrednio lub przez inną formułę.",
+        "tooComplex": "Formuły są za długie albo zbyt wiele z nich zależy od siebie nawzajem.",
+        "inexact": "Nie można obliczyć formuły na tyle dokładnie, aby wynik był pewny. Zaokrąglij pierwiastek lub potęgę funkcją ROUND."
+      }
     }
   },
   "tableAdvanced": {

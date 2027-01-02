@@ -75,4 +75,5 @@ export interface TableContextInfo {
   cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
   cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
+  cellFormula?: { formula: string; format: string | null };
 }

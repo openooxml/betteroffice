@@ -18,6 +18,7 @@ import {
 } from '../../commands/createDocxCommandStore';
 import { isPluginCommandId } from '../../commands/descriptors';
 import { sortAtCursor, sortRefusal } from '../../commands/tableSort';
+import { formulaRefusal } from '../../commands/tableFormula';
 import { storeAriaShortcut, storeShortcutLabel } from '../../commands/shortcuts';
 import {
   useDocxChrome,
@@ -547,10 +548,11 @@ const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKe
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
 
-/** Runs a table action; a sort that the table cannot take says why. */
+/** Runs a table action; a sort that the table cannot take and formulas that cannot be updated say why. */
 async function runTableAction(store: DocxCommandStore, t: TFunction, action: DocxTableAction) {
   const result = await store.execute('tableAction', action);
   if (!result.ok && typeof action === 'object' && action.type === 'sortTable') toast(sortRefusal(result.failure, t));
+  if (!result.ok && typeof action === 'object' && action.type === 'updateTableFormulas') toast(formulaRefusal(result.failure, t));
   return result;
 }
 
@@ -666,6 +668,9 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       item(sortAtCursor(value, 'ascending'), t('table.sort.ascending')),
       item(sortAtCursor(value, 'descending'), t('table.sort.descending')),
       item({ type: 'openTableSort' }, t('table.sort.more')),
+      { kind: 'separator', id: 'tableAction-separator-formula' },
+      item({ type: 'openTableFormula' }, t('table.formula.more')),
+      item({ type: 'updateTableFormulas' }, t('table.formula.update')),
       { kind: 'separator', id: 'tableAction-separator-options' },
       ...TABLE_OPTIONS.map((entry) =>
         typeof entry.action === 'object' && entry.action.type === 'toggleNoWrap'

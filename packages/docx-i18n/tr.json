@@ -538,6 +538,14 @@
       "before": "Önceki Boşluk",
       "after": "Sonraki Boşluk",
       "multiple": "Çoklu"
+    },
+    "tableFormula": {
+      "insert": "Formül ekle",
+      "change": "Formülü değiştir",
+      "formula": "Formül",
+      "function": "İşlev",
+      "numberFormat": "Sayı biçimi",
+      "hint": "A1 ilk hücredir, A1:B3 ise bir aralıktır. ABOVE, BELOW, LEFT ve RIGHT yukarıdaki, aşağıdaki, soldaki ve sağdaki hücrelerdir. Örnekler: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Liste 4 vurgu 3",
       "gridTable4Accent5": "Izgara 4 vurgu 5",
       "gridTable4Accent6": "Izgara 4 vurgu 6"
+    },
+    "formula": {
+      "more": "Formül...",
+      "update": "Formülleri güncelleştir",
+      "errors": {
+        "missingCell": "Tabloda yok",
+        "noCells": "Hücre yok",
+        "cycle": "Döngüsel başvuru",
+        "divideByZero": "Sıfıra bölme",
+        "notANumber": "Sayı değil",
+        "tooLarge": "Sayı çok büyük"
+      },
+      "reasons": {
+        "noFormulas": "Tabloda formül yok.",
+        "singleCell": "İmleci tek bir hücreye yerleştirin.",
+        "chooseFormula": "Bu hücrede birden fazla formül var. İmleci değiştirmek istediğiniz formülün yanına getirin.",
+        "locked": "Bu hücredeki formül kilitli.",
+        "ambiguousNumber": "1,250 gibi bazı sayılar binlik veya ondalık olabilir. Binlikleri ayırıcı kullanmadan yazın.",
+        "syntax": "Formül okunamıyor. Ayraçları ve ayırıcıları denetleyin.",
+        "unknownFunction": "Formül bilinmeyen bir işlev kullanıyor.",
+        "argumentCount": "Formüldeki bir işlevin bağımsız değişken sayısı yanlış.",
+        "picture": "Sayı biçimi okunamıyor.",
+        "unsupported": "Formül, yer işareti gibi burada hesaplanamayan bir öğe içeriyor.",
+        "missingCell": "Formül, tabloda olmayan bir hücreye başvuruyor.",
+        "noCells": "Formül, hesaplanacak başka hücre bulamıyor.",
+        "cycle": "Formül, doğrudan veya başka bir formül aracılığıyla kendi hücresine başvuruyor.",
+        "tooComplex": "Formüller çok uzun veya çok fazlası birbirine bağlı.",
+        "inexact": "Formül, kesin bir sonuç için yeterince doğru hesaplanamıyor. Kökü veya üssü ROUND ile yuvarlayın."
+      }
     }
   },
   "tableAdvanced": {

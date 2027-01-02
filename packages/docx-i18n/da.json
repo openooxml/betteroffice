@@ -538,6 +538,14 @@
       "before": "Mellemrum før",
       "after": "Mellemrum efter",
       "multiple": "Flere"
+    },
+    "tableFormula": {
+      "insert": "Indsæt formel",
+      "change": "Rediger formel",
+      "formula": "Formel",
+      "function": "Funktion",
+      "numberFormat": "Talformat",
+      "hint": "A1 er den første celle, og A1:B3 er et område. ABOVE, BELOW, LEFT og RIGHT er cellerne ovenfor, nedenfor, til venstre og til højre. Eksempler: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Listetabel 4, accent 3",
       "gridTable4Accent5": "Tabelnet 4, accent 5",
       "gridTable4Accent6": "Tabelnet 4, accent 6"
+    },
+    "formula": {
+      "more": "Formel...",
+      "update": "Opdater formler",
+      "errors": {
+        "missingCell": "Ikke i tabellen",
+        "noCells": "Ingen celler",
+        "cycle": "Cirkulær reference",
+        "divideByZero": "Division med nul",
+        "notANumber": "Ikke et tal",
+        "tooLarge": "Tallet er for stort"
+      },
+      "reasons": {
+        "noFormulas": "Tabellen har ingen formler.",
+        "singleCell": "Placér markøren i en enkelt celle.",
+        "chooseFormula": "Denne celle indeholder flere formler. Placer markøren ved den, der skal ændres.",
+        "locked": "Formlen i denne celle er låst.",
+        "ambiguousNumber": "Nogle tal, f.eks. 1,250, kan være tusinder eller decimaltal. Skriv tusinder uden skilletegn.",
+        "syntax": "Formlen kan ikke læses. Kontrollér parenteser og separatorer.",
+        "unknownFunction": "Formlen bruger en ukendt funktion.",
+        "argumentCount": "En funktion i formlen har et forkert antal argumenter.",
+        "picture": "Talformatet kan ikke læses.",
+        "unsupported": "Formlen indeholder noget, der ikke kan beregnes her, f.eks. et bogmærke.",
+        "missingCell": "Formlen henviser til en celle, der ikke er i tabellen.",
+        "noCells": "Formlen finder ingen andre celler at beregne med.",
+        "cycle": "Formlen henviser til sin egen celle, direkte eller gennem en anden formel.",
+        "tooComplex": "Formlerne er for lange, eller for mange af dem afhænger af hinanden.",
+        "inexact": "Formlen kan ikke beregnes nøjagtigt nok til et sikkert resultat. Afrund roden eller potensen med ROUND."
+      }
     }
   },
   "tableAdvanced": {

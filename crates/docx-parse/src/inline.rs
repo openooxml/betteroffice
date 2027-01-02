@@ -944,6 +944,11 @@ pub fn parse_field_type(instruction: &str) -> String {
         .unwrap_or_else(|| "UNKNOWN".to_owned())
 }
 
+/// Whether a field code is a formula, such as `=SUM(ABOVE)`.
+pub fn is_formula(instruction: &str) -> bool {
+    instruction.trim_start().starts_with('=')
+}
+
 /// Parses field instructions with bounded linear scanning.
 pub fn parse_field_instruction(instruction: &str) -> ParsedFieldInstruction {
     let field_type = parse_field_type(instruction);

@@ -92,6 +92,10 @@ export type DocxTableAction =
       rows: 'all' | 'selected';
     }
   | { type: 'openTableSort' }
+  /** Changes the formula of the cell at the selection, or inserts one there. `format` is a numeric picture, such as `#,##0.00`. */
+  | { type: 'tableFormula'; formula: string; format?: string }
+  | { type: 'openTableFormula' }
+  | { type: 'updateTableFormulas' }
   | { type: 'applyTableStyle'; styleId: string };
 
 /**
@@ -148,6 +152,8 @@ export type DocxTableValue = {
   cellDiagonals?: { down: boolean; up: boolean };
   /** How the text of the cell runs, as the file names it. Left out when it runs as usual. */
   cellTextDirection?: string;
+  /** The formula of the cell at the selection and its numeric picture. */
+  cellFormula?: { formula: string; format: string | null };
 };
 
 /**

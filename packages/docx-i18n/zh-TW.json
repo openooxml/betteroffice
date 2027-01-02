@@ -538,6 +538,14 @@
       "before": "段落前間距",
       "after": "段落後間距",
       "multiple": "多倍行高"
+    },
+    "tableFormula": {
+      "insert": "插入公式",
+      "change": "變更公式",
+      "formula": "公式",
+      "function": "函數",
+      "numberFormat": "數值格式",
+      "hint": "A1 是第一個儲存格，A1:B3 是一個範圍。ABOVE、BELOW、LEFT 和 RIGHT 分別代表上方、下方、左方和右方的儲存格。範例：{examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "清單表格 4 輔色 3",
       "gridTable4Accent5": "格線表格 4 輔色 5",
       "gridTable4Accent6": "格線表格 4 輔色 6"
+    },
+    "formula": {
+      "more": "公式…",
+      "update": "更新公式",
+      "errors": {
+        "missingCell": "不在表格中",
+        "noCells": "沒有儲存格",
+        "cycle": "循環參照",
+        "divideByZero": "除以零",
+        "notANumber": "不是數字",
+        "tooLarge": "數字過大"
+      },
+      "reasons": {
+        "noFormulas": "表格中沒有公式。",
+        "singleCell": "請將游標置於單一儲存格中。",
+        "chooseFormula": "此儲存格包含多個公式。請將游標置於要變更的公式處。",
+        "locked": "此儲存格中的公式已鎖定。",
+        "ambiguousNumber": "部分數字（例如 1,250）可能表示千分位，也可能是小數。請勿在千位數中使用分隔符號。",
+        "syntax": "無法讀取公式。請檢查括號和分隔符號。",
+        "unknownFunction": "公式使用了未知的函數。",
+        "argumentCount": "公式中某個函數的引數數目不正確。",
+        "picture": "無法讀取數值格式。",
+        "unsupported": "公式包含無法在此計算的內容，例如書籤。",
+        "missingCell": "公式參照了表格中不存在的儲存格。",
+        "noCells": "公式找不到其他可計算的儲存格。",
+        "cycle": "公式直接或透過其他公式參照了自己所在的儲存格。",
+        "tooComplex": "公式過長，或相互依賴的公式過多。",
+        "inexact": "無法足夠精確地計算此公式以得到確定的結果。請用 ROUND 將根或冪四捨五入。"
+      }
     }
   },
   "tableAdvanced": {

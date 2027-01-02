@@ -150,6 +150,7 @@ export declare class EditSession {
   headings_json(story: string): string
   history_stories(): string[]
   insert_column(atJson: string, after: boolean): string
+  insert_formula(story: string, paraId: string, offset: number, instruction: string, result: string): string
   insert_image(story: string, paraId: string, offset: number, payloadJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_equation(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, omml: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_line_break(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
@@ -311,6 +312,7 @@ export declare class EditSession {
   undo_steps(): number
   undo(): boolean
   update_comment_metadata_json(commentId: string, patchJson: string): void
+  update_formulas(updatesJson: string): number
   validate_edits_json(request: string): string
   validate_table_fragment(fragmentJson: string): void
   version(): string

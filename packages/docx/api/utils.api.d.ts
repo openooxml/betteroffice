@@ -40,6 +40,7 @@ files/utils/fontLoader.api.d.ts
 files/utils/fontOptions.api.d.ts
 files/utils/headingCollector.api.d.ts
 files/utils/index.api.d.ts
+files/utils/numberMarks.api.d.ts
 files/utils/paragraphFlash.api.d.ts
 files/utils/paragraphFlashTypes.api.d.ts
 files/utils/readDocxFile.api.d.ts

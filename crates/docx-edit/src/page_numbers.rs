@@ -8,16 +8,72 @@ use yrs::{
     StateVector, Text, Transact, TransactionMut, Update,
 };
 
-use crate::page_references::field_update;
+use crate::op::{OpError, OpResult};
+use crate::ops::embed::embed_map_at;
+use crate::page_references::{field_update, rewritten};
 use crate::seed::{LINK_RUNS, linked_page_reference_text};
-use crate::{EditCtx, EditingDoc, STORIES, map_string};
+use crate::{EditCtx, EditingDoc, KIND_KEY, Position, STORIES, map_string};
 
-/// A field that an update wrote, with its `displayText` and `fieldData` before and after.
+/// What only a field whose code or result has several paragraphs or controls keeps.
+const MULTI_PARAGRAPH: [&str; 4] = [
+    "resultProjection",
+    "fieldResultBlocks",
+    "fieldCodeMarks",
+    "fieldCodeTarget",
+];
+
+/// What a field shows, as an update writes it.
+#[derive(Clone)]
+struct Shown {
+    /// `None` for an update that leaves the instruction alone.
+    instruction: Option<String>,
+    display: String,
+    /// `None` for a field that has none.
+    data: Option<String>,
+}
+
+impl From<[String; 2]> for Shown {
+    fn from([display, data]: [String; 2]) -> Self {
+        Self {
+            instruction: None,
+            display,
+            data: Some(data),
+        }
+    }
+}
+
+impl Shown {
+    /// Yrs restores no value of a field that somebody else wrote over in the meantime.
+    fn is_missing(&self, map: &MapRef, txn: &TransactionMut<'_>) -> bool {
+        !map.contains_key(txn, "displayText")
+            || self.data.is_some() && !map.contains_key(txn, "fieldData")
+            || self.instruction.is_some() && !map.contains_key(txn, "instruction")
+    }
+
+    fn write(&self, map: &MapRef, txn: &mut TransactionMut<'_>) {
+        if let Some(instruction) = &self.instruction {
+            map.insert(txn, "instruction", instruction.as_str());
+        }
+        map.insert(txn, "displayText", self.display.as_str());
+        if let Some(data) = &self.data {
+            map.insert(txn, "fieldData", data.as_str());
+        }
+    }
+}
+
+/// A field that an update wrote, with what it showed before and after.
 #[derive(Clone)]
 struct Field {
     map: Hook<MapRef>,
-    before: [String; 2],
-    after: [String; 2],
+    before: Shown,
+    after: Shown,
+}
+
+/// A formula field and the instruction and result it is to have.
+pub(crate) struct FormulaUpdate {
+    pub(crate) at: Position,
+    pub(crate) instruction: String,
+    pub(crate) result: String,
 }
 
 /// The fields of one update: of the one being written, or of the one an undo step holds.
@@ -37,11 +93,11 @@ impl Fields {
     /// Fills the fields a pop of this update left empty.
     pub(crate) fn restore(&self, txn: &mut TransactionMut<'_>, undoing: bool) {
         for field in self.0.lock().unwrap().iter() {
+            let value = if undoing { &field.before } else { &field.after };
             if let Some(map) = field.map.get(txn)
-                && is_empty(&map, txn)
+                && value.is_missing(&map, txn)
             {
-                let value = if undoing { &field.before } else { &field.after };
-                write(&map, txn, value);
+                value.write(&map, txn);
             }
         }
     }
@@ -62,7 +118,7 @@ pub(crate) fn restore_deleted(maps: &[MapRef], txn: &mut TransactionMut<'_>) {
             last_value(&map.hook(), kept)
         };
         if let Some(value) = value {
-            write(map, txn, &value);
+            Shown::from(value).write(map, txn);
         }
     }
 }
@@ -124,32 +180,108 @@ fn last_value(field: &Hook<MapRef>, kept: &[Kept]) -> Option<[String; 2]> {
         .find_map(|kept| kept.value.clone())
 }
 
-/// Yrs restores no value of a field that somebody else wrote over in the meantime.
 fn is_empty(map: &MapRef, txn: &TransactionMut<'_>) -> bool {
     !(map.contains_key(txn, "displayText") && map.contains_key(txn, "fieldData"))
 }
 
-fn write(map: &MapRef, txn: &mut TransactionMut<'_>, [display, data]: &[String; 2]) {
-    map.insert(txn, "displayText", display.as_str());
-    map.insert(txn, "fieldData", data.as_str());
+/// The change `update` makes to the formula `map`, or `None` when it has both already.
+fn formula_update(
+    map: &MapRef,
+    txn: &impl ReadTxn,
+    update: &FormulaUpdate,
+) -> OpResult<Option<Field>> {
+    let instruction = map_string(map, txn, "instruction").unwrap_or_default();
+    if map_string(map, txn, KIND_KEY).as_deref() != Some("field")
+        || !docx_parse::is_formula(&instruction)
+        || MULTI_PARAGRAPH.iter().any(|key| map.contains_key(txn, key))
+    {
+        return Err(OpError::InvalidTable(
+            "expected a formula in one paragraph".to_owned(),
+        ));
+    }
+    let display = map_string(map, txn, "displayText").unwrap_or_default();
+    let changed = instruction.trim() != update.instruction.trim();
+    if !changed && display == update.result {
+        return Ok(None);
+    }
+    let code = if changed {
+        &update.instruction
+    } else {
+        &instruction
+    };
+    let source = map_string(map, txn, "fieldData");
+    let kept = (!changed)
+        .then(|| field_update(map, txn, &update.result))
+        .flatten();
+    let data = match (kept, &source) {
+        (Some((_, [_, data])), _) => Some(data),
+        (None, Some(source)) => Some(rewritten(source, code, &update.result).ok_or_else(|| {
+            OpError::InvalidTable("the data of a formula cannot be read".to_owned())
+        })?),
+        (None, None) => None,
+    };
+    // One of two people wins all of these keys, so that they always belong together.
+    let after = Shown {
+        instruction: Some(code.clone()),
+        display: update.result.clone(),
+        data,
+    };
+    let before = Shown {
+        instruction: Some(instruction),
+        display,
+        data: source,
+    };
+    Ok(Some(Field {
+        map: map.hook(),
+        before,
+        after,
+    }))
 }
 
 impl EditingDoc {
     /// Changes what these fields show in one undo step and returns how many changed.
     pub(crate) fn write_page_numbers(&self, numbers: &[(Hook<MapRef>, String)]) -> usize {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::Unpaired);
-        let mut txn = self.transact_for(&EditCtx::local("", ""));
+        let txn = self.transact_for(&EditCtx::local("", ""));
         let mut fields = Vec::new();
         for (hook, value) in numbers {
             if let Some(map) = hook.get(&txn)
                 && let Some((before, after)) = field_update(&map, &txn, value)
             {
-                write(&map, &mut txn, &after);
                 fields.push(Field {
                     map: hook.clone(),
-                    before,
-                    after,
+                    before: before.into(),
+                    after: after.into(),
                 });
+            }
+        }
+        self.write_fields(txn, fields)
+    }
+
+    /// Gives formulas a new instruction or result in one undo step and returns how many changed.
+    /// Nothing changes when one of them is no formula in one paragraph.
+    pub(crate) fn update_formulas(&self, updates: &[FormulaUpdate]) -> OpResult<usize> {
+        for update in updates {
+            self.refuse_cell_write(&update.at.story)?;
+        }
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
+        let mut fields = Vec::new();
+        let txn = self.transact_for(&EditCtx::local("", ""));
+        for update in updates {
+            let story = crate::story_ref(&txn, &update.at.story)?;
+            let map = embed_map_at(&story, &txn, update.at.index)?;
+            fields.extend(formula_update(&map, &txn, update)?);
+        }
+        Ok(self.write_fields(txn, fields))
+    }
+
+    fn write_fields(&self, mut txn: TransactionMut<'_>, fields: Vec<Field>) -> usize {
+        for field in &fields {
+            if let Some(map) = field.map.get(&txn) {
+                field.after.write(&map, &mut txn);
+                if field.after.instruction.is_some() {
+                    map.insert(&mut txn, "hasCachedResult", true);
+                }
             }
         }
         let count = fields.len();

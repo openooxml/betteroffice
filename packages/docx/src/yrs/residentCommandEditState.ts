@@ -1,4 +1,4 @@
-import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
+import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsStoryRange, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { lastStartingRow, wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
@@ -6,6 +6,7 @@ import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell, selectedCellRanges } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type { CellMargins } from '../types/formatting';
+import { cellFormula } from './tableFormulaCommand';
 import type {
   DocxCellMargins,
   DocxCommandSelection,
@@ -118,7 +119,8 @@ function rowsCantSplit(engine: DocxWorkerCommandEngine, table: YrsTableLoc, rows
   return common(own.map((value, row) => typeof value === 'boolean' ? value : styled[row]));
 }
 
-function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxCommandTableContext | null {
+function tableContext(engine: DocxWorkerCommandEngine, range: YrsStoryRange): DocxCommandTableContext | null {
+  const { story } = range;
   const focused = resolveLiveCell(engine, story);
   if (!focused || ![focused.tableIndex, focused.row, focused.column].every(Number.isSafeInteger)) return null;
   const selected = readCellSelection(engine);
@@ -136,6 +138,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   const focusedCell = anchors.find((entry) => entry.row <= focused.row && focused.row < entry.row + entry.rowspan &&
     entry.column <= focused.column && focused.column < entry.column + entry.colspan);
   if (!focusedCell) return null;
+  const formula = cellFormula(engine, { ...range, story: focusedCell.story });
   const properties = payload.rows.flatMap((row) => row.cells ?? []).find((entry) => entry.story === focusedCell.story)?.tcPr;
   const borders = properties?.borders;
   let cellBorderColor: DocxCommandTableContext['cellBorderColor'];
@@ -207,6 +210,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(verticalAlign === 'top' || verticalAlign === 'center' || verticalAlign === 'bottom' ? { cellVerticalAlign: verticalAlign } : {}),
     ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
     cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
+    ...(formula ? { cellFormula: formula } : {}),
   };
 }
 
@@ -255,7 +259,7 @@ export function projectDocxEditState(
     styleId: toolbar.styleId, alignment: toolbar.alignment,
   };
   result.hyperlink = hyperlinkAt(engine, selection.focus.story, selection.focus.paraId, selection.focus.offset);
-  result.tableContext = tableContext(engine, selection.focus.story);
+  result.tableContext = tableContext(engine, range);
   const revision = revisionAt(engine, state, selection);
   if (revision !== undefined) result.currentRevisionId = revision;
   return result;

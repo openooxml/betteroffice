@@ -1926,6 +1926,31 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Inserts a formula field that shows `result` at `(story, para_id, offset)`, formatted as text
+    /// typed there. Always a plain local edit; returns the receipt of a text edit.
+    pub fn insert_formula(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+        instruction: &str,
+        result: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_formula(story, para_id, offset, instruction, result)
+            .map_err(JsValue::from)
+    }
+
+    /// Gives the formula fields in `updates_json`, an array of
+    /// `{story, paraId, offset, instruction, result}`, that instruction and result in one undo step
+    /// and returns how many changed. Always a plain local edit. Errors, changing nothing, when one
+    /// of them is no formula in one paragraph.
+    pub fn update_formulas(&self, updates_json: &str) -> Result<u32, JsValue> {
+        self.core
+            .update_formulas(updates_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.

@@ -2794,6 +2794,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "insert_formula")]
+    pub fn insert_formula(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        offset: u32,
+        instruction: String,
+        result: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_formula(&story, &para_id, offset, &instruction, &result)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "insert_image")]
     pub fn insert_image(
         &self,
@@ -4514,6 +4530,14 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .update_comment_metadata_json(&comment_id, &patch_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "update_formulas")]
+    pub fn update_formulas(&self, env: Env, updates_json: String) -> Result<u32> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .update_formulas(&updates_json)
             .map_err(|error| map_error(env, error))
     }
 

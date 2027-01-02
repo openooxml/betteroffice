@@ -1,7 +1,11 @@
+import { numberMarks } from '../utils/numberMarks';
+
 export interface TableNumber {
   value: number;
   /** The digits before and after the decimal mark, which `value` rounds when there are many. */
   digits: readonly [whole: string, fraction: string];
+  /** How many digits are written after the decimal mark, closing zeros too; two more for a percentage, as in `value`. */
+  decimals: number;
   /** `%`, `zł` or another currency; the value of a percentage is already a fraction. */
   unit: string | null;
 }
@@ -21,21 +25,6 @@ export function latinDigits(text: string): string {
     const zero = /\p{Nd}/u.test(String.fromCodePoint(code & ~15)) ? 0 : 6;
     return code > 0xffff ? digit : String((code & 15) - zero);
   });
-}
-
-const MARKS = new Map<string, { decimal: string; group: string }>();
-
-/** How `language` writes numbers with Latin digits; a space stands for any group mark other than a dot or a comma. */
-function numberMarks(language: string) {
-  let marks = MARKS.get(language);
-  if (!marks) {
-    const parts = new Intl.NumberFormat([language, 'en'], { numberingSystem: 'latn' }).formatToParts(1234567.8);
-    const mark = (type: 'decimal' | 'group') => parts.find((part) => part.type === type)?.value;
-    const group = mark('group');
-    marks = { decimal: mark('decimal') === ',' ? ',' : '.', group: group === '.' || group === ',' ? group : ' ' };
-    MARKS.set(language, marks);
-  }
-  return marks;
 }
 
 /** `text` with Latin digits, a missing whole part as 0 and its marks as `language` writes them with those digits. */
@@ -70,8 +59,11 @@ export function writtenOtherwise(text: string, language: string): boolean {
  * `3 pcs` or a date, is `not-a-number`. What may be a thousand or a fraction is `ambiguous-number`:
  * `1.234` in Polish, `$1,234` too, and `1,234` when `mixed` says that a cell beside it is
  * {@link writtenOtherwise}. So is a minus in brackets.
+ * `near`, the value the text was made from, settles a thousand or a fraction.
  */
-export function readTableNumber(text: string, language: string, mixed: boolean): TableNumber | 'not-a-number' | 'ambiguous-number' | null {
+export function readTableNumber(
+  text: string, language: string, mixed: boolean, near?: number
+): TableNumber | 'not-a-number' | 'ambiguous-number' | null {
   if (!STARTS_LIKE_A_NUMBER.test(plainNumber(text, language))) return null;
   const { bracketed, found } = numberParts(text, language);
   if (!found) return 'not-a-number';
@@ -85,26 +77,31 @@ export function readTableNumber(text: string, language: string, mixed: boolean):
   // English puts the currency first, so `$1,250` may be a thousand where the comma is the decimal mark.
   const doubtful = mixed || (decimal === ',' && before !== undefined && before !== '%');
   if (grouped && whole.length <= 7 && mark === undefined) {
-    if (gap === decimal && (zero || !doubtful)) [whole = '', fraction = ''] = whole.split(gap);
-    else if (gap !== group || zero || mixed) return 'ambiguous-number';
+    const [high = '', low = ''] = whole.split(gap);
+    const off = (size: string) => Math.abs(Math.abs(near!) - Number(size));
+    if (near === undefined ? gap === decimal && (zero || !doubtful) : off(`${high}.${low}`) < off(high + low)) [whole, fraction] = [high, low];
+    else if (near === undefined && (gap !== group || zero || mixed)) return 'ambiguous-number';
   } else if ((grouped && zero) || (mark !== undefined && mark === gap)) return 'not-a-number';
-  else if (mark !== undefined && mark !== decimal && fraction.length === 3) return 'ambiguous-number';
+  else if (near === undefined && mark !== undefined && mark !== decimal && fraction.length === 3) return 'ambiguous-number';
   let end = fraction.length;
   while (fraction[end - 1] === '0') end -= 1;
   const digits = [whole.replace(/[ .,]/g, '').replace(/^0+/, ''), fraction.slice(0, end)] as const;
   const size = Number(`${digits[0] || '0'}.${digits[1] || '0'}`);
   const value = bracketed || /[-−]/.test(`${sign}${inner ?? ''}`) ? -size : size;
   const unit = before ?? after;
-  if (unit === '%') return { value: value / 100, digits, unit };
-  return { value, digits, unit: unit ? /^(?:zł|pln)$/i.test(unit) ? 'zł' : unit.toUpperCase() : null };
+  if (unit === '%') return { value: value / 100, digits, decimals: fraction.length + 2, unit };
+  return { value, digits, decimals: fraction.length, unit: unit ? /^(?:zł|pln)$/i.test(unit) ? 'zł' : unit.toUpperCase() : null };
 }
+
+/** Whether a number has a minus, which `value` keeps where it rounds to zero. */
+export const isBelowZero = ({ value }: TableNumber): boolean => value < 0 || Object.is(value, -0);
 
 /** Compares two numbers of the same unit by all of their digits. */
 export function compareTableNumbers(a: TableNumber, b: TableNumber): number {
   if (a.value !== b.value) return a.value < b.value ? -1 : 1;
   const [whole, fraction] = a.digits, [otherWhole, otherFraction] = b.digits;
   const order = whole.length - otherWhole.length || compareText(whole, otherWhole) || compareText(fraction, otherFraction);
-  const [below, otherBelow] = [a, b].map(({ value }) => value < 0 || Object.is(value, -0));
+  const [below, otherBelow] = [isBelowZero(a), isBelowZero(b)];
   // Too small for `value` to tell from zero; zero itself has no digits, with or without a minus.
   if (below !== otherBelow) return whole + fraction + otherWhole + otherFraction ? (below ? -1 : 1) : 0;
   return below ? -order : order;

@@ -30,6 +30,8 @@ use crate::{
     out_len, revision_value, story_ref,
 };
 
+mod formula;
+
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
 

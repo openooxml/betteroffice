@@ -538,6 +538,14 @@
       "before": "Espaciado anterior",
       "after": "Espaciado posterior",
       "multiple": "Múltiple"
+    },
+    "tableFormula": {
+      "insert": "Insertar fórmula",
+      "change": "Cambiar fórmula",
+      "formula": "Fórmula",
+      "function": "Función",
+      "numberFormat": "Formato de número",
+      "hint": "A1 es la primera celda y A1:B3 un rango. ABOVE, BELOW, LEFT y RIGHT son las celdas de arriba, abajo, la izquierda y la derecha. Ejemplos: {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tabla con lista 4, Énfasis 3",
       "gridTable4Accent5": "Tabla con cuadrícula 4, Énfasis 5",
       "gridTable4Accent6": "Tabla con cuadrícula 4, Énfasis 6"
+    },
+    "formula": {
+      "more": "Fórmula...",
+      "update": "Actualizar fórmulas",
+      "errors": {
+        "missingCell": "No está en la tabla",
+        "noCells": "Sin celdas",
+        "cycle": "Referencia circular",
+        "divideByZero": "División entre cero",
+        "notANumber": "No es un número",
+        "tooLarge": "Número demasiado grande"
+      },
+      "reasons": {
+        "noFormulas": "La tabla no tiene fórmulas.",
+        "singleCell": "Coloque el cursor en una sola celda.",
+        "chooseFormula": "Esta celda contiene varias fórmulas. Coloque el cursor en la que desea cambiar.",
+        "locked": "La fórmula de esta celda está bloqueada.",
+        "ambiguousNumber": "Algunos números, como 1,250, podrían ser millares o decimales. Escriba los millares sin separador.",
+        "syntax": "No se puede leer la fórmula. Compruebe los paréntesis y los separadores.",
+        "unknownFunction": "La fórmula usa una función desconocida.",
+        "argumentCount": "Una función de la fórmula tiene un número incorrecto de argumentos.",
+        "picture": "No se puede leer el formato de número.",
+        "unsupported": "La fórmula contiene un elemento que no se puede calcular aquí, por ejemplo, un marcador.",
+        "missingCell": "La fórmula hace referencia a una celda que no está en la tabla.",
+        "noCells": "La fórmula no encuentra otras celdas con las que calcular.",
+        "cycle": "La fórmula hace referencia a su propia celda, directamente o a través de otra fórmula.",
+        "tooComplex": "Las fórmulas son demasiado largas o demasiadas dependen unas de otras.",
+        "inexact": "La fórmula no se puede calcular con la exactitud necesaria para un resultado seguro. Redondee la raíz o la potencia con ROUND."
+      }
     }
   },
   "tableAdvanced": {

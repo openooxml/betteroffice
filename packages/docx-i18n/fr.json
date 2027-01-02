@@ -538,6 +538,14 @@
       "before": "Espacement avant",
       "after": "Espacement après",
       "multiple": "Multiple"
+    },
+    "tableFormula": {
+      "insert": "Insérer une formule",
+      "change": "Modifier la formule",
+      "formula": "Formule",
+      "function": "Fonction",
+      "numberFormat": "Format de nombre",
+      "hint": "A1 est la première cellule et A1:B3 une plage. ABOVE, BELOW, LEFT et RIGHT désignent les cellules au-dessus, au-dessous, à gauche et à droite. Exemples : {examples}"
     }
   },
   "comments": {
@@ -721,6 +729,35 @@
       "listTable4Accent3": "Tableau liste 4 Accent 3",
       "gridTable4Accent5": "Grille de tableau 4 Accent 5",
       "gridTable4Accent6": "Grille de tableau 4 Accent 6"
+    },
+    "formula": {
+      "more": "Formule...",
+      "update": "Mettre à jour les formules",
+      "errors": {
+        "missingCell": "Hors du tableau",
+        "noCells": "Aucune cellule",
+        "cycle": "Référence circulaire",
+        "divideByZero": "Division par zéro",
+        "notANumber": "Pas un nombre",
+        "tooLarge": "Nombre trop grand"
+      },
+      "reasons": {
+        "noFormulas": "Le tableau ne contient aucune formule.",
+        "singleCell": "Placez le curseur dans une seule cellule.",
+        "chooseFormula": "Cette cellule contient plusieurs formules. Placez le curseur sur celle à modifier.",
+        "locked": "La formule de cette cellule est verrouillée.",
+        "ambiguousNumber": "Certains nombres, comme 1,250, peuvent être des milliers ou des décimales. Écrivez les milliers sans séparateur.",
+        "syntax": "La formule ne peut pas être lue. Vérifiez les parenthèses et les séparateurs.",
+        "unknownFunction": "La formule utilise une fonction inconnue.",
+        "argumentCount": "Une fonction de la formule n’a pas le bon nombre d’arguments.",
+        "picture": "Le format de nombre ne peut pas être lu.",
+        "unsupported": "La formule contient un élément qui ne peut pas être calculé ici, par exemple un signet.",
+        "missingCell": "La formule fait référence à une cellule qui n’est pas dans le tableau.",
+        "noCells": "La formule ne trouve aucune autre cellule à calculer.",
+        "cycle": "La formule fait référence à sa propre cellule, directement ou par une autre formule.",
+        "tooComplex": "Les formules sont trop longues ou trop nombreuses à dépendre les unes des autres.",
+        "inexact": "La formule ne peut pas être calculée avec assez de précision pour un résultat sûr. Arrondissez la racine ou la puissance avec ROUND."
+      }
     }
   },
   "tableAdvanced": {
