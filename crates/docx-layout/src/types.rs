@@ -1093,8 +1093,14 @@ pub struct TableCell {
     pub background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub borders: Option<CellBorders>,
+    /// Distance of the content from the grid lines, `spacing` included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub padding: Option<BoxEdges>,
+    /// Distance of the drawn cell from the grid lines (`w:tblCellSpacing`),
+    /// set by [`crate::table_grid::space_cells`]. The borders of such a cell
+    /// are its own, never shared with a neighbour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<BoxEdges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_wrap: Option<bool>,
     #[serde(
@@ -1227,6 +1233,9 @@ pub struct TableBlock {
     pub width_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// The outline of a table with space between its cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borders: Option<CellBorders>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1954,6 +1963,7 @@ impl PartialEq for TableBlock {
             table_layout: _,
             width_algorithm: _,
             background: _,
+            borders: _,
             justification: _,
             bidi: _,
             indent: _,
@@ -1978,6 +1988,7 @@ impl PartialEq for TableBlock {
             && self.table_layout == other.table_layout
             && self.width_algorithm == other.width_algorithm
             && self.background == other.background
+            && self.borders == other.borders
             && self.justification == other.justification
             && self.bidi == other.bidi
             && self.indent == other.indent

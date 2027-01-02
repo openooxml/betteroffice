@@ -2095,6 +2095,7 @@ record!(docx_parse::formatting::TableMeasurement {
 
 record!(docx_parse::formatting::TableRowFormatting {
     cell_margins => "cellMargins",
+    cell_spacing => "cellSpacing",
     height,
     height_rule => "heightRule",
     justification,

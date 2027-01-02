@@ -192,6 +192,14 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn style_cell_spacing(&self, table_json: &str) -> EngineResult<f64> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .style_cell_spacing(&table)
+            .map_err(EngineError::message)
+    }
+
     pub fn style_no_wrap(&self, at_json: &str) -> EngineResult<bool> {
         let at: CellLoc = serde_json::from_str(at_json).map_err(EngineError::message)?;
         self.engine

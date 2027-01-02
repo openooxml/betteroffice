@@ -1788,6 +1788,14 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The twips the style of the table `table_json` ([`TableLocator`]) names keeps free on each
+    /// side of a cell. The table's own spacing comes first.
+    pub fn style_cell_spacing(&self, table_json: &str) -> Result<f64, JsValue> {
+        self.core
+            .style_cell_spacing(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Whether the table style keeps the text of the cell `at_json` ([`CellLoc`])
     /// names from wrapping. The cell's own setting comes first.
     pub fn style_no_wrap(&self, at_json: &str) -> Result<bool, JsValue> {

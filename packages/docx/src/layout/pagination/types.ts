@@ -598,8 +598,10 @@ export type TableCell = {
   verticalAlign?: 'top' | 'center' | 'bottom';
   background?: string;
   borders?: CellBorders;
-  /** Per-cell padding in pixels (from w:tcMar or table-level w:tblCellMar) */
+  /** Distance in pixels of the content from the grid lines: w:tcMar or w:tblCellMar, and `spacing`. */
   padding?: { top: number; right: number; bottom: number; left: number };
+  /** Distance in pixels of the drawn cell from the grid lines (`w:tblCellSpacing`). */
+  spacing?: { top: number; right: number; bottom: number; left: number };
   /**
    * `w:noWrap`: when true, the cell forbids text wrapping inside it. The
    * painter renders this as `white-space: nowrap` on the content container

@@ -714,6 +714,16 @@ pub(crate) fn cell_margin_sides(margins: Option<&Value>, bidi: bool) -> [Option<
     ]
 }
 
+/// The largest `w:tblCellSpacing` Word writes, in twips.
+pub(crate) const MAX_CELL_SPACING: f64 = 15_840.0;
+
+/// The twips a cell keeps free on each side for a `w:tblCellSpacing`. Word ignores other units.
+pub(crate) fn cell_spacing(spacing: &Value) -> f64 {
+    number(field(Some(spacing), "value"))
+        .filter(|_| string(field(Some(spacing), "type")) == Some("dxa"))
+        .map_or(0.0, |value| value.clamp(0.0, MAX_CELL_SPACING))
+}
+
 /// A table's style resolved for cells the seed never projected.
 pub(crate) struct UnseededTableStyle<'a> {
     styles: &'a StyleResolver,
@@ -1060,6 +1070,10 @@ impl SourceMetadata {
         bidi: bool,
     ) -> [Option<f64>; 4] {
         self.styles.table_cell_margins(style_id, bidi)
+    }
+
+    pub(crate) fn table_style_property(&self, style_id: Option<&str>, key: &str) -> Option<&Value> {
+        self.styles.table_style_property(style_id, key)
     }
 
     /// The bottom side the merged cell `story` was opened with, if its last row gives it another.
@@ -2793,15 +2807,19 @@ impl StyleResolver {
         style_id: Option<&str>,
         bidi: bool,
     ) -> [Option<f64>; 4] {
+        cell_margin_sides(self.table_style_property(style_id, "cellMargins"), bidi)
+    }
+
+    /// The `tblPr` value `key` of the table style `style_id`, else of the default table style.
+    fn table_style_property(&self, style_id: Option<&str>, key: &str) -> Option<&Value> {
         let default_style = self.default_style("table");
         let table_style = style_id
             .filter(|id| !id.is_empty())
             .and_then(|id| self.style(id))
             .or(default_style);
-        let margins = field(field(table_style, "tblPr"), "cellMargins")
-            .filter(|margins| !margins.is_null())
-            .or_else(|| field(field(default_style, "tblPr"), "cellMargins"));
-        cell_margin_sides(margins, bidi)
+        field(field(table_style, "tblPr"), key)
+            .filter(|value| !value.is_null())
+            .or_else(|| field(field(default_style, "tblPr"), key))
     }
 
     pub(crate) fn render_paragraph(&self, paragraph: &Value) -> (JsonObject, Option<Arc<Value>>) {
@@ -7049,7 +7067,7 @@ pub(crate) fn same_any(a: &Any, b: &Any) -> bool {
 
 /// The sides with `start` and `end` read as `left` and `right` where the file names only those.
 /// A `bidi` table keeps them as they are.
-fn left_right_borders(borders: Option<&Value>, bidi: bool) -> Option<Cow<'_, Value>> {
+pub(crate) fn left_right_borders(borders: Option<&Value>, bidi: bool) -> Option<Cow<'_, Value>> {
     let borders = borders?;
     let given = |side: &str| field(Some(borders), side).is_some_and(|line| !line.is_null());
     let names: Vec<_> = [("start", "left"), ("end", "right")]

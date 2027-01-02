@@ -628,12 +628,19 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
-        if let Some(margins) = crate::table::parse_cell_margins(
-            element
-                .child("w", "tblPrEx")
-                .and_then(|pr| pr.child("w", "tblCellMar")),
-        ) {
+        let exceptions = element.child("w", "tblPrEx");
+        if let Some(margins) =
+            crate::table::parse_cell_margins(exceptions.and_then(|pr| pr.child("w", "tblCellMar")))
+        {
             formatting.get_or_insert_with(Default::default).cell_margins = Some(margins);
+        }
+        if let Some(spacing) = crate::table::parse_table_measurement(
+            exceptions.and_then(|pr| pr.child("w", "tblCellSpacing")),
+        ) {
+            formatting
+                .get_or_insert_with(Default::default)
+                .cell_spacing
+                .get_or_insert(spacing);
         }
         if let Some(formatting) = formatting
             .as_mut()

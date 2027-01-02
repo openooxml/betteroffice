@@ -1606,6 +1606,7 @@ const rows: Row<Docx>[] = [
     mutates: true,
     call: ({ session: s }) => s.set_cell_text_format(cellRange([0, 0], [1, 1]), JSON.stringify({ margins: { left: 240, right: 108 } })),
   },
+  { method: 'EditSession.style_cell_spacing', call: ({ session: s }) => s.style_cell_spacing(TABLE_LOC) },
   defineRow({
     method: 'EditSession.style_no_wrap',
     setup: ({ fresh }: Docx) => {

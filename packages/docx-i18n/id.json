@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Indentasi dari kiri",
       "indentRange": "Masukkan inden dari {min} hingga {max} twip.",
+      "cellSpacing": "Jarak antarsel",
+      "cellSpacingRange": "Masukkan jarak antarsel dari 0 hingga {max} twip.",
       "altText": {
         "title": "Judul",
         "description": "Deskripsi"

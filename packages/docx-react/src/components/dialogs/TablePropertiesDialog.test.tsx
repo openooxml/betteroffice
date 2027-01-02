@@ -231,11 +231,33 @@ test('refuses an indent out of range and stays open', () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
+test('shows the distance between two cells and applies the half that each side keeps free', () => {
+  const onApply = mock(() => {});
+  const view = render(<TablePropertiesDialog isOpen currentProps={{ ...styled, ...details, cellSpacing: 30 }} onApply={onApply} onClose={() => {}} />);
+  const spacing = view.getByLabelText('Cell spacing') as HTMLInputElement;
+  const apply = (value: string) => {
+    fireEvent.change(spacing, { target: { value } });
+    fireEvent.click(view.getByText('Apply'));
+  };
+  expect(spacing.value).toBe('60');
+  for (const unchanged of ['60', '']) apply(unchanged);
+  for (const value of ['-1', '31681']) {
+    apply(value);
+    expect(view.getByRole('alert').textContent).toBe('Enter a cell spacing from 0 to 31680 twips.');
+  }
+  expect(onApply).not.toHaveBeenCalled();
+  for (const [value, cellSpacing] of [['115', 58], ['0', 0], ['31680', 15840]] as const) {
+    apply(value);
+    expect(onApply).toHaveBeenLastCalledWith({ cellSpacing }, undefined);
+  }
+});
+
 test('shows no indent, title or description where the editor does not report them', () => {
   const onApply = mock(() => {});
   const currentProps = { ...styled, indent: { value: 300, type: 'dxa' } };
   const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
   expect(view.queryByLabelText('Indent from left')).toBeNull();
+  expect(view.queryByLabelText('Cell spacing')).toBeNull();
   expect(view.queryByLabelText('Title')).toBeNull();
   fireEvent.change(view.getByDisplayValue('5000'), { target: { value: '2500' } });
   fireEvent.click(view.getByText('Apply'));

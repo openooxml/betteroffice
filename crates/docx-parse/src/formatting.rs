@@ -1043,6 +1043,9 @@ pub struct TableFormatting {
 pub struct TableRowFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_margins: Option<CellMargins>,
+    /// `w:tblCellSpacing` of the row, else of its `w:tblPrEx`, in place of the table's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1151,6 +1154,7 @@ pub fn parse_table_row_properties(element: Option<&XmlElement>) -> Option<TableR
     }
     value.header = boolean_child(element, "tblHeader");
     value.cant_split = boolean_child(element, "cantSplit");
+    value.cell_spacing = parse_table_measurement(element.child("w", "tblCellSpacing"));
     value.justification = string_child_in(element, "jc", &["left", "center", "right"]);
     value.hidden = boolean_child(element, "hidden");
     value.grid_before = numeric_child(element, "gridBefore", "val")
@@ -1379,6 +1383,7 @@ pub fn merge_row_formatting(
             overlay(&mut value.height_rule, &source.height_rule);
             overlay(&mut value.header, &source.header);
             overlay(&mut value.cant_split, &source.cant_split);
+            overlay(&mut value.cell_spacing, &source.cell_spacing);
             overlay(&mut value.justification, &source.justification);
             overlay(&mut value.hidden, &source.hidden);
             overlay(&mut value.conditional_format, &source.conditional_format);

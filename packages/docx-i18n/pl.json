@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "Wcięcie z lewej",
       "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "cellSpacing": "Odstęp między komórkami",
+      "cellSpacingRange": "Podaj odstęp między komórkami od 0 do {max} twips.",
       "altText": {
         "title": "Tytuł",
         "description": "Opis"

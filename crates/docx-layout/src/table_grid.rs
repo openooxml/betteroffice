@@ -34,7 +34,8 @@ pub use ooxml_drawingml::normalize_table_column_widths;
 use serde::Serialize;
 
 use crate::cell_layout::table_compat_leading_shift;
-use crate::types::{LayoutBlock, Run, TableBlock, TableCell, TableRow};
+use crate::measure_blocks::{DEFAULT_CELL_PADDING_X, DEFAULT_CELL_PADDING_Y};
+use crate::types::{BoxEdges, LayoutBlock, Run, TableBlock, TableCell, TableRow};
 
 /// Twips per inch.
 const TWIPS_PER_INCH: f64 = 1440.0;
@@ -211,6 +212,46 @@ pub fn drop_hidden_rows(table: &mut TableBlock) {
         row.source_row.get_or_insert(index as u64 - 1);
         !dropped[index - 1]
     });
+}
+
+/// Keeps every cell `row_spacing` pixels, by row, from each grid line around
+/// it (`w:tblCellSpacing`), so that two cells are twice that far apart, and
+/// twice that from the edges of the table. The grid columns and the rows
+/// include the space: the padding of a cell grows by it.
+pub fn space_cells(table: &mut TableBlock, row_spacing: &[f64]) {
+    let columns = count_table_columns(table);
+    let rows = table.rows.len();
+    let spacing = |row: usize| row_spacing.get(row).copied().unwrap_or(0.0);
+    for entry in resolve_cell_grid(table) {
+        let last_row = (entry.row_index + entry.row_span).min(rows) - 1;
+        let own = spacing(entry.row_index);
+        let side = |spacing: f64, on_edge: bool| if on_edge { 2.0 * spacing } else { spacing };
+        let start = side(own, entry.column_index == 0);
+        let end = side(own, entry.column_index + entry.col_span >= columns);
+        let (left, right) = if table.bidi == Some(true) {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        let space = BoxEdges {
+            top: side(own, entry.row_index == 0),
+            right,
+            bottom: side(spacing(last_row), last_row + 1 == rows),
+            left,
+        };
+        let cell = &mut table.rows[entry.row_index].cells[entry.cell_index];
+        let padding = cell.padding.get_or_insert(BoxEdges {
+            top: DEFAULT_CELL_PADDING_Y,
+            right: DEFAULT_CELL_PADDING_X,
+            bottom: DEFAULT_CELL_PADDING_Y,
+            left: DEFAULT_CELL_PADDING_X,
+        });
+        padding.top += space.top;
+        padding.right += space.right;
+        padding.bottom += space.bottom;
+        padding.left += space.left;
+        cell.spacing = Some(space);
+    }
 }
 
 fn row_shows_content(row: &TableRow) -> bool {

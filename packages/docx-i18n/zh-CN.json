@@ -359,6 +359,8 @@
       },
       "indentFromLeft": "左缩进",
       "indentRange": "请输入 {min} 到 {max} twips 之间的缩进。",
+      "cellSpacing": "单元格间距",
+      "cellSpacingRange": "请输入 0 到 {max} twips 之间的单元格间距。",
       "altText": {
         "title": "标题",
         "description": "说明"

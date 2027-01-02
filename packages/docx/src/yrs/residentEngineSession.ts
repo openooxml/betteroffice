@@ -201,6 +201,8 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** The twips a table style keeps free on each side of a cell. The table's own spacing comes first. */
+  styleCellSpacing(table: YrsTableLoc): number;
   /** Whether the table style keeps the text of a cell from wrapping. The cell's own setting comes first. */
   styleNoWrap(at: YrsCellLoc): boolean;
   /** Whether a table formats its first row as a header, by its own look or else that of its style. */
@@ -1188,6 +1190,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
+    styleCellSpacing: table => session.style_cell_spacing(JSON.stringify(table)),
     tableHasHeaderRow: table => session.table_has_header_row(JSON.stringify(table)),
     tableRowsSharingRanges: table => Array.from(session.table_rows_sharing_ranges(JSON.stringify(table))),
     reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {
