@@ -106,6 +106,49 @@ pub struct StyleDefinitions {
     pub styles: Vec<Style>,
 }
 
+thread_local! {
+    static LOCALIZED_NORMAL: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Use the Word UI's exact built-in Normal name for synchronous imports on this thread.
+/// Only the font size of the style with that name is taken over. An empty name disables localized matching. Outside this scope the optional build
+/// setting `BETTEROFFICE_DOCX_NORMAL_STYLE_NAME` supplies the host default.
+pub fn with_localized_normal_name<T>(name: &str, parse: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOCALIZED_NORMAL.set(self.0.take());
+        }
+    }
+
+    let _restore = Restore(LOCALIZED_NORMAL.replace(Some(name.to_owned())));
+    parse()
+}
+
+/// The name localized matching uses on this thread now, empty when it is off.
+pub fn localized_normal_name() -> String {
+    LOCALIZED_NORMAL.with_borrow(|local| {
+        local
+            .as_deref()
+            .or(option_env!("BETTEROFFICE_DOCX_NORMAL_STYLE_NAME"))
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
+fn matches_localized_normal(name: Option<&str>) -> bool {
+    let Some(name) = name.filter(|name| !name.is_empty() && *name != "Normal") else {
+        return false;
+    };
+    LOCALIZED_NORMAL.with_borrow(|local| {
+        local
+            .as_deref()
+            .or(option_env!("BETTEROFFICE_DOCX_NORMAL_STYLE_NAME"))
+            == Some(name)
+    })
+}
+
 pub fn parse_styles(
     xml: &[u8],
     theme: Option<&Theme>,
@@ -180,10 +223,23 @@ fn parse_style_map(
 ) -> Result<StyleMap, ParseError> {
     let mut styles = StyleMap::new();
     let Some(root) = root else { return Ok(styles) };
+    let mut normal_id = None;
     for element in root.children_named("w", "style") {
         budget.charge_leaf_value(part)?;
         let style = parse_style(element, theme, part, budget)?;
         if !style.style_id.is_empty() {
+            if style.style_type == "paragraph"
+                && element.parse_boolean_attribute(Some("w"), "customStyle") != Some(true)
+            {
+                if style.default == Some(true) && style.name.as_deref() == Some("Normal") {
+                    normal_id = Some(style.style_id.clone());
+                } else if matches_localized_normal(style.name.as_deref())
+                    && let Some(size) = style.r_pr.as_ref().and_then(|props| props.font_size)
+                    && let Some(normal) = normal_id.as_ref().and_then(|id| styles.get_mut(id))
+                {
+                    normal.r_pr.get_or_insert_with(Default::default).font_size = Some(size);
+                }
+            }
             styles.insert(style.style_id.clone(), style);
         }
     }
@@ -761,6 +817,98 @@ mod tests {
             )
             .unwrap();
             assert_eq!(parsed, StyleDefinitions::default());
+        }
+    }
+
+    #[test]
+    fn localized_normal_uses_the_hosts_exact_display_name() {
+        let size = |name: &str| {
+            let xml = format!(
+                r#"<w:styles>
+                <w:style w:type="paragraph" w:styleId="Base" w:default="1">
+                    <w:name w:val="Normal"/><w:rPr><w:sz w:val="26"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="Other">
+                    <w:name w:val="{name}"/><w:aliases w:val="Normal"/>
+                    <w:rPr><w:lang w:val="de-DE"/><w:sz w:val="20"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+            );
+            parse(&xml).styles[0].r_pr.as_ref().unwrap().font_size
+        };
+        let original = size("Standard");
+        with_localized_normal_name("Normal", || {
+            assert_eq!(size("Normal"), Some(26.0));
+            assert_eq!(size("Normalny"), Some(26.0));
+        });
+        let polish = size("Normalny");
+        with_localized_normal_name("Standard", || {
+            assert_eq!(size("Standard"), Some(20.0));
+            assert_eq!(size("STANDARD"), Some(26.0));
+            #[cfg(not(target_arch = "wasm32"))]
+            std::thread::scope(|scope| {
+                assert_eq!(scope.spawn(|| size("Standard")).join().unwrap(), original);
+            });
+            assert_eq!(size("Normalny"), Some(26.0));
+            for name in ["Normální", "標準", "Обычный"] {
+                with_localized_normal_name(name, || {
+                    assert_eq!(size(name), Some(20.0));
+                    assert_eq!(size("Standard"), Some(26.0));
+                });
+                assert_eq!(size("Standard"), Some(20.0));
+            }
+            with_localized_normal_name("", || {
+                assert_eq!(size("Standard"), Some(26.0));
+                assert_eq!(size(""), Some(26.0));
+            });
+            assert_eq!(size("Standard"), Some(20.0));
+        });
+        #[cfg(panic = "unwind")]
+        {
+            let failed = std::panic::catch_unwind(|| {
+                with_localized_normal_name("Standard", || panic!("interrupted parse"))
+            });
+            assert!(failed.is_err());
+        }
+        assert_eq!(size("Standard"), original);
+        assert_eq!(size("Normalny"), polish);
+    }
+
+    #[test]
+    fn localized_normal_size_applies_to_the_earlier_builtin_and_its_children() {
+        let normal = r#"<w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style>"#;
+        let alternate = r#"<w:style w:type="paragraph" w:styleId="Alternate"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style>"#;
+        let child =
+            r#"<w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style>"#;
+        for (pair, size) in [
+            (format!("{normal}{alternate}"), 20.0),
+            (format!("{alternate}{normal}"), 24.0),
+            (
+                format!("{normal}{}", alternate.replace("Normalny", "Willow")),
+                24.0,
+            ),
+            (
+                format!(
+                    "{normal}{}",
+                    alternate.replace("w:type", r#"w:customStyle="1" w:type"#)
+                ),
+                24.0,
+            ),
+            (
+                format!("{normal}{}", alternate.replace("paragraph", "character")),
+                24.0,
+            ),
+        ] {
+            let definitions = with_localized_normal_name("Normalny", || {
+                parse(&format!("<w:styles>{child}{pair}</w:styles>"))
+            });
+            for style in definitions
+                .styles
+                .iter()
+                .filter(|s| s.style_id != "Alternate")
+            {
+                assert_eq!(style.r_pr.as_ref().unwrap().font_size, Some(size));
+            }
         }
     }
 

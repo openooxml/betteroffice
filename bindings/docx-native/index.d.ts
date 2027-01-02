@@ -265,6 +265,7 @@ export declare class EditSession {
   shape_properties(shapeId: string): string
   shape_properties_at(story: string, paraId: string, offset: number): string
   set_media_tokens(enabled: boolean): void
+  set_localized_normal_name(name: string): void
   set_paragraph_attr(paraId: string, key: string, valueJson: string): void
   set_paragraph_attrs(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, attrsJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
   set_part_metadata(json: string, removeJson: string): boolean

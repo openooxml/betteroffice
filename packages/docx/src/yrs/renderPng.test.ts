@@ -6,8 +6,10 @@ import { computeLayout } from '../editor/computeLayout';
 import * as enginePng from '../wasm/enginePng';
 import { engineKind } from '../wasm/enginePng';
 import { resolveCompleteFontProvider } from '../layout/measure';
+import { openPagedDisplay } from '../layout/render/rustDisplayList';
+import type { DisplayPage } from '../layout/render/displayList';
 import { createYrsSession, type YrsSession } from './index';
-import { ENGINES, preloadEngines, restoreBrowser, runsDocument, scriptDocument, stubBrowser } from './renderPngTestSupport';
+import { ENGINES, localizedNormalDocument, preloadEngines, restoreBrowser, runsDocument, scriptDocument, stubBrowser } from './renderPngTestSupport';
 import { sessionInternals } from './sessionInternals';
 import type { PngDiagnostic } from '../../../../shared/office-session/pngExportError';
 import fixture from '../../../../crates/docx-edit/tests/fixtures/behind_objects.json';
@@ -298,6 +300,9 @@ const drawnText = (value: unknown): string => {
   return Object.entries(value).map(([key, field]) => key === 'text' && typeof field === 'string' ? field : drawnText(field)).join('');
 };
 
+const textPoints = ({ primitives }: Pick<DisplayPage, 'primitives'>): number[] => [...new Set(primitives.flatMap((primitive) =>
+  primitive.kind === 'glyphRun' ? [Math.round(primitive.size * 0.75)] : []))];
+
 const sessionsWithoutSource: [string, () => Promise<YrsSession>][] = [
   ['never opened', () => createYrsSession()],
   ['loaded from state alone', async () => {
@@ -377,6 +382,30 @@ describe('YrsSession.renderPng source bytes', () => {
     await expect(session.renderPng({ page: 0 })).rejects.toThrow('YrsSession is destroyed');
     expect(materialize).toHaveBeenCalledTimes(0);
   });
+
+  for (const [localizedNormalName, points] of [['Normalny', 10], [undefined, 20]] as const) {
+    test(`a session opened with the localized Normal name ${localizedNormalName} exports unsized text at the ${points} pt its screen shows`, async () => {
+      stubBrowser();
+      const session = await createYrsSession({ localizedNormalName });
+      const drawing = spyOn(enginePng, 'renderPng');
+      try {
+        session.openDocx(localizedNormalDocument(), true);
+        const { paraId } = session.paragraphs('body')[0]!;
+        session.formatRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 5 } }, { fontSize: null });
+        const fontChains = { 'calibri|0|0': [session.registerFont(new Uint8Array(readFileSync(resolve(root, 'crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'))))] };
+        computeLayout({
+          session, document: session.materializeDocx(), renderEnv: {}, pageGap: 0,
+          measurement: {
+            fontChains, defaults: { fontSize: 11, fontFamily: 'Calibri' },
+            compat: { noLeading: false, doNotExpandShiftReturn: false }, authoritativeShaping: true,
+          },
+        });
+        expect(textPoints(openPagedDisplay(session, fontChains).page(0)!)).toEqual([points]);
+        await session.renderPng({ page: 0 });
+        expect(textPoints(drawing.mock.calls[0]![0].page)).toEqual([points]);
+      } finally { drawing.mockRestore(); session.destroy(); }
+    });
+  }
 
   test('an edit made after open reaches the exported page', async () => {
     stubBrowser();

@@ -403,12 +403,13 @@ export type ResidentEngineSession = Pick<
 
 export async function createResidentEngineSession(
   heapLimitBytes?: number,
-  clientId = randomClientId()
+  clientId = randomClientId(),
+  localizedNormalName?: string
 ): Promise<ResidentEngineSession> {
   requireUnreservedClientId(clientId);
   await preloadEditWasm();
   setEditWasmHeapLimit(heapLimitBytes);
-  return residentEngineSession(clientId);
+  return residentEngineSession(clientId, localizedNormalName);
 }
 
 export function createResidentSaveWarmupSession(): ResidentEngineSession {
@@ -444,9 +445,10 @@ function withOpenedParts(stored: ResidentPartMetadata, opened: Document, hasText
   };
 }
 
-function residentEngineSession(clientId: number): ResidentEngineSession {
+function residentEngineSession(clientId: number, localizedNormalName?: string): ResidentEngineSession {
   const hub = editSessionUpdateEvents(createEditSession(requireUnreservedClientId(clientId)));
   const session = hub.session;
+  if (localizedNormalName !== undefined) session.set_localized_normal_name(localizedNormalName);
   let partBase: Document | undefined;
   const commentAliases = new Map<string, number>();
   let commentsInitialized = false;

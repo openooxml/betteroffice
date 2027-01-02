@@ -19,7 +19,7 @@ export declare function forgetMaterializedSource(session: EditSession): void;
 export declare function wrapSession(session: EditSession, clientId: number, opened?: {
     source: Uint8Array;
     host: YrsDocxHost;
-}, loadPngExporter?: () => Promise<typeof import('./renderPng')>): YrsSession;
+}, loadPngExporter?: () => Promise<typeof import('./renderPng')>, localizedNormalName?: string): YrsSession;
 /** Borrows an opened edit session for saving; never destroy the facade. @internal */
 export declare function wrapOpenedEditSession(session: EditSession, clientId: number, source: Uint8Array, hostJson: string): {
     session: YrsSession;

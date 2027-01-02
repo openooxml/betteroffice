@@ -142,6 +142,8 @@ export interface YrsCoreSessionOptions {
   workerOpen?: WorkerOpenOptions;
   /** Open images as `media:{n}` tokens the canvas resolves from the session. */
   mediaTokens?: boolean;
+  /** The localized Normal style whose font size the next document opened takes over. */
+  localizedNormalName?: string;
 }
 
 /** Body blocks a first-page preview parses. */
@@ -164,9 +166,10 @@ const FULL_OPEN_TIMEOUT_MS = 10_000;
 async function openPreview(
   yrs: YrsFacadeModule,
   bytes: Uint8Array,
-  clientId: number | undefined
+  clientId: number | undefined,
+  localizedNormalName: string | undefined
 ): Promise<{ session: YrsSession; host: YrsDocxHost } | null> {
-  const session = await yrs.createYrsSession({ clientId });
+  const session = await yrs.createYrsSession({ clientId, localizedNormalName });
   try {
     const host = session.openDocxPreview(bytes, PREVIEW_BODY_BLOCKS, PREVIEW_PARAGRAPH_BUDGET);
     if (host) return { session, host };
@@ -188,11 +191,12 @@ async function openWorkerPreview(
   yrs: YrsFacadeModule,
   bytes: Uint8Array,
   clientId: number | undefined,
+  localizedNormalName: string | undefined,
   openPreviewInWorker: OpenPreviewInWorker,
   onPosted: () => void,
   viewer: boolean
 ): Promise<{ session: YrsSession; host: YrsDocxHost; laidOut: Promise<void> } | null> {
-  const session = await yrs.createYrsSession({ clientId });
+  const session = await yrs.createYrsSession({ clientId, localizedNormalName });
   session.markDisplayOnly();
   let release = (): void => {};
   if (!viewer) {
@@ -365,6 +369,8 @@ export function useYrsCoreSession(
   seedBytesRef.current = seedBytes;
   const mediaTokensRef = useRef(workerOpen ? false : options?.mediaTokens);
   mediaTokensRef.current = workerOpen ? false : options?.mediaTokens;
+  const localizedNormalNameRef = useRef(options?.localizedNormalName);
+  localizedNormalNameRef.current = options?.localizedNormalName;
   const inputPositionMapsRef = useRef(new Map<string, YrsInputPositionMap>());
   const dirtyStoriesRef = useRef(new EditorDirtyStories());
   const markProjectionStories = useCallback((stories: readonly string[]): void => {
@@ -531,7 +537,10 @@ export function useYrsCoreSession(
         } | null> => {
           const bytes = await prepare();
           if (stale()) return null;
-          const next = await yrs.createYrsSession({ clientId: collaborationClientId });
+          const next = await yrs.createYrsSession({
+            clientId: collaborationClientId,
+            localizedNormalName: localizedNormalNameRef.current,
+          });
           if (stale()) {
             next.destroy();
             return null;
@@ -608,6 +617,7 @@ export function useYrsCoreSession(
                 yrs,
                 seedBytes,
                 collaborationClientId,
+                localizedNormalNameRef.current,
                 openPreviewInWorker,
                 () => void prepare(),
                 workerOpenRef.current?.viewer === true
@@ -616,7 +626,7 @@ export function useYrsCoreSession(
         const opened =
           inWorker ??
           (previewFirstPage && seedBytes && !stale() && !workerOpenRef.current?.viewer
-            ? await openPreview(yrs, seedBytes, collaborationClientId)
+            ? await openPreview(yrs, seedBytes, collaborationClientId, localizedNormalNameRef.current)
             : null);
         shown = opened;
         if (!inWorker) releaseFull();

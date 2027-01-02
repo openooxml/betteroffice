@@ -254,8 +254,10 @@ export function wrapSession(
   session: EditSession,
   clientId: number,
   opened?: { source: Uint8Array; host: YrsDocxHost },
-  loadPngExporter?: () => Promise<typeof import('./renderPng')>
+  loadPngExporter?: () => Promise<typeof import('./renderPng')>,
+  localizedNormalName?: string
 ): YrsSession {
+  if (localizedNormalName !== undefined) session.set_localized_normal_name(localizedNormalName);
   const hub = editSessionUpdateEvents(session);
   session = hub.session;
   const peerSession = session as EditSession & {
@@ -647,6 +649,7 @@ export function wrapSession(
 
   const facade: YrsSession = {
     clientId,
+    localizedNormalName,
     openDocxPreview: (bytes, blocks, paragraphBudget) => {
       markDirty('all');
       resetMedia();

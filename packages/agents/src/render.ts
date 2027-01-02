@@ -41,7 +41,7 @@ async function layoutDocxPage(original: YrsSession) {
   const { module } = await engineFor(original, 'docx');
   const sourceDocument = original.materializeDocx();
   if (!sourceDocument) throw new DocumentToolError('UNSUPPORTED', 'Rendering requires a session opened from DOCX bytes.');
-  const session = await module.yrs.createYrsSession();
+  const session = await module.yrs.createYrsSession({ localizedNormalName: original.localizedNormalName });
   try {
     if (sourceDocument.originalBuffer) {
       const bytes = new Uint8Array(sourceDocument.originalBuffer);

@@ -14,6 +14,8 @@ export type DocxSourceOpenRequest = (
   /** Opens a display-only cut of the first body blocks of `bytes`; a later whole open replaces it. */
   cut?: { blocks: number; paragraphBudget?: number };
   mediaTokens?: boolean;
+  /** The localized Normal style whose font size a document opened from `bytes` takes over. */
+  localizedNormalName?: string;
   heapLimitBytes?: number;
   generation?: string;
   digest?: string;

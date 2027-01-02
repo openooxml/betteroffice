@@ -587,13 +587,13 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const refreshFonts = useRef(() => {});
   const revisionAppearance = props.trackedChanges?.appearance ?? 'default';
   const settings = useRef({ readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-    theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+    theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, localizedNormalName: props.localizedNormalName, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
     preloadFontScripts: props.preloadFontScripts });
   useLayoutEffect(() => {
     settings.current = { readOnly: effectiveReadOnly, workerLimitBytes: memoryBudget?.workerLimitBytes, measurementFontProvider,
-      theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
+      theme: props.theme, showHiddenText: props.showHiddenText ?? false, revisionAppearance, showTableGridlines: tableGridlines, previewFirstPage: props.previewFirstPage, mediaTokens: props.mediaTokens, localizedNormalName: props.localizedNormalName, fonts: props.fonts, reportFonts: !!props.onFontsLoaded,
       preloadFontScripts: props.preloadFontScripts };
-  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, revisionAppearance, tableGridlines, props.previewFirstPage, props.mediaTokens, props.fonts, props.onFontsLoaded, props.preloadFontScripts]);
+  }, [effectiveReadOnly, memoryBudget?.workerLimitBytes, measurementFontProvider, props.theme, props.showHiddenText, revisionAppearance, tableGridlines, props.previewFirstPage, props.mediaTokens, props.localizedNormalName, props.fonts, props.onFontsLoaded, props.preloadFontScripts]);
   type Ticket = ReturnType<PeerlessEditSessionBinding['session']['submit']>;
   const active = useRef<{
     binding: PeerlessEditSessionBinding;
@@ -818,7 +818,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         !workerCollaboration.openOptions?.initialUpdate) {
         try {
           previewed = await withinPreviewBudget(async (live) => {
-            const cut = await client.openSourceCut({ bytes: input, cut: PREVIEW_CUT, heapLimitBytes: settings.current.workerLimitBytes });
+            const cut = await client.openSourceCut({ bytes: input, cut: PREVIEW_CUT, heapLimitBytes: settings.current.workerLimitBytes,
+              localizedNormalName: settings.current.localizedNormalName });
             signal.throwIfAborted();
             return cut !== null && live() && await showPreview(await measured(cut, true), live);
           }) !== false;
@@ -830,6 +831,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
           ? { bytes: input, fieldsInChanges: !collaboration, ...(resume?.checkpoint ? { state: resume.checkpoint.state } : {}) } : { document: input }),
           ...(collaboration ? {} : { generation: openedAs.current.generation, clientId: openedAs.current.clientId }),
           heapLimitBytes: settings.current.workerLimitBytes, mediaTokens: settings.current.mediaTokens === true,
+          localizedNormalName: settings.current.localizedNormalName,
           collaboration });
       } catch (error) {
         if (!painted) throw error;

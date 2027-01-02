@@ -223,6 +223,7 @@ export declare class ResidentEngineWorkerClient implements DocxCommandClient {
         digest?: string;
         generation?: string;
         heapLimitBytes?: number;
+        localizedNormalName?: string;
     }): Promise<ResidentEngineWorkerOpened>;
     /**
      * Opens a display-only preview of the first `blocks` body blocks of a DOCX in the worker, or
@@ -233,6 +234,7 @@ export declare class ResidentEngineWorkerClient implements DocxCommandClient {
     openPreview(bytes: Uint8Array, blocks: number, options?: {
         heapLimitBytes?: number;
         paragraphBudget?: number;
+        localizedNormalName?: string;
     }): Promise<ResidentEngineWorkerOpened | null>;
     /** The font requirements of a region layout request, read from the opened document. */
     fontRequirements(layoutInput: string): Promise<string>;
