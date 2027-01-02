@@ -1,14 +1,16 @@
-// Commands and their receipts as Hyperfly messages. editMessages.json is written by the test of
+// Commands, some questions and their answers as Hyperfly messages. editMessages.json is written by the test of
 // crates/pptx-edit/src/engine/messages.rs from the Rust types.
 import { messageRefusal } from '../../../../shared/messageRefusal';
 import type {
-  CommentFlavor, CommentReceipt, EditProfile, LineDraft, ParagraphAlignment, ParagraphBullet, PictureDraft, PresetShapeDraft, Profiled, ShapeAdjustReceipt,
+  CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditProfile, HistoryProfile, HistoryResult, LineDraft, ParagraphAlignment, ParagraphBullet, PictureDraft, PresetShapeDraft, Profiled, ShapeAdjustReceipt,
   ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideHiddenReceipt,
   SlideReceipt, SlideSize, SlideSizeReceipt, SlideTransition, SlideTransitionReceipt, StorySnapshot, TableDraft, TableReceipt, TextParagraphDraft,
   TextReceipt, TextStyle, TextStylePatch, TransformReceipt, UngroupReceipt,
 } from '../types';
+import { readDeck } from './deckMessages';
 import schemas from './editMessages.json';
 import type { PptxDocument } from './generated/pptx_wasm.js';
+import type { PresentationHistoryReceipt } from './loader';
 import { answerReader, asJson, requestWriter, schemaOf, unknownField } from './messages';
 
 type Range = { storyId: string; start: number; end: number };
@@ -61,14 +63,28 @@ export interface Commands {
   deleteTableRow: [{ slideId: string; shapeId: string; index: number }, TableReceipt];
   insertTableColumn: [{ slideId: string; shapeId: string; index: number; position: 'before' | 'after'; cells?: readonly string[]; width?: 'split' | 'copy' }, TableReceipt];
   deleteTableColumn: [{ slideId: string; shapeId: string; index: number }, TableReceipt];
+  undo: [Record<string, never>, HistoryResult];
+  redo: [Record<string, never>, HistoryResult];
+  undoReceipt: [Record<string, never>, PresentationHistoryReceipt];
+  redoReceipt: [Record<string, never>, PresentationHistoryReceipt];
+  /** Refuses what the command would. */
+  checkTableEdit: [{
+    edit: 'insertRow' | 'deleteRow' | 'insertColumn' | 'deleteColumn'; slideId: string; shapeId: string; index: number;
+    position?: 'before' | 'after'; cells?: readonly string[]; width?: 'split' | 'copy';
+  }, undefined];
+  comments: [Record<string, never>, CommentSnapshot[]];
+  story: [{ storyId: string }, StorySnapshot];
+  /** The story with what it takes from its shape, its layout and the theme. */
+  storyFormatting: [{ slideId: string; shapeId: string; storyId: string }, StorySnapshot];
 }
 export type CommandKind = keyof Commands;
 /** The commands that are also asked for with the time each stage took. */
-export type ProfiledKind = 'insertText' | 'deleteText' | 'moveShape' | 'insertSlide' | 'addTextBox';
+export type ProfiledKind = 'insertText' | 'deleteText' | 'moveShape' | 'insertSlide' | 'addTextBox' | 'undo';
+export type ProfileOf<K extends ProfiledKind> = K extends 'undo' ? HistoryProfile : EditProfile;
 
 const commands = schemaOf(schemas.command);
 const write = requestWriter(commands);
-const read = answerReader<{ receipt: { value: unknown }; profile?: EditProfile }>(schemas.receipt);
+const read = answerReader<{ receipt: { kind: string; value: unknown }; profile?: EditProfile; history?: HistoryProfile }>(schemas.receipt);
 
 /** Where a command refuses a field it does not know. */
 const CLOSED: { readonly [K in CommandKind]?: readonly string[] } = {
@@ -92,14 +108,18 @@ function run(doc: PptxDocument, command: CommandKind, args: object, profiled: bo
   const refusal = CLOSED[command] ? unknownField(commands(), CLOSED[command], request)
     : command === 'setSlideLayout' ? wrongPair(request) : undefined;
   if (refusal) throw refusal;
-  return read(doc.commandMessage(write(request), profiled));
+  const { receipt: { kind, value }, profile, history } = read(doc.commandMessage(write(request), profiled));
+  if (kind !== 'history') return { receipt: value, profile: profile ?? history };
+  const { applied, snapshot } = value as { applied: boolean; snapshot: Uint8Array };
+  return { receipt: { applied, snapshot: readDeck(snapshot) }, profile: profile ?? history };
 }
 
 export const runCommand = <K extends CommandKind>(doc: PptxDocument, command: K, args: Commands[K][0]): Commands[K][1] =>
-  run(doc, command, args, false).receipt.value as Commands[K][1];
+  run(doc, command, args, false).receipt as Commands[K][1];
 
 /** {@link runCommand} with the time each stage took. */
-export function runProfiledCommand<K extends ProfiledKind>(doc: PptxDocument, command: K, args: Commands[K][0]): Profiled<Commands[K][1]> {
-  const { receipt, profile } = run(doc, command, args, true);
-  return { receipt: receipt.value as Commands[K][1], profile: profile! };
-}
+export const runProfiledCommand = <K extends ProfiledKind>(doc: PptxDocument, command: K, args: Commands[K][0]): Profiled<Commands[K][1], ProfileOf<K>> =>
+  run(doc, command, args, true) as Profiled<Commands[K][1], ProfileOf<K>>;
+
+/** Applies a colleague's update and answers with the deck after it. */
+export const applyUpdate = (doc: PptxDocument, update: Uint8Array): DeckSnapshot => readDeck(doc.applyUpdateMessage(update));

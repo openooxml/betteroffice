@@ -205,9 +205,13 @@ pub struct ShapeSnapshot {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct InheritedGeometry {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub rotation_deg: f64,
     pub flip_h: bool,
@@ -424,9 +428,13 @@ pub struct TransformReceipt {
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
 )]
 pub struct ShapeRect {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
 }
 
@@ -488,12 +496,16 @@ impl TextAutofitMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextInsets {
     #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub left: Option<i64>,
     #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub top: Option<i64>,
     #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub right: Option<i64>,
     #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub bottom: Option<i64>,
 }
 

@@ -55,7 +55,7 @@ pub struct TableReceipt {
     pub new_cell_refs: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub enum TableEdit {
     InsertRow,

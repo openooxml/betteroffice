@@ -1,13 +1,19 @@
 import { expect, spyOn, test } from 'bun:test';
+import { pooledWriter } from 'hyperfly/pooled';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { createSessionClient } from '../../../../shared/office-session/client';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import schemas from '../wasm/deckMessages.json';
+import { engineKind, type PptxDocument as Document } from '../wasm/engine';
 import * as fontRequests from '../wasm/fontRequests';
 import * as wasm from '../wasm/loader';
+import limits from '../wasm/messageLimits.json';
+import { schemaOf } from '../wasm/messages';
 import * as recoveryUpdates from '../wasm/recoveryUpdates';
-import type { DeckSnapshot, ShapeRect } from '../types';
+import type { ShapeRect } from '../types';
+import { readPart, type DeckPart } from './commandChange';
 import { decodeCommandDisplayList } from './commandGeometry';
 import { registerPresentationCommandHandlers } from './commandHost';
 import { PRESENTATION_COMMAND_METHODS, type PresentationCommandAck, type PresentationCommandEnvelope,
@@ -249,7 +255,8 @@ test('SmartArt selected by its artwork moves but does not resize, selected by it
   } finally { await session.dispose(); }
 });
 
-type SlideReader = { changeSnapshotJson(slideId?: string): string };
+/** The door of the engine that reads one slide. */
+const slideDoor = (engineKind === 'native' ? 'changeSnapshotJson' : 'slideSnapshotMessage') as 'slideSnapshotMessage';
 
 test('selecting, moving and resizing a shape reads its slide and never the whole deck', async () => {
   const session = await open(await deck(['alpha', 'beta', 'gamma']));
@@ -257,7 +264,7 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
   const slides = session.handle().snapshot().slides;
   expect(slides).toHaveLength(3);
   const whole = spyOn(session.handle(), 'snapshot');
-  const slide = spyOn(PptxDocument.prototype as unknown as SlideReader, 'changeSnapshotJson');
+  const slide = spyOn(PptxDocument.prototype, slideDoor);
   try {
     let ack: PresentationCommandAck = session.state;
     let seq = 0;
@@ -279,7 +286,7 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
       expect(slide.mock.calls.length).toBeGreaterThan(0);
       expect(slide.mock.calls.every(([id]) => id === slideId)).toBe(true);
       for (const { value } of slide.mock.results) {
-        expect((JSON.parse(value as string) as DeckSnapshot).slides.map(({ id }) => id)).toEqual([slideId]);
+        expect(readPart(value as DeckPart).slides.map(({ id }) => id)).toEqual([slideId]);
       }
     }
     whole.mockRestore();
@@ -292,10 +299,9 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
 test('every shape of a deck is selected, moved and shown as when the whole deck was read', async () => {
   const demo = await readFile(new URL('../../../../apps/demo/public/betteroffice-demo.pptx', import.meta.url));
   const { PptxDocument } = await import('../wasm/engine');
-  const reader = PptxDocument.prototype as unknown as { changeSnapshotJson?: SlideReader['changeSnapshotJson'] };
-  const bySlide = reader.changeSnapshotJson!;
-  const answers = async (door: SlideReader['changeSnapshotJson'] | undefined) => {
-    reader.changeSnapshotJson = door;
+  const bySlide = spyOn(PptxDocument.prototype, slideDoor);
+  const wholeDoor = (engineKind === 'native' ? 'snapshotJson' : 'snapshotMessage') as 'snapshotMessage';
+  const answers = async () => {
     const session = await open(new Uint8Array(demo));
     try {
       const seen: unknown[] = [];
@@ -317,12 +323,15 @@ test('every shape of a deck is selected, moved and shown as when the whole deck 
     } finally { await session.dispose(); }
   };
   try {
-    const now = await answers(bySlide);
-    const before = await answers(undefined);
+    const now = await answers();
+    bySlide.mockClear();
+    bySlide.mockImplementation(function (this: Document) { return this[wholeDoor](); });
+    const before = await answers();
+    expect(bySlide).toHaveBeenCalled();
     expect(now.length).toBeGreaterThan(40);
     expect(now.filter((entry) => JSON.stringify(entry).includes('"committed":true')).length).toBeGreaterThan(10);
     expect(now).toEqual(before);
-  } finally { reader.changeSnapshotJson = bySlide; }
+  } finally { bySlide.mockRestore(); }
 }, 60_000);
 
 test('stale_target_removed_or_replaced', async () => {
@@ -341,8 +350,9 @@ test('stale_target_removed_or_replaced', async () => {
       if (replacement) snapshot.slides[0]!.shapes[0] = { ...shape, sourceId: shape.sourceId + 100 };
       else snapshot.slides[0]!.shapes = [];
       const { PptxDocument } = await import('../wasm/engine');
-      const snapshotSpy = spyOn(PptxDocument.prototype as unknown as SlideReader, 'changeSnapshotJson')
-        .mockReturnValue(JSON.stringify(snapshot));
+      const snapshotSpy = spyOn(PptxDocument.prototype, slideDoor)
+        .mockReturnValue(engineKind === 'native' ? JSON.stringify(snapshot) as never
+          : pooledWriter(schemaOf(schemas.deck)(), { limits }).write(snapshot));
       restoreSnapshot = () => snapshotSpy.mockRestore();
       const move = spyOn(session.handle(), 'moveShape');
       try {

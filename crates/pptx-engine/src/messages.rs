@@ -1,7 +1,10 @@
 //! The renderer's answers as Hyperfly messages. `renderer_schemas_are_current` writes what
 //! TypeScript loads.
 
+use std::collections::BTreeMap;
+
 use hyperfly_core::typed::{Bytes, Encode};
+use pptx_edit::engine::deck_message;
 use pptx_edit::messages::Message;
 use pptx_edit::{DeckSession, ShapeRect};
 use pptx_render::{HitTestResult, RequestedFontFace, SurfaceDisplayList};
@@ -17,12 +20,20 @@ const FACES: Message<Vec<RequestedFontFace>> = Message::new("faces", fingerprint
 const HIT: Message<Option<HitTestResult>> = Message::new("hit", fingerprints::HIT);
 const SLIDE: Message<SurfaceDisplayList> = Message::new("slide", fingerprints::SLIDE);
 const TIMED: Message<TimedSlide> = Message::new("timed", fingerprints::TIMED);
+const KEYED: Message<KeyedDeck> = Message::new("keyed", fingerprints::KEYED);
 
 /// A slide with the times of its making, one of which is that of writing the message `slide`.
 #[derive(Encode)]
 struct TimedSlide {
     slide: Bytes,
     profile: LayoutProfile,
+}
+
+/// The deck as a message `deck`, and the key of each slide's layout by the slide's id.
+#[derive(Encode)]
+struct KeyedDeck {
+    snapshot: Bytes,
+    keys: BTreeMap<String, String>,
 }
 
 /// A message refuses a number that is not finite. One in a path must not cost the whole slide, so
@@ -84,6 +95,17 @@ impl Renderer {
         slide_message(&self.shape_rect_preview(session, slide_id, shape_id, rect)?)
     }
 
+    pub fn snapshot_with_layout_keys_message(
+        &mut self,
+        session: &DeckSession,
+    ) -> Result<Vec<u8>, EngineError> {
+        let (snapshot, keys) = self.snapshot_with_layout_keys(session)?;
+        KEYED.write(&KeyedDeck {
+            snapshot: Bytes(deck_message(&snapshot)?),
+            keys,
+        })
+    }
+
     /// [`Renderer::requested_font_faces_json`] as a message: the faces alone.
     pub fn requested_font_faces_message(
         &self,
@@ -113,7 +135,7 @@ mod tests {
     use ooxml_drawingml::GeometryPathCommand;
     use pptx_render::{Primitive, Shadow, ShadowPath, SurfaceDisplayList};
 
-    use super::{FACES, HIT, SLIDE, TIMED, slide_message};
+    use super::{FACES, HIT, KEYED, SLIDE, TIMED, slide_message};
 
     /// A slide with `number` in every place a path may stand.
     fn slide_of(number: f64) -> SurfaceDisplayList {
@@ -203,16 +225,22 @@ mod tests {
     /// `WRITE_PPTX_MESSAGES=1` writes both files anew.
     #[test]
     fn renderer_schemas_are_current() {
-        let (rust, json): (Vec<_>, Vec<_>) =
-            [FACES.schema(), HIT.schema(), SLIDE.schema(), TIMED.schema()]
-                .into_iter()
-                .unzip();
+        let (rust, json): (Vec<_>, Vec<_>) = [
+            FACES.schema(),
+            HIT.schema(),
+            SLIDE.schema(),
+            TIMED.schema(),
+            KEYED.schema(),
+        ]
+        .into_iter()
+        .unzip();
         let anew = std::env::var_os("WRITE_PPTX_MESSAGES").is_some();
         for (name, current) in [
             ("FACES", FACES.is_current()),
             ("HIT", HIT.is_current()),
             ("SLIDE", SLIDE.is_current()),
             ("TIMED", TIMED.is_current()),
+            ("KEYED", KEYED.is_current()),
         ] {
             assert!(
                 anew || current,

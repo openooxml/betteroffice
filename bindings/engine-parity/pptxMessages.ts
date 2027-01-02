@@ -31,3 +31,6 @@ export const layoutSlideToSend = (renderer: object, doc: object, index: number):
   const { sent, pictures } = answers(renderer).layoutSlideToSend(renderer as PptxRenderer, doc as PptxDocument, index);
   return JSON.stringify([byMessage.readSentSlide(sent.buffer), pictures]);
 };
+
+export const snapshotWithLayoutKeys = (renderer: object, doc: object): string =>
+  JSON.stringify(answers(renderer).snapshotWithLayoutKeys(renderer as PptxRenderer, doc as PptxDocument));

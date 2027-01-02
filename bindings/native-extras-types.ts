@@ -82,7 +82,15 @@ export interface PptxNativeExtras {
     engineVersion(): string;
   };
   members: {
-    PptxDocument: Record<`${CommandKind | `${ProfiledKind}Profiled`}Json`, (args: string) => string>;
+    PptxDocument: Record<`${Exclude<CommandKind, 'checkTableEdit'> | `${ProfiledKind}Profiled`}Json`, (args: string) => string> & {
+      checkTableEditJson(args: string): void;
+      anchorCaretJson(args: string): string;
+      resolveCaretAnchorJson(args: string): string;
+      applyUpdateJson(update: Uint8Array): string;
+      snapshotJson(): string;
+      changeSnapshotJson(slideId?: string): string;
+      sessionMetadataJson(): string;
+    };
     PptxRenderer: {
       hitTestJson(x: number, y: number): string;
       hitTestSlideJson(document: unknown, id: string, x: number, y: number): string;
@@ -92,6 +100,7 @@ export interface PptxNativeExtras {
       layoutSlideProfiledJson(document: unknown, slideIndex: number): string;
       layoutProposalSlideJson(document: unknown, id: string, slideIndex: number): string;
       previewShapeRectJson(document: unknown, request: object): string;
+      snapshotWithLayoutKeysJson(document: unknown): string;
       registerDefaultFonts(document: unknown, slide: number): void;
       exportPdf(document: unknown, optionsJson: string): PptxPdfResult;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;

@@ -1,5 +1,5 @@
 import type { RequestedFontFace } from '../../../shared/pptxDefaultFonts';
-import type { HitTestResult, ProfiledLayout, SlideDisplayList } from '../../../packages/pptx/src/types';
+import type { DeckSnapshot, HitTestResult, ProfiledLayout, SlideDisplayList } from '../../../packages/pptx/src/types';
 import type { PptxDocument, PptxRenderer, ShapeRectPreviewRequest } from '../../../packages/pptx/src/wasm/generated/pptx_wasm.js';
 import { frameAssetIds } from '../../../packages/pptx/src/session/frame';
 import type { SentSlide } from '../../../packages/pptx/src/wasm/sentSlide';
@@ -35,3 +35,6 @@ export const layoutProposalSlide = (renderer: PptxRenderer, doc: PptxDocument, i
 
 export const previewShapeRect = (renderer: PptxRenderer, doc: PptxDocument, request: ShapeRectPreviewRequest): SlideDisplayList =>
   JSON.parse(native(renderer).previewShapeRectJson(doc, request)) as SlideDisplayList;
+
+export const snapshotWithLayoutKeys = (renderer: PptxRenderer, doc: PptxDocument): { snapshot: DeckSnapshot; keys: Record<string, string> } =>
+  JSON.parse(native(renderer).snapshotWithLayoutKeysJson(doc));

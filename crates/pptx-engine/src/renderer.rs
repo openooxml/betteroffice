@@ -400,10 +400,11 @@ impl Renderer {
         current
     }
 
-    pub fn snapshot_with_layout_keys_json(
+    /// The deck, and the key of each slide's layout by the slide's id.
+    pub(crate) fn snapshot_with_layout_keys(
         &mut self,
         session: &pptx_edit::DeckSession,
-    ) -> Result<String, EngineError> {
+    ) -> Result<(pptx_edit::DeckSnapshot, BTreeMap<String, String>), EngineError> {
         let snapshot = session.snapshot().map_err(engine_error)?;
         let version = Rc::new(session.version());
         self.sync_package(session);
@@ -428,16 +429,20 @@ impl Renderer {
         }
         self.rendered.retain(|id, _| keys.contains_key(id));
         self.layout_keys.retain(|id, _| keys.contains_key(id));
+        Ok((snapshot, keys))
+    }
+
+    pub fn snapshot_with_layout_keys_json(
+        &mut self,
+        session: &pptx_edit::DeckSession,
+    ) -> Result<String, EngineError> {
+        let (snapshot, keys) = self.snapshot_with_layout_keys(session)?;
         #[derive(serde::Serialize)]
-        struct LayoutSnapshot<'a> {
-            snapshot: &'a pptx_edit::DeckSnapshot,
+        struct LayoutSnapshot {
+            snapshot: pptx_edit::DeckSnapshot,
             keys: BTreeMap<String, String>,
         }
-        serde_json::to_string(&LayoutSnapshot {
-            snapshot: &snapshot,
-            keys,
-        })
-        .map_err(engine_error)
+        serde_json::to_string(&LayoutSnapshot { snapshot, keys }).map_err(engine_error)
     }
 
     pub fn slide_layout_key(

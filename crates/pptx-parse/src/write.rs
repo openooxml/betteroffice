@@ -224,6 +224,7 @@ pub struct InheritedTransform {
 pub struct TableStructure {
     pub generation: String,
     pub story_keys: Vec<String>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub grid: Vec<i64>,
     pub columns: Vec<usize>,
     pub copied_columns: Vec<bool>,
@@ -238,6 +239,7 @@ pub struct TableRowSource {
     pub source_row: usize,
     pub copied: bool,
     pub copied_cells: Vec<bool>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub cells: Vec<[usize; 2]>,
 }

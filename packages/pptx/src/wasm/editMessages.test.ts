@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { engineKind } from './engine';
-import { initWasm, openPresentation, type PresentationHandle } from './loader';
+import { initWasm, openPresentation, presentationStoryFormatting, type PresentationHandle } from './loader';
 
 let deck: Uint8Array;
 beforeAll(async () => {
@@ -143,6 +143,14 @@ describe.skipIf(engineKind === 'native')('a command that its message cannot carr
     ['width must be one of split, copy', onShape((h, { slideId, shapeId }) => h.insertTableColumn(slideId, shapeId, 0, 'after', [], wrong('wide')))],
     ['slideId must be text', onShape((h, { shapeId }) => h.deleteTableColumn(wrong(null), shapeId, 0))],
     [`index ${PLACE}`, onShape((h, { slideId, shapeId }) => h.deleteTableColumn(slideId, shapeId, -1))],
+    ['storyId must be text', (h) => h.story(wrong(null))],
+    ['shapeId must be text', onShape((h, { slideId }) => presentationStoryFormatting(h, { slideId, shapeId: wrong(5), storyId: 'x' }))],
+    [`index ${PLACE}`, onShape((h, { slideId, shapeId }) => h.checkTableEdit('deleteTableRow', slideId, shapeId, -1))],
+    [`index ${PLACE}`, (h, id) => h.anchorCaret(id, 1.5)],
+    [`index ${PLACE}`, (h, id) => h.anchorCaret(id, Number.NaN)],
+    ['storyId is missing', (h) => h.anchorCaret(wrong(undefined), 0)],
+    ['storyId holds half of a character', (h) => h.anchorCaret('a\ud83d', 0)],
+    ['position must be text', (h, id) => h.resolveCaretAnchor({ storyId: id, position: wrong(null) })],
   ])('is refused and changes nothing: %s', (message, edit) => {
     expect(refusalOf(edit)).toBe(message);
   });
@@ -366,6 +374,21 @@ test('the receipts of the added shape and table commands have the fields of thei
   });
 });
 
+test('undo, redo and an update answer with the deck as a snapshot shows it', () => withDeck((handle, storyId) => {
+  const deck = (applied: boolean) => JSON.stringify({ applied, snapshot: handle.snapshot() });
+  handle.insertText(storyId, 0, 'x');
+  expect(JSON.stringify(handle.undo())).toBe(deck(true));
+  expect(JSON.stringify(handle.redo())).toBe(deck(true));
+  expect(JSON.stringify(handle.redo())).toBe(deck(false));
+  const { receipt, profile, ...others } = handle.undoProfiled();
+  expect(others).toEqual({});
+  expect(JSON.stringify(receipt)).toBe(deck(true));
+  expect(Object.entries(profile).map(([name, time]) => [name, typeof time]))
+    .toEqual([['undoMs', 'number'], ['snapshotMs', 'number'], ['serializeMs', 'number']]);
+  const update = handle.encodeStateAsUpdate();
+  withDeck((other) => expect(JSON.stringify(other.applyUpdate(update))).toBe(JSON.stringify(other.snapshot())));
+}));
+
 test('the receipts of the slide and comment commands have the fields of their receipts, in their order', () => {
   withDeck((handle) => {
     const inserted = handle.insertSlide(1);
@@ -448,4 +471,16 @@ test('a stroke width that is null, a number that is none and no width give the s
   const fromNull = receiptOf({ widthPt: null });
   expect(receiptOf({ widthPt: Number.NaN })).toEqual(fromNull);
   expect(receiptOf({})).toEqual(fromNull);
+});
+
+test('a story and the comments answer as the deck shows them', () => {
+  withDeck((handle) => {
+    const slide = handle.snapshot().slides[0]!;
+    handle.addComment(slide.id, { author: 'Ada', initials: 'A', text: 'Root', created: '2025-01-01T00:00:00Z' });
+    const { comments, slides } = handle.snapshot();
+    expect(JSON.stringify(handle.comments())).toBe(JSON.stringify(comments));
+    const stories = slides.flatMap(({ shapes }) => shapes.flatMap(({ textStories }) => textStories));
+    expect(stories.length).toBeGreaterThan(3);
+    for (const story of stories) expect(JSON.stringify(handle.story(story.id))).toBe(JSON.stringify(story));
+  });
 });

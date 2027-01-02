@@ -503,16 +503,24 @@ pub struct ShapeBase {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTransform {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub rotation_deg: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_x: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_y: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_width: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub child_height: Option<i64>,
 }
 
@@ -812,6 +820,7 @@ pub struct GroupShape {
 pub struct Table {
     /// `a:gridCol/@w`, in EMU.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub grid: Vec<i64>,
     #[serde(default, skip_serializing_if = "TableProperties::is_default")]
     pub properties: TableProperties,
@@ -849,6 +858,7 @@ impl TableProperties {
 pub struct TableRow {
     /// `a:tr/@h`, in EMU, a minimum rather than a fixed height.
     #[serde(default)]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub cells: Vec<TableCell>,
 }
@@ -1027,6 +1037,7 @@ pub struct TextBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num_col: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub spc_col: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtl_col: Option<bool>,
@@ -1046,9 +1057,13 @@ pub struct TextBody {
     pub vertical_overflow: Option<TextOverflow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_overflow: Option<TextOverflow>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_left: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_top: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_right: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub inset_bottom: Option<i64>,
     /// List properties by outline level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1108,9 +1123,12 @@ pub enum LineSpacing {
 pub struct ParagraphProperties {
     pub alignment: Option<String>,
     pub level: u32,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub margin_left: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub margin_right: Option<i64>,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub indent: Option<i64>,
     pub bullet: Option<Bullet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1127,10 +1145,12 @@ pub struct ParagraphProperties {
     pub bullet_size: Option<BulletSize>,
     /// `a:pPr/@defTabSz` in EMU: the pitch of the implicit tab stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub default_tab_size: Option<i64>,
     /// `a:pPr/a:tabLst` positions in EMU. A declared empty list clears the
     /// stops the list style would otherwise contribute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWholes")]
     pub tab_stops: Option<Vec<i64>>,
     /// `a:pPr/@rtl`: the paragraph reads right to left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
