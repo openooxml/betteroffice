@@ -155,6 +155,8 @@ export function registerPresentationCommandHandlers(
     letters?: { storyId: string; first: string; last: string; seen: string };
     /** A caret where others have taken out all that was selected: the first key that would delete it finds nothing. */
     spent?: boolean;
+    /** A program of the person has written since the letters were chosen: its text is no letter of the choice, and goes with it while it stands right beside it. */
+    beside?: boolean;
   };
   type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
@@ -287,6 +289,8 @@ export function registerPresentationCommandHandlers(
   let typing: { target: string; group: string; time: number; kind: string; position: number } | undefined;
   let initialUpdate = false;
   let historyThroughSeq = 0;
+  /** The last command that changed a text by itself. */
+  let typedSeq = 0;
   const versions = new Map<string, number>();
   const projection = createPresentationCommandProjection();
   let retainedBasis: { version: string; seq: number } | undefined;
@@ -823,20 +827,34 @@ export function registerPresentationCommandHandlers(
   }
 
   /**
-   * Keeps the present selection: a range by its own letters, without what others have put beside them since it was chosen (`was`).
-   * Once others have taken them all out, it is a caret like any other that is `spent`.
+   * Keeps the present selection, which is where `was` stands now: a range by its own letters, without what others have put beside them
+   * since it was chosen. Once others have taken them all out, it is a caret like any other that is `spent`.
    */
   function keep(value: PresentationCommandSelection, was: AnchoredSelection | null): AnchoredSelection {
     const kept = anchor(value), context = presentationContexts.get(presentation());
-    if (emptied(was)) kept.spent = true;
-    else if (context && value.kind === undefined && value.anchor !== value.focus) kept.letters = context.jsonWasmCall(() => context.doc.anchorCaretJson(
-      JSON.stringify({ storyId: value.storyId, index: Math.min(value.anchor, value.focus), to: Math.max(value.anchor, value.focus), seen: was?.letters?.seen })));
-    return kept;
+    if (value.kind !== undefined || !context) return kept;
+    if (value.anchor === value.focus) return was?.letters || was?.spent ? { ...kept, spent: true } : kept;
+    const [index, to] = was?.beside && chosenLeft(was) || [Math.min(value.anchor, value.focus), Math.max(value.anchor, value.focus)];
+    const letters: NonNullable<AnchoredSelection['letters']> = context.jsonWasmCall(() =>
+      context.doc.anchorCaretJson(JSON.stringify({ storyId: value.storyId, index, to, seen: was?.letters?.seen })));
+    return was?.letters ? { ...was, selection: kept.selection, letters } : { ...kept, letters };
   }
 
-  function emptied(value: AnchoredSelection | null): boolean {
-    const now = value?.letters ? resolve(value) : null;
-    return now ? now.anchor === now.focus : value?.spent === true;
+  /** Where the chosen letters themselves stand, and null once none is left. */
+  function chosenLeft({ letters }: AnchoredSelection): [from: number, to: number] | null {
+    const context = presentationContexts.get(presentation());
+    const range: [number, number] | null = letters && context ? context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify(letters))) : null;
+    return range && range[0] < range[1] ? range : null;
+  }
+
+  /** The earlier choices whose letters all stand in this stretch of a story. Since the last change of a text a choice stands where it was made. */
+  function choicesWithin(at: PresentationCommandSelection, start: number, end: number): number[] {
+    const changed = Math.max(historyThroughSeq, typedSeq);
+    return [...selections].flatMap(([seq, value]) => {
+      if (!value?.letters || storyKey(value.selection) !== storyKey(at)) return [];
+      const { anchor, focus } = value.selection, left = seq < changed || value.beside ? chosenLeft(value) : [Math.min(anchor, focus), Math.max(anchor, focus)];
+      return left && left[0]! >= start && left[1]! <= end ? [seq] : [];
+    });
   }
 
   function resolve(value: AnchoredSelection): PresentationCommandSelection | null {
@@ -847,7 +865,7 @@ export function registerPresentationCommandHandlers(
       const within = [Math.min(anchor, focus), Math.max(anchor, focus)];
       const range: [number, number] | null = context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...letters, within })));
       if (!range) return null;
-      if (range[0] === range[1]) anchor = focus;
+      if (range[0] === range[1] || value.beside && !chosenLeft(value)) anchor = focus;
       else [anchor, focus] = value.selection.anchor < value.selection.focus ? range : [range[1], range[0]];
     }
     const result = { ...value.selection, anchor, focus };
@@ -1643,7 +1661,7 @@ export function registerPresentationCommandHandlers(
           return 'invalid-payload';
         }
         // Others have taken out all that was selected: nothing is left for the first key, and a caret stays.
-        if (start === end && emptied(named) && --count === 0) return { kind: 'selection', selection: { ...at } };
+        if (start === end && (named?.letters || named?.spent) && --count === 0) return { kind: 'selection', selection: { ...at } };
         if (start === end) {
           for (let index = 0; index < count; index += 1) {
             if (command.kind === 'deleteBackward') {
@@ -1862,7 +1880,7 @@ export function registerPresentationCommandHandlers(
       if (layoutSlideId !== undefined) metadataVersion = after;
       if (admitted.method === 'insertSlide' || admitted.method === 'duplicateSlide') activeSlideId = (admitted.result as { slideId: string }).slideId;
       selection = selected ? resolve(selected) : null;
-      if (!kept?.spent) kept = null;
+      if (!kept?.spent) kept = selection && kept && chosenLeft(kept) && { ...kept, ...anchor(selection), beside: true };
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
       objectSelection = object && object.slideId === activeSlideId ? selectedObject(object.slideId, object.shapeId) : null;
       clearMarks();
@@ -1893,7 +1911,7 @@ export function registerPresentationCommandHandlers(
         slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
-      if (!kept?.spent) kept = null;
+      if (!kept?.spent) kept = selection && kept && chosenLeft(kept) && { ...kept, ...anchor(selection), beside: true };
       objectSelection = null;
       clearMarks();
       return true;
@@ -2096,7 +2114,13 @@ export function registerPresentationCommandHandlers(
     let committed = false;
     try {
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
+      const taken = admitted.kind === 'text' && admitted.end > admitted.start ? choicesWithin(admitted.selection, admitted.start, admitted.end) : [];
       committed = apply(command, admitted);
+      // A choice that the person takes out themselves is a caret like any other for a later key that names it.
+      if (committed) for (const seq of taken) {
+        const { selection, anchor, focus } = selections.get(seq)!;
+        selections.set(seq, { selection, anchor, focus });
+      }
       if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
       // A 'noop' that moved the version: the shared command host of the other editors throws on one.
       const takenBack = admitted.kind === 'history' && admitted.takenBack;
@@ -2130,6 +2154,7 @@ export function registerPresentationCommandHandlers(
         const mutation: Mutation = { seq: command.seq, story, start: admitted.start,
           deleted: admitted.end - admitted.start, inserted: admitted.text.length, version, beforeText };
         mutations.set(command.seq, mutation);
+        typedSeq = command.seq;
         const records = storyMutations.get(story) ?? new Map<number, Mutation>();
         records.set(command.seq, mutation);
         storyMutations.set(story, records);

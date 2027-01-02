@@ -884,6 +884,91 @@ test('a selection that a colleague has emptied is a caret like any other for all
   }
 });
 
+test('a letter goes to the same place in a selection that a colleague has emptied, sent before or after the change', async () => {
+  for (const backward of [false, true]) for (const sentBefore of [false, true]) {
+    const one = await seed(backward);
+    try {
+      await one.others(() => { one.peer.insertText(one.storyId, 3, 'X'); });
+      await one.others(() => { one.peer.deleteText(one.storyId, 1, 3); });
+      const seq = sentBefore ? 1 : one.seq();
+      await one.send('insertText', { text: 'N', at: { source: 'afterSeq', seq } }, seq);
+      expect([backward, sentBefore, one.text()]).toEqual([backward, sentBefore, `${backward ? 'SNXd' : 'SXNd'}\nnext`]);
+    } finally { await one.dispose(); }
+  }
+});
+
+/** `P` is a colleague's letter and `p` a colleague's letter elsewhere; the rest is what a program of the person writes: what stands then, and what a Delete leaves. */
+const program = (start: number, end: number, text: string) => (one: Seed) => one.propose(start, end, text);
+const colleague = (at: number, text = 'P') => (one: Seed) => one.others(() => { one.peer.applyUpdate(one.state()); one.peer.insertText(one.storyId, at, text); });
+const BESIDE: [name: string, acts: ((one: Seed) => Promise<unknown>)[], between: string, left: string][] = [
+  ['between a choice and the text behind it', [program(3, 3, 'XY'), colleague(3)], 'SeePXYd', 'SPXYd'],
+  ['in the text behind a choice', [program(3, 3, 'XY'), colleague(4)], 'SeeXPYd', 'SPYd'],
+  ['behind the text behind a choice', [program(3, 3, 'XY'), colleague(5)], 'SeeXYPd', 'SPd'],
+  ['between a choice and the text in front of it', [program(1, 1, 'XY'), colleague(3)], 'SXYPeed', 'SXYPd'],
+  ['in the text in front of a choice', [program(1, 1, 'XY'), colleague(2)], 'SXPYeed', 'SXPYd'],
+  ['behind a choice before the program does', [colleague(3), program(3, 3, 'XY')], 'SeeXYPd', 'SPd'],
+  ['in the text that took the place of a choice', [program(1, 3, 'GOOD'), colleague(3)], 'SGOPODd', 'Sd'],
+  ['between the text that took the place of a choice and the one behind it', [program(1, 3, 'GOOD'), program(5, 5, 'XY'), colleague(5)], 'SGOODPXYd', 'SPXYd'],
+  ['between, and the program writes beside the choice again', [program(3, 3, 'XY'), colleague(3), program(3, 3, 'Z')], 'SeeZPXYd', 'SPXYd'],
+  ['between, and the program writes behind that', [program(3, 3, 'XY'), colleague(3), program(4, 4, 'Z')], 'SeePZXYd', 'SPZXYd'],
+  ['between, after a letter elsewhere', [program(3, 3, 'XY'), colleague(0, 'p'), colleague(4)], 'pSeePXYd', 'pSPXYd'],
+  ['elsewhere', [program(3, 3, 'XY'), colleague(0, 'p')], 'pSeeXYd', 'pSd'],
+];
+for (const [name, acts, between, left] of BESIDE) test(`a colleague writes ${name}: a key takes the choice, and a program's text only right beside it`, async () => {
+  for (const backward of [false, true]) for (const [key, payload, letter] of [['deleteForward', { unit: 'codePoint' }, ''], ['deleteBackward', { unit: 'codePoint' }, ''], ['insertText', { text: 'N' }, 'N']] as const) {
+    const one = await seed(backward);
+    try {
+      for (const act of acts) await act(one);
+      expect([backward, key, one.text()]).toEqual([backward, key, `${between}\nnext`]);
+      await one.press(key, payload);
+      const at = [...left].findIndex((_, index) => between[index] !== left[index] || between.length - index === left.length - index);
+      expect([backward, key, letter ? one.text().replace('N', '') : one.text(), at >= 0]).toEqual([backward, key, `${left}\nnext`, true]);
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a program\'s text beside a choice that a colleague takes out stays', async () => {
+  for (const backward of [false, true]) {
+    const one = await seed(backward);
+    try {
+      await one.propose(3, 3, 'XY');
+      await one.others(() => { one.peer.applyUpdate(one.state()); one.peer.deleteText(one.storyId, 1, 3); });
+      await one.press('deleteForward', { unit: 'codePoint' });
+      expect(one.text()).toBe('SXYd\nnext');
+      await one.press('deleteForward', { unit: 'codePoint' });
+      expect(one.text().length).toBe('SXYd\nnext'.length - 1);
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a key for a selection that a colleague emptied finds nothing, whatever the person deletes elsewhere', async () => {
+  for (const elsewhere of [true, false]) {
+    const one = await seed();
+    try {
+      const shown = one.ack();
+      await one.place(9);
+      const caret = one.seq();
+      await one.others(() => { one.peer.insertText(one.storyId, 3, 'X'); one.peer.deleteText(one.storyId, 1, 3); });
+      if (elsewhere) await one.on(shown, 'deleteBackward', { unit: 'codePoint', at: { source: 'afterSeq', seq: caret } }, caret);
+      await one.on(shown, 'deleteForward', { unit: 'codePoint', at: { source: 'afterSeq', seq: 1 } }, 1);
+      expect(one.text()).toBe(elsewhere ? 'SXd\nnex' : 'SXd\nnext');
+    } finally { await one.dispose(); }
+  }
+});
+
+test('a selection that the person has emptied themselves is no longer there for a key that names it again', async () => {
+  for (const between of [false, true]) {
+    const one = await seed();
+    try {
+      await one.press('deleteForward', { unit: 'codePoint' });
+      if (between) await one.send('formatText', { patch: { bold: true }, at: { source: 'afterSeq', seq: 1 } }, 1);
+      const seq = between ? one.seq() : 1;
+      await one.send('deleteForward', { unit: 'codePoint', at: { source: 'afterSeq', seq } }, seq);
+      expect(one.text()).toBe('S\nnext');
+    } finally { await one.dispose(); }
+  }
+});
+
 test('a selection that a colleague has emptied stays so whatever a program writes there', async () => {
   const one = await seed();
   try {
