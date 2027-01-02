@@ -180,8 +180,8 @@ export class PptxRenderer {
      * `layoutSlideJson` for an export: hit testing keeps the slide it had.
      */
     exportSlideJson(document: PptxDocument, slide_index: number): string;
-    hitTestJson(x: number, y: number): string;
-    hitTestSlideJson(document: PptxDocument, id: string, x: number, y: number): string;
+    hitTestMessage(x: number, y: number): Uint8Array;
+    hitTestSlideMessage(document: PptxDocument, id: string, x: number, y: number): Uint8Array;
     layoutProposalDiffSlideByIdJson(document: PptxDocument, id: string, slide_id: string): string;
     layoutProposalDiffSlideJson(document: PptxDocument, id: string, slide_index: number): string;
     layoutProposalSlideJson(document: PptxDocument, id: string, slide_index: number): string;
@@ -198,7 +198,7 @@ export class PptxRenderer {
     /**
      * Requested faces with optional script coverage buckets, before layout.
      */
-    requestedFontFacesJson(document: PptxDocument, slide_id?: string | null): string;
+    requestedFontFacesMessage(document: PptxDocument, slide_id?: string | null): Uint8Array;
     saveBytes(document: PptxDocument): Uint8Array;
     setActiveSlide(document: PptxDocument, id: string, key: string): boolean;
     /**
@@ -369,8 +369,8 @@ export interface InitOutput {
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];
     readonly pptxrenderer_exportSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxrenderer_hitTestJson: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly pptxrenderer_hitTestSlideJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly pptxrenderer_hitTestMessage: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxrenderer_hitTestSlideMessage: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly pptxrenderer_layoutProposalDiffSlideByIdJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly pptxrenderer_layoutProposalDiffSlideJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly pptxrenderer_layoutProposalSlideJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -380,7 +380,7 @@ export interface InitOutput {
     readonly pptxrenderer_previewShapeRectJson: (a: number, b: number, c: any) => [number, number, number, number];
     readonly pptxrenderer_registerFallbackFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly pptxrenderer_registerFont: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
-    readonly pptxrenderer_requestedFontFacesJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly pptxrenderer_requestedFontFacesMessage: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly pptxrenderer_saveBytes: (a: number, b: number) => [number, number, number, number];
     readonly pptxrenderer_setActiveSlide: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly pptxrenderer_setBrowserCoverageFallback: (a: number, b: number) => void;

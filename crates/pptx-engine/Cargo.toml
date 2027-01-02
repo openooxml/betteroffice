@@ -11,6 +11,7 @@ name = "pptx_engine"
 
 [features]
 default = ["metafile-svg"]
+messages = ["pptx-edit/messages", "pptx-render/messages"]
 metafile-svg = ["pptx-edit/metafile-svg"]
 raster = ["dep:pptx-raster"]
 fonts = ["dep:betteroffice-fonts", "betteroffice-fonts/manager", "pptx-render/font-registration"]

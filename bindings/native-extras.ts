@@ -28,6 +28,8 @@ export const xlsxExtras = {
   },
 } satisfies ExtraReasons<XlsxNativeExtras>;
 
+const ANSWER_AS_TEXT: Extra = { reason: 'answers with JSON text; the browser engine answers the same question with a Hyperfly message', backs: 'the renderer functions of the engine module' };
+
 export const pptxExtras = {
   functions: {
     ...fontPacks,
@@ -36,6 +38,9 @@ export const pptxExtras = {
   },
   members: {
     PptxRenderer: {
+      hitTestJson: ANSWER_AS_TEXT,
+      hitTestSlideJson: ANSWER_AS_TEXT,
+      requestedFontFacesJson: ANSWER_AS_TEXT,
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
       exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
@@ -67,6 +72,14 @@ export const docxExtras = {
 export const docxWasmOnly = {
   'EditSession.prototype.save_docx_native': { reason: 'exposes the Rust session save for diagnostics', backs: 'the native session save parity test' },
   compare_docx_native: { reason: 'exposes the Rust compare and its native session save for diagnostics', backs: 'the native compare parity test' },
+} satisfies Record<string, Extra>;
+
+const ANSWER_MESSAGE: Extra = { reason: 'answers with a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the renderer functions of the engine module' };
+
+export const pptxWasmOnly = {
+  'PptxRenderer.prototype.hitTestMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.hitTestSlideMessage': ANSWER_MESSAGE,
+  'PptxRenderer.prototype.requestedFontFacesMessage': ANSWER_MESSAGE,
 } satisfies Record<string, Extra>;
 
 const QUERY_MESSAGE: Extra = { reason: 'takes or gives a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the display-list queries of the browser packages' };
@@ -152,6 +165,7 @@ export function rawAllowances(format: Format): Allowances {
   const wasmOnly: Record<string, Extra> = {
     ...disposeFromEngineModule(format),
     ...(format === 'docx' ? { ...docxWasmOnly, ...docxQueryWasmOnly, ...DOCX_WASM_ONLY } : {}),
+    ...(format === 'pptx' ? pptxWasmOnly : {}),
   };
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};
@@ -172,7 +186,7 @@ export function engineAllowances(format: Format): Allowances {
   const extras = { xlsx: xlsxExtras, pptx: pptxExtras, docx: docxExtras }[format];
   return {
     nativeOnly: flatten({ functions: {}, members: extras.members }),
-    wasmOnly: format === 'docx' ? { ...docxWasmOnly, ...DOCX_WASM_ONLY } : {},
+    wasmOnly: format === 'docx' ? { ...docxWasmOnly, ...DOCX_WASM_ONLY } : format === 'pptx' ? pptxWasmOnly : {},
     internals: { wasm: wasmInternals(format, 'engine'), native: {} },
   };
 }

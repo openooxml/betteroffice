@@ -82,6 +82,9 @@ export interface PptxNativeExtras {
   };
   members: {
     PptxRenderer: {
+      hitTestJson(x: number, y: number): string;
+      hitTestSlideJson(document: unknown, id: string, x: number, y: number): string;
+      requestedFontFacesJson(document: unknown, slideId?: string | null): string;
       registerDefaultFonts(document: unknown, slide: number): void;
       exportPdf(document: unknown, optionsJson: string): PptxPdfResult;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;

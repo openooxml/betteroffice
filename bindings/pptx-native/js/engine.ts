@@ -56,6 +56,7 @@ export const PptxRenderer = binding.PptxRenderer;
 export type PptxRenderer = Wasm.PptxRenderer;
 export const renderPptxMarkdownJson = binding.renderPptxMarkdownJson;
 export const rendererVersion = binding.rendererVersion;
+export { hitTest, hitTestSlide, requestedFontFaces } from './renderer';
 
 export const engineKind: 'wasm' | 'native' = 'native';
 

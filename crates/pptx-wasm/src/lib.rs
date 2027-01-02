@@ -136,14 +136,14 @@ impl PptxRenderer {
     }
 
     /// Requested faces with optional script coverage buckets, before layout.
-    #[wasm_bindgen(js_name = requestedFontFacesJson)]
-    pub fn requested_font_faces_json(
+    #[wasm_bindgen(js_name = requestedFontFacesMessage)]
+    pub fn requested_font_faces_message(
         &self,
         document: &PptxDocument,
         slide_id: Option<String>,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .requested_font_faces_json(document.session(), slide_id.as_deref())
+            .requested_font_faces_message(document.session(), slide_id.as_deref())
             .map_err(js_error)
     }
 
@@ -160,9 +160,9 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = hitTestJson)]
-    pub fn hit_test_json(&self, x: f32, y: f32) -> Result<String, JsValue> {
-        self.inner.hit_test_json(x, y).map_err(js_error)
+    #[wasm_bindgen(js_name = hitTestMessage)]
+    pub fn hit_test_message(&self, x: f32, y: f32) -> Result<Vec<u8>, JsValue> {
+        self.inner.hit_test_message(x, y).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = setActiveSlide)]
@@ -191,16 +191,16 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = hitTestSlideJson)]
-    pub fn hit_test_slide_json(
+    #[wasm_bindgen(js_name = hitTestSlideMessage)]
+    pub fn hit_test_slide_message(
         &mut self,
         document: &PptxDocument,
         id: &str,
         x: f32,
         y: f32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .hit_test_slide_json(document.session(), id, x, y)
+            .hit_test_slide_message(document.session(), id, x, y)
             .map_err(js_error)
     }
 

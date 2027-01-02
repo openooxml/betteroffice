@@ -289,13 +289,13 @@ impl Renderer {
         }
     }
 
-    /// returns a superset of layout's requested faces as JSON, including faces
-    /// skipped by shape or operation budgets or chart labels with no room.
-    pub fn requested_font_faces_json(
+    /// A superset of layout's requested faces, including faces skipped by shape or operation
+    /// budgets or chart labels with no room.
+    pub(crate) fn requested_font_faces(
         &self,
         session: &pptx_edit::DeckSession,
         slide_id: Option<&str>,
-    ) -> Result<String, EngineError> {
+    ) -> Result<Vec<pptx_render::RequestedFontFace>, EngineError> {
         let ids = session.slide_ids().map_err(engine_error)?;
         let indices = match slide_id {
             Some(id) => vec![
@@ -311,14 +311,21 @@ impl Renderer {
             .into_iter()
             .map(|index| slide_scope(session, index as u32))
             .collect::<Result<Vec<_>, _>>()?;
-        let faces = self
-            .renderer
+        self.renderer
             .requested_font_faces_with_scripts(session.package(), &scopes)
-            .map_err(engine_error)?;
+            .map_err(engine_error)
+    }
+
+    pub fn requested_font_faces_json(
+        &self,
+        session: &pptx_edit::DeckSession,
+        slide_id: Option<&str>,
+    ) -> Result<String, EngineError> {
         #[derive(Serialize)]
         struct RequestedFaces {
             faces: Vec<pptx_render::RequestedFontFace>,
         }
+        let faces = self.requested_font_faces(session, slide_id)?;
         serde_json::to_string(&RequestedFaces { faces }).map_err(engine_error)
     }
 
@@ -339,13 +346,15 @@ impl Renderer {
         Ok(format!("{{\"layout\":{json},\"profile\":{profile}}}"))
     }
 
-    pub fn hit_test_json(&self, x: f32, y: f32) -> Result<String, EngineError> {
-        let result = self
-            .last_slide
+    pub(crate) fn hit_test(&self, x: f32, y: f32) -> Option<pptx_render::HitTestResult> {
+        self.last_slide
             .as_ref()
             .and_then(|id| self.rendered.get(id))
-            .and_then(|cached| cached.rendered.hit_test(x, y));
-        serde_json::to_string(&result).map_err(engine_error)
+            .and_then(|cached| cached.rendered.hit_test(x, y))
+    }
+
+    pub fn hit_test_json(&self, x: f32, y: f32) -> Result<String, EngineError> {
+        serde_json::to_string(&self.hit_test(x, y)).map_err(engine_error)
     }
 
     pub fn set_active_slide(
@@ -431,13 +440,13 @@ impl Renderer {
         Ok(key)
     }
 
-    pub fn hit_test_slide_json(
+    pub(crate) fn hit_test_slide(
         &mut self,
         session: &pptx_edit::DeckSession,
         id: &str,
         x: f32,
         y: f32,
-    ) -> Result<String, EngineError> {
+    ) -> Result<Option<pptx_render::HitTestResult>, EngineError> {
         let version = Rc::new(session.version());
         self.sync_package(session);
         let current = self.rendered.get(id).is_some_and(|cached| {
@@ -450,7 +459,7 @@ impl Renderer {
                 .iter()
                 .position(|slide| slide == id);
             let Some(index) = index else {
-                return Ok("null".to_owned());
+                return Ok(None);
             };
             let scope = slide_scope(session, index as u32)?;
             self.cache_slide(session, &scope, &version)?;
@@ -459,7 +468,17 @@ impl Renderer {
         self.last_slide = Some(id.to_owned());
         let cached = self.rendered.get_mut(id).expect("layout cached the slide");
         cached.used = self.clock;
-        serde_json::to_string(&cached.rendered.hit_test(x, y)).map_err(engine_error)
+        Ok(cached.rendered.hit_test(x, y))
+    }
+
+    pub fn hit_test_slide_json(
+        &mut self,
+        session: &pptx_edit::DeckSession,
+        id: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<String, EngineError> {
+        serde_json::to_string(&self.hit_test_slide(session, id, x, y)?).map_err(engine_error)
     }
 
     pub fn layout_proposal_slide_json(

@@ -20,6 +20,7 @@ export default defineConfig((options) => ({
   dts: true,
   splitting: true,
   external: ['#session-worker'],
+  noExternal: [/^hyperfly/],
   sourcemap: false,
   clean: true,
   treeshake: true,

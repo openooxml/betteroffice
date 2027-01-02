@@ -11,7 +11,7 @@ import {
 import { fontPolicyAllowsFace } from '../../../../shared/pptxBundledFontPolicy';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import type { PptxDocument } from './generated/pptx_wasm.js';
-import { PptxRenderer } from './engine';
+import { PptxRenderer, requestedFontFaces } from './engine';
 import { fontFaceBytes } from './fontFaceBytes';
 import { decodeFontFace } from './loader';
 
@@ -122,8 +122,8 @@ const hasFallback = (exporter: Exporter, face: BundledFontFace) => exporter.fall
 
 /** The requests of the slide's current version the export renderer has not served yet. */
 function missingRequests(exporter: Exporter, document: PptxDocument, slideId: string): RequestedFontFace[] {
-  const { faces: requests } = JSON.parse(exporter.renderer.requestedFontFacesJson(document, slideId)) as { faces: RequestedFontFace[] };
-  return requests.filter((request) => !exporter.requested.has(requestKey(request)));
+  return requestedFontFaces(exporter.renderer, document, slideId)
+    .filter((request) => !exporter.requested.has(requestKey(request)));
 }
 
 async function loadDefaults(
