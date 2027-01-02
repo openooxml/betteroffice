@@ -1,9 +1,10 @@
 use crate::content_controls::{ControlRecord, Inventory, Site};
+use crate::reading_order::StoryText as _;
 use crate::{EditCtx, EditingDoc, SegmentContent, StorySegment};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use yrs::{Any, Map, MapPrelim, ReadTxn, Text, Transact};
+use yrs::{Any, Map, MapPrelim, ReadTxn, Transact};
 
 fn item(record: &ControlRecord) -> bool {
     record.control.metadata.control_type == "repeatingSectionItem"
@@ -318,15 +319,10 @@ impl EditingDoc {
                 }
             }
         }
-        let ends = crate::ops::SuggestionEnds::at(&parent, &txn, raw + 1, None);
-        let copied = parent.insert_embed_with_attributes(
-            &mut txn,
-            raw + 1,
-            MapPrelim::default(),
-            crate::insertion_attrs(None, None),
-        );
+        let ends = crate::ops::SuggestionEnds::at(&parent, &txn, raw + 1, None, true);
+        let attrs = crate::insertion_attrs(None, None);
+        let copied = parent.insert_kind(&mut txn, raw + 1, "blockSdt", attrs);
         ends.write(&mut txn, &parent, raw + 2);
-        copied.insert(&mut txn, crate::KIND_KEY, "blockSdt");
         for (key, value) in root_payload {
             copied.insert(&mut txn, key, value);
         }

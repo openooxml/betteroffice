@@ -1,8 +1,9 @@
+use crate::reading_order::StoryText as _;
 use crate::{EditCtx, EditingDoc, map_string};
 use serde_json::Value;
 use yrs::types::text::YChange;
 use yrs::{Any, Out};
-use yrs::{Map, MapPrelim, ReadTxn, Text, Transact};
+use yrs::{Map, MapPrelim, ReadTxn, Transact};
 pub(crate) const PART_METADATA: &str = "partMetadata";
 
 impl EditingDoc {

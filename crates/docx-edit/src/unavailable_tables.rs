@@ -90,7 +90,8 @@ impl EditingDoc {
 
 #[cfg(test)]
 mod tests {
-    use yrs::{Text, Transact};
+    use crate::reading_order::StoryText as _;
+    use yrs::Transact;
 
     use crate::empty_cells::LIVE_TABLE_SCANS;
     use crate::{CellLoc, EditCtx, EditingDoc, Position, TableLocator};

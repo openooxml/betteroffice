@@ -2,9 +2,10 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use crate::reading_order::StoryText as _;
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
-use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Text, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Transact};
 
 use super::{EditingDoc, Line, Number, References, Scan, Target, bookmark, reference};
 use crate::seed::unlinked_toc_entry_runs;

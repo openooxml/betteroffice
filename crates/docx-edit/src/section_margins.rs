@@ -1,7 +1,8 @@
+use crate::reading_order::StoryText as _;
 use crate::{EditCtx, EditingDoc, map_string};
 use serde_json::{Map as JsonMap, Value};
 use yrs::types::text::YChange;
-use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
+use yrs::{Any, Map, Out, ReadTxn, Transact};
 
 pub(crate) const SECTION_MARGINS: &str = "sectionMargins";
 

@@ -1525,8 +1525,9 @@ fn apply_host_metadata(document: &mut S9DocumentWire, host: &ProjectionHostMetad
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reading_order::StoryText as _;
     use serde_json::json;
-    use yrs::{Assoc, Map, MapPrelim, Text};
+    use yrs::{Assoc, Map, MapPrelim};
 
     fn seeded_header() -> EditingDoc {
         let parts = [

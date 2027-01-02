@@ -184,7 +184,8 @@ fn join_unseen(doc: &EditingDoc, unseen: &EditingDoc, start: u32) {
         .unwrap();
     doc.apply_update_v1(&unseen.encode_state_as_update_v1())
         .unwrap();
-    assert!(yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).is_err());
+    // The block now stands behind text in its line, and reads as standing in front of it.
+    yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).unwrap();
 }
 
 /// The same after `doc` accepted the suggested split and aligned the first line to the right.
@@ -807,7 +808,7 @@ fn joins_before_unseen_tables_keep_first_properties_after_further_edits() {
             let target = ChangeTarget::Revision(block.revision_ids[0].clone());
             if sequence == "erase" {
                 join_unseen(&doc, &unseen, 3);
-                doc.delete_range(&local(), StoryRange::new("body", 0, 3))
+                doc.delete_range(&local(), StoryRange::new("body", 1, 4))
                     .unwrap();
                 assert_only_pending_block_revision(&doc, &block.revision_ids[0]);
                 let insertion = doc
@@ -838,7 +839,11 @@ fn joins_before_unseen_tables_keep_first_properties_after_further_edits() {
                 doc.merge_paragraphs(&local(), &first, MergeDirection::Forward)
                     .unwrap();
                 if !block_first {
+                    // The line end in front of a block stays; once the block is gone the lines join.
                     doc.reject_change(&local(), &target).unwrap();
+                    assert_eq!(body_texts(&doc), ["head", "oldtail"]);
+                    doc.merge_paragraphs(&local(), &first, MergeDirection::Forward)
+                        .unwrap();
                 }
             }
             assert_joined_body(
@@ -862,6 +867,44 @@ fn joins_before_unseen_tables_keep_first_properties_after_further_edits() {
 }
 
 #[test]
+fn a_line_end_in_front_of_a_block_stays_however_the_line_behind_it_is_stored() {
+    let bob = EditCtx::local("Bob", BLOCK_DATE).suggesting();
+    let mut outcomes = Vec::new();
+    for at_once in [false, true] {
+        let doc = seed("headoldtail");
+        doc.split_paragraph(&local(), Position::new("body", 4), None)
+            .unwrap();
+        if at_once {
+            doc.split_paragraph(&local(), Position::new("body", 8), None)
+                .unwrap();
+        }
+        let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        let unseen = copy_of(&doc);
+        let block = doc
+            .insert_table(
+                &bob,
+                Position::new("body", if at_once { 9 } else { 5 }),
+                1,
+                1,
+            )
+            .unwrap();
+        if at_once {
+            join_unseen(&doc, &unseen, 8);
+        }
+        let merged = doc.merge_paragraphs(&local(), &first, MergeDirection::Forward);
+        let before = (merged.is_ok(), body_texts(&doc));
+        doc.reject_change(
+            &local(),
+            &ChangeTarget::Revision(block.revision_ids[0].clone()),
+        )
+        .unwrap();
+        outcomes.push((before, body_texts(&doc)));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+    assert_eq!(outcomes[0].1, ["head", "oldtail"]);
+}
+
+#[test]
 fn joins_before_an_unseen_block_preserve_the_first_paragraph_with_range_or_id_rejection() {
     let mut outcomes = Vec::new();
     for by_range in [false, true] {
@@ -874,7 +917,7 @@ fn joins_before_an_unseen_block_preserve_the_first_paragraph_with_range_or_id_re
             .unwrap();
         join_unseen_right(&doc, &unseen, &ids[0]);
         let target = if by_range {
-            ChangeTarget::Range(StoryRange::new("body", 3, 4))
+            ChangeTarget::Range(StoryRange::new("body", 0, 1))
         } else {
             ChangeTarget::Revision(ids[1].clone())
         };
@@ -905,7 +948,7 @@ fn rejecting_a_block_deletion_after_an_unseen_join_preserves_the_first_paragraph
         join_unseen_right(&doc, &unseen, &ids[0]);
         if reject_block_deletion {
             let deletion = doc
-                .delete_range(&suggesting("Carol"), StoryRange::new("body", 3, 4))
+                .delete_range(&suggesting("Carol"), StoryRange::new("body", 0, 1))
                 .unwrap();
             doc.reject_change(
                 &local(),
@@ -1005,7 +1048,7 @@ fn rejecting_a_pending_table_preserves_an_unrelated_plain_split() {
         .unwrap();
     join_unseen_right(&doc, &unseen, &ids[0]);
     let split = doc
-        .split_paragraph(&local(), Position::new("body", 1), None)
+        .split_paragraph(&local(), Position::new("body", 2), None)
         .unwrap();
     doc.reject_change(&local(), &ChangeTarget::Revision(ids[1].clone()))
         .unwrap();
@@ -1031,7 +1074,7 @@ fn accepting_a_pending_table_deletion_keeps_a_suggested_split() {
     doc.reject_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
         .unwrap();
     join_unseen(&doc, &unseen, 3);
-    doc.split_paragraph(&suggesting("Cy"), Position::new("body", 1), None)
+    doc.split_paragraph(&suggesting("Cy"), Position::new("body", 2), None)
         .unwrap();
     doc.accept_change(&local(), &ChangeTarget::Revision(ids[1].clone()))
         .unwrap();

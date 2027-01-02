@@ -21519,7 +21519,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn host_update_maintenance_stays_bulk_and_remote_updates_stay_interactive() {
-        use yrs::{Assoc, IndexedSequence, Map, MapRef, ReadTxn};
+        use crate::reading_order::StoryText as _;
+        use yrs::{Assoc, Map, MapRef, ReadTxn};
 
         for host in [false, true] {
             let engine = EngineSession::new(9388);
@@ -28913,7 +28914,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn resident_text_insert_windowed_frames_match_with_local_lowering() {
-        use yrs::{Assoc, IndexedSequence};
+        use crate::reading_order::{StoryPlace as _, StoryText as _};
+        use yrs::Assoc;
 
         docx_layout::clear_measure_fonts();
         let font = docx_layout::register_measure_font(lowering_pages::FONT).unwrap();
@@ -28945,7 +28947,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                     .as_ref()
                     .unwrap()
                     .1
-                    .get_offset(&txn)
+                    .reading_offset(&txn)
                     .unwrap()
                     .index;
                 drop(txn);
@@ -36310,8 +36312,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     /// Collapsed backspaces retain cached paragraphs and exact windowed frames.
     #[test]
     fn windowed_backspaces_keep_the_paragraph_index_and_match_a_full_build() {
+        use crate::reading_order::{StoryPlace as _, StoryText as _};
         use std::sync::Arc;
-        use yrs::{Assoc, IndexedSequence};
+        use yrs::Assoc;
 
         docx_layout::clear_measure_fonts();
         let font = docx_layout::register_measure_font(LIBERATION).unwrap();
@@ -36383,7 +36386,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 .as_ref()
                 .unwrap()
                 .1
-                .get_offset(&txn)
+                .reading_offset(&txn)
                 .unwrap()
                 .index;
             drop(txn);
@@ -37619,7 +37622,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn an_edit_builds_the_caret_page_outside_the_display_window() {
-        use yrs::{Assoc, IndexedSequence};
+        use crate::reading_order::StoryText as _;
+        use yrs::Assoc;
 
         use crate::sticky_positions::STICKY_OFFSET_WALKS;
 
@@ -37697,8 +37701,9 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn a_full_windowed_build_keeps_only_the_window_and_the_caret_page() {
+        use crate::reading_order::StoryText as _;
         use docx_layout::display_list::resident_conversion_test_support::with_layout_conversion;
-        use yrs::{Assoc, IndexedSequence};
+        use yrs::Assoc;
 
         let (engine, extras) = paged_filler_engine(213, 160);
         engine.build_display_list_frame(&extras, 0).unwrap();
@@ -37829,7 +37834,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn an_edit_builds_the_table_cell_caret_page_outside_the_display_window() {
-        use yrs::{Assoc, IndexedSequence};
+        use crate::reading_order::StoryText as _;
+        use yrs::Assoc;
 
         let (engine, extras, _) = paged_region_engine(
             211,
@@ -37987,7 +37993,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn an_edit_builds_the_caret_page_after_a_long_inline_content_control() {
-        use yrs::{Assoc, IndexedSequence};
+        use crate::reading_order::StoryText as _;
+        use yrs::Assoc;
 
         let (engine, extras) = paged_engine(
             212,
@@ -38052,7 +38059,8 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
 
     #[test]
     fn an_edit_builds_the_caret_page_when_equal_paragraph_lengths_hide_a_shift() {
-        use yrs::{Assoc, IndexedSequence};
+        use crate::reading_order::{StoryPlace as _, StoryText as _};
+        use yrs::Assoc;
 
         let (engine, extras, _) = paged_region_engine(
             214,
@@ -38142,7 +38150,13 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let txn = engine.doc().yrs_doc().transact();
         let caret_index = {
             let caret = engine.resident_caret_head.borrow();
-            caret.as_ref().unwrap().1.get_offset(&txn).unwrap().index
+            caret
+                .as_ref()
+                .unwrap()
+                .1
+                .reading_offset(&txn)
+                .unwrap()
+                .index
         };
         drop(txn);
         assert_eq!(caret_index, offset + 1);

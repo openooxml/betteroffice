@@ -1,9 +1,10 @@
 //! Map-backed embed operations.
 
+use crate::reading_order::StoryText as _;
 use docx_parse::equation::Equation;
 use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, TextRef, Transact, TransactionMut};
 
 use crate::control_values::{guard_embed_insert, guard_embed_write};
 use crate::op::{OpError, OpResult, Receipt, global_of_loc, loc_range_in_txn};
@@ -350,6 +351,7 @@ impl EditingDoc {
             &chunks,
             attrs.get(INS),
             None,
+            false,
         );
         destination.insert_embed_with_attributes(&mut txn, to.index, payload, attrs);
         ends.write(&mut txn, &destination, to.index + 1);
@@ -476,19 +478,21 @@ impl EditingDoc {
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let carry = (!crate::segments::is_block_embed(kind))
+        let block = crate::segments::is_block_embed(kind);
+        let carry = (!block)
             .then(|| Carry::capture(&story, txn, at.index, at.index, None))
             .flatten();
-        let ends =
-            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
-        let embed = story.insert_embed_with_attributes(
+        let ends = SuggestionEnds::around(
+            &story,
             txn,
-            at.index,
-            MapPrelim::default(),
-            insertion_attrs(ins, None),
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            None,
+            block,
         );
+        let embed = story.insert_kind(txn, at.index, kind, insertion_attrs(ins, None));
         ends.write(txn, &story, at.index + 1);
-        embed.insert(txn, KIND_KEY, kind);
         for (key, value) in payload {
             embed.insert(txn, key, value);
         }
@@ -704,7 +708,7 @@ mod tests {
             let mut txn = doc.transact_for(&ctx());
             let story = story_ref(&txn, "body").unwrap();
             let map = embed_map_at(&story, &txn, 1).unwrap();
-            let child = map.insert(&mut txn, "nested", MapPrelim::default());
+            let child = map.insert(&mut txn, "nested", yrs::MapPrelim::default());
             child.insert(&mut txn, "value", Any::from("kept"));
             map.to_json(&txn)
         };

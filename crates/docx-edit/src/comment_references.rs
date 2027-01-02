@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, EntryChange, Event, PathSegment};
 use yrs::{
-    Any, DeepObservable, Map, MapPrelim, MapRef, Out, ReadTxn, Subscription, Text, TextRef,
-    Transact, TransactionMut,
+    Any, DeepObservable, Map, MapPrelim, MapRef, Out, ReadTxn, Subscription, TextRef, Transact,
+    TransactionMut,
 };
 
 use crate::ops::SuggestionEnds;
@@ -191,7 +192,7 @@ pub(crate) fn reconcile(txn: &mut TransactionMut<'_>, comment_ids: &BTreeSet<Str
         let Some(&end) = range_ends(txn, id).get(story_id) else {
             continue;
         };
-        let ends = SuggestionEnds::at(story, txn, end, None);
+        let ends = SuggestionEnds::at(story, txn, end, None, false);
         let embed =
             story.insert_embed_with_attributes(txn, end, MapPrelim::default(), Attrs::new());
         ends.write(txn, story, end + 1);

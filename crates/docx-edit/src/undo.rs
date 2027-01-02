@@ -10,13 +10,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use yrs::sync::time::Clock;
 use yrs::types::text::YChange;
 use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
 use yrs::{
     Any, Assoc, BranchID, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StateVector,
-    StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    StickyIndex, Subscription, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
@@ -993,14 +994,11 @@ fn renewed_comment_ranges(
 ) -> Vec<(MapRef, Vec<Any>)> {
     let now = |story: &TextRef, bound: &StickyIndex| {
         let id = *bound.id().filter(|id| renewed.contains(id))?;
-        let place = |assoc| Some(sticky_offset(&StickyIndex::from_id(id, assoc), txn)?.index);
-        let (ahead, behind) = (place(Assoc::After)?, place(Assoc::Before)?);
-        // Both are one where the letter is deleted.
-        let offset = match bound.assoc {
-            _ if ahead == behind => return None,
-            Assoc::After => ahead,
-            Assoc::Before => behind,
-        };
+        let bound_now = StickyIndex::from_id(id, bound.assoc);
+        if bound_now.gone(txn) {
+            return None;
+        }
+        let offset = sticky_offset(&bound_now, txn)?.index;
         let now = sticky_index(story, txn, offset, bound.assoc)?;
         (now.id() != Some(&id)).then_some(now)
     };

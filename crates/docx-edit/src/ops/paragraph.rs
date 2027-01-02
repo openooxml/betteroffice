@@ -28,11 +28,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, Delta};
 use yrs::{
-    Any, Assoc, ID, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
-    TextRef, Transact, TransactionMut,
+    Any, Assoc, ID, In, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, TextRef, Transact,
+    TransactionMut,
 };
 
 use crate::format::{PROTECTED_ATTRS, Patch};
@@ -576,16 +577,23 @@ impl EditingDoc {
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let carry = Carry::capture(&story, txn, at.index, at.index, None);
-        let ends =
-            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
-        let new_pilcrow = story.insert_embed_with_attributes(
+        let ends = SuggestionEnds::around(
+            &story,
+            txn,
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            None,
+            false,
+        );
+        let ending = story.ending(txn, at.index);
+        let new_pilcrow = story.insert_kind(
             txn,
             at.index,
-            MapPrelim::default(),
+            crate::PILCROW_KIND,
             insertion_attrs(ins, None),
         );
         ends.write(txn, &story, at.index + 1);
-        new_pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
         new_pilcrow.insert(txn, PARA_ID, first_para_id.as_str());
         for (key, value) in &props {
             new_pilcrow.insert(txn, key.clone(), value.clone());
@@ -638,8 +646,11 @@ impl EditingDoc {
         if let Some(carry) = carry {
             carry.apply(
                 txn,
-                &[Change::Split { at: at.index }],
-                &[(at.index, new_pilcrow)],
+                &[Change::Split {
+                    at: at.index,
+                    ending,
+                }],
+                &[(ending, new_pilcrow)],
             );
         }
         Ok(ParagraphSplit {
@@ -1673,7 +1684,7 @@ fn authored_content_unchanged<T: ReadTxn>(
         return false;
     }
     if !StickyIndex::from_id(ID::new(mark.client, first), Assoc::After)
-        .get_offset(txn)
+        .reading_offset(txn)
         .is_some_and(|offset| {
             offset.index == start
                 && offset.branch.id() == AsRef::<yrs::branch::Branch>::as_ref(story).id()
@@ -1863,7 +1874,7 @@ fn verify_edited_run_marks<T: ReadTxn>(
                 continue;
             }
             let live = StickyIndex::from_id(id, Assoc::After)
-                .get_offset(txn)
+                .reading_offset(txn)
                 .filter(|live| {
                     live.branch.id() == branch
                         && (node_start..pilcrow).contains(&live.index)
@@ -2529,7 +2540,7 @@ impl EditingDoc {
         if at > 0 {
             deltas.push(Delta::Retain(at, None));
         }
-        let mut index = at;
+        let mut index = story.ending(&txn, at);
         let mut pilcrow_indices = Vec::with_capacity(records.len());
         let mut formats: Vec<(u32, u32, Attrs)> = Vec::new();
         for record in records {
@@ -2558,7 +2569,8 @@ impl EditingDoc {
                     None,
                 ));
             }
-            deltas.push(Delta::Inserted(In::Map(MapPrelim::default()), None));
+            let mark = MapPrelim::from([(KIND_KEY, crate::PILCROW_KIND)]);
+            deltas.push(Delta::Inserted(In::Map(mark), None));
             pilcrow_indices.push(index);
             formats.push((index, 1, insertion_attrs(None, None)));
             index += 1;
@@ -2590,7 +2602,6 @@ impl EditingDoc {
         let mut ids = Vec::with_capacity(records.len());
         for (pilcrow, record) in pilcrows.into_iter().zip(records) {
             let para_id = allocator.session_key(self, &txn);
-            pilcrow.insert(&mut txn, KIND_KEY, crate::PILCROW_KIND);
             pilcrow.insert(&mut txn, PARA_ID, para_id.as_str());
             for (key, value) in &record.properties {
                 if !crate::is_identity_key(key) {

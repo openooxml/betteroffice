@@ -337,7 +337,8 @@ pub(crate) fn json_value(any: &Any) -> Value {
 mod tests {
     use std::sync::Arc;
 
-    use yrs::{Map, Text, Transact};
+    use crate::reading_order::StoryText as _;
+    use yrs::{Map, Transact};
 
     use super::*;
     use crate::{

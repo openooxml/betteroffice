@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
 use yrs::types::{Attrs, Delta};
-use yrs::{Any, In, Map, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
+use yrs::{Any, In, Map, MapRef, Out, ReadTxn, TextRef, Transact, TransactionMut};
 
 use crate::op::{OpError, OpResult, Receipt};
 use crate::{DEL, EditCtx, EditingDoc, INS, KIND_KEY, StoryRange, map_string, out_len, story_ref};

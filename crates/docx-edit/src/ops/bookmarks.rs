@@ -11,8 +11,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, TextRef, TransactionMut};
 
 use crate::ops::{IndexedStory, past_leading_blocks_indexed};
 use crate::{KIND_KEY, is_pilcrow, map_string, out_len};
@@ -26,9 +27,11 @@ pub(crate) enum Change {
         at: u32,
         len: u32,
     },
-    /// A paragraph mark inserted at `at`.
+    /// A paragraph mark inserted at `at`, which reads at `ending`: in front of the blocks it took
+    /// along to the second line.
     Split {
         at: u32,
+        ending: u32,
     },
     Remove {
         from: u32,
@@ -329,7 +332,15 @@ impl Carry {
     fn map_through(&mut self, change: Change) {
         match change {
             Change::Insert { at, len } => self.insert(at, len, false),
-            Change::Split { at } => self.insert(at, 1, true),
+            Change::Split { at, ending } => {
+                let start = self.holder(at).map_or(self.base, |(_, start)| start);
+                self.insert(at, 1, true);
+                for entry in &mut self.entries {
+                    if (start..=at).contains(&entry.at) {
+                        entry.at -= at - ending;
+                    }
+                }
+            }
             Change::Remove { from, to } => self.remove(from, to),
         }
     }

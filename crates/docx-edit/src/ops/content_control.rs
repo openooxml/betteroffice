@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use serde_json::Value;
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, Text};
+use yrs::{Any, Map, MapPrelim};
 
 use crate::format::PROTECTED_ATTRS;
 use crate::op::{OpError, OpResult};

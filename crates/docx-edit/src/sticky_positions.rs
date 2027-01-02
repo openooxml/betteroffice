@@ -3,11 +3,12 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+use crate::reading_order::{StoryPlace as _, StoryText as _};
 use yrs::branch::{Branch, BranchPtr};
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Assoc, ID, IndexScope, IndexedSequence, Offset, Out, ReadTxn, StateVector, StickyIndex,
-    TextRef, Transact, Transaction,
+    Assoc, ID, IndexScope, Offset, Out, ReadTxn, StateVector, StickyIndex, TextRef, Transact,
+    Transaction,
 };
 
 use crate::update_chunks::pieces_since;
@@ -56,7 +57,7 @@ pub(crate) fn sticky_index<T: ReadTxn>(
 pub(crate) fn sticky_offset<T: ReadTxn>(position: &StickyIndex, txn: &T) -> Option<Offset> {
     #[cfg(test)]
     STICKY_OFFSET_WALKS.with(|walks| walks.set(walks.get() + 1));
-    position.get_offset(txn)
+    position.reading_offset(txn)
 }
 
 #[derive(Default)]
@@ -283,7 +284,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use yrs::updates::encoder::Encode;
-    use yrs::{Any, ClientID, ID, Map, Text};
+    use yrs::{Any, ClientID, ID, Map};
 
     use crate::{EditCtx, FormatPolicy, Position, RawOp, StoryRange, story_ref};
 
@@ -296,7 +297,7 @@ mod tests {
         let txn = doc.yrs_doc().transact();
         let text = story_ref(&txn, story).map_err(|error| error.to_string())?;
         let offset = position
-            .get_offset(&txn)
+            .reading_offset(&txn)
             .ok_or_else(|| "selection anchor no longer resolves".to_owned())?;
         if offset.branch != BranchPtr::from(<TextRef as AsRef<Branch>>::as_ref(&text)) {
             return Err("selection sticky index belongs to another story".to_owned());
@@ -327,7 +328,7 @@ mod tests {
                     if let Some(position) = actual {
                         assert_eq!(
                             doc.cached_sticky_offset(story, &position).unwrap(),
-                            position.get_offset(&txn).map(|offset| offset.index)
+                            position.reading_offset(&txn).map(|offset| offset.index)
                         );
                         let bytes = position.encode_v1();
                         assert_eq!(
@@ -416,7 +417,7 @@ mod tests {
         let txn = doc.yrs_doc().transact();
         let text = story_ref(&txn, "body").unwrap();
         let expected = text.sticky_index(&txn, 1, Assoc::After);
-        let expected_offset = position.get_offset(&txn).map(|offset| offset.index);
+        let expected_offset = position.reading_offset(&txn).map(|offset| offset.index);
         drop(txn);
         STICKY_INDEX_WALKS.with(|walks| walks.set(0));
         STICKY_OFFSET_WALKS.with(|walks| walks.set(0));
@@ -726,7 +727,7 @@ mod tests {
                     return None;
                 };
                 story_ref(&txn, &story).ok()?;
-                let offset = StickyIndex::decode_v1(at).ok()?.get_offset(&txn)?.index;
+                let offset = StickyIndex::decode_v1(at).ok()?.reading_offset(&txn)?.index;
                 Some(crate::ResolvedRawMark {
                     story,
                     offset,

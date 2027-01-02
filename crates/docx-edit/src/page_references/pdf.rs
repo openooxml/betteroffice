@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hasher};
 
+use crate::reading_order::StoryText as _;
 use docx_layout::display_list::{DisplayList, DisplayPage, Primitive};
 use docx_layout::page_text::{PageFields, page_fields, run_text};
 use docx_layout::pdf::Navigation;
@@ -11,7 +12,7 @@ use docx_layout::types::{BlockId, Layout, MeasuredBlock, ParagraphBlock, Run};
 use docx_parse::xml::{ParseBudget, XmlElement, XmlNode, parse_xml};
 use serde_json::Value;
 use yrs::types::text::YChange;
-use yrs::{Out, ReadTxn, Text, Transact};
+use yrs::{Out, ReadTxn, Transact};
 
 use super::{Scan, fields};
 use crate::bridge::{LoweringMap, SourceSpan, pilcrow_values};

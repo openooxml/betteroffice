@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, Delta};
 use yrs::{
     Any, Assoc, ClientID, ID, In, IndexScope, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex,
-    Text, TextRef, TransactionMut,
+    TextRef, TransactionMut,
 };
 
 use docx_parse::paragraph_identity::parse_paragraph_id;
@@ -312,7 +313,9 @@ impl InsertRun {
             };
             let ends = match (self.deltas.first(), self.cursor) {
                 (Some(Delta::Retain(start, None)), Some(end)) if self.suggestions => {
-                    Some((SuggestionEnds::at(story, txn, *start, None), end))
+                    let block = matches!(self.deltas.get(1), Some(Delta::Inserted(value, _))
+                        if crate::reading_order::names_block(value));
+                    Some((SuggestionEnds::at(story, txn, *start, None, block), end))
                 }
                 _ => None,
             };
@@ -610,14 +613,19 @@ fn apply_raw_ops_to_story(
                     _ => run.seed_range = None,
                 }
                 let inserted = match &op {
-                    RawOp::Insert { index, text, attrs } => Some((*index, utf16_len(text), attrs)),
-                    RawOp::InsertEmbed { index, attrs, .. } => Some((*index, 1, attrs)),
+                    RawOp::Insert { index, text, attrs } => {
+                        Some((*index, utf16_len(text), attrs, false))
+                    }
+                    RawOp::InsertEmbed {
+                        index, kind, attrs, ..
+                    } => Some((*index, 1, attrs, crate::segments::is_block_embed(kind))),
                     _ => None,
                 };
-                let ends = inserted.filter(|_| suggestions).map(|(index, len, attrs)| {
+                let inserted = inserted.filter(|_| suggestions);
+                let ends = inserted.map(|(index, len, attrs, block)| {
                     let ins = attrs.get(crate::INS);
                     (
-                        SuggestionEnds::at(&story, txn, index, ins),
+                        SuggestionEnds::at(&story, txn, index, ins, block),
                         index.saturating_add(len),
                     )
                 });
@@ -759,8 +767,7 @@ fn apply_raw_op_absolute(
             attrs,
         } => {
             guard_index(story, txn, index)?;
-            let embed = story.insert_embed_with_attributes(txn, index, MapPrelim::default(), attrs);
-            embed.insert(txn, KIND_KEY, kind.as_str());
+            let embed = story.insert_kind(txn, index, &kind, attrs);
             for (key, value) in payload {
                 embed.insert(txn, key, value);
             }
@@ -936,8 +943,8 @@ fn guard_range<T: ReadTxn>(story: &yrs::TextRef, txn: &T, index: u32, len: u32) 
 mod tests {
     use std::sync::Arc;
 
+    use yrs::Transact;
     use yrs::updates::encoder::Encode;
-    use yrs::{IndexedSequence, Transact};
 
     use super::*;
     use crate::canonical::project_story;
@@ -1012,9 +1019,7 @@ mod tests {
                     attrs,
                 } => {
                     guard_index(txn, index)?;
-                    let embed =
-                        story.insert_embed_with_attributes(txn, index, MapPrelim::default(), attrs);
-                    embed.insert(txn, KIND_KEY, kind.as_str());
+                    let embed = story.insert_kind(txn, index, &kind, attrs);
                     for (key, value) in payload {
                         embed.insert(txn, key, value);
                     }

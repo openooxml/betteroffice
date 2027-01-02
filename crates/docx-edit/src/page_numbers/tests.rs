@@ -1,7 +1,7 @@
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Any, Out, ReadTxn, SharedRef, Text, Transact, Update};
+use yrs::{Any, Out, ReadTxn, SharedRef, Transact, Update};
 
 use super::*;
 use crate::page_references::Contents;

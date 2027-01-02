@@ -3303,7 +3303,8 @@ fn cell_edits_re_lower_only_their_table_and_lay_out_as_a_full_recompute_does() {
 #[test]
 fn typing_into_a_cell_story_shown_by_two_tables_matches_a_fresh_session() {
     use super::lowering_fixture::{Package, para, run};
-    use yrs::{Map, Text, Transact};
+    use crate::reading_order::StoryText as _;
+    use yrs::{Map, Transact};
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();
     let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
@@ -4533,7 +4534,8 @@ fn removing_a_footnote_reservation_repaints_split_table_continuations() {
 
 #[test]
 fn a_windowed_edit_builds_split_table_continuations_for_the_caret() {
-    use yrs::{Assoc, IndexedSequence, Transact};
+    use crate::reading_order::StoryText as _;
+    use yrs::{Assoc, Transact};
 
     let fonts = docx_layout::MeasureFonts::default();
     let _scope = fonts.enter();

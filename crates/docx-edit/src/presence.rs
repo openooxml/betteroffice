@@ -8,7 +8,7 @@ use yrs::updates::encoder::Encode;
 use yrs::{Any, Assoc, GetString, ID, Out, ReadTxn, StickyIndex, Transact};
 
 use crate::EditingDoc;
-use crate::sticky_positions::sticky_index;
+use crate::sticky_positions::{sticky_index, sticky_offset};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TypingInference {
@@ -101,9 +101,13 @@ pub(crate) fn apply_update_with_typing_inference(
                                     _ => (1, false),
                                 };
                                 let end_index = index + length;
-                                if let Some(id) =
-                                    sticky_index(event.target(), txn, end_index, Assoc::Before)
-                                        .and_then(|sticky| sticky.id().copied())
+                                if let Some(id) = yrs::IndexedSequence::sticky_index(
+                                    event.target(),
+                                    txn,
+                                    end_index,
+                                    Assoc::Before,
+                                )
+                                .and_then(|sticky| sticky.id().copied())
                                 {
                                     changes.lock().unwrap().push(InsertedContent {
                                         id,
@@ -141,7 +145,14 @@ pub(crate) fn apply_update_with_typing_inference(
     let Some(candidate) = candidate.filter(|candidate| candidate.is_text) else {
         return Ok(None);
     };
-    let Ok((para_id, end_offset)) = index_loc(doc, &candidate.story, candidate.end_index) else {
+    let mut end_index = candidate.end_index;
+    if crate::reading_order::any() {
+        // The changes count as stored, a caret as read.
+        let unit = StickyIndex::from_id(candidate.id, Assoc::Before);
+        let txn = doc.yrs_doc().transact();
+        end_index = sticky_offset(&unit, &txn).map_or(end_index, |place| place.index);
+    }
+    let Ok((para_id, end_offset)) = index_loc(doc, &candidate.story, end_index) else {
         return Ok(None);
     };
     Ok(Some(TypingInference {
@@ -173,7 +184,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use yrs::{Any, Assoc, IndexedSequence, Text};
+    use crate::reading_order::{StoryPlace as _, StoryText as _};
+    use yrs::{Any, Assoc};
 
     use crate::{EditCtx, FormatPolicy, Position, StoryRange, story_ref};
 
@@ -223,7 +235,7 @@ mod tests {
         for position in positions {
             let expected = StickyIndex::decode_v1(&position)
                 .unwrap()
-                .get_offset(&doc.yrs_doc().transact())
+                .reading_offset(&doc.yrs_doc().transact())
                 .unwrap()
                 .index;
             assert_eq!(
@@ -302,6 +314,38 @@ mod tests {
             .unwrap();
         let update = writer.encode_diff_v1(&reader_state).unwrap();
 
+        assert_eq!(
+            apply_update_with_typing_inference(&reader, &update).unwrap(),
+            Some(TypingInference {
+                client_id: 7,
+                story: "body".to_owned(),
+                para_id,
+                end_offset: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn infers_the_caret_in_a_line_whose_block_is_stored_behind_text() {
+        let (baseline, para_id) = seeded(1);
+        {
+            let mut txn = baseline.yrs_doc().transact_mut();
+            let table = yrs::MapPrelim::from([(crate::KIND_KEY, "table")]);
+            yrs::Text::insert_embed(&story_ref(&txn, "body").unwrap(), &mut txn, 3, table);
+        }
+        let state = baseline.encode_state_as_update_v1();
+        let [writer, reader] = [7, 9].map(|client_id| {
+            let doc = EditingDoc::new(client_id);
+            doc.apply_update_v1(&state).unwrap();
+            doc
+        });
+        let reader_state = reader.encode_state_vector_v1();
+        // Behind the table and `h`.
+        let at = Position::new("body", 2);
+        writer
+            .insert_text(&EditCtx::local("", ""), at, "XY", FormatPolicy::Plain)
+            .unwrap();
+        let update = writer.encode_diff_v1(&reader_state).unwrap();
         assert_eq!(
             apply_update_with_typing_inference(&reader, &update).unwrap(),
             Some(TypingInference {

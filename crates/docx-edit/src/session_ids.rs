@@ -3,8 +3,9 @@ use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::reading_order::StoryText as _;
 use yrs::types::text::YChange;
-use yrs::{Any, Array, ClientID, Map, Out, ReadTxn, Text};
+use yrs::{Any, Array, ClientID, Map, Out, ReadTxn};
 
 /// Draws a replica's `{client_id}:{counter}` ids.
 pub(crate) struct SessionIds {
