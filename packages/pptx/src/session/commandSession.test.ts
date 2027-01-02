@@ -653,10 +653,10 @@ test('every change gives the deck as it is through random edits', async () => {
             for (let edit = random(3); edit >= 0; edit -= 1) {
               const target = pick(theirs.slides)!;
               const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
-              if (!random(5)) peer.setSlideSizeJson(JSON.stringify({ width: pick([9144000, 9906000]), height: 6858000 }));
+              if (!random(5)) runCommand(peer, 'setSlideSize', { width: pick([9144000, 9906000])!, height: 6858000 });
               else if (random(2) && text) runCommand(peer, 'insertText', { storyId: text, index: 0, text: 'peer', style: {} });
-              else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
-              else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
+              else if (random(3)) runCommand(peer, 'setSlideNotes', { slideId: target.id, text: `peer ${step}` });
+              else runCommand(peer, 'addPicture', { slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel });
             }
             const bytes = peer.encodeDiff(vector).slice().buffer;
             if (random(2)) { peer.free(); peer = undefined; }
@@ -1003,7 +1003,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       try {
         host.handle().moveShape(story.slideId, story.shapeId, 900_000, 900_000);
         const vector = peer.encodeStateVector();
-        peer.moveShapeJson(JSON.stringify({ slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 }));
+        runCommand(peer, 'moveShape', { slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 });
         await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes: peer.encodeDiff(vector).slice().buffer } });
         const selected = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 2) } });
         let known = selected.version;
@@ -3938,7 +3938,7 @@ test('a confirmed key into a story whose slide a collaborator deleted is refused
   const [live, removed] = content(JSON.parse(author.readContentJson('{}')) as PptxReadResult).stories;
   if (!live || !removed) throw new Error('Missing stories');
   const vector = author.encodeStateVector();
-  author.deleteSlideJson(JSON.stringify({ slideId: removed.slideId }));
+  runCommand(author, 'deleteSlide', { slideId: removed.slideId });
   const update = author.encodeDiff(vector);
   author.free();
   const host = await engineHost();
@@ -4026,7 +4026,7 @@ for (const [name, intent] of deadStoryCommands) {
     const [live, removed] = content(JSON.parse(author.readContentJson('{}')) as PptxReadResult).stories;
     if (!live || !removed) throw new Error('Missing stories');
     const vector = author.encodeStateVector();
-    author.deleteSlideJson(JSON.stringify({ slideId: removed.slideId }));
+    runCommand(author, 'deleteSlide', { slideId: removed.slideId });
     const update = author.encodeDiff(vector);
     author.free();
     const host = await engineHost();

@@ -12,7 +12,7 @@ import type { PptxEditRequest, PptxReadResult } from '../edits';
 import {
   decodeTiffImage, initWasm, openPresentation, type PresentationHandle,
 } from '../wasm/loader';
-import { PptxDocument } from '../wasm/engine';
+import { PptxDocument, runCommand } from '../wasm/engine';
 import { createPresentationSession, type PresentationSession } from './client';
 import { createPresentationSessionHost } from './host';
 import {
@@ -168,7 +168,7 @@ describe('presentation sessions', () => {
       await matchingFrame(worker, main, 0);
       const index = snapshot.slides.length;
       const inserted = main.insertSlide(index);
-      expect(JSON.parse(openedDocument.insertSlideJson(JSON.stringify({ index }))).slideId)
+      expect(runCommand(openedDocument, 'insertSlide', { index }).slideId)
         .toBe(inserted.slideId);
       await matchingFrame(worker, main, index);
       const summaries = await worker.call.slides();
@@ -177,7 +177,7 @@ describe('presentation sessions', () => {
         id: inserted.slideId, index, name: `Slide ${index + 1}`, layoutPartPath: null,
       });
       main.deleteSlide(inserted.slideId);
-      openedDocument.deleteSlideJson(JSON.stringify({ slideId: inserted.slideId }));
+      runCommand(openedDocument, 'deleteSlide', { slideId: inserted.slideId });
       await expect(worker.call.frame(index)).rejects.toThrow('out of range');
       await matchingFrame(worker, main, 0);
       expect(snapshotSpy).not.toHaveBeenCalled();

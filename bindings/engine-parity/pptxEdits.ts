@@ -4,4 +4,4 @@ import * as byText from '../pptx-native/js/edits';
 
 /** A command in the form the engine of `doc` takes; the receipt as text shows the order of its fields too. */
 export const runCommand = <K extends byMessage.CommandKind>(doc: object, command: K, args: byMessage.Commands[K][0]): string =>
-  JSON.stringify(('commandMessage' in doc ? byMessage : byText).runCommand(doc as PptxDocument, command, args));
+  JSON.stringify(('commandMessage' in doc ? byMessage : byText).runCommand(doc as PptxDocument, command, args)) ?? 'nothing';

@@ -33,8 +33,9 @@ impl<T: Encode> Message<T> {
             .map_err(|error| EngineError::message(error.to_string()))
     }
 
-    /// The Rust constant and the member of the JSON file that stand for this message. A test
-    /// beside the types keeps both files current.
+    /// The Rust constant and the member of the JSON file that stand for this message. The member is
+    /// text, so a page that starts builds nothing of a schema it may never need. A test beside the
+    /// types keeps both files current.
     pub fn schema(&self) -> (String, String) {
         let mut ir = String::new();
         hyperfly_core::serialize_node(&TypedCodec::<T>::schema(), &mut ir);
@@ -47,7 +48,10 @@ impl<T: Encode> Message<T> {
                 "pub const {}: [u8; 16] = {fingerprint:?};\n",
                 name.to_uppercase()
             ),
-            format!(r#""{name}":{{"ir":{ir},"fingerprint":"{hex}"}}"#),
+            format!(
+                r#""{name}":{}"#,
+                serde_json::Value::from(format!(r#"{{"ir":{ir},"fingerprint":"{hex}"}}"#))
+            ),
         )
     }
 

@@ -209,13 +209,13 @@ const ids = (doc: Doc, name: string) => {
 const story = (doc: Doc) => shape(doc, 'Body').storyId;
 const seededComment = (doc: Doc) => snapshot(doc).comments![0]!.id;
 const insertText = (doc: Doc, text = 'Inserted ') => runCommand(doc, 'insertText', { storyId: story(doc), index: 0, text, style: {} });
-const addComment = (doc: Doc) => (JSON.parse(doc.addCommentJson(json({
+const addComment = (doc: Doc) => (JSON.parse(runCommand(doc, 'addComment', {
   slideId: slideId(doc, 0), author: 'Parity', initials: 'P', text: 'Added comment', created: DATE, xEmu: 31750, yEmu: 63500,
-}))) as { commentId: string }).commentId;
-const removeSeededComment = (doc: Doc) => doc.removeCommentJson(json({ commentId: seededComment(doc) }));
+})) as { commentId: string }).commentId;
+const removeSeededComment = (doc: Doc) => runCommand(doc, 'removeComment', { commentId: seededComment(doc) });
 const modernComment = (doc: Doc) => {
   removeSeededComment(doc);
-  doc.setCommentFlavorJson(json({ flavor: 'modern' }));
+  runCommand(doc, 'setCommentFlavor', { flavor: 'modern' });
   return addComment(doc);
 };
 const FLAVOUR_FIXED = { name: 'string', reason: 'invalid comment: the comment flavour is fixed once a deck has comments' };
@@ -344,7 +344,7 @@ const rows: Row<Pptx>[] = [
     method: 'PptxDocument.snapshotJson',
     name: 'PptxDocument.snapshotJson after internal change snapshots',
     call: ({ doc }) => {
-      doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 }));
+      runCommand(doc, 'addPicture', { slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 });
       const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
       const selection = internal.changeSnapshotJson(slideId(doc, 1));
       const first = internal.changeSnapshotJson();
@@ -384,156 +384,112 @@ const rows: Row<Pptx>[] = [
   })),
   { method: 'PptxDocument.validateEditsJson', call: ({ doc }) => doc.validateEditsJson(editRequest(doc)) },
   { method: 'PptxDocument.applyEditsJson', mutates: true, call: ({ doc }) => doc.applyEditsJson(editRequest(doc)) },
-  { method: 'PptxDocument.insertTableRowJson', mutates: true, call: ({ doc }) => doc.insertTableRowJson(table(doc, { index: 0, position: 'after', cells: ['E', 'F'] })) },
-  { method: 'PptxDocument.deleteTableRowJson', mutates: true, call: ({ doc }) => doc.deleteTableRowJson(table(doc, { index: 1 })) },
+  command('insertTableRow', (doc) => ({ ...ids(doc, 'Table'), index: 0, position: 'after', cells: ['E', 'F'] })),
+  command('deleteTableRow', (doc) => ({ ...ids(doc, 'Table'), index: 1 })),
+  command('insertTableColumn', (doc) => ({ ...ids(doc, 'Table'), index: 0, position: 'after', cells: ['X', 'Y'], width: 'split' })),
   {
-    method: 'PptxDocument.insertTableColumnJson',
-    mutates: true,
-    call: ({ doc }) => doc.insertTableColumnJson(table(doc, { index: 0, position: 'after', cells: ['X', 'Y'], width: 'split' })),
+    ...command('insertTableColumn', (doc) => ({ ...ids(doc, 'Table'), index: 0, position: 'after', width: 'copy' })),
+    name: 'insertTableColumn as wide as its neighbour',
   },
-  { method: 'PptxDocument.deleteTableColumnJson', mutates: true, call: ({ doc }) => doc.deleteTableColumnJson(table(doc, { index: 1 })) },
+  command('deleteTableColumn', (doc) => ({ ...ids(doc, 'Table'), index: 1 })),
   {
     method: 'PptxDocument.checkTableEditJson',
     voidReason: 'a valid edit passes by not throwing',
     call: ({ doc }) => doc.checkTableEditJson(table(doc, { edit: 'deleteRow', index: 0 })),
   },
-  { method: 'PptxDocument.insertSlideJson', mutates: true, call: ({ doc }) => doc.insertSlideJson(json({ index: 1, layoutPartPath: layoutPart(doc) })) },
-  { method: 'PptxDocument.duplicateSlideJson', mutates: true, call: ({ doc }) => doc.duplicateSlideJson(json({ slideId: slideId(doc, 0), toIndex: 2 })) },
-  { method: 'PptxDocument.deleteSlideJson', mutates: true, call: ({ doc }) => doc.deleteSlideJson(json({ slideId: slideId(doc, 1) })) },
-  { method: 'PptxDocument.moveSlideJson', mutates: true, call: ({ doc }) => doc.moveSlideJson(json({ slideId: slideId(doc, 1), toIndex: 0 })) },
+  command('insertSlide', (doc) => ({ index: 1, layoutPartPath: layoutPart(doc) })),
+  command('duplicateSlide', (doc) => ({ slideId: slideId(doc, 0), toIndex: 2 })),
+  command('deleteSlide', (doc) => ({ slideId: slideId(doc, 1) })),
+  command('moveSlide', (doc) => ({ slideId: slideId(doc, 1), toIndex: 0 })),
+  command('setSlideLayout', (doc) => ({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
+  command('setSlideHidden', (doc) => ({ slideId: slideId(doc, 0), hidden: true })),
   {
-    method: 'PptxDocument.setSlideLayoutJson',
-    mutates: true,
-    call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
+    ...command('setSlideTransition', (doc) => ({ slideIds: [slideId(doc, 0)], transition: { effect: { type: 'none', direction: 'up' }, advanceAfterMs: 4000 } as never })),
+    name: 'setSlideTransition to no effect with a field beside it',
   },
-  { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
+  command('setSlideTransition', (doc) => ({ slideIds: [slideId(doc, 0), slideId(doc, 1)], transition: { effect: { type: 'fade' }, durationMs: 700 } })),
+  command('setSlideNotes', (doc) => ({ slideId: slideId(doc, 0), text: 'Rewritten notes' })),
   {
-    method: 'PptxDocument.setSlideTransitionJson',
-    mutates: true,
-    call: ({ doc }) => doc.setSlideTransitionJson(json({ slideIds: [slideId(doc, 0), slideId(doc, 1)], transition: { effect: { type: 'fade' }, durationMs: 700 } })),
-  },
-  { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
-  {
-    method: 'PptxDocument.setSlideNotesJson',
+    ...command('setSlideNotes', (doc) => ({ slideId: slideId(doc, 1), text: 'First notes' })),
     name: 'PptxDocument.setSlideNotesJson (new notes part)',
-    mutates: true,
-    call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 1), text: 'First notes' })),
   },
-  {
-    method: 'PptxDocument.addTextBoxJson',
-    mutates: true,
-    call: ({ doc }) => doc.addTextBoxJson(json({ slideId: slideId(doc, 1), draft: { name: 'Added box', rect: RECT, text: 'Added text', style: { bold: true } } })),
-  },
-  {
-    method: 'PptxDocument.addShapeJson',
-    mutates: true,
-    call: ({ doc }) => doc.addShapeJson(json({ slideId: slideId(doc, 1), draft: { name: 'Added shape', geometry: 'ellipse', rect: RECT, fill: '#123456' } })),
-  },
-  {
-    method: 'PptxDocument.addLineJson',
-    mutates: true,
-    call: ({ doc }) => doc.addLineJson(json({
-      slideId: slideId(doc, 1),
-      draft: {
-        name: 'Added line',
-        from: { x: 900000, y: 600000 },
-        to: { x: 200000, y: 1200000 },
-        stroke: { color: '#123456', widthPt: 2, dash: 'dash', tailEnd: { type: 'triangle', width: 'med', length: 'med' } },
-      },
-    })),
-  },
-  {
-    method: 'PptxDocument.addPictureJson',
-    mutates: true,
-    call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
-  },
-  {
-    method: 'PptxDocument.addTableJson',
-    mutates: true,
-    call: ({ doc }) => doc.addTableJson(json({
-      slideId: slideId(doc, 1),
-      draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
-    })),
-  },
-  {
-    method: 'PptxDocument.groupShapesJson',
-    mutates: true,
-    call: ({ doc }) => doc.groupShapesJson(json({
+  command('addTextBox', (doc) => ({ slideId: slideId(doc, 1), draft: { name: 'Added box', rect: RECT, text: 'Added text', style: { bold: true } } })),
+  command('addShape', (doc) => ({ slideId: slideId(doc, 1), draft: { name: 'Added shape', geometry: 'ellipse', rect: RECT, fill: '#123456' } })),
+  command('addLine', (doc) => ({
+    slideId: slideId(doc, 1),
+    draft: {
+      name: 'Added line',
+      from: { x: 900000, y: 600000 },
+      to: { x: 200000, y: 1200000 },
+      stroke: { color: '#123456', widthPt: 2, dash: 'dash', tailEnd: { type: 'triangle', width: 'med', length: 'med' } },
+    },
+  })),
+  command('addPicture', (doc) => ({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
+  command('addTable', (doc) => ({
+    slideId: slideId(doc, 1),
+    draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
+  })),
+  command('groupShapes', (doc) => ({
+    slideId: ids(doc, 'Body').slideId,
+    shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+  })),
+  command('ungroupShapes', (doc) => {
+    const group = JSON.parse(runCommand(doc, 'groupShapes', {
       slideId: ids(doc, 'Body').slideId,
       shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
-    })),
-  },
-  {
-    method: 'PptxDocument.ungroupShapesJson',
-    mutates: true,
-    call: ({ doc }) => {
-      const group = JSON.parse(doc.groupShapesJson(json({
-        slideId: ids(doc, 'Body').slideId,
-        shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
-      })));
-      return doc.ungroupShapesJson(json({ slideId: group.slideId, shapeId: group.shapeId }));
-    },
-  },
-  { method: 'PptxDocument.removeShapeJson', mutates: true, call: ({ doc }) => doc.removeShapeJson(json(ids(doc, 'Picture'))) },
-  { method: 'PptxDocument.bringShapeToFrontJson', mutates: true, call: ({ doc }) => doc.bringShapeToFrontJson(json(ids(doc, 'Title'))) },
-  { method: 'PptxDocument.sendShapeToBackJson', mutates: true, call: ({ doc }) => doc.sendShapeToBackJson(json(ids(doc, 'Picture'))) },
-  { method: 'PptxDocument.bringShapeForwardJson', mutates: true, call: ({ doc }) => doc.bringShapeForwardJson(json(ids(doc, 'Title'))) },
-  { method: 'PptxDocument.sendShapeBackwardJson', mutates: true, call: ({ doc }) => doc.sendShapeBackwardJson(json(ids(doc, 'Picture'))) },
-  { method: 'PptxDocument.moveShapeJson', mutates: true, call: ({ doc }) => doc.moveShapeJson(json({ ...ids(doc, 'Body'), x: 500000, y: 600000 })) },
-  { method: 'PptxDocument.resizeShapeJson', mutates: true, call: ({ doc }) => doc.resizeShapeJson(json({ ...ids(doc, 'Body'), width: 4000000, height: 800000 })) },
-  { method: 'PptxDocument.setShapeRectJson', mutates: true, call: ({ doc }) => doc.setShapeRectJson(json({ ...ids(doc, 'Body'), rect: RECT })) },
-  { method: 'PptxDocument.setShapeRotationJson', mutates: true, call: ({ doc }) => doc.setShapeRotationJson(json({ ...ids(doc, 'Body'), degrees: -45 })) },
-  { method: 'PptxDocument.setShapeFillJson', mutates: true, call: ({ doc }) => doc.setShapeFillJson(json({ ...ids(doc, 'Body'), color: '#3367D6' })) },
-  {
-    method: 'PptxDocument.setShapeStrokeJson',
-    mutates: true,
-    call: ({ doc }) => doc.setShapeStrokeJson(json({ ...ids(doc, 'Body'), stroke: { color: '#112233', widthPt: 2 } })),
-  },
-  { method: 'PptxDocument.addCommentJson', mutates: true, call: ({ doc }) => [addComment(doc), doc.commentsJson()] },
-  defineRow({
-    method: 'PptxDocument.replyToCommentJson',
-    mutates: true,
-    setup: ({ doc }: Pptx) => modernComment(doc),
-    call: ({ doc }, commentId) => doc.replyToCommentJson(json({ commentId, author: 'Parity', initials: 'P', text: 'Reply', created: DATE })),
+    })) as { slideId: string; shapeId: string };
+    return { slideId: group.slideId, shapeId: group.shapeId };
   }),
-  defineRow({
-    method: 'PptxDocument.replyToCommentJson',
+  command('removeShape', (doc) => ids(doc, 'Picture')),
+  command('bringShapeToFront', (doc) => ids(doc, 'Title')),
+  command('sendShapeToBack', (doc) => ids(doc, 'Picture')),
+  command('bringShapeForward', (doc) => ids(doc, 'Title')),
+  command('sendShapeBackward', (doc) => ids(doc, 'Picture')),
+  command('moveShape', (doc) => ({ ...ids(doc, 'Body'), x: 500000, y: 600000 })),
+  command('resizeShape', (doc) => ({ ...ids(doc, 'Body'), width: 4000000, height: 800000 })),
+  command('setShapeRect', (doc) => ({ ...ids(doc, 'Body'), rect: RECT })),
+  command('setShapeRotation', (doc) => ({ ...ids(doc, 'Body'), degrees: -45 })),
+  {
+    ...command('setShapeAdjust', (doc) => ({ ...ids(doc, 'Round'), adjustments: { adj: 0.25 } })),
+    setup: ({ doc }: Pptx) => runCommand(doc, 'addShape', { slideId: slideId(doc, 1), draft: { name: 'Round', geometry: 'roundRect', rect: RECT } }),
+  },
+  command('setShapeFill', (doc) => ({ ...ids(doc, 'Body'), color: '#3367D6' })),
+  command('setShapeStroke', (doc) => ({ ...ids(doc, 'Body'), stroke: { color: '#112233', widthPt: 2 } })),
+  command('addComment', (doc) => ({
+    slideId: slideId(doc, 0), author: 'Parity', initials: 'P', text: 'Added comment', created: DATE, xEmu: 31750, yEmu: 63500,
+  })),
+  {
+    ...command('replyToComment', (doc) => ({ commentId: seededComment(doc), author: 'Parity', initials: 'P', text: 'Reply', created: DATE })),
+    setup: ({ doc }: Pptx) => modernComment(doc),
+  },
+  {
+    ...command('replyToComment', (doc) => ({ commentId: snapshot(doc).comments![1]!.id, author: 'Parity', initials: 'P', text: 'Nested', created: DATE })),
     name: 'PptxDocument.replyToCommentJson refuses a reply to a reply',
-    mutates: true,
     throws: { name: 'string', reason: 'invalid comment: replies cannot be nested below a reply' },
-    setup: ({ doc }: Pptx) => (JSON.parse(doc.replyToCommentJson(json({
+    setup: ({ doc }: Pptx) => (JSON.parse(runCommand(doc, 'replyToComment', {
       commentId: modernComment(doc), author: 'Parity', initials: 'P', text: 'Reply', created: DATE,
-    }))) as { commentId: string }).commentId,
-    call: ({ doc }, replyId) => doc.replyToCommentJson(json({ commentId: replyId, author: 'Parity', initials: 'P', text: 'Nested', created: DATE })),
-  }),
-  { method: 'PptxDocument.setCommentPositionJson', mutates: true, call: ({ doc }) => doc.setCommentPositionJson(json({ commentId: seededComment(doc), xEmu: 95250, yEmu: 127000 })) },
-  defineRow({
-    method: 'PptxDocument.setCommentStatusJson',
-    mutates: true,
-    setup: ({ doc }: Pptx) => modernComment(doc),
-    call: ({ doc }, commentId) => doc.setCommentStatusJson(json({ commentId, resolved: true })),
-  }),
-  {
-    method: 'PptxDocument.setCommentStatusJson',
-    name: 'PptxDocument.setCommentStatusJson refuses legacy comments',
-    mutates: true,
-    throws: { name: 'string', reason: 'invalid comment: legacy comments cannot represent status' },
-    call: ({ doc }) => doc.setCommentStatusJson(json({ commentId: seededComment(doc), resolved: true })),
+    })) as { commentId: string }).commentId,
   },
-  { method: 'PptxDocument.removeCommentJson', mutates: true, call: ({ doc }) => removeSeededComment(doc) },
-  { method: 'PptxDocument.setSlideSizeJson', mutates: true, call: ({ doc }) => doc.setSlideSizeJson(json({ width: 12_192_000, height: 6_858_000 })) },
-  defineRow({
-    method: 'PptxDocument.setCommentFlavorJson',
-    mutates: true,
-    setup: ({ doc }: Pptx) => removeSeededComment(doc),
-    call: ({ doc }) => doc.setCommentFlavorJson(json({ flavor: 'modern' })),
-  }),
+  command('setCommentPosition', (doc) => ({ commentId: seededComment(doc), xEmu: 95250, yEmu: 127000 })),
   {
-    method: 'PptxDocument.setCommentFlavorJson',
+    ...command('setCommentStatus', (doc) => ({ commentId: seededComment(doc), resolved: true })),
+    setup: ({ doc }: Pptx) => modernComment(doc),
+  },
+  {
+    ...command('setCommentStatus', (doc) => ({ commentId: seededComment(doc), resolved: true })),
+    name: 'PptxDocument.setCommentStatusJson refuses legacy comments',
+    throws: { name: 'string', reason: 'invalid comment: legacy comments cannot represent status' },
+  },
+  command('removeComment', (doc) => ({ commentId: seededComment(doc) })),
+  command('setSlideSize', () => ({ width: 12_192_000, height: 6_858_000 })),
+  {
+    ...command('setCommentFlavor', () => ({ flavor: 'modern' })),
+    setup: ({ doc }: Pptx) => removeSeededComment(doc),
+  },
+  {
+    ...command('setCommentFlavor', () => ({ flavor: 'modern' })),
     name: 'PptxDocument.setCommentFlavorJson refuses on a commented deck',
-    mutates: true,
     throws: FLAVOUR_FIXED,
-    call: ({ doc }) => doc.setCommentFlavorJson(json({ flavor: 'modern' })),
   },
   defineRow({
     method: 'PptxDocument.undoJson',
@@ -683,9 +639,6 @@ const exclusions: Exclusion[] = [
   { method: 'PptxDocument.free', reason: 'releases the object; the harness frees every document itself' },
   { method: 'PptxRenderer.free', reason: 'releases the object; the harness frees every renderer itself' },
   { method: 'layoutSlideProfiled', reason: TIMINGS },
-  { method: 'PptxDocument.addTextBoxProfiledJson', reason: TIMINGS },
-  { method: 'PptxDocument.insertSlideProfiledJson', reason: TIMINGS },
-  { method: 'PptxDocument.moveShapeProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.undoProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.documentVersion', reason: GOLDEN },
   { method: 'PptxDocument.exportMarkdownJson', reason: GOLDEN },
@@ -700,7 +653,7 @@ const notYetCovered: string[] = [
   'PptxDocument.drainUpdateEvent', 'PptxDocument.encodeDiff', 'PptxDocument.encodeStateAsUpdate', 'PptxDocument.encodeStateVector',
   'PptxDocument.listProposalsJson', 'PptxDocument.previewProposalJson', 'PptxDocument.proposalSlideStripJson', 'PptxDocument.proposeJson',
   'PptxDocument.rejectProposalJson', 'PptxDocument.resolveCaretAnchorJson', 'PptxDocument.sessionMetadataJson', 'PptxDocument.setCollaborative',
-  'PptxDocument.setShapeAdjustJson', 'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
+  'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
   'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson',
   'decodeFontFace', 'decodeTiffPng',
 ];
@@ -765,7 +718,7 @@ describe('pptx native and wasm parity table', () => {
   });
 
   test('the not yet covered list only shrinks', () => {
-    expect(notYetCovered.length).toBe(23);
+    expect(notYetCovered.length).toBe(22);
   });
 
   for (const row of rows) {

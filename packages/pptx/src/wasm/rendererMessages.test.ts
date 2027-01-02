@@ -39,7 +39,7 @@ test('a hit names the shape and the place in its text, and a point beside them i
   expect(hitTest(renderer, 900, 700)).toBeNull();
   expect(hitTestSlide(renderer, doc, 'missing', 10, 20)).toBeNull();
 
-  doc.addLineJson(JSON.stringify({ slideId: slide.id, draft: { from: { x: 4_000_000, y: 3_000_000 }, to: { x: 5_000_000, y: 4_000_000 } } }));
+  runCommand(doc, 'addLine', { slideId: slide.id, draft: { from: { x: 4_000_000, y: 3_000_000 }, to: { x: 5_000_000, y: 4_000_000 } } });
   const line = slideOf(doc).shapes[1]!;
   expect(JSON.stringify(hitTestSlide(renderer, doc, slide.id, 470, 367))).toBe(`{"kind":"shape","shapeId":"${line.id}"}`);
 }));
