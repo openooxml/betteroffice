@@ -3,6 +3,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use unicode_bidi::{BidiInfo, Level};
+use unicode_segmentation::UnicodeSegmentation;
 use xlsx_model::styles::Stylesheet;
 use xlsx_model::{RichRun, RunBaseline, RunUnderline};
 
@@ -24,9 +26,15 @@ pub struct TextPiece {
     pub color: Arc<str>,
     /// Carried for the painters; no painter raises or lowers a piece yet.
     pub baseline: Option<TextRunBaseline>,
+    /// The level of its writing direction, odd from right to left.
+    pub bidi_level: u8,
 }
 
 impl TextPiece {
+    pub fn is_rtl(&self) -> bool {
+        self.bidi_level % 2 == 1
+    }
+
     fn same_style(&self, other: &Self) -> bool {
         self.font_family == other.font_family
             && self.font_size == other.font_size
@@ -40,13 +48,14 @@ impl TextPiece {
     }
 }
 
-/// The pieces a painter draws for `command` left to right on one baseline,
-/// or on each line [`wrap_run_lines`] breaks them into, or `None` when it
-/// paints the command as one plain run: a command without runs, runs that
-/// all carry the command's own font, and the cases the pieces do not cover
-/// yet (rotated, stacked, number-formatted or highlighted text, and text with
-/// a right-to-left character). Neighbouring pieces in the same font join into
-/// one.
+/// The pieces a painter draws for `command` on one baseline, or on each line
+/// [`wrap_run_lines`] breaks them into, in the order of its text, each where
+/// [`piece_places`] puts it, or `None` when it paints the command as one plain
+/// run: a command without runs, runs that all carry the command's own font,
+/// and the cases the pieces do not cover yet (rotated, stacked,
+/// number-formatted or highlighted text, and right-to-left text whose runs
+/// carry no level). Neighbouring pieces in the same font and direction join
+/// into one.
 pub fn run_pieces(command: &DrawCmd) -> Option<Vec<TextPiece>> {
     let DrawCmd::Text {
         text,
@@ -75,7 +84,7 @@ pub fn run_pieces(command: &DrawCmd) -> Option<Vec<TextPiece>> {
         || number_format.is_some()
         || highlight.is_some()
         || *dashed_underline
-        || has_right_to_left(text)
+        || (has_right_to_left(text) && runs.iter().all(|run| run.bidi_level.is_none()))
     {
         return None;
     }
@@ -90,25 +99,46 @@ pub fn run_pieces(command: &DrawCmd) -> Option<Vec<TextPiece>> {
         strike: *strike,
         color: color.clone(),
         baseline: None,
+        bidi_level: 0,
     };
     let mut pieces = Vec::new();
+    let mut offsets = ByteOffsets::new(text);
     let mut cursor = 0;
     for run in runs {
-        let range = run.byte_range(text);
-        let start = range.start.max(cursor);
-        if range.end <= start {
+        let start = offsets.at(run.start).max(cursor);
+        let end = offsets.at(run.end);
+        if end <= start {
             continue;
         }
         push(&mut pieces, cursor..start, &base);
-        push(&mut pieces, start..range.end, &styled(&base, run));
-        cursor = range.end;
+        push(&mut pieces, start..end, &styled(&base, run));
+        cursor = end;
     }
     push(&mut pieces, cursor..text.len(), &base);
-    match pieces.as_slice() {
-        [] => None,
-        [only] if only.same_style(&base) => None,
-        _ => Some(pieces),
+    let styled = pieces.iter().any(|piece| !piece.same_style(&base));
+    styled.then_some(pieces)
+}
+
+/// Where each of the `pieces` of one line begins, `widths` wide, on a line that begins at `left`:
+/// next to each other in the order they are seen, which their levels give (UAX #9, rule L2).
+pub fn piece_places(pieces: &[TextPiece], widths: &[f32], left: f32) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    let highest = pieces.iter().map(|piece| piece.bidi_level).max();
+    for level in (1..=highest.unwrap_or(0)).rev() {
+        let inside = |index: usize| pieces[index].bidi_level >= level;
+        for part in order.chunk_by_mut(|&a, &b| inside(a) == inside(b)) {
+            if inside(part[0]) {
+                part.reverse();
+            }
+        }
     }
+    let mut places = vec![left; pieces.len()];
+    let mut pen = left;
+    for index in order {
+        places[index] = pen;
+        pen += widths[index];
+    }
+    places
 }
 
 /// The pieces of each line a wrapped command paints, split where its lines
@@ -119,33 +149,38 @@ pub fn wrap_run_lines(
     width: f32,
     mut measure: impl FnMut(&TextPiece, &str) -> f32,
 ) -> Vec<Vec<TextPiece>> {
-    let spans = crate::wrap::wrap_spans(text, width, |span| {
-        within(pieces, span)
-            .map(|(piece, part)| measure(piece, &text[part]))
+    wrap_piece_lines(text, pieces, width, |line| {
+        line.iter()
+            .map(|piece| measure(piece, &text[piece.range.clone()]))
             .sum()
-    });
-    spans
-        .into_iter()
-        .map(|span| {
-            within(pieces, span)
-                .map(|(piece, part)| TextPiece {
-                    range: part,
-                    ..piece.clone()
-                })
-                .collect()
-        })
-        .collect()
+    })
 }
 
-/// The pieces that reach into `span`, each with the part of it inside.
-fn within(
+/// [`wrap_run_lines`] with `measure` given all pieces of a line, as they stand when it is painted.
+#[doc(hidden)]
+pub fn wrap_piece_lines(
+    text: &str,
     pieces: &[TextPiece],
-    span: Range<usize>,
-) -> impl Iterator<Item = (&TextPiece, Range<usize>)> {
-    pieces.iter().filter_map(move |piece| {
-        let part = piece.range.start.max(span.start)..piece.range.end.min(span.end);
-        (!part.is_empty()).then_some((piece, part))
-    })
+    width: f32,
+    mut measure: impl FnMut(&[TextPiece]) -> f32,
+) -> Vec<Vec<TextPiece>> {
+    let spans = crate::wrap::wrap_spans(text, width, |span| measure(&within(pieces, span)));
+    let lines = spans.into_iter().map(|span| within(pieces, span));
+    lines.collect()
+}
+
+/// The parts of the pieces that lie in `span`.
+fn within(pieces: &[TextPiece], span: Range<usize>) -> Vec<TextPiece> {
+    let first = pieces.partition_point(|piece| piece.range.end <= span.start);
+    pieces[first..]
+        .iter()
+        .take_while(|piece| piece.range.start < span.end)
+        .map(|piece| TextPiece {
+            range: piece.range.start.max(span.start)..piece.range.end.min(span.end),
+            ..piece.clone()
+        })
+        .filter(|piece| !piece.range.is_empty())
+        .collect()
 }
 
 /// Whether `text` holds a right-to-left letter (Hebrew, Arabic, Syriac,
@@ -217,9 +252,45 @@ pub(crate) fn cell_runs(
                     Some(RunBaseline::Subscript) => Some(TextRunBaseline::Subscript),
                     _ => None,
                 },
+                bidi_level: None,
             })
         })
         .collect()
+}
+
+/// The runs of a text with a right-to-left character, cut where the writing direction changes on a
+/// line that runs from right to left (`rtl`) or not. They then cover all of the text, each with
+/// its level; other texts keep `runs`. What is seen as one character, such as a letter with its
+/// marks, is in one style and direction, those of its beginning.
+pub(crate) fn directed(text: &str, runs: Vec<TextRun>, rtl: bool) -> Vec<TextRun> {
+    if runs.is_empty() || !has_right_to_left(text) {
+        return runs;
+    }
+    let line = if rtl { Level::rtl() } else { Level::ltr() };
+    let levels = BidiInfo::new(text, Some(line)).levels;
+    let mut directed: Vec<TextRun> = Vec::new();
+    let mut open = None;
+    let (mut next, mut unit) = (0, 0);
+    for (byte, character) in text.grapheme_indices(true) {
+        while runs.get(next).is_some_and(|run| run.end <= unit) {
+            next += 1;
+        }
+        let own = runs.get(next).filter(|run| run.start <= unit);
+        let level = levels[byte].number();
+        if open != Some((own.map(|_| next), level)) {
+            open = Some((own.map(|_| next), level));
+            directed.push(TextRun {
+                start: unit,
+                bidi_level: Some(level),
+                ..own.cloned().unwrap_or_default()
+            });
+        }
+        unit += character.encode_utf16().count() as u32;
+        if let Some(run) = directed.last_mut() {
+            run.end = unit;
+        }
+    }
+    directed
 }
 
 /// The smallest and largest sizes in the text, including any base-sized spans.
@@ -287,12 +358,47 @@ impl<'t> Utf16Offsets<'t> {
     }
 }
 
+/// UTF-16 offsets into one text as byte offsets, by the rules of [`TextRun::byte_range`], read
+/// forward from the last offset asked for.
+struct ByteOffsets<'t> {
+    text: &'t str,
+    byte: usize,
+    unit: u32,
+}
+
+impl<'t> ByteOffsets<'t> {
+    fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            byte: 0,
+            unit: 0,
+        }
+    }
+
+    fn at(&mut self, unit: u32) -> usize {
+        if unit < self.unit {
+            self.byte = 0;
+            self.unit = 0;
+        }
+        for character in self.text[self.byte..].chars() {
+            let end = self.unit + character.len_utf16() as u32;
+            if end > unit {
+                break;
+            }
+            self.unit = end;
+            self.byte += character.len_utf8();
+        }
+        self.byte
+    }
+}
+
 fn push(pieces: &mut Vec<TextPiece>, range: Range<usize>, style: &TextPiece) {
     if range.is_empty() {
         return;
     }
     if let Some(last) = pieces.last_mut()
         && last.same_style(style)
+        && last.bidi_level == style.bidi_level
     {
         last.range.end = range.end;
         return;
@@ -316,6 +422,7 @@ fn styled(base: &TextPiece, run: &TextRun) -> TextPiece {
         strike: run.strike.unwrap_or(base.strike),
         color: run.color.clone().unwrap_or_else(|| base.color.clone()),
         baseline: run.baseline,
+        bidi_level: run.bidi_level.unwrap_or(0),
     }
 }
 

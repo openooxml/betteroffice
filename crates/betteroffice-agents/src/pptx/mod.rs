@@ -17,6 +17,7 @@ mod compare;
 mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
+mod list;
 mod proposals;
 mod reading;
 #[cfg(feature = "raster")]
@@ -25,11 +26,12 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
-pub use comments::CommentPlace;
+pub use comments::{CommentPlace, NewComment};
 pub use compare::Comparison;
 pub use dry_run::DryRun;
 #[cfg(feature = "raster")]
 pub use labels::*;
+pub use list::*;
 pub use proposals::*;
 pub use reading::*;
 

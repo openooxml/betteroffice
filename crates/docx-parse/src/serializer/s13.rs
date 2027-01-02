@@ -68,6 +68,8 @@ const FOOTER_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 const NUMBERING_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
+const SETTINGS_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
 const STYLES_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 const COMMENTS_CONTENT_TYPE: &str =
@@ -352,6 +354,16 @@ fn numbered_source(
     let Some(numbers) = ids.page_numbers.take() else {
         return Ok(None);
     };
+    // What nobody is shown comes back beside the numbers this save writes.
+    let same = |part: &&mut S13TouchedPart| part.part == numbers.part;
+    for opened in
+        (ids.touched_parts.iter_mut().filter(same)).filter_map(|part| part.opened.as_mut())
+    {
+        let bytes = numbers.write(opened.as_bytes());
+        if let Some(text) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            *opened = text;
+        }
+    }
     let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
     let index = package.positions.get(package.resolve_path(&numbers.part));
     let (index, (_, source)) = index
@@ -877,7 +889,14 @@ fn write_package(
     } else {
         document_xml
     };
+    let even_and_odd =
+        super::settings_patch::unwritten_even_and_odd(&request.document, &document_xml);
     package.set_text("word/document.xml", document_xml);
+    if let Some(on) = even_and_odd
+        && !write_even_and_odd(on, &mut package)
+    {
+        context.warn("The settings part could not be read, so different even pages were not saved");
+    }
 
     serialize_header_footer_parts(
         &request.header_entries,
@@ -2190,7 +2209,7 @@ fn patched_paragraphs(
                         | PatchErrorCode::PropertyConflict
                         | PatchErrorCode::PatchConflict
                 ) && LEGACY_PARAGRAPHS == LegacyPolicy::Replace
-                    && part.table_patches.is_empty() =>
+                    && part.table_patches.iter().all(|table| table.row_plan) =>
             {
                 let code = match error.code {
                     PatchErrorCode::SeedMismatch => "SEED_MISMATCH",
@@ -2419,7 +2438,26 @@ impl StoryParts<'_> {
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
+                if part
+                    .table_patches
+                    .iter()
+                    .any(|patch| !patch.after.is_null() && !super::table_splice::keeps_cells(patch))
+                {
+                    let touched = self.edited(path, part);
+                    self.report_dropped(package, path, &written.xml, &touched, context);
+                }
                 Ok(written.xml)
+            }
+            Ok(written)
+                if !strict
+                    && !part.table_patches.is_empty()
+                    && (part.table_patches.iter()).all(|table| table.row_plan) =>
+            {
+                *context = staged;
+                let xml = keep(written.xml);
+                let touched = self.edited(path, part);
+                self.report_dropped(package, path, &xml, &touched, context);
+                Ok(xml)
             }
             Err(error) if strict => Err(error),
             Ok(_) if strict => Err(save_error("unsafe section paragraph splice").into()),
@@ -2434,6 +2472,7 @@ impl StoryParts<'_> {
                 let mut xml = xml?;
                 if let (Some(source), Some(mut written)) = (source, written) {
                     super::unread::keep(source, part, &mut written, &mut xml);
+                    super::field_changes::put_back(source, part, &mut written, &mut xml);
                 }
                 let xml = keep(xml);
                 let touched = self.edited(path, part);
@@ -2828,9 +2867,23 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
+        // The whole text once more, for when the short save is refused.
+        let record_whole = |context: &mut SerializerContext, before| {
+            *context = before;
+            context.field_spans.whole = true;
+            let (mut whole, written) = record(context)?;
+            if let Some(mut written) = written {
+                let mut unused = BTreeMap::new();
+                super::permissions::keep(source, part, &mut written, &mut whole, &mut unused);
+                super::paragraph_settings::keep(source, &mut written, &mut whole);
+                super::unread::keep(source, part, &mut written, &mut whole);
+            }
+            Ok::<_, ParseError>(whole)
+        };
         super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
+        super::field_changes::put_back(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }
@@ -2966,7 +3019,11 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: joined(spliced),
+                xml: if part.table_patches.is_empty() {
+                    joined(spliced)
+                } else {
+                    spliced
+                },
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -2976,6 +3033,12 @@ impl StoryParts<'_> {
             return Err(save_error("unsafe section paragraph splice"));
         }
         if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+            let rows = part.table_patches.iter();
+            if rows.clone().all(|table| table.row_plan)
+                && let Some(before) = before
+            {
+                serialized = record_whole(context, before)?;
+            }
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -3101,16 +3164,7 @@ impl StoryParts<'_> {
             }
         }
         if let Some(before) = before {
-            *context = before;
-            context.field_spans.whole = true;
-            let (whole, written) = record(context)?;
-            serialized = whole;
-            if let Some(mut written) = written {
-                let mut unused = BTreeMap::new();
-                super::permissions::keep(source, part, &mut written, &mut serialized, &mut unused);
-                super::paragraph_settings::keep(source, &mut written, &mut serialized);
-                super::unread::keep(source, part, &mut written, &mut serialized);
-            }
+            serialized = record_whole(context, before)?;
         }
         for &ordinal in patched.keys() {
             count_replace(
@@ -3403,6 +3457,47 @@ fn ensure_numbering_part(
         }
     }
     Ok(())
+}
+
+/// Switches different even pages in the settings part, which is added when missing; `false` when
+/// that part cannot be edited.
+fn write_even_and_odd(on: bool, package: &mut Package) -> bool {
+    use super::settings_patch::{new_settings, set_even_and_odd};
+
+    let related = part_links::related_part(
+        &document_relationships(package),
+        &package.document_path,
+        "/relationships/settings",
+        package.paths(),
+    );
+    let linked = related.is_some();
+    let path = related.unwrap_or_else(|| part_links::spelled("word/settings.xml", package.paths()));
+    let missing = !package.contains(&path);
+    if missing && !on {
+        return true;
+    }
+    let created = new_settings();
+    let source = match package.bytes(&path) {
+        Some(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+        None => &created,
+    };
+    let Some(updated) = set_even_and_odd(source, on) else {
+        return false;
+    };
+    if updated == source {
+        return true;
+    }
+    package.set_text(path.clone(), updated);
+    if missing || !linked {
+        relate_part(
+            &path,
+            relationship_types::SETTINGS,
+            SETTINGS_CONTENT_TYPE,
+            None,
+            package,
+        );
+    }
+    true
 }
 
 /// Adds the content type and relationship of a new notes part, and lists its separators in the
@@ -7124,6 +7219,158 @@ mod tests {
             assert!(xml.contains("<w:t>edited</w:t>"), "{part}: {xml}");
         }
         assert_eq!(held_comment_searches(), 1);
+    }
+
+    fn section_save(
+        source: &[u8],
+        change: impl FnOnce(&mut crate::s9::S9DocumentBodyWire),
+    ) -> Vec<u8> {
+        let parsed = crate::parse_docx_s9_wire(source, Default::default()).expect("parse");
+        let mut document = parsed.document.package.document;
+        change(&mut document);
+        document.sections = None;
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": document,
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        write_docx_s13(request, source).expect("save")
+    }
+
+    fn section_document(section: &str) -> String {
+        format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr>{section}</w:sectPr></w:body></w:document>"#,
+            namespaces::W
+        )
+    }
+
+    fn final_section(
+        document: &mut crate::s9::S9DocumentBodyWire,
+    ) -> &mut crate::section::SectionProperties {
+        document.final_section_properties.get_or_insert_default()
+    }
+
+    #[test]
+    fn different_even_pages_are_saved_in_a_new_settings_part() {
+        let section = "<w:pgSz w:w=\"12000\"/><w:noEndnote/>";
+        let source = base_package(&section_document(section));
+        let on = section_save(&source, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        });
+        let parts = part_map(&on);
+        let text = |path: &str| String::from_utf8(parts[path].clone()).unwrap();
+        assert!(text("word/settings.xml").ends_with("><w:evenAndOddHeaders/></w:settings>"));
+        assert!(text("[Content_Types].xml").contains(&format!(
+            r#"PartName="/word/settings.xml" ContentType="{SETTINGS_CONTENT_TYPE}""#
+        )));
+        assert!(text("word/_rels/document.xml.rels").contains(&format!(
+            r#"Type="{}" Target="settings.xml""#,
+            relationship_types::SETTINGS
+        )));
+        assert!(text("word/document.xml").contains(&format!("<w:sectPr>{section}</w:sectPr>")));
+
+        let again = section_save(&on, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        });
+        assert_eq!(part_map(&again), parts);
+        let off = section_save(&on, |document| {
+            final_section(document).even_and_odd_headers = Some(false);
+        });
+        assert!(part_map(&off)["word/settings.xml"].ends_with(b"\"></w:settings>"));
+    }
+
+    fn save_even_pages(
+        edit: impl FnOnce(&mut IndexMap<String, String>),
+    ) -> IndexMap<String, String> {
+        let text = |parts: IndexMap<String, Vec<u8>>| -> IndexMap<String, String> {
+            parts
+                .into_iter()
+                .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+                .collect()
+        };
+        let mut parts = text(part_map(&base_package(&section_document(""))));
+        edit(&mut parts);
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|(path, xml)| (path, xml.into_bytes()))
+            .collect();
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        text(part_map(&section_save(&source, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        })))
+    }
+
+    #[test]
+    fn the_settings_are_linked_from_a_main_document_in_a_subfolder() {
+        let saved = save_even_pages(|parts| {
+            for (from, to) in [
+                ("word/document.xml", "word/sub/document.xml"),
+                (
+                    "word/_rels/document.xml.rels",
+                    "word/sub/_rels/document.xml.rels",
+                ),
+            ] {
+                let xml = parts.shift_remove(from).unwrap();
+                parts.insert(to.to_owned(), xml);
+            }
+            for path in ["_rels/.rels", "[Content_Types].xml"] {
+                parts[path] = parts[path].replace("word/document.xml", "word/sub/document.xml");
+            }
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/>"));
+        assert!(
+            saved["word/sub/_rels/document.xml.rels"].contains(r#"Target="/word/settings.xml""#)
+        );
+    }
+
+    #[test]
+    fn settings_without_a_relationship_are_linked_once_edited() {
+        let settings = format!(
+            r#"<w:settings xmlns:w="{}"><w:compat/></w:settings>"#,
+            namespaces::W
+        );
+        let saved = save_even_pages(|parts| {
+            parts.insert("word/settings.xml".to_owned(), settings.clone());
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/><w:compat/>"));
+        assert!(saved["word/_rels/document.xml.rels"].contains(r#"Target="settings.xml""#));
+        assert!(saved["[Content_Types].xml"].contains(r#"PartName="/word/settings.xml""#));
+
+        let linked = format!(
+            "<p:Relationships xmlns:p='http://schemas.openxmlformats.org/package/2006/relationships'><p:Relationship Id='rId1' Type='{}' Target='settings.xml'/></p:Relationships>",
+            relationship_types::SETTINGS
+        );
+        let saved = save_even_pages(|parts| {
+            parts.insert("word/settings.xml".to_owned(), settings);
+            parts["word/_rels/document.xml.rels"] = linked.clone();
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/>"));
+        assert_eq!(saved["word/_rels/document.xml.rels"], linked);
+    }
+
+    #[test]
+    fn different_even_pages_leave_the_section_when_it_is_written() {
+        let wrong = "<w:pgSz w:w=\"12000\"/><w:evenAndOddHeaders/>";
+        let source = base_package(&section_document(wrong));
+        let mut read = None;
+        let unchanged = part_map(&section_save(&source, |document| {
+            read = final_section(document).even_and_odd_headers;
+        }));
+        assert_eq!(read, Some(true));
+        assert!(!unchanged.contains_key("word/settings.xml"));
+        assert!(
+            std::str::from_utf8(&unchanged["word/document.xml"])
+                .unwrap()
+                .contains(wrong)
+        );
+
+        let changed = part_map(&section_save(&source, |document| {
+            final_section(document).page_width = Some(13000.0);
+        }));
+        let document = std::str::from_utf8(&changed["word/document.xml"]).unwrap();
+        assert!(document.contains("w:w=\"13000\"") && !document.contains("evenAndOdd"));
+        assert!(changed["word/settings.xml"].ends_with(b"<w:evenAndOddHeaders/></w:settings>"));
     }
 
     fn save_first_note(settings: &str, styles: Option<&str>) -> IndexMap<String, Vec<u8>> {

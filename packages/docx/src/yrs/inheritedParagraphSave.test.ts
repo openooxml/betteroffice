@@ -542,7 +542,7 @@ test('toolbar restyling with direct numId zero leaves the live left indent unset
   }
 });
 
-test('clearing numId zero treats an explicit first-line zero as inherited (known limit)', async () => {
+test('clearing numId zero keeps an explicit first-line zero', async () => {
   const properties = '<w:pStyle w:val="Normal"/><w:numPr><w:numId w:val="0"/></w:numPr>';
   const bytes = fixture(properties, '<w:ind w:left="720" w:firstLine="180"/>', '', {
     firstProperties: properties,
@@ -558,12 +558,12 @@ test('clearing numId zero treats an explicit first-line zero as inherited (known
     setFirst(session, { numPr: null });
     const live = session.paragraphs('body')[0]!.properties;
     expect(live.numPr).toBeUndefined();
-    expect(live).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+    expect(live).toMatchObject({ indentLeft: 0, indentFirstLine: 0 });
 
     reopened.seedFromDocx((await saveYrsDocx(session)).bytes);
     const saved = reopened.paragraphs('body')[0]!.properties;
     expect(saved.numPr).toBeUndefined();
-    expect(saved).toMatchObject({ indentLeft: 0, indentFirstLine: 180 });
+    expect(saved).toMatchObject({ indentLeft: 0, indentFirstLine: 0 });
   } finally {
     reopened.destroy();
     session.destroy();

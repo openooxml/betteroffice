@@ -28,6 +28,16 @@ struct Segment<'a> {
     glyphs: Vec<ShapedGlyph>,
 }
 
+/// How a piece in a style of its own stands in its line.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InLine<'a> {
+    /// The one direction of all its text, controls in the line heeded; `None` for a text of its
+    /// own, which takes its directions from its letters.
+    pub direction: Option<ShapeDirection>,
+    /// The letters next to it, which it joins with.
+    pub around: ShapeContext<'a>,
+}
+
 /// A piece of a line in one face and one writing direction.
 struct Piece {
     face: usize,
@@ -35,14 +45,19 @@ struct Piece {
     direction: ShapeDirection,
 }
 
-/// The parts of a line from left to right, for a line that starts at the left as on the screen.
-fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Segment<'a>> {
-    let shaped = |face, text: &str, direction| {
+/// The parts of a line, or of a piece of it, from left to right.
+fn segments<'a>(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &'a str,
+    line: InLine<'_>,
+) -> Vec<Segment<'a>> {
+    let shaped = |face, text: &str, direction, around| {
         with_face(faces, stack, face, |face| {
-            shape_towards(face, text, direction)
+            shape_towards(face, text, direction, around)
         })
     };
-    if !xlsx_render::has_right_to_left(text) {
+    if line.direction != Some(ShapeDirection::Rtl) && !xlsx_render::has_right_to_left(text) {
         let mut start = 0;
         let parts = by_face(faces, stack, text).into_iter();
         return parts
@@ -51,14 +66,14 @@ fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Seg
                     face,
                     start,
                     text,
-                    glyphs: shaped(face, text, ShapeDirection::Auto),
+                    glyphs: shaped(face, text, ShapeDirection::Auto, ShapeContext::default()),
                 };
                 start += text.len();
                 part
             })
             .collect();
     }
-    let pieces = visual_pieces(faces, stack, text);
+    let pieces = visual_pieces(faces, stack, text, line.direction);
     let mut segments = Vec::new();
     for neighbours in pieces.chunk_by(|a, b| a.face == b.face) {
         for part in text_parts(neighbours) {
@@ -67,7 +82,13 @@ fn segments<'a>(faces: &[FontFace], stack: &FontStack, text: &'a str) -> Vec<Seg
             let mut glyphs = Vec::new();
             for piece in part {
                 let offset = (piece.text.start - start) as u32;
-                let shaped = shaped(piece.face, &text[piece.text.clone()], piece.direction);
+                let (first, last) = (piece.text.start == 0, piece.text.end == text.len());
+                let around = ShapeContext {
+                    before: if first { line.around.before } else { "" },
+                    after: if last { line.around.after } else { "" },
+                };
+                let part = &text[piece.text.clone()];
+                let shaped = shaped(piece.face, part, piece.direction, around);
                 glyphs.extend(shaped.into_iter().map(|glyph| ShapedGlyph {
                     cluster: glyph.cluster + offset,
                     ..glyph
@@ -104,31 +125,44 @@ fn text_parts(pieces: &[Piece]) -> Vec<&[Piece]> {
     parts
 }
 
-fn visual_pieces(faces: &[FontFace], stack: &FontStack, text: &str) -> Vec<Piece> {
+fn visual_pieces(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &str,
+    direction: Option<ShapeDirection>,
+) -> Vec<Piece> {
+    let mut runs = Vec::new();
+    if let Some(direction) = direction {
+        runs.push((0..text.len(), direction));
+    } else {
+        for paragraph in bidi_paragraphs(text, BaseDirection::Ltr) {
+            let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
+            runs.extend(visual_order_for_levels(&levels).into_iter().map(|index| {
+                let run = paragraph.runs[index];
+                let direction = if run.is_rtl() {
+                    ShapeDirection::Rtl
+                } else {
+                    ShapeDirection::Ltr
+                };
+                (run.start..run.end, direction)
+            }));
+        }
+    }
     let mut pieces = Vec::new();
-    for paragraph in bidi_paragraphs(text, BaseDirection::Ltr) {
-        let levels: Vec<_> = paragraph.runs.iter().map(|run| run.level).collect();
-        for index in visual_order_for_levels(&levels) {
-            let run = paragraph.runs[index];
-            let direction = if run.is_rtl() {
-                ShapeDirection::Rtl
-            } else {
-                ShapeDirection::Ltr
-            };
-            let first = pieces.len();
-            let mut start = run.start;
-            for (face, part) in by_face(faces, stack, &text[run.start..run.end]) {
-                let text = start..start + part.len();
-                start = text.end;
-                pieces.push(Piece {
-                    face,
-                    text,
-                    direction,
-                });
-            }
-            if run.is_rtl() {
-                pieces[first..].reverse();
-            }
+    for (run, direction) in runs {
+        let first = pieces.len();
+        let mut start = run.start;
+        for (face, part) in by_face(faces, stack, &text[run]) {
+            let text = start..start + part.len();
+            start = text.end;
+            pieces.push(Piece {
+                face,
+                text,
+                direction,
+            });
+        }
+        if direction == ShapeDirection::Rtl {
+            pieces[first..].reverse();
         }
     }
     pieces
@@ -192,10 +226,21 @@ pub(crate) fn measure_text_with_fonts(
     text: &str,
     size: f32,
 ) -> f32 {
+    measure_piece(faces, stack, text, size, InLine::default())
+}
+
+/// [`measure_text_with_fonts`] for a piece of a line.
+pub(crate) fn measure_piece(
+    faces: &[FontFace],
+    stack: &FontStack,
+    text: &str,
+    size: f32,
+    line: InLine<'_>,
+) -> f32 {
     if faces.is_empty() {
         return measure_text(text, size);
     }
-    segments(faces, stack, text)
+    segments(faces, stack, text, line)
         .into_iter()
         .map(|segment| {
             with_face(faces, stack, segment.face, |face| {
@@ -229,12 +274,17 @@ pub struct TextRun<'a> {
 
 /// paint one shaped, single-line run, clipped strictly to the run's clip rect.
 pub fn paint_text(pixmap: &mut impl TextTarget, run: &TextRun) {
+    paint_piece(pixmap, run, InLine::default());
+}
+
+/// [`paint_text`] for a piece of a line.
+pub(crate) fn paint_piece(pixmap: &mut impl TextTarget, run: &TextRun, line: InLine<'_>) {
     pixmap.line_begins();
     if run.faces.is_empty() {
         with_embedded(|face| paint_text_face(pixmap, run, &shape(face, run.text), face));
         return;
     }
-    let segments = segments(run.faces, run.stack, run.text);
+    let segments = segments(run.faces, run.stack, run.text, line);
     let advances: Vec<f32> = segments
         .iter()
         .map(|segment| {
@@ -432,7 +482,7 @@ fn paint_rotated_text_with_face(
         for (segment, segment_offset) in &segments {
             let mut span_offset = *segment_offset;
             scratch.line_begins();
-            for segment in self::segments(run.faces, run.stack, segment) {
+            for segment in self::segments(run.faces, run.stack, segment, InLine::default()) {
                 scratch.text_starts_at(segment.start);
                 let selected = run.faces.get(segment.face);
                 let advance = with_face(run.faces, run.stack, segment.face, |face| {

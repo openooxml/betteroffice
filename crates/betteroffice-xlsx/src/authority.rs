@@ -6,13 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::sheet_json::{
     check_chart_state_size, check_hyperlink_state_size, decode_charts, decode_hyperlinks,
-    encode_charts, encode_hyperlinks,
 };
 use crate::workbook::hidden_sizes::{
     AuthoredDimensions, HiddenSizes, LocalDimensions, dimension_changes,
 };
-use serde::Serialize;
 use sha2::{Digest, Sha256};
+use xlsx_model::old_text::{OldText, Record, from_text, to_checked_text, to_text, write_list};
 use xlsx_model::{
     AnchorEditAs, AnchorExtent, AnchorPos, Cell, CellFormat, CellRange, CellRef, CellValue,
     ChartAnchor, ChartRef, ColStyle, ConditionalFormatting, DateSystem, DefinedName, ErrorValue,
@@ -54,6 +53,8 @@ mod merges;
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod snapshot;
 pub(crate) mod snapshot_validation;
+#[cfg(test)]
+mod stored_text_tests;
 use auto_filters::{
     project_filter_names, stored_auto_filter, sync_auto_filter, validate_stored_auto_filter,
 };
@@ -126,7 +127,12 @@ const UNTRACKED_ORIGIN: &str = "xlsx:untracked";
 const MAX_SAFE_CLIENT_ID: u64 = (1_u64 << 53) - 1;
 const MAX_SAFE_CLOCK: u32 = i32::MAX as u32;
 const MAX_UPDATE_BLOCKS: usize = 1_000_000;
+/// Values an update may hold beyond one for each [`UPDATE_BYTES_PER_VALUE`] bytes of it, so that
+/// what is small to send is not large to keep.
 const MAX_UPDATE_VALUES: usize = 1_000_000;
+/// Cells take more bytes for each value. Styled rows and merged areas may take less and then count
+/// on the first [`MAX_UPDATE_VALUES`].
+const UPDATE_BYTES_PER_VALUE: usize = 3;
 const MAX_UPDATE_DELETE_RANGES: usize = 1_000_000;
 /// upper bound on one encoded cell format. the canonical form of any format a
 /// workbook can hold is three orders of magnitude smaller.
@@ -1115,9 +1121,7 @@ impl WorkbookAuthority {
         base.hidden_dimensions.write(&mut writer);
         base.shared_strings.write(&mut writer);
         base.tables.write(&mut writer);
-        let styles = serde_json::to_vec(&base.styles)
-            .map_err(|error| crate::snapshot::SnapshotError::new(error.to_string()))?;
-        writer.bytes(&styles);
+        writer.bytes(to_text(&base.styles).as_bytes());
         let update = self.encode_state_as_update_v1();
         writer.var_usize(update.len());
         let mut tail = Writer::new();
@@ -1140,13 +1144,9 @@ impl WorkbookAuthority {
                 .iter()
                 .any(|formats| !formats.is_empty())
         {
-            let formats = serde_json::to_vec(&base.conditional_formats)
-                .map_err(|error| crate::snapshot::SnapshotError::new(error.to_string()))?;
-            tail.bytes(&formats);
+            tail.bytes(to_text(&base.conditional_formats).as_bytes());
             if sized || base.auto_filters.iter().any(Option::is_some) {
-                let filters = serde_json::to_vec(&base.auto_filters)
-                    .map_err(|error| crate::snapshot::SnapshotError::new(error.to_string()))?;
-                tail.bytes(&filters);
+                tail.bytes(to_text(&base.auto_filters).as_bytes());
             }
             if sized {
                 base.formats
@@ -1285,8 +1285,7 @@ impl WorkbookAuthority {
             hidden_dimensions: Codec::read(&mut reader)?,
             shared_strings: Codec::read(&mut reader)?,
             tables: Codec::read(&mut reader)?,
-            styles: serde_json::from_str(reader.str()?)
-                .map_err(|error| SnapshotError::new(error.to_string()))?,
+            styles: from_text(reader.str()?).map_err(SnapshotError::new)?,
         };
         if client_id == base.bootstrap_client_id {
             return Err(SnapshotError::new(
@@ -1297,13 +1296,11 @@ impl WorkbookAuthority {
         if row_styles {
             base.row_styles = Codec::read(&mut reader)?;
             if !reader.is_empty() {
-                base.conditional_formats = serde_json::from_str(reader.str()?)
-                    .map_err(|error| SnapshotError::new(error.to_string()))?;
+                base.conditional_formats = from_text(reader.str()?).map_err(SnapshotError::new)?;
             }
         }
         if !reader.is_empty() {
-            base.auto_filters = serde_json::from_str(reader.str()?)
-                .map_err(|error| SnapshotError::new(error.to_string()))?;
+            base.auto_filters = from_text(reader.str()?).map_err(SnapshotError::new)?;
         }
         if !reader.is_empty() {
             let defaults = Vec::<(Option<f64>, Option<u32>)>::read(&mut reader)?;
@@ -1423,8 +1420,8 @@ impl WorkbookAuthority {
             decode_cell_format_entry(&key, &payload)?;
         }
         for sheet in &model.sheets {
-            check_hyperlink_state_size(&encode_hyperlinks(&sheet.hyperlinks)?)?;
-            check_chart_state_size(&encode_charts(&sheet.charts)?)?;
+            check_hyperlink_state_size(&to_text(&sheet.hyperlinks))?;
+            check_chart_state_size(&to_text(&sheet.charts))?;
         }
         Ok(())
     }
@@ -2352,7 +2349,7 @@ impl WorkbookAuthority {
             if restored == own {
                 continue;
             }
-            let read = |json: &str| serde_json::from_str::<Vec<ConditionalFormatting>>(json).ok();
+            let read = |json: &str| from_text::<Vec<ConditionalFormatting>>(json).ok();
             if let (Some(restored), Some(original)) = (read(&restored), read(&own))
                 && xlsx_parse::keeps_source_conditional_formats(&restored, &original)
             {
@@ -2426,7 +2423,7 @@ impl WorkbookAuthority {
                 let current = restored_formats.entry(restored.clone()).or_insert_with(|| {
                     match catalog.get(&txn, &restored) {
                         Some(Out::Any(Any::String(payload))) => {
-                            serde_json::from_str::<CellFormat>(&payload).ok()
+                            from_text::<CellFormat>(&payload).ok()
                         }
                         _ => None,
                     }
@@ -2463,6 +2460,7 @@ impl WorkbookAuthority {
         {
             return false;
         }
+        drop(incoming);
         let seeds = self.seed_clients(&known);
         let doc = Doc::with_client_id(self.client_id());
         if hydrate_doc(&doc, update).is_err() {
@@ -2580,6 +2578,7 @@ impl WorkbookAuthority {
         let known = staged_doc.transact().state_vector();
         let (held_back, applied_deletes) = match hold_back_unreachable_v1(bytes, &layout, &known) {
             Some(reachable) => {
+                drop(incoming);
                 let reachable =
                     decode_local_update_v1(&reachable).map_err(AuthorityError::InvalidUpdate)?;
                 (true, apply_remote(&staged_doc, reachable)?)
@@ -2594,7 +2593,6 @@ impl WorkbookAuthority {
         {
             return Err(AuthorityError::InvalidState(error));
         }
-        let after = staged.encode_state_as_update_v1();
         let integrated = staged.doc.transact().encode_diff_v1(&before_vector);
         let after_vector = staged.doc.transact().state_vector();
         let state_vector_entries = after_vector.len();
@@ -2613,13 +2611,17 @@ impl WorkbookAuthority {
                 };
                 if effective {
                     let dormant_names = staged.dormant_defined_names(&structure.sheet_keys)?;
+                    let state = staged
+                        .doc
+                        .transact()
+                        .encode_diff_v1(&StateVector::default());
                     return Ok(StagedUpdate {
                         commit_update: integrated.clone(),
                         dormant_names,
                         effective: true,
                         model,
                         pending: true,
-                        state_bytes: after.len(),
+                        state_bytes: state.len(),
                         state_vector_entries,
                         structure,
                         update: integrated,
@@ -2644,6 +2646,7 @@ impl WorkbookAuthority {
                 update: Update::EMPTY_V1.to_vec(),
             });
         }
+        let state_bytes = staged.encode_state_as_update_v1().len();
         let (model, structure) = staged
             .strict_materialize()
             .map_err(AuthorityError::InvalidState)?;
@@ -2660,7 +2663,7 @@ impl WorkbookAuthority {
             effective,
             model,
             pending,
-            state_bytes: after.len(),
+            state_bytes,
             state_vector_entries,
             structure,
             update: integrated,
@@ -3201,10 +3204,8 @@ impl WorkbookAuthority {
         let (model, structure) = self.materialize_internal(false)?;
         let mut features = BTreeMap::new();
         for (key, sheet) in structure.sheet_keys.iter().zip(&model.sheets) {
-            let hyperlinks = serde_json::to_string(&sheet.hyperlinks)
-                .map_err(|error| format!("cannot encode sheet hyperlinks: {error}"))?;
-            let charts = serde_json::to_string(&sheet.charts)
-                .map_err(|error| format!("cannot encode sheet charts: {error}"))?;
+            let hyperlinks = to_text(&sheet.hyperlinks);
+            let charts = to_text(&sheet.charts);
             features.insert(
                 key.clone(),
                 (
@@ -3971,13 +3972,9 @@ impl WorkbookAuthority {
                 for key in conditional_formats.union(&auto_filters) {
                     let (sheet_map, sheet_model) =
                         sheet_parts_by_key(&sheets, &txn, &keys, model, key)?;
-                    let json = serde_json::to_string(&sheet_model.conditional_formats).map_err(
-                        |error| format!("cannot encode sheet conditional formats: {error}"),
-                    )?;
-                    sheet_map.try_update(&mut txn, CONDITIONAL_FORMATS, json);
-                    let json = serde_json::to_string(&sheet_model.auto_filter)
-                        .map_err(|error| format!("cannot encode sheet auto filter: {error}"))?;
-                    sheet_map.try_update(&mut txn, AUTO_FILTER, json);
+                    let formats = to_text(&sheet_model.conditional_formats);
+                    sheet_map.try_update(&mut txn, CONDITIONAL_FORMATS, formats);
+                    sheet_map.try_update(&mut txn, AUTO_FILTER, to_text(&sheet_model.auto_filter));
                 }
             }
             for (key, frame) in chart_anchors {
@@ -4557,6 +4554,7 @@ fn decode_update_layout_v1(bytes: &[u8], local: bool) -> Result<(Update, UpdateL
     if local {
         decoder.max_blocks = bytes.len();
         decoder.max_values = bytes.len();
+        decoder.max_map_entries = bytes.len();
         decoder.max_delete_ranges = bytes.len();
     }
     decoder.layout = Some(UpdateLayout::default());
@@ -4569,6 +4567,7 @@ fn decode_local_update_v1(bytes: &[u8]) -> Result<Update, String> {
     let mut decoder = CheckedDecoderV1::new_update(bytes);
     decoder.max_blocks = bytes.len();
     decoder.max_values = bytes.len();
+    decoder.max_map_entries = bytes.len();
     decoder.max_delete_ranges = bytes.len();
     decode_checked_update(&mut decoder)
 }
@@ -4651,6 +4650,8 @@ struct CheckedDecoderV1<'a> {
     layout: Option<UpdateLayout>,
     max_blocks: usize,
     max_values: usize,
+    /// Maps and their entries: each costs many times its bytes, and no workbook content is one.
+    max_map_entries: usize,
     max_delete_ranges: usize,
     clock: Option<u32>,
     delete_clock: Option<u32>,
@@ -4664,6 +4665,7 @@ struct CheckedDecoderV1<'a> {
     any_block_len: u32,
     declared_any_items: usize,
     decoded_any_values: usize,
+    decoded_map_entries: usize,
     delete_clients_remaining: u32,
     delete_ranges_remaining: u32,
     total_delete_ranges: usize,
@@ -4677,7 +4679,8 @@ impl<'a> CheckedDecoderV1<'a> {
             remaining: bytes.len(),
             layout: None,
             max_blocks: MAX_UPDATE_BLOCKS,
-            max_values: MAX_UPDATE_VALUES,
+            max_values: MAX_UPDATE_VALUES + bytes.len() / UPDATE_BYTES_PER_VALUE,
+            max_map_entries: MAX_UPDATE_VALUES,
             max_delete_ranges: MAX_UPDATE_DELETE_RANGES,
             clock: None,
             delete_clock: None,
@@ -4691,6 +4694,7 @@ impl<'a> CheckedDecoderV1<'a> {
             any_block_len: 0,
             declared_any_items: 0,
             decoded_any_values: 0,
+            decoded_map_entries: 0,
             delete_clients_remaining: 0,
             delete_ranges_remaining: 0,
             total_delete_ranges: 0,
@@ -4968,10 +4972,12 @@ impl<'a> CheckedDecoderV1<'a> {
             119 => Any::String(Arc::from(self.read_string()?)),
             118 => {
                 let len = self.read_var_usize_checked()?;
-                if len > self.remaining
-                    || len > self.max_values.saturating_sub(self.decoded_any_values)
-                {
+                if len > self.remaining {
                     return Err(decode_error("update map length exceeds its payload"));
+                }
+                self.decoded_map_entries += len + 1;
+                if self.decoded_map_entries > self.max_map_entries {
+                    return Err(decode_error("update contains too many values"));
                 }
                 let mut map = HashMap::new();
                 map.try_reserve(len)?;
@@ -4983,10 +4989,12 @@ impl<'a> CheckedDecoderV1<'a> {
             }
             117 => {
                 let len = self.read_var_usize_checked()?;
-                if len > self.remaining
-                    || len > self.max_values.saturating_sub(self.decoded_any_values)
-                {
+                if len > self.remaining {
                     return Err(decode_error("update array length exceeds its payload"));
+                }
+                self.declared_any_items += len;
+                if self.declared_any_items > self.max_values {
+                    return Err(decode_error("update contains too many values"));
                 }
                 let mut values = Vec::new();
                 values.try_reserve(len)?;
@@ -5603,26 +5611,21 @@ fn sync_sheet_frame(
         sheet_map.try_update(txn, COL_STYLES, Any::Array(columns.into()));
     }
     sheet_map.try_update(txn, FREEZE_PANE, freeze_pane_to_any(sheet.freeze_pane));
-    let hyperlinks = encode_hyperlinks(&sheet.hyperlinks)?;
-    sheet_map.try_update(txn, HYPERLINKS, hyperlinks);
+    sheet_map.try_update(txn, HYPERLINKS, to_text(&sheet.hyperlinks));
     clear_hyperlink_edits(sheet_map, txn);
     sync_data_validations(txn, sheet_map, sheet)?;
     if !collaborative && (sheet.auto_filter.is_some() || sheet_map.get(txn, AUTO_FILTER).is_some())
     {
-        let json = serde_json::to_string(&sheet.auto_filter)
-            .map_err(|error| format!("cannot encode sheet auto filter: {error}"))?;
-        sheet_map.try_update(txn, AUTO_FILTER, json);
+        sheet_map.try_update(txn, AUTO_FILTER, to_text(&sheet.auto_filter));
     }
     if !collaborative
         && (!sheet.conditional_formats.is_empty()
             || sheet_map.get(txn, CONDITIONAL_FORMATS).is_some())
     {
-        let conditional_formats = serde_json::to_string(&sheet.conditional_formats)
-            .map_err(|error| format!("cannot encode sheet conditional formats: {error}"))?;
+        let conditional_formats = to_text(&sheet.conditional_formats);
         sheet_map.try_update(txn, CONDITIONAL_FORMATS, conditional_formats);
     }
-    let charts = encode_charts(&sheet.charts)?;
-    sheet_map.try_update(txn, CHARTS, charts);
+    sheet_map.try_update(txn, CHARTS, to_text(&sheet.charts));
     sheet_map.try_update(txn, MERGES, merges_to_any(&sheet.merges));
     clear_merge_edits(sheet_map, txn);
     sheet_map.try_update(txn, NAME, name);
@@ -5690,9 +5693,7 @@ fn sync_chart_anchor(
         return Err(format!("sheet does not store chart {frame}"));
     };
     held.anchor = moved.anchor;
-    let charts = serde_json::to_string(&stored)
-        .map_err(|error| format!("cannot encode sheet charts: {error}"))?;
-    sheet_map.try_update(txn, CHARTS, charts);
+    sheet_map.try_update(txn, CHARTS, to_text(&stored));
     Ok(())
 }
 
@@ -5769,7 +5770,7 @@ fn decode_cell_format_entry(key: &str, payload: &str) -> Result<StoredCellFormat
     if payload.len() > MAX_CELL_FORMAT_BYTES {
         return Err(format!("cell format {key} exceeds its size limit"));
     }
-    let stored = serde_json::from_str::<StoredCellFormat>(payload)
+    let stored = from_text::<StoredCellFormat>(payload)
         .map_err(|error| format!("invalid cell format {key}: {error}"))?;
     let (expected, canonical) = stored_format_entry(&stored)?;
     if key != expected || payload != canonical {
@@ -5994,8 +5995,7 @@ fn cell_format_entry(format: &CellFormat) -> Result<(String, String), String> {
 }
 
 fn stored_format_entry(stored: &StoredCellFormat) -> Result<(String, String), String> {
-    let payload = serde_json::to_string(stored)
-        .map_err(|error| format!("cannot encode cell format: {error}"))?;
+    let payload = to_text(stored);
     let digest = Sha256::digest(payload.as_bytes());
     Ok((format!("{digest:x}"), payload))
 }
@@ -6064,7 +6064,7 @@ fn migrate_pre_facet_formats(
             let payload = value
                 .cast::<String>()
                 .map_err(|_| format!("cell format {key} is not a string"))?;
-            let stored = serde_json::from_str::<StoredCellFormat>(&payload)
+            let stored = from_text::<StoredCellFormat>(&payload)
                 .map_err(|error| format!("invalid cell format {key}: {error}"))?;
             let (reading, _) = cell_format_entry(&stored.format)?;
             Ok((key.to_string(), reading))
@@ -7137,31 +7137,27 @@ impl PartialEq for FingerprintStyles<'_> {
     }
 }
 
-impl serde::Serialize for FingerprintStyles<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-
-        let mut state = serializer.serialize_struct(
-            "Stylesheet",
-            if self.indexed_colors.is_empty() { 6 } else { 7 },
-        )?;
-        state.serialize_field("fonts", &self.styles.fonts)?;
+/// The stored text of a stylesheet, as the release it is read for knew it.
+impl OldText for FingerprintStyles<'_> {
+    fn write_text(&self, out: &mut String) {
+        let mut record = Record::new(out);
+        record.field("fonts", &self.styles.fonts);
         if self.as_written {
-            state.serialize_field("fills", &self.styles.fills)?;
-            state.serialize_field("borders", &self.styles.borders)?;
+            record.field("fills", &self.styles.fills);
+            record.field("borders", &self.styles.borders);
         } else {
-            let fills: Vec<_> = self.styles.fills.iter().map(released_fill).collect();
-            state.serialize_field("fills", &fills)?;
-            let borders: Vec<_> = self.styles.borders.iter().map(released_border).collect();
-            state.serialize_field("borders", &borders)?;
+            let fills = self.styles.fills.iter().map(released_fill);
+            write_list(fills, record.named("fills"));
+            let borders = self.styles.borders.iter().map(released_border);
+            write_list(borders, record.named("borders"));
         }
-        state.serialize_field("cell_xfs", &*self.cell_xfs())?;
-        state.serialize_field("num_fmts", &self.styles.num_fmts)?;
-        state.serialize_field("theme", &self.styles.theme)?;
+        record.field("cell_xfs", self.cell_xfs().as_ref());
+        record.field("num_fmts", &self.styles.num_fmts);
+        record.field("theme", &self.styles.theme);
         if !self.indexed_colors.is_empty() {
-            state.serialize_field("indexed_colors", self.indexed_colors)?;
+            record.field("indexed_colors", &self.indexed_colors);
         }
-        state.end()
+        record.end();
     }
 }
 
@@ -7477,8 +7473,7 @@ impl<'a> FingerprintBuilder<'a> {
         }) {
             Some((_, index)) => *index,
             None => {
-                let bytes = serde_json::to_vec(&styles)
-                    .map_err(|error| format!("cannot fingerprint workbook base: {error}"))?;
+                let bytes = to_text(&styles).into_bytes();
                 let index = match self.style_bytes.iter().position(|known| *known == bytes) {
                     Some(index) => index,
                     None => {
@@ -7826,15 +7821,8 @@ fn fingerprint_client_id(fingerprint: &str) -> Option<u64> {
     Some(client_id_of_digest(head))
 }
 
-fn sheet_json<T: Serialize>(
-    needed: bool,
-    value: &T,
-    what: &str,
-) -> Result<Option<Vec<u8>>, String> {
-    needed
-        .then(|| serde_json::to_vec(value))
-        .transpose()
-        .map_err(|error| format!("cannot fingerprint sheet {what}: {error}"))
+fn sheet_text(needed: bool, value: &impl OldText) -> Option<String> {
+    needed.then(|| to_text(value))
 }
 
 /// Where fingerprint bytes go: a hasher, or a buffer several hashers share.
@@ -10324,6 +10312,27 @@ mod tests {
     }
 
     #[test]
+    fn a_replica_reads_its_own_state_above_the_limits_for_others() {
+        for (count, value) in [(1_600_000, &[126][..]), (1_000_001, &[118, 0])] {
+            let mut update = vec![1, 1, 7, 0, 0x28, 1, 4];
+            update.extend_from_slice(b"meta");
+            update.extend_from_slice(&[1, b'x', 1, 117]);
+            let mut length = count;
+            while length >= 0x80 {
+                update.push(length as u8 | 0x80);
+                length >>= 7;
+            }
+            update.push(length as u8);
+            update.extend(std::iter::repeat_n(value, count).flatten());
+            update.push(0);
+            assert!(decode_local_update_v1(&update).is_ok());
+            assert!(decode_update_layout_v1(&update, true).is_ok());
+            assert!(decode_update_v1(&update).is_err());
+            assert!(decode_update_layout_v1(&update, false).is_err());
+        }
+    }
+
+    #[test]
     fn large_local_workbooks_stage_edits_and_restore_checkpoints() {
         let mut sheet = Sheet::new("Data");
         for row in 0..=(MAX_UPDATE_VALUES / 5) as u32 {
@@ -10342,16 +10351,9 @@ mod tests {
         let mut authority = WorkbookAuthority::from_model_with_client_id(&model, 11).unwrap();
         let peer = WorkbookAuthority::from_model_with_client_id(&model, 12).unwrap();
         let snapshot = authority.encode_state_as_update_v1();
-        assert!(decode_update_v1(&snapshot).is_err());
-        assert!(matches!(
-            peer.snapshot_replacement(&snapshot),
-            SnapshotAdoption::NotApplicable
-        ));
         assert!(authority.materialize().unwrap() == model);
-        assert!(matches!(
-            peer.stage_updates_v1(&[&snapshot], None),
-            Err(AuthorityError::InvalidUpdate(_))
-        ));
+        let same = peer.stage_updates_v1(&[&snapshot], None).unwrap();
+        assert!(!same.effective && same.model == model);
         let checkpoint = authority.checkpoint();
 
         let at = CellRef::new(0, 0);

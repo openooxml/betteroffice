@@ -148,32 +148,21 @@ fn bounded_snapshot(workbook: &Workbook) -> Result<Workbook, betteroffice_xlsx::
 }
 
 #[test]
-fn oversized_row_styles_refuse_peer_state_without_changing_the_receiver() {
-    use betteroffice_xlsx::{CalculationOptions, Error};
+fn a_colleague_joins_a_sheet_of_333_335_styled_rows() {
+    use betteroffice_xlsx::CalculationOptions;
 
     let bytes = package(333_335);
-    let peer_a = Workbook::open_collaborative(&bytes, 101).unwrap();
+    let mut peer_a = Workbook::open_collaborative(&bytes, 101).unwrap();
     let mut peer_b = Workbook::open_collaborative(&bytes, 102).unwrap();
-    let model = peer_b.model().clone();
-    let state = peer_b.encode_state_as_update_v1();
-    let history = peer_b.history_state();
+    edit_heading(&mut peer_a, "From a colleague");
 
-    match peer_b.apply_update_v1(
-        &peer_a.encode_state_as_update_v1(),
-        CalculationOptions::default(),
-    ) {
-        Err(Error::InvalidUpdate(message)) => assert!(
-            matches!(
-                message.as_str(),
-                "update contains too many values" | "update array length exceeds its payload"
-            ),
-            "unexpected update refusal: {message}"
-        ),
-        other => panic!("expected InvalidUpdate, got {other:?}"),
-    }
-    assert_eq!(peer_b.model(), &model);
-    assert_eq!(peer_b.encode_state_as_update_v1(), state);
-    assert_eq!(peer_b.history_state(), history);
+    peer_b
+        .apply_update_v1(
+            &peer_a.encode_state_as_update_v1(),
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(peer_b.model(), peer_a.model());
     edit_heading(&mut peer_b, "Still usable");
 }
 

@@ -7,8 +7,13 @@ const root = resolve(import.meta.dir, '../../..');
 
 interface Call { method: string; with: unknown[]; answer?: unknown }
 
-/** What each opened document names anew. Of a cursor the file only says that there is one. */
-const own = { docx: ['version', 'match', 'ref', 'refs'], xlsx: ['version', 'cell'], pptx: ['version', 'match'] };
+/** What each opened document names anew. Of a cursor, the
+ * size of a file and the report on its structure the file only says that there is one. */
+const own = {
+  docx: ['version', 'match', 'ref', 'refs', 'anchor', 'firstParagraph', 'lastParagraph'],
+  xlsx: ['version', 'cell'],
+  pptx: ['version', 'match'],
+};
 
 /** Puts what an earlier call answered at `/1/matches/0/ref` in the place of `{ "$": "/1/matches/0/ref" }`. */
 function filled(value: unknown, answers: unknown[]): unknown {
@@ -18,7 +23,12 @@ function filled(value: unknown, answers: unknown[]): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, filled(one, answers)]));
 }
 
-for (const [format, name] of [['docx', 'docx'], ['docx', 'docx-table'], ['xlsx', 'xlsx'], ['xlsx', 'xlsx-table'], ['xlsx', 'xlsx-no-results'], ['pptx', 'pptx']] as const) {
+const files = [
+  ['docx', 'docx'], ['docx', 'docx-table'], ['docx', 'docx-comments'], ['xlsx', 'xlsx'], ['xlsx', 'xlsx-table'], ['xlsx', 'xlsx-no-results'],
+  ['pptx', 'pptx'], ['pptx', 'pptx-comments'],
+] as const;
+
+for (const [format, name] of files) {
   // crates/betteroffice-agents/tests/npm_answers.rs asks the crate the same.
   test(`the answers that the Rust crate is held to are those of this package: ${name}`, async () => {
     const path = resolve(root, `crates/betteroffice-agents/tests/npm/${name}.json`);
@@ -41,9 +51,12 @@ for (const [format, name] of [['docx', 'docx'], ['docx', 'docx-table'], ['xlsx',
       // stays, and a text that begins with '…' gets one more.
       const told = (value: unknown, key = '', within = {}): unknown => {
         if (Array.isArray(value)) return value.map(one => told(one, key));
+        if (key === 'structure' && value) return '…';
         if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, told(one, key, value)]));
-        if (value == null || key === 'nextCursor') return value && '…';
-        const named = own[format].includes(key) || key === 'id' && 'status' in within;
+        if (value == null || key === 'nextCursor' || key === 'bytes') return value && '…';
+        // The ID of a comment made here; one of the file ends with its ID there.
+        const made = typeof value === 'string' && /^comment:\d+:\d+$/u.test(value);
+        const named = made || own[format].includes(key) || key === 'id' && 'status' in within;
         if (!named || typeof value === 'string' && given.includes(JSON.stringify(value))) {
           return typeof value === 'string' && value.startsWith('…') ? `…${value}` : value;
         }

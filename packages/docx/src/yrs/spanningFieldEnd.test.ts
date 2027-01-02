@@ -344,24 +344,24 @@ const notedTable = (...cells: string[]) =>
   '<w:commentRangeStart w:id="3"/>' + paragraph(textRun('Noted')) + '<w:commentRangeEnd w:id="3"/>' +
   paragraph('<w:r><w:commentReference w:id="3"/></w:r>') +
   `<w:tbl><w:tblGrid>${'<w:gridCol w:w="2400"/>'.repeat(cells.length)}</w:tblGrid><w:tr>${cells.map((cell) => `<w:tc>${paragraph(textRun(cell))}</w:tc>`).join('')}</w:tr></w:tbl>`;
-for (const [name, beside, edit] of [
-  ['deleting a contents line', paragraph(fieldStart('TOC \\h') + entry(1, 'ENTRYONE', PAGE_MARKERS[0])) +
+for (const [name, rest, beside, edit] of [
+  ['deleting a contents line', 'written anew', paragraph(fieldStart('TOC \\h') + entry(1, 'ENTRYONE', PAGE_MARKERS[0])) +
     `<w:p w14:paraId="10000008">${entry(2, ENTRY_TWO, PAGE_MARKERS[1])}</w:p>` + paragraph(fieldChar('end')),
   (session: YrsSession) => expect(session.applyEdits({
     expectVersion: session.version(),
     steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000008', lastParaId: '10000008' }],
   }).ok).toBe(true)],
-  ['shading a cell', notedTable('Cell'), (session: YrsSession) => {
+  ['shading a cell', 'kept', notedTable('Cell'), (session: YrsSession) => {
     const cell = { story: 'body', tableIndex: 0, row: 0, column: 0 };
     session.setCellShading({ anchor: cell, head: cell }, 'FFEE00');
   }],
-  ['merging two cells', notedTable('Left', 'Right'), (session: YrsSession) => {
+  ['merging two cells', 'kept', notedTable('Left', 'Right'), (session: YrsSession) => {
     const anchor = { story: 'body', tableIndex: 0, row: 0, column: 0 };
     session.mergeCells({ anchor, head: { ...anchor, column: 1 } });
     expect(session.paragraphSavePlan().splicedParts?.flatMap(({ tablePatches }) => tablePatches ?? [])).toHaveLength(1);
   }],
 ] as const) {
-  test(`${name} keeps an untouched field code spanning paragraphs when the short save is refused`, async () => {
+  test(`${name} keeps an untouched field code spanning paragraphs, with the rest of the part ${rest}`, async () => {
     const untouched = paragraph('<w:proofErr w:type="spellStart"/>' + textRun('Untouched') + '<w:proofErr w:type="spellEnd"/>');
     const source = untouched + spanningCode + beside + paragraph(textRun('Last'));
     const xml = await editAndSave(
@@ -371,7 +371,8 @@ for (const [name, beside, edit] of [
         expect(session.paragraphSavePlan().splicedParts?.map(({ part }) => part)).toContain(DOCUMENT_PART);
       },
     );
-    expect(xml).not.toContain('<w:proofErr');
+    expect(xml.includes(untouched)).toBe(rest === 'kept');
+    expect(xml.includes('<w:proofErr')).toBe(rest === 'kept');
     expect(xml).toContain(spanningCode);
   }, 30_000);
 }

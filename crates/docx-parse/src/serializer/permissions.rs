@@ -9,12 +9,14 @@ use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescape
 
 use super::context::RecordedParagraphs;
 use super::paragraph_ids::{S13SplicedPart, S13StayedUnits, S13WrittenParagraph};
-use super::splice::{POSITIONED, paragraph_span};
+use super::splice::{POSITIONED, holds_whole_permissions, paragraph_span};
 
 mod by_letter;
 mod joint;
+mod reach;
 
 pub(crate) use joint::marks_at_joints;
+pub(crate) use reach::{beside_lines, for_columns, opened, outside, without};
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
 
@@ -120,7 +122,9 @@ pub(crate) fn keep(
 /// source paragraph takes, as one text, that paragraph and the removed ones whose nearest
 /// written paragraph it is (the one before them, else after), and places their markers in
 /// itself and the paragraphs written without a source paragraph that follow it, before the
-/// next one written from one. Paragraphs of groups without markers are not read.
+/// next one written from one. Paragraphs of groups without markers are not read. A range that
+/// lies whole in the removed cells of one table goes with them, and a deleted table leaves the
+/// other markers in its place.
 fn placements(
     source: &str,
     part: &S13SplicedPart,
@@ -137,7 +141,26 @@ fn placements(
     };
     let written: BTreeSet<u32> = recorded.written.keys().copied().collect();
     let mut taken: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let tables = super::table_splice::patched_paragraphs(source, &part.table_patches)?;
+    let gone: Vec<_> = tables
+        .into_iter()
+        .filter(|(table, deleted)| {
+            let removed = part
+                .removed
+                .iter()
+                .filter(|ordinal| table.contains(ordinal));
+            *deleted
+                || holds_whole_permissions(
+                    &removed
+                        .filter_map(|&ordinal| xml(ordinal))
+                        .collect::<String>(),
+                )
+        })
+        .collect();
     for &ordinal in &part.removed {
+        if gone.iter().any(|(table, _)| table.contains(&ordinal)) {
+            continue;
+        }
         let taker = written
             .range(..ordinal)
             .next_back()

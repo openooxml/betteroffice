@@ -1819,6 +1819,32 @@ test('worker property queries and section mutations preserve versions undo layou
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('different even pages are saved in the settings, also after undo, redo and earlier saves', async () => {
+  const { client } = await openWorker();
+  try {
+    const settings = async () => {
+      const parts = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+      const text = (path: string) => new TextDecoder().decode(parts[path]);
+      expect(text('word/document.xml')).not.toContain('evenAndOddHeaders');
+      return text('word/settings.xml');
+    };
+    const version = (await client.documentRead({ kind: 'properties', target: { kind: 'section', section: 'final' } })).version;
+    expect(await settings()).not.toContain('evenAndOddHeaders');
+    expect((await client.edit(intent(1, 0, 'setSectionProperties', {
+      section: 'final', patch: { evenAndOddHeaders: true }, expectVersion: version,
+    }))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).toContain('<w:evenAndOddHeaders/>');
+    expect((await client.edit(intent(2, 1, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).not.toContain('evenAndOddHeaders');
+    expect((await client.edit(intent(3, 2, 'redo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).toContain('<w:evenAndOddHeaders/>');
+    const { parseDocx } = await import('../docx/parser');
+    const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+    expect(reopened.package.settings?.evenAndOddHeaders).toBe(true);
+    expect(reopened.package.document.finalSectionProperties?.evenAndOddHeaders).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 const NOTE_BODY = '<w:p w14:paraId="00000001"><w:r><w:t>First text</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="00000002"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p w14:paraId="00000003"><w:r><w:t>Last text</w:t></w:r></w:p>';
 const LEADING_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
 
@@ -7632,7 +7658,7 @@ test('a selection that reaches over a control locked against deletion takes no s
       const [first, last] = [engine.paragraphs('body')[0]!, engine.paragraphs('body').at(-1)!], before = engine.storySegments('body');
       const selection = { anchor: { story: 'body', paraId: first.paraId, offset: 0 }, focus: { story: 'body', paraId: last.paraId, offset: last.text.length } };
       const refused = await client.edit(intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
-      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the selection holds a locked content control' });
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
       expect(engine.storySegments('body')).toEqual(before);
     } finally { client.destroy(); }
   }

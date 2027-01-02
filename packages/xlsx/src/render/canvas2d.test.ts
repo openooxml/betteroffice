@@ -1,6 +1,7 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import fixture from '../../test-fixtures/path-backend-agreement.json';
 import type { DisplayList, GeometryPathCommand, ImageCmd, PatternType, TextCmd } from '../display-list/types';
+import { keepQuarterTurn } from '../../../../shared/cameraTag';
 import { paintDisplayList, type PaintOptions } from './canvas2d';
 import { PATTERN_MASKS } from './patterns';
 import wrapFixture from '../../../../crates/xlsx-render/tests/fixtures/text-wrap-agreement.json';
@@ -716,6 +717,7 @@ describe('Canvas2D text runs', () => {
     const calls: unknown[][] = [];
     const fills: Fill[] = [];
     const measures: string[] = [];
+    const measuredToward: unknown[] = [];
     const state: Record<string, unknown> = { canvas };
     const context = new Proxy(state, {
       get(target, property) {
@@ -723,6 +725,7 @@ describe('Canvas2D text runs', () => {
         if (property === 'measureText') {
           return (value: string) => {
             measures.push(value);
+            measuredToward.push(target.direction);
             return { width: measure(value, String(target.font)) };
           };
         }
@@ -746,7 +749,7 @@ describe('Canvas2D text runs', () => {
       commands: cmds.map((cmd) => ({ ...base, ...cmd }) as TextCmd),
     }, 1);
     const fonts = calls.filter((call) => call[0] === 'set' && call[1] === 'font').map((call) => call[2]);
-    return { calls, fills, measures, fonts };
+    return { calls, fills, measures, measuredToward, fonts };
   }
 
   it('paints a command without runs with the calls it made before', () => {
@@ -945,7 +948,84 @@ describe('Canvas2D text runs', () => {
     expect(rich).toEqual(plain);
   });
 
-  it('paints right-to-left text as without runs', () => {
+  it('sets the pieces of right-to-left text in the order they are seen, each in its own direction', () => {
+    const plain = (start: number, end: number, bidiLevel: number) => ({ start, end, bidiLevel });
+    const red = { start: 4, end: 5, bidiLevel: 1, color: '#ff0000' };
+    const runs = [plain(0, 3, 0), plain(3, 4, 1), red, plain(5, 6, 1), plain(6, 9, 0)];
+    for (const [align, left] of [['left', 10], ['center', 10 - 4.5 * px / 2], ['right', 10 - 4.5 * px]] as const) {
+      const { calls, fills } = record({ text: 'ab אבג cd', align, runs });
+      const at = (letters: number) => expect.closeTo(left + letters * px / 2, 5);
+      expect(fills.map(({ text, x, fillStyle }) => [text, x, fillStyle])).toEqual([
+        ['ab ', at(0), '#000000'], ['א', at(5), '#000000'], ['ב', at(4), '#ff0000'], ['ג', at(3), '#000000'], [' cd', at(6), '#000000'],
+      ]);
+      expect(calls.filter(([, name]) => name === 'direction').map(([, , value]) => value)).toEqual(['ltr', 'rtl', 'rtl', 'rtl', 'ltr']);
+    }
+    const number = record({ text: 'א 12 ב', runs: [plain(0, 2, 1), { ...plain(2, 4, 2), color: '#ff0000' }, plain(4, 6, 1)] }).fills;
+    expect(number.map(({ text, x }) => [text, x])).toEqual([
+      ['א ', expect.closeTo(10 + 2 * px, 5)], ['12', expect.closeTo(10 + px, 5)], [' ב', expect.closeTo(10, 5)],
+    ]);
+  });
+
+  it('keeps Arabic letters joined where their style changes', () => {
+    const texts = (text: string, at: number) => record({ text, runs: [
+      { start: 0, end: at, bidiLevel: 1, color: '#ff0000' }, { start: at, end: text.length, bidiLevel: 1 },
+    ] }).fills.map((fill) => fill.text);
+    expect(texts('مرحبا', 3)).toEqual(['مرح\u200d', 'ح\u200dبا']);
+    expect(texts('مرحبا', 2)).toEqual(['مر', 'حبا']);
+    expect(texts('بَب', 2)).toEqual(['بَ\u200d', 'بَ\u200dب']);
+    expect(texts('بب بب', 2)).toEqual(['بب', ' بب']);
+    expect(texts('שלום', 2)).toEqual(['של', 'ום']);
+  });
+
+  it('measures the letters of a line joined, as it paints them, to find where it breaks', () => {
+    const runs = [{ start: 0, end: 1, bidiLevel: 1, color: '#ff0000' }, { start: 1, end: 2, bidiLevel: 1 }];
+    const wrap = { width: 3 * px / 2, lineHeight: 16, valign: 'top' } as const;
+    const { fills, measures } = record({ text: 'بب', runs, wrap });
+    expect(fills.map(({ text }) => text)).toEqual(['ب\u200d', 'ب\u200dب']);
+    expect(fills[0]!.y).toBe(fills[1]!.y);
+    expect(measures).not.toContain('ب');
+  });
+
+  it('keeps letters turned round that a control in the text turns', () => {
+    const texts = (text: string, bidiLevel: number) => record({ text, runs: [
+      { start: 0, end: 1, bidiLevel: 0 }, { start: 1, end: 4, bidiLevel, color: '#ff0000' }, { start: 4, end: 5, bidiLevel: 0 },
+    ] }).fills.map((fill) => fill.text);
+    expect(texts('\u202eabc\u202c', 1)).toContain('\u202eabc\u202c');
+    expect(texts('\u202dאבג\u202c', 2)).toContain('\u202dאבג\u202c');
+    expect(texts('א12 ', 2)).toContain('12 ');
+  });
+
+  it('tells the direction of a right-to-left piece without a letter of its own', () => {
+    const { fills } = record({ text: 'א(ב 12', runs: [
+      { start: 0, end: 1, bidiLevel: 1 }, { start: 1, end: 2, bidiLevel: 1, color: '#ff0000' },
+      { start: 2, end: 4, bidiLevel: 1 }, { start: 4, end: 6, bidiLevel: 2 },
+    ] });
+    expect(fills.map(({ text }) => text)).toEqual(['א', '(\u200f', 'ב ', '12']);
+  });
+
+  it('keeps the letter a piece joins with out of sight and out of its width', () => {
+    const { calls, fills, measures, measuredToward } = record({ text: 'مرحبا', runs: [
+      { start: 0, end: 3, bidiLevel: 1, color: '#ff0000' }, { start: 3, end: 5, bidiLevel: 1, underline: true },
+    ] });
+    expect(fills.map(({ x }) => x)).toEqual([expect.closeTo(10 + px, 5), expect.closeTo(10, 5)]);
+    expect(measures).toEqual(['مرح\u200d', 'ح\u200dبا', 'ح\u200d']);
+    expect(measuredToward).toEqual(['rtl', 'rtl', 'rtl']);
+    const clips = calls.filter(([name]) => name === 'rect').slice(2);
+    expect(clips).toEqual([['rect', expect.closeTo(10 - 4 * px, 5), expect.any(Number), expect.closeTo(5 * px, 5), expect.closeTo(8 * px, 5)]]);
+    const clip = calls.findIndex(([name], index) => name === 'clip' && calls[index + 1]?.[0] === 'fillText');
+    expect(calls.slice(clip, clip + 3).map(([name]) => name)).toEqual(['clip', 'fillText', 'restore']);
+  });
+
+  it('breaks right-to-left text into lines before it orders each of them', () => {
+    const runs = [{ start: 0, end: 3, bidiLevel: 1, color: '#ff0000' }, { start: 3, end: 8, bidiLevel: 1 }];
+    const wrap = { width: 2.6 * px, lineHeight: 16, valign: 'top' } as const;
+    const fills = record({ text: 'אב גד הו', runs, wrap }).fills.map(({ text, x, y }) => [text, x, y]);
+    expect(fills.map(([text]) => text).join('|')).toBe('אב |גד|הו');
+    expect(fills[0]![1]).toBeGreaterThan(fills[1]![1] as number);
+    expect(fills[2]![2]).toBeGreaterThan(fills[0]![2] as number);
+  });
+
+  it('paints right-to-left text whose runs carry no level as without runs', () => {
     for (const text of ['שלום עולם', 'abc אבג 123', 'مرحبا']) {
       expect(record({ text, runs: [redBold] }).calls).toEqual(record({ text }).calls);
     }
@@ -1154,6 +1234,25 @@ describe('Canvas2D images', () => {
     expect(sizes).toEqual([['a.png', { width: 160, height: 80 }], ['b.png', { width: 320, height: 160 }]]);
     expect(sized).toHaveLength(2);
     expect(paint((_assetId) => bitmap)).toEqual(sized);
+  });
+
+  it('turns a photo in a turned box by the box alone', () => {
+    const drawn: unknown[][] = [];
+    const context = {
+      setTransform() {}, clearRect() {}, beginPath() {}, clip() {}, rect() {}, save() {}, restore() {},
+      translate() {}, rotate() {}, scale() {}, transform: (...args: number[]) => { drawn.push(['transform', ...args]); },
+      drawImage: (...args: unknown[]) => { drawn.push(['drawImage', ...args.slice(5)]); },
+    };
+    const photo = keepQuarterTurn({ width: 200, height: 100 } as ImageBitmap, { orientation: 6, width: 200, height: 100 });
+    const paint = (turn: ImageCmd['turn']) => {
+      drawn.length = 0;
+      const command = { op: 'image', x: 10, y: 20, w: 40, h: 80, assetId: 'a', turn };
+      paintDisplayList(context as unknown as CanvasRenderingContext2D,
+        { width: 400, height: 300, commands: [command] } as DisplayList, 1, undefined, { resolveImage: () => photo });
+      return [...drawn];
+    };
+    expect(paint({ rotationDeg: 90 })).toEqual([['drawImage', -20, -40, 40, 80]]);
+    expect(paint(undefined).map(([name]) => name)).toEqual(['transform', 'drawImage']);
   });
 
   it('skips images when the host resolves none', () => {

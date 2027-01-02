@@ -9,7 +9,8 @@ use xlsx_model::{
 
 use crate::display_list::{DisplayList, DrawCmd, Rect, TextRun, TextRunBaseline, TextWrap};
 use crate::{
-    Viewport, build_display_list, build_display_list_with_text_runs, run_pieces, wrap_run_lines,
+    TextPiece, Viewport, build_display_list, build_display_list_with_text_runs, piece_places,
+    run_pieces, wrap_run_lines,
 };
 
 const VIEW: Viewport = Viewport {
@@ -210,7 +211,6 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
         ("G1", styled("ab", 3)),
         ("A3", styled("ab", 4)),
         ("C3", styled("ab", 5)),
-        ("E3", text("aב")),
         ("G3", Cell::default()),
     ]);
     workbook.styles.fonts.push(Font {
@@ -271,8 +271,189 @@ fn runs_are_dropped_where_the_painted_text_is_not_the_stored_string() {
         .iter()
         .filter(|command| matches!(command, DrawCmd::Text { .. }))
         .count();
-    assert_eq!(texts, 8);
+    assert_eq!(texts, 7);
     assert_eq!(built, plain);
+}
+
+/// Each run as its first and last UTF-16 offset, whether it is bold, and its level.
+fn levels(stored: &str, bold: std::ops::Range<u32>) -> Vec<(u32, u32, bool, Option<u8>)> {
+    let bytes = |unit: u32| {
+        let units = stored.encode_utf16().take(unit as usize);
+        String::from_utf16(&units.collect::<Vec<_>>())
+            .unwrap()
+            .len() as u32
+    };
+    let source = [rich_run(bytes(bold.start), bytes(bold.end), |style| {
+        style.bold = Some(true);
+    })];
+    let list = with_runs(&workbook(vec![("A1", text(stored))]), &[("A1", &source)]);
+    let runs = runs_of(&list, stored).iter();
+    runs.map(|run| (run.start, run.end, run.bold == Some(true), run.bidi_level))
+        .collect()
+}
+
+#[test]
+fn no_run_begins_inside_what_is_seen_as_one_character() {
+    let whole = [(0, 2, false, Some(1))];
+    assert_eq!(levels("ב\u{5bc}", 1..2), whole);
+    let next = [
+        (0, 3, false, Some(0)),
+        (3, 5, false, Some(1)),
+        (5, 6, true, Some(1)),
+    ];
+    assert_eq!(levels("ab ב\u{5bc}ג", 4..6), next);
+    let first = [(0, 3, true, Some(1)), (3, 4, false, Some(1))];
+    assert_eq!(levels("ب\u{64e}\u{651}ي", 0..1), first);
+    for (one, cut) in [
+        ("👨‍👩‍👧", 3),
+        ("🇩🇪", 2),
+        ("👍🏽", 2),
+        ("1\u{fe0f}\u{20e3}", 1),
+        ("e\u{301}", 1),
+    ] {
+        let stored = format!("א {one}");
+        let end = stored.encode_utf16().count() as u32;
+        let runs = levels(&stored, 2 + cut..end);
+        assert!(runs.iter().all(|&(_, _, bold, _)| !bold), "{one}: {runs:?}");
+        assert!(
+            runs.iter().all(|&(start, ..)| start <= 2),
+            "{one}: {runs:?}"
+        );
+        let whole = levels(&stored, 2..2 + cut);
+        assert_eq!(
+            whole.last().map(|run| (run.0, run.1, run.2)),
+            Some((2, end, true)),
+            "{one}"
+        );
+    }
+    let behind_a_break = levels("א\n\u{301}ב", 2..3);
+    assert!(
+        behind_a_break
+            .iter()
+            .any(|run| (run.0, run.1, run.2) == (2, 3, true))
+    );
+    let latin = levels("e\u{301}x", 1..3);
+    assert_eq!(latin, [(1, 3, true, None)]);
+}
+
+#[test]
+fn right_to_left_letters_in_a_cell_that_may_wrap_keep_their_styles() {
+    for stored in ["שלום\nעולם", "مرحبا بالعالم", "ab אב\ncd"] {
+        let first = stored.chars().next().unwrap().len_utf8() as u32;
+        let bold = [rich_run(0, first, |style| style.bold = Some(true))];
+        let list = with_runs(&wrapped_workbook(stored), &[("A1", &bold)]);
+        let cmd = command(&list, stored);
+        assert!(matches!(cmd, DrawCmd::Text { wrap: Some(_), .. }));
+        let pieces = run_pieces(cmd).unwrap();
+        assert!(pieces[0].bold && !pieces[1].bold, "{stored}: {pieces:?}");
+        assert_eq!(pieces[0].range, 0..first as usize);
+    }
+}
+
+#[test]
+fn pieces_begin_and_end_where_their_runs_do_in_any_order() {
+    let text = "a😀ב c";
+    for spans in [
+        vec![(0, 1), (1, 3), (3, 4)],
+        vec![(0, 2), (2, 9)],
+        vec![(3, 5), (0, 4), (5, 6)],
+        vec![(1, 1), (4, 2), (2, 3)],
+    ] {
+        let runs: Vec<_> = spans
+            .iter()
+            .map(|(start, end)| {
+                serde_json::json!({
+                    "start": start, "end": end, "bidiLevel": 0, "fontSize": 10 + start
+                })
+            })
+            .collect();
+        let command: DrawCmd = serde_json::from_value(serde_json::json!({
+            "op": "text", "x": 2.0, "y": 14.0, "text": text, "fontSize": 5.0, "color": "#000000",
+            "clip": { "x": 0.0, "y": 0.0, "w": 100.0, "h": 60.0 }, "align": "left", "runs": runs,
+        }))
+        .unwrap();
+        let DrawCmd::Text { runs, .. } = &command else {
+            unreachable!();
+        };
+        let mut expected = Vec::new();
+        let mut cursor = 0;
+        for run in runs {
+            let range = run.byte_range(text);
+            let start = range.start.max(cursor);
+            if range.end > start {
+                expected.extend([
+                    (cursor..start, 5.0),
+                    (start..range.end, run.font_size.unwrap()),
+                ]);
+                cursor = range.end;
+            }
+        }
+        expected.push((cursor..text.len(), 5.0));
+        expected.retain(|(range, _)| !range.is_empty());
+        let pieces = run_pieces(&command).unwrap();
+        let pieces: Vec<_> = pieces
+            .into_iter()
+            .map(|piece| (piece.range, piece.font_size))
+            .collect();
+        assert_eq!(pieces, expected, "{spans:?}");
+    }
+}
+
+#[test]
+fn a_text_with_right_to_left_letters_is_cut_where_its_direction_changes() {
+    let all = [
+        (0, 3, false, Some(0)),
+        (3, 4, false, Some(1)),
+        (4, 5, true, Some(1)),
+        (5, 6, true, Some(0)),
+        (6, 7, false, Some(0)),
+    ];
+    assert_eq!(levels("ab אב c", 4..6), all);
+    let number = [
+        (0, 2, false, Some(1)),
+        (2, 4, true, Some(2)),
+        (4, 6, false, Some(1)),
+    ];
+    assert_eq!(levels("א 12 ב", 2..4), number);
+    let lines = [
+        (0, 1, true, Some(1)),
+        (1, 3, false, Some(0)),
+        (3, 4, false, Some(1)),
+    ];
+    assert_eq!(
+        levels("א\n😀", 0..1),
+        [(0, 1, true, Some(1)), (1, 4, false, Some(0))]
+    );
+    assert_eq!(levels("א\nbא", 0..1), lines);
+    assert_eq!(levels("ab c", 0..1), [(0, 1, true, None)]);
+}
+
+#[test]
+fn the_pieces_of_a_line_stand_in_the_order_they_are_seen() {
+    let places = |levels: &[u8]| {
+        let piece = |&bidi_level| TextPiece {
+            range: 0..1,
+            font_family: None,
+            font_size: 11.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            underline_style: None,
+            strike: false,
+            color: "#000000".into(),
+            baseline: None,
+            bidi_level,
+        };
+        let pieces: Vec<_> = levels.iter().map(piece).collect();
+        let widths: Vec<_> = (0..levels.len()).map(|index| (1 << index) as f32).collect();
+        piece_places(&pieces, &widths, 100.0)
+    };
+    assert_eq!(places(&[0, 0, 0]), [100.0, 101.0, 103.0]);
+    assert_eq!(places(&[0, 1, 1, 0]), [100.0, 105.0, 101.0, 107.0]);
+    assert_eq!(places(&[1, 2, 2, 1]), [114.0, 108.0, 110.0, 100.0]);
+    assert_eq!(places(&[2, 1]), [102.0, 100.0]);
+    assert_eq!(places(&[2, 2]), [100.0, 101.0]);
+    assert!(places(&[]).is_empty());
 }
 
 #[test]
@@ -463,6 +644,7 @@ fn a_hyperlink_cell_keeps_its_own_font() {
             strike: Some(true),
             color: Some("#ff0000".into()),
             baseline: Some(TextRunBaseline::Superscript),
+            bidi_level: None,
         }]
     );
     let plain = build_display_list(&workbook, SheetId(0), &VIEW).unwrap();

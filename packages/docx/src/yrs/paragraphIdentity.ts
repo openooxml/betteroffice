@@ -161,7 +161,7 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
     sectionOnly?: number[];
     paragraphPatches?: ParagraphPatchV1[];
     legacyParagraphs?: LegacyParagraphV1[];
-    tablePatches?: Array<{ ordinal: number; before: unknown; after: unknown }>;
+    tablePatches?: Array<{ ordinal: number; before: unknown; after: unknown; whole?: boolean; rowPlan?: boolean }>;
     inserted?: Array<{ before: number } | { after: number }>;
     removed?: number[];
     replaced?: Array<[number, string]>;

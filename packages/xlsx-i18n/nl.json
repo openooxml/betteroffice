@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Kan deze werkmap niet openen",
     "openErrorDescription": "Het bestand is mogelijk beschadigd, of gebruikt iets dat deze editor nog niet kan lezen.",
+    "joinError": "Kan niet deelnemen aan de gedeelde werkmap",
+    "joinErrorDescription": "Het bestand zelf is in orde, maar de wijzigingen van de anderen konden niet worden geladen. Vraag een van hen om u een kopie te sturen.",
     "stoppedError": "De editor heeft een probleem ondervonden",
     "stoppedErrorDescription": "Open de werkmap opnieuw om verder te bewerken.",
     "recoveryDescription": "Bewerken is niet beschikbaar. Download de herstelde werkmap om uw wijzigingen te behouden.",

@@ -235,6 +235,7 @@ export {
   type DocxSavedParagraph,
   type DocxSessionSave,
 } from './saveYrsDocx';
+export { withUsualPartNames } from '../docx/usualPartNames';
 export { headerFooterDisplayRIds, headerFooterStory, sessionSourcePackage } from './sessionInternals';
 export { PeerMetadataError, peerMetadataTags } from './peerMetadata';
 export {
@@ -1489,9 +1490,15 @@ export interface YrsSession extends CollaborationReplica {
   /**
    * Deletes a range (plain) or marks it as a suggested deletion (suggesting).
    * A range spanning paragraphs also merges them (pilcrow-as-character).
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
    */
   deleteRange(range: YrsStoryRange, suggesting?: YrsAuthor): YrsReplaceReceipt;
-  /** Replaces a range with text in one transaction (one shared revision when suggesting). */
+  /**
+   * Replaces a range with text in one transaction (one shared revision when suggesting).
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
+   */
   replaceRange(range: YrsStoryRange, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   /**
    * Splits a paragraph by inserting one pilcrow. The FIRST half keeps the
@@ -1506,7 +1513,11 @@ export interface YrsSession extends CollaborationReplica {
    * vice versa.
    */
   toggleMark(range: YrsStoryRange, mark: YrsRunMark, suggesting?: YrsAuthor): YrsFormatReceipt;
-  /** Applies set-valued direct formatting; omitted fields are kept and `null` fields clear. */
+  /**
+   * Applies set-valued direct formatting; omitted fields are kept and `null` fields clear.
+   * Offsets count more than text, such as one unit for a table or block content control right
+   * before the paragraph; {@link YrsSession.paragraphSpans} gives lengths in the same units.
+   */
   formatRange(range: YrsStoryRange, delta: YrsInlineFormatDelta, suggesting?: YrsAuthor): YrsFormatReceipt;
   /** Sets or clears the protected hyperlink attribute over a non-empty range. */
   setHyperlink(range: YrsStoryRange, hyperlink: YrsHyperlinkAttrs | null, suggesting?: YrsAuthor): void;

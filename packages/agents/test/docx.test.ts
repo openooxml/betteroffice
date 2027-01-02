@@ -465,7 +465,7 @@ test('add_comment refuses an existing comments part without a w14 root binding a
   }
 });
 
-test('add_comment refuses a comments part stored under another name atomically', async () => {
+test('add_comment adds to a comments part stored under another name', async () => {
   const zip = await JSZip.loadAsync(await commentFixture());
   const rename = async (name: string, from: string, to: string) => zip.file(name, (await zip.file(name)!.async('string')).replace(from, to));
   zip.file('word/comments1.xml', await zip.file('word/comments.xml')!.async('string'));
@@ -473,16 +473,15 @@ test('add_comment refuses a comments part stored under another name atomically',
   await rename('[Content_Types].xml', '/word/comments.xml', '/word/comments1.xml');
   await rename('word/_rels/document.xml.rels', 'Target="comments.xml"', 'Target="comments1.xml"');
   const doc = await open(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
-  const version = doc.list().version;
-  const state = doc.session.encodeState();
-  const error = await refusal(doc.edit({ version, edits: [
+  const { xml, bytes } = await edited(doc, [
     { op: 'add_comment', match: hit(doc, 'strongly').match, author: 'Reviewer', text: 'New note' },
-  ] }));
-  expect(error.code).toBe('UNSUPPORTED_TARGET');
-  expect(error.message).toContain('non-standard part');
-  expect(error.details).toMatchObject({ failedIndex: 0 });
-  expect(doc.list().version).toBe(version);
-  expect(doc.session.encodeState()).toEqual(state);
+  ]);
+  const saved = (await part(bytes, 'word/comments.xml'))!;
+  expect(saved).toContain(EXISTING_COMMENT);
+  const all = comments(saved);
+  expect(all.map(comment => comment.paragraphs)).toEqual([['Keep this note.'], ['New note']]);
+  expect(anchored(xml, all[1].id)).toBe('strongly');
+  expect(Object.keys((await JSZip.loadAsync(bytes)).files).filter(name => /^word\/comments\d*\.xml$/.test(name))).toEqual(['word/comments.xml']);
 });
 
 async function refusedCommentOutput(zip: JSZip) {

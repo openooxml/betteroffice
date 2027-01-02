@@ -13,13 +13,13 @@ const PICTURE = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlform
   '<wp:extent cx="1143000" cy="571500"/><wp:docPr id="1" name="Picture 1" descr="picture.png"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1143000" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-/** Opens the document, with a picture in a line of its own in front when asked. */
-async function open(page: Page, query: string, picture = false) {
+/** Opens the document, with a picture in a line of its own in front when asked, and with `more` behind the locked words. */
+async function open(page: Page, query: string, picture = false, more = '') {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`);
   const held = control(9, '<w:lock w:val="contentLocked"/>', line('Locked words') + table + control(10, '', line('Field words')));
-  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${picture ? `<w:p>${PICTURE}<w:r><w:t>Tail</w:t></w:r></w:p>` : ''}${line('First words')}${held}${line('Last words')}<w:sectPr/></w:body></w:document>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${picture ? `<w:p>${PICTURE}<w:r><w:t>Tail</w:t></w:r></w:p>` : ''}${line('First words')}${held}${more}${line('Last words')}<w:sectPr/></w:body></w:document>`);
   if (picture) {
     zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="${REL}/image" Target="media/picture.png"/></Relationships>`);
     zip.file('word/media/picture.png', PNG, { base64: true });
@@ -197,3 +197,21 @@ test('behind a picture dropped on locked words no letter goes', async ({ page },
   await expect.poll(() => saved(page, info)).toEqual(['Tail', 'First words', 'Locked words', 'Locked cell', 'Field words', 'nLast words']);
   await expect(mirror.locator('.layout-run-image')).toHaveCount(1);
 });
+
+for (const [name, query] of [['default', '&peerless=1'], ['in-page', '&peerless=0']] as const) {
+  test(`a letter typed after a key that would delete a protected field stands beside it (${name} editor)`, async ({ page }, info) => {
+    const field = control(11, '<w:lock w:val="sdtLocked"/>', '<w:r><w:t>kept</w:t></w:r>');
+    const input = await open(page, query, false, `<w:p><w:r><w:t>Near </w:t></w:r>${field}<w:r><w:t> end</w:t></w:r></w:p>`);
+    const box = (await page.locator('.canvas-page-mirror').getByText('Near').first().boundingBox())!;
+    let wanted = ' end';
+    for (const [key, letter] of [['Backspace', 'a'], ['ControlOrMeta+Backspace', 'b']] as const) {
+      await page.mouse.click(box.x + 4, box.y + box.height / 2);
+      await input.press('End');
+      for (let n = 0; n < wanted.length; n++) await input.press('ArrowLeft');
+      await input.press(key);
+      await input.pressSequentially(letter);
+      wanted = letter + wanted;
+      await expect.poll(async () => [key, (await saved(page, info))[4]]).toEqual([key, `Near kept${wanted}`]);
+    }
+  });
+}

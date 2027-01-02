@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Bu çalışma kitabı açılamadı",
     "openErrorDescription": "Dosya hasarlı olabilir veya bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor olabilir.",
+    "joinError": "Paylaşılan çalışma kitabına katılınamadı",
+    "joinErrorDescription": "Dosyanın kendisinde sorun yok, ancak diğer kullanıcıların değişiklikleri yüklenemedi. İçlerinden birinden size bir kopya göndermesini isteyin.",
     "stoppedError": "Düzenleyici bir sorunla karşılaştı",
     "stoppedErrorDescription": "Düzenlemeye devam etmek için çalışma kitabını yeniden açın.",
     "recoveryDescription": "Düzenleme kullanılamıyor. Değişikliklerinizi korumak için kurtarılan çalışma kitabını indirin.",

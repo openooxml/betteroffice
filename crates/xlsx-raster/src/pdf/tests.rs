@@ -304,11 +304,12 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
 #[test]
 fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
     let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
-    for (orientation, w, h, upright) in [
-        (6, 40.0, 20.0, false),
-        (6, 30.0, 25.0, false),
-        (3, 20.0, 40.0, false),
-        (6, 20.0, 40.0, true),
+    for (orientation, w, h, rotation_deg, upright) in [
+        (6, 40.0, 20.0, 0.0, false),
+        (6, 30.0, 25.0, 0.0, false),
+        (3, 20.0, 40.0, 0.0, false),
+        (6, 20.0, 40.0, 0.0, true),
+        (6, 20.0, 40.0, 90.0, false),
     ] {
         photo[30] = orientation;
         let frame = frame(vec![DrawCmd::Image {
@@ -318,7 +319,10 @@ fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
             h,
             asset_id: "photo".into(),
             crop: ImageCrop::default(),
-            turn: ImageTurn::default(),
+            turn: ImageTurn {
+                rotation_deg,
+                ..ImageTurn::default()
+            },
             clip: None,
         }]);
         let images = ImageMap::from([("photo", photo.as_slice())]);
@@ -345,7 +349,12 @@ fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
                 [10.0, 15.0, h, w]
             );
         } else {
-            assert_eq!([rect.x, rect.y, rect.width, rect.height], [20.0, 5.0, w, h]);
+            let [x, y] = if rotation_deg == 0.0 {
+                [20.0, 5.0]
+            } else {
+                [-w / 2.0, -h / 2.0]
+            };
+            assert_eq!([rect.x, rect.y, rect.width, rect.height], [x, y, w, h]);
         }
     }
 }

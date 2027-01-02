@@ -2779,6 +2779,12 @@ impl EditingDoc {
         ))
     }
 
+    /// Whether this session joined a document that `client` filled, from a file it holds itself.
+    pub(crate) fn joined_as_seeded(&self, client: u64) -> bool {
+        let clients = self.joined_seed_clients.get();
+        client >= SEED_CLIENT_START && clients.is_some_and(|clients| clients.contains_key(&client))
+    }
+
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
         if let Some(seed_clients) = self.joined_seed_clients.get() {
             update_chunks::validate_peer_state_vector(bytes, seed_clients)?;
@@ -4182,11 +4188,21 @@ mod tests {
             StoryRange::new(HEADER, 0, 4),
         ];
         for peer_first in [false, true] {
-            for (left, right) in [(&moves[0], &moves[1]), (&moves[0], &moves[0])] {
+            for (left, right, struck) in [
+                (&moves[0], &moves[1], false),
+                (&moves[0], &moves[1], true),
+                (&moves[0], &moves[0], false),
+            ] {
                 let doc = EditingDoc::new(808);
                 let peer = referenced(&doc);
                 doc.set_comment_ranges("1", std::slice::from_ref(left))
                     .unwrap();
+                if struck {
+                    let at = reference_offsets(&doc, "body")[0];
+                    let reference = StoryRange::new("body", at, at + 1);
+                    doc.delete_range(&local("Ada").suggesting(), reference)
+                        .unwrap();
+                }
                 peer.set_comment_ranges("1", std::slice::from_ref(right))
                     .unwrap();
                 let (first, second) = if peer_first {

@@ -43,6 +43,9 @@ impl CommentBy {
         if self.author.trim().is_empty() || self.author.chars().any(char::is_control) {
             return Err(invalid("author must be a name on one line."));
         }
+        if self.author.encode_utf16().count() > 200 {
+            return Err(invalid("author must have at most 200 characters."));
+        }
         if text.trim().is_empty() || text.chars().any(control) {
             return Err(invalid("text must have words, and no control characters."));
         }

@@ -3,10 +3,10 @@ use std::collections::{BTreeSet, HashMap};
 use betteroffice_pptx::{CommentFlavor, EditCtx, ShapeSnapshot, ShapeTarget, SlideSnapshot};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
 use pptx_parse::{PptxPackage, relationship_types};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::reading::shapes;
-use super::{Anchor, PptxAgentPresentation};
+use super::{Anchor, Position, PptxAgentPresentation};
 use crate::comments::{Written, list, quote, threads, unknown};
 use crate::{
     CommentBy, CommentList, CommentOptions, CommentReply, CommentThread, DocumentToolError, Result,
@@ -136,6 +136,26 @@ fn all(shape: &ShapeSnapshot) -> Box<dyn Iterator<Item = &ShapeSnapshot> + '_> {
     Box::new(std::iter::once(shape).chain(shape.children.iter().flat_map(all)))
 }
 
+const EMU_PER_POINT: f64 = 12_700.0;
+
+/// A comment on a slide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewComment {
+    /// The ID of its slide.
+    pub slide: String,
+    pub author: String,
+    /// Made from the name when absent. Those of an account with that name are not taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initials: Option<String>,
+    pub text: String,
+    /// With an offset, such as `2024-01-31T09:30:00Z`. Written in UTC.
+    pub date: String,
+    /// The top left corner of the slide when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
+}
+
 impl PptxAgentPresentation {
     /// The comments of the deck with their replies, slide by slide, the oldest first.
     pub fn comments(&self, options: &CommentOptions) -> Result<CommentList<CommentPlace>> {
@@ -205,13 +225,62 @@ impl PptxAgentPresentation {
         Ok(live.unwrap_or(id).to_owned())
     }
 
+    /// Starts a thread on a slide, and gives the ID of its comment. IDs and author entries are
+    /// those of [`Self::reply_comment`].
+    pub fn add_comment(&mut self, request: &NewComment) -> Result<String> {
+        let by = CommentBy {
+            author: request.author.clone(),
+            date: request.date.clone(),
+        };
+        by.check(&request.text)?;
+        let deck = &self.presentation;
+        if !deck.slide_ids()?.contains(&request.slide) {
+            let error = DocumentToolError::new("UNKNOWN_SLIDE", "No such slide.");
+            return Err(error.at("/slide".to_owned()));
+        }
+        let place = request
+            .position
+            .as_ref()
+            .map_or([0.0; 2], |at| [at.x, at.y]);
+        if place
+            .iter()
+            .any(|at| !(-100_000.0..=100_000.0).contains(at))
+        {
+            let message = "position must lie within 100000 points of the slide's corner.";
+            let error = DocumentToolError::new("INVALID_ARGUMENT", message);
+            return Err(error.at("/position".to_owned()));
+        }
+        let initials = request.initials.as_deref();
+        if initials.is_some_and(|initials| initials.encode_utf16().count() > 32) {
+            let message = "initials must have at most 32 characters.";
+            let error = DocumentToolError::new("INVALID_ARGUMENT", message);
+            return Err(error.at("/initials".to_owned()));
+        }
+        // Half a unit goes up, as in the npm package.
+        let [x, y] = place.map(|at| (at * EMU_PER_POINT + 0.5).floor() as i64);
+        let (author, date) = (&by.author, by.date()?);
+        let initials = self.initials(author, "", initials)?;
+        let (context, text) = (EditCtx::local(&**author), &request.text);
+        let added = deck.add_comment(
+            &context,
+            &request.slide,
+            author,
+            &initials,
+            text,
+            &date,
+            x,
+            y,
+        )?;
+        Ok(added.comment_id)
+    }
+
     /// Replies in the thread of the comment `id`, and gives the ID of the reply. IDs hold for this
     /// handle: one that opens the exported file lists them anew. Beside an account with the name
     /// of the author the reply has an author entry of its own, with other initials.
     pub fn reply_comment(&mut self, id: &str, text: &str, by: &CommentBy) -> Result<String> {
         by.check(text)?;
         let first = self.thread_of(id)?;
-        let (initials, date) = (self.initials(&by.author, &first)?, by.date()?);
+        let (initials, date) = (self.initials(&by.author, &first, None)?, by.date()?);
         let deck = &self.presentation;
         let context = EditCtx::local(&*by.author);
         let reply = deck.reply_to_comment(&context, &first, &by.author, &initials, text, &date)?;

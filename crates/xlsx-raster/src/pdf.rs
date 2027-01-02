@@ -376,6 +376,7 @@ impl SheetPdfPainter {
                     };
                     let upright = images
                         .get(asset_id.as_ref())
+                        .filter(|_| turn.is_none())
                         .and_then(|bytes| QuarterTurn::read(bytes))
                         .and_then(|turn| {
                             turn.upright([rect.x, rect.y, rect.width, rect.height], [0.0; 4])

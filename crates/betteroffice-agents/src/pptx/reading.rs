@@ -216,7 +216,7 @@ impl PptxAgentPresentation {
         }))
     }
 
-    fn indexed(&self) -> Result<MutexGuard<'_, Cache>> {
+    pub(super) fn indexed(&self) -> Result<MutexGuard<'_, Cache>> {
         let mut cache = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         let version = self.presentation.version();
         if cache
@@ -249,8 +249,8 @@ impl PptxAgentPresentation {
         let cache = self.indexed()?;
         let index = cache.index.as_ref().unwrap();
         let paragraphs = match &options.story {
-            Some(id) => &index.paragraphs[index.stories.get(id).ok_or_else(unknown_story)?.clone()],
-            None => &index.paragraphs[..],
+            Some(id) => cache.story(id)?,
+            None => cache.paragraphs(),
         };
         let units = paragraphs
             .iter()
@@ -387,12 +387,12 @@ struct Slide {
 }
 
 /// One unit of reading. On a slide without text its first shape is one, without a story.
-struct Paragraph {
-    number: usize,
-    slide: usize,
-    range: TextRange,
-    editable: bool,
-    text: String,
+pub(super) struct Paragraph {
+    pub number: usize,
+    pub slide: usize,
+    pub range: TextRange,
+    pub editable: bool,
+    pub text: String,
     separator: &'static str,
     in_table: bool,
 }
@@ -417,6 +417,17 @@ struct Output {
 }
 
 impl Cache {
+    /// All units of the index that [`PptxAgentPresentation::indexed`] holds.
+    pub(super) fn paragraphs(&self) -> &[Paragraph] {
+        self.index.as_ref().map_or(&[], |index| &index.paragraphs)
+    }
+
+    pub(super) fn story(&self, id: &str) -> Result<&[Paragraph]> {
+        let index = self.index.as_ref();
+        let span = index.and_then(|index| index.stories.get(id));
+        Ok(&self.paragraphs()[span.ok_or_else(unknown_story)?.clone()])
+    }
+
     fn build(&mut self, read: ReadResponse) -> Result<Index> {
         let mut index = Index {
             version: read.version.to_string(),

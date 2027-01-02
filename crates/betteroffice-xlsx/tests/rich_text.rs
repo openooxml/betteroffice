@@ -797,10 +797,21 @@ fn cells_that_do_not_paint_their_stored_text_as_it_is_carry_no_runs() {
             .is_some()
     );
     let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
-    assert_eq!(text_runs(&screen, "שלום abc"), [Vec::new()]);
     assert_eq!(text_runs(&screen, "Upright"), [Vec::new(), Vec::new()]);
     assert_eq!(text_runs(&screen, "ok"), [Vec::new()]);
     assert_eq!(text_runs(&screen, MIXED_TEXT).len(), 1);
+}
+
+#[test]
+fn a_cell_with_right_to_left_letters_carries_its_runs_with_their_direction() {
+    let workbook = Workbook::open(&display_source()).unwrap();
+    let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
+    let runs = text_runs(&screen, "שלום abc");
+    let spans: Vec<_> = runs[0]
+        .iter()
+        .map(|run| (run.start, run.end, run.bold, run.bidi_level))
+        .collect();
+    assert_eq!(spans, [(0, 4, Some(true), Some(1)), (4, 8, None, Some(0))]);
 }
 
 #[test]

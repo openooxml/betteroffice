@@ -444,6 +444,9 @@ pub(crate) fn patch_authors_xml(
         patches: Vec::new(),
     };
     let mut existing = HashSet::new();
+    // The first author with an ID goes in last, and stays.
+    let authors = write.authors.iter().rev();
+    let authors: HashMap<_, _> = authors.map(|author| (author.id.as_str(), author)).collect();
     let name = match write.flavor {
         CommentFlavor::Legacy => "cmAuthor",
         CommentFlavor::Modern => "author",
@@ -455,7 +458,7 @@ pub(crate) fn patch_authors_xml(
         let id = element.attribute("id").unwrap_or_default();
         existing.insert(id);
         if write.flavor == CommentFlavor::Legacy
-            && let Some(author) = write.authors.iter().find(|author| author.id == id)
+            && let Some(author) = authors.get(id)
             && author.last_index
                 > element
                     .attribute("lastIdx")
