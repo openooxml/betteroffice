@@ -991,6 +991,44 @@ fn page_shape_tree_matches_by_id_resolution_for_nested_group_leaf() {
 }
 
 #[test]
+fn duplicate_shape_ids_keep_the_first_tree_match_across_repeated_lookups() {
+    let mut package = package();
+    package.page_part_ids.insert("page".into(), 1);
+    package.page_sheets.insert(
+        1,
+        sheet(None, vec![SheetChild::Cell(cell("PageValue", "page"))]),
+    );
+    let nested = shape(7, vec![ShapeChild::Cell(cell("Tag", "nested-first"))]);
+    let group = shape(
+        2,
+        vec![ShapeChild::Shapes(vec![vsdx_parse::ShapesChild::Shape(
+            nested,
+        )])],
+    );
+    let top = shape(7, vec![ShapeChild::Cell(cell("Tag", "top-level"))]);
+    package.page_contents.insert(
+        "page".into(),
+        sheet(
+            None,
+            vec![SheetChild::Shapes(vec![
+                vsdx_parse::ShapesChild::Shape(group),
+                vsdx_parse::ShapesChild::Shape(top),
+            ])],
+        ),
+    );
+
+    let resolver = Resolver::new(&package);
+    let first = resolver.resolve_shape("page", 7).unwrap();
+    assert_eq!(found(&first, "Tag"), ("nested-first", Provenance::Local));
+    let again = resolver.resolve_shape("page", 7).unwrap();
+    assert_eq!(first, again);
+    assert!(matches!(
+        resolver.resolve_shape("page", 99),
+        Err(ResolveError::MissingShape(99))
+    ));
+}
+
+#[test]
 fn master_without_master_shape_inherits_from_master_root() {
     let mut package = package();
     let mut local = shape(10, vec![]);
