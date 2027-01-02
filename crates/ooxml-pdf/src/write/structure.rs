@@ -35,13 +35,13 @@ pub(super) struct Tags<'doc> {
     /// The link operations of each page and the element that holds each.
     links: Vec<Vec<(usize, ElementId)>>,
     languages: Vec<Vec<&'doc Language>>,
-    /// What was written of the marks of each page.
+    /// What was written of the marks of each page, as it is read: by mark and operation.
     numbers: Vec<Vec<Numbered>>,
     charged: u64,
 }
 
-/// Words of an element in another language, an element of their own: the page and the numbers of
-/// their sequences.
+/// Words of an element in another language, an element of their own: the page and the places of
+/// their sequences in its `numbers`.
 struct ForeignSpan<'doc> {
     page: usize,
     numbers: Range<usize>,
@@ -142,12 +142,13 @@ impl<'doc> Tags<'doc> {
     }
 
     /// Takes the numbered sequences of the next page.
-    pub(super) fn add_numbers(&mut self, numbers: Vec<Numbered>) {
+    pub(super) fn add_numbers(&mut self, mut numbers: Vec<Numbered>) {
+        numbers.sort_unstable_by_key(|number| (number.mark, number.op, number.number));
         self.charged += (numbers.len() * size_of::<Numbered>()) as u64;
         self.numbers.push(numbers);
     }
 
-    /// The numbers of the sequences written for the content that begins at an operation.
+    /// The places in `numbers` of what was written for the content that begins at an operation.
     fn numbers_of(&self, page: u32, start: usize) -> Range<usize> {
         let marks = &self.pages[page as usize];
         let Ok(mark) = marks.binary_search_by_key(&start, |mark| mark.ops.start) else {
@@ -305,13 +306,17 @@ impl<'doc> Tags<'doc> {
         }
         for (page, numbers) in self.numbers.iter().enumerate() {
             let id = page_marks(page);
+            let _holders = writer
+                .budget
+                .reserve((numbers.len() * size_of::<Ref>()) as u64)?;
             packer.object(writer, id, numbers.len(), |chunk| {
-                let holders = numbers.iter().enumerate().map(|(index, number)| {
-                    span_of(page, index).map_or_else(
+                let mut holders = vec![root; numbers.len()];
+                for (index, number) in numbers.iter().enumerate() {
+                    holders[number.number as usize] = span_of(page, index).map_or_else(
                         || element_ref(self.pages[page][number.mark].element),
                         span_ref,
-                    )
-                });
+                    );
+                }
                 chunk.indirect(id).array().items(holders);
             })?;
         }
@@ -325,8 +330,8 @@ impl<'doc> Tags<'doc> {
                     .lang(TextStr(span.lang))
                     .page(pages[span.page]);
                 let mut children = written.children();
-                for number in span.numbers.clone() {
-                    children.marked_content_id(number as i32);
+                for number in &self.numbers[span.page][span.numbers.clone()] {
+                    children.marked_content_id(number.number);
                 }
             })?;
         }
@@ -382,18 +387,19 @@ impl<'doc> Tags<'doc> {
                 Kid::Content { ops, .. } if ops.is_empty() => {}
                 Kid::Content { page, ops } => {
                     let mut last_span = None;
-                    for number in self.numbers_of(*page, ops.start) {
-                        if let Some((at, span)) = (refs.span)(*page as usize, number) {
+                    for place in self.numbers_of(*page, ops.start) {
+                        let number = self.numbers[*page as usize][place].number;
+                        if let Some((at, span)) = (refs.span)(*page as usize, place) {
                             if last_span.replace(at) != Some(at) {
                                 children.struct_element(span);
                             }
                         } else if own_page == Some(*page) {
-                            children.marked_content_id(number as i32);
+                            children.marked_content_id(number);
                         } else {
                             children
                                 .marked_content_ref()
                                 .page(pages[*page as usize])
-                                .marked_content_id(number as i32);
+                                .marked_content_id(number);
                         }
                     }
                 }
