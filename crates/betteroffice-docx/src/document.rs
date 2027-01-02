@@ -39,11 +39,10 @@ use docx_parse::s9::{
     S9WireEnvelope,
 };
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
-use docx_parse::serializer::s13::write_docx_s13_parts_with_used_patches;
 use docx_parse::serializer::{
     FieldOrigins, S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport,
     S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
-    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
+    write_docx_s13_parts_to_hand_out,
 };
 use docx_parse::table::Table;
 use docx_parse::xml::ParseLimits;
@@ -858,10 +857,11 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
+                let (bytes, report, used) = write_docx_s13_parts_to_hand_out(
                     request,
                     &self.original_parts,
                     Some(&self.source),
+                    true,
                 )?;
                 let patched = self
                     .session_plan
@@ -908,12 +908,9 @@ impl Document {
             );
             #[cfg(test)]
             session_save_tests::count_package_write();
-            let write = if self.dirty == Dirty::LoggedEdits && !whole_model_write {
-                write_docx_s13_parts_with_complete_changes
-            } else {
-                write_docx_s13_parts_with_report
-            };
-            let (bytes, report) = write(request, &self.original_parts, None)?;
+            let complete = self.dirty == Dirty::LoggedEdits && !whole_model_write;
+            let (bytes, report, _) =
+                write_docx_s13_parts_to_hand_out(request, &self.original_parts, None, complete)?;
             Ok(save_report(bytes, report, whole_model_write))
         })
     }
