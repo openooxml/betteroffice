@@ -14,9 +14,15 @@ function following() {
   };
 }
 
-/** What each section of the body of `source` takes over and does not name, by the session's id of the paragraph that closes it. */
-function openedSections({ package: { document } }: Readonly<Document>, identities: DocxParagraphIdentitySnapshot) {
-  const close = following(), byOrdinal = new Map<number, Map<string, string>>();
+interface OpenedSection {
+  properties: SectionProperties;
+  /** What it takes over from the one before and does not name. */
+  takenOver: Map<string, string>;
+}
+
+/** The sections in the text of `source`, by the session's id of the paragraph that closes each, and what the last one takes over. */
+export function openedSections({ package: { document } }: Readonly<Document>, identities: DocxParagraphIdentitySnapshot) {
+  const close = following(), byOrdinal = new Map<number, OpenedSection>();
   const takenOver = (properties: SectionProperties | undefined): Map<string, string> => {
     const before = close(properties);
     for (const kind of KINDS) for (const { type } of properties?.[kind] ?? []) before.delete(`${kind} ${type}`);
@@ -26,14 +32,14 @@ function openedSections({ package: { document } }: Readonly<Document>, identitie
   const visit = (blocks: readonly BlockContent[]): void => {
     for (const block of blocks) {
       if (block.type === 'paragraph') {
-        if (block.sectionProperties) byOrdinal.set(block.sourceOrdinal ?? index, takenOver(block.sectionProperties));
+        if (block.sectionProperties) byOrdinal.set(block.sourceOrdinal ?? index, { properties: block.sectionProperties, takenOver: takenOver(block.sectionProperties) });
         index += 1;
       } else if (block.type === 'table') for (const row of block.rows) for (const cell of row.cells) visit(cell.content);
       else if (block.type === 'blockSdt') visit(block.content);
     }
   };
   visit(document.content);
-  const closing = new Map<string, Map<string, string>>();
+  const closing = new Map<string, OpenedSection>();
   for (const { session, source: at } of identities.paragraphs) {
     const section = session?.story === 'body' && at ? byOrdinal.get(at.paragraphOrdinal) : undefined;
     if (section) closing.set(session!.paraId, section);
@@ -78,7 +84,7 @@ export function withoutInheritedReferences(document: Document, source: () => Rea
   body.content.forEach((block, index) => {
     if (block.type === 'blockSdt') inControl(block.content);
     if (block.type !== 'paragraph' || !block.sectionProperties) return;
-    const sectionProperties = own(block.sectionProperties, () => opened()?.closing.get(projectedSessionKey(block) ?? ''));
+    const sectionProperties = own(block.sectionProperties, () => opened()?.closing.get(projectedSessionKey(block) ?? '')?.takenOver);
     if (sectionProperties === block.sectionProperties) return;
     if (content === body.content) content = [...body.content];
     const [copy] = ownProjectedParagraphs([block]) as [Paragraph];

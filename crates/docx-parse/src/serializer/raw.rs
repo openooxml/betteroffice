@@ -1,10 +1,14 @@
 //! Validation for the narrowly allowed lossless XML replay fields.
 
+use std::borrow::Cow;
+
 use quick_xml::NsReader;
 use quick_xml::events::Event;
 use quick_xml::name::{Namespace, ResolveResult};
 
-use crate::xml::{ParseBudget, ParseError, ParseLimits, XmlElement, parse_xml_strict};
+use crate::xml::{
+    ParseBudget, ParseError, ParseLimits, XmlElement, is_legal_xml_character, parse_xml_strict,
+};
 
 const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
@@ -152,7 +156,56 @@ fn with_raw_subtree(
     check(root, child)
 }
 
-pub(crate) fn validate_math_subtree(xml: &str) -> Result<(), ParseError> {
+/// The equation `xml` without the characters XML does not allow. A program that shares the document
+/// can have put it there unchecked, and a part that holds one of them is no XML any more.
+pub(crate) fn math_subtree(xml: &str) -> Result<Cow<'_, str>, ParseError> {
+    let xml = legal(xml);
+    validate_math_subtree(&xml)?;
+    Ok(xml)
+}
+
+/// `xml` without the characters XML does not allow, written as they are or by their number.
+fn legal(xml: &str) -> Cow<'_, str> {
+    let mut output = String::new();
+    let (mut from, mut at) = (0, 0);
+    while let Some(character) = xml[at..].chars().next() {
+        let illegal = match character {
+            '&' => illegal_reference(&xml[at..]),
+            _ => (!is_legal_xml_character(character)).then_some(character.len_utf8()),
+        };
+        if illegal.is_some() {
+            output.push_str(&xml[from..at]);
+        }
+        at += illegal.unwrap_or(character.len_utf8());
+        if illegal.is_some() {
+            from = at;
+        }
+    }
+    if from == 0 {
+        return Cow::Borrowed(xml);
+    }
+    output.push_str(&xml[from..]);
+    Cow::Owned(output)
+}
+
+/// The length of the reference `xml` begins with, where it names a character XML does not allow.
+fn illegal_reference(xml: &str) -> Option<usize> {
+    let body = xml.strip_prefix("&#")?;
+    let body = &body[..body.find(';')?];
+    let (digits, radix) = match body.strip_prefix('x') {
+        Some(digits) => (digits, 16),
+        None => (body, 10),
+    };
+    if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+        return None;
+    }
+    let named = u32::from_str_radix(digits, radix)
+        .ok()
+        .and_then(char::from_u32);
+    (!named.is_some_and(is_legal_xml_character)).then_some(body.len() + 3)
+}
+
+fn validate_math_subtree(xml: &str) -> Result<(), ParseError> {
     let source = format!("{CONTENT_FRAGMENT_PREFIX}{xml}</s11:root>");
     let limits = ParseLimits::default();
     let document = parse_xml_strict(
@@ -199,6 +252,30 @@ fn require_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_equation_is_written_without_the_characters_xml_does_not_allow() {
+        let accent = |mark: &str| {
+            format!(
+                r#"<m:oMath><m:acc><m:accPr><m:chr m:val="{mark}"/></m:accPr><m:e/></m:acc></m:oMath>"#
+            )
+        };
+        for mark in [
+            "\u{1}", "&#1;", "&#x1F;", "\u{FFFE}", "&#xFFFE;", "&#xD800;",
+        ] {
+            let written = math_subtree(&accent(&format!("{mark}^{mark}")))
+                .unwrap()
+                .into_owned();
+            assert_eq!(written, accent("^"), "{mark:?}");
+        }
+        for mark in ["^", "&#945;", "&#x3B1;", "&amp;", "α"] {
+            let whole = accent(mark);
+            assert!(
+                matches!(math_subtree(&whole), Ok(Cow::Borrowed(_))),
+                "{mark}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_one_expected_subtree_and_rejects_siblings_or_doctype() {

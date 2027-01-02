@@ -12,6 +12,7 @@ use crate::{
 };
 
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -246,7 +247,12 @@ fn part_losses(
         return None;
     }
     let (before, after) = (was.content(source)?, is.content(saved)?);
+    let joined = after.lines.saturating_sub(before.lines);
     let dropped = losses(&before.census, &after.census).into_iter();
+    let dropped = dropped.filter(|loss| {
+        let paragraph = loss.namespace == WORD && loss.local == "p";
+        !paragraph || loss.before - loss.after > joined
+    });
     let dropped = dropped.map(|loss| StructureLoss {
         part: source.0.clone(),
         name: match before.prefixes.get(&loss.namespace) {
@@ -287,6 +293,9 @@ struct Content {
     references: BTreeSet<String>,
     /// The IDs of relationships that it holds.
     relationships: BTreeSet<String>,
+    /// The line breaks in content controls that hold text alone, whose lines a save writes as one
+    /// paragraph.
+    lines: usize,
 }
 
 impl<'a> Package<'a> {
@@ -312,7 +321,7 @@ impl<'a> Package<'a> {
             tests::READ.set(tests::READ.get() + 1);
             let root = parse_part(&part.1, &part.0, &Default::default()).ok()?;
             let mut content = Content::default();
-            content.add(&root);
+            content.add(&root, false);
             Some(Rc::new(content))
         });
         content.clone()
@@ -334,7 +343,8 @@ impl<'a> Package<'a> {
 }
 
 impl Content {
-    fn add(&mut self, element: &XmlElement) {
+    /// Counts `element`, which stands in a content control that holds text alone where `text` says so.
+    fn add(&mut self, element: &XmlElement, text: bool) {
         let name = (namespace(element.namespace.clone()), element.local.clone());
         *self.census.entry(name).or_default() += 1;
         for (prefix, uri) in &element.bindings {
@@ -352,10 +362,27 @@ impl Content {
         {
             self.relationships.insert(id.to_owned());
         }
+        let word = namespace(element.namespace.clone()) == WORD;
+        let plain = element.attributes.iter().all(|one| one.local != "type");
+        self.lines += usize::from(text && word && element.local == "br" && plain);
+        let text = match &*element.local {
+            "sdt" if word => holds_text_alone(element),
+            _ => text,
+        };
         for child in element.element_children() {
-            self.add(child);
+            self.add(child, text);
         }
     }
+}
+
+fn holds_text_alone(control: &XmlElement) -> bool {
+    let mut settings = control.element_children();
+    let settings = settings.find(|child| child.local == "sdtPr");
+    let mut kinds = settings.into_iter().flat_map(XmlElement::element_children);
+    kinds.any(|kind| {
+        let kinds = ["text", "date", "dropDownList", "comboBox", "checkbox"];
+        kinds.contains(&&*kind.local)
+    })
 }
 
 fn namespace(uri: String) -> String {
@@ -378,6 +405,29 @@ mod tests {
 
     fn part(name: &str, body: &str) -> Part {
         (name.to_owned(), body.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn the_lines_of_a_text_control_may_become_one_paragraph() {
+        let body = |kind: &str, lines: &str| {
+            let names = format!(r#"xmlns:w="{WORD}""#);
+            let settings = format!("<w:sdtPr>{kind}</w:sdtPr>");
+            let control = format!("<w:sdt>{settings}<w:sdtContent>{lines}</w:sdtContent></w:sdt>");
+            vec![part(
+                "word/document.xml",
+                &format!("<w:document {names}>{control}<w:p/></w:document>"),
+            )]
+        };
+        let (two, one) = ("<w:p/><w:p/>", "<w:p><w:r><w:br/></w:r></w:p>");
+        let lost = |kind, lines: [&str; 2]| {
+            let [source, saved] = lines.map(|lines| body(kind, lines));
+            compare_parts(source, saved, 0).lost
+        };
+        assert!(lost("<w:text/>", [two, one]).is_empty());
+        assert_eq!(lost("", [two, one]).len(), 1);
+        assert_eq!(lost("<w:text/>", [two, "<w:p/>"]).len(), 1);
+        let more = format!("<w:p/>{two}");
+        assert_eq!(lost("<w:text/>", [&more, one])[0].name, "w:p");
     }
 
     #[test]

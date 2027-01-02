@@ -392,9 +392,10 @@ for (const edit of ['applyParagraphStyle', 'setParagraphAttrs', 'insertTable', '
         reopened.seedFromDocx(bytes);
         const saved = spacing(reopened);
         for (const value of live) {
-          const after = edit === 'setParagraphAttrs' ? 0 : 160;
+          const compact = style === 'Compact';
+          const after = compact || edit === 'setParagraphAttrs' ? 0 : 160;
           expect(value?.after ?? 0).toBeCloseTo(after / 15, 6);
-          expect(value?.line).toBeCloseTo(278 / 240, 9);
+          expect(value?.line).toBeCloseTo((compact ? 240 : 278) / 240, 9);
         }
         if (style === 'Plain') {
           for (const value of saved) {
@@ -976,8 +977,7 @@ for (const edit of ['add numbering', 'clear spaceAfter', 'set spaceAfter to 160'
       expect(first).toContain('Finding QA');
       if (edit === 'add numbering') {
         expect(first).toContain('<w:numPr>');
-        expect(first).toContain('w:after="160"');
-        expect(first).toContain('w:line="278"');
+        expect(first).not.toContain('<w:spacing');
       } else {
         expect(first).not.toContain('w:after=');
       }

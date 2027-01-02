@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
@@ -1199,6 +1199,244 @@ fn a_shape_change_that_cannot_be_kept_changes_nothing() {
             .is_err()
     );
     assert_eq!(save(&session).bytes, source);
+}
+
+const FRACTION: &str = "<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>";
+const MATH: &str = r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+
+fn declared(omml: &str) -> String {
+    let end = omml.find('>').unwrap();
+    format!("{}{MATH}{}", &omml[..end], &omml[end..])
+}
+
+/// The first equation of `xml` that has changes in it: as it stands, and how many there are.
+fn tracked_equation(xml: &str) -> (&str, usize) {
+    let equation = xml
+        .split("<m:oMath ")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</m:oMath>").unwrap()])
+        .find(|equation| equation.contains("<w:ins "))
+        .unwrap();
+    (equation, equation.matches("<w:ins ").count())
+}
+
+fn insert_equation(
+    session: &EditSessionCore,
+    para: &str,
+    range: std::ops::Range<u32>,
+    omml: &str,
+) -> String {
+    session
+        .insert_equation("body", para, range.start, para, range.end, omml, None, None)
+        .unwrap()
+}
+
+#[test]
+fn an_inserted_equation_saves_reopens_undoes_and_redoes() {
+    let source = package(&body());
+    let session = open(&source);
+    session.track_undo();
+    let epsilon = key(&session, "body", "Epsilon");
+    let before = session.story_segments("body").unwrap();
+    insert_equation(&session, &epsilon, 0..7, FRACTION);
+    let display = format!("<m:oMathPara>{FRACTION}</m:oMathPara>");
+    session.add_undo_boundary();
+    insert_equation(&session, &epsilon, 1..1, &display);
+
+    let saved = save(&session).bytes;
+    let xml = document_xml(&saved);
+    let expected = format!("{}{}", declared(FRACTION), declared(&display));
+    let paragraph = xml.split(r#"<w:p w14:paraId="1A000005""#).nth(1).unwrap();
+    let paragraph = &paragraph[..paragraph.find("</w:p>").unwrap()];
+    assert!(paragraph.contains(&expected), "{paragraph}");
+    assert!(
+        paragraph.ends_with(r#"<w:t xml:space="preserve"> plain</w:t></w:r>"#),
+        "{paragraph}"
+    );
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+
+    let reopened = open(&saved);
+    assert_eq!(
+        reopened
+            .story_segments("body")
+            .unwrap()
+            .matches(r#""embedKind":"math""#)
+            .count(),
+        2
+    );
+    assert_eq!(save(&reopened).bytes, saved);
+
+    let after = session.story_segments("body").unwrap();
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(session.story_segments("body").unwrap(), before);
+    assert_eq!(save(&session).bytes, source);
+    assert!(session.redo());
+    assert!(session.redo());
+    assert_eq!(session.story_segments("body").unwrap(), after);
+}
+
+#[test]
+fn an_equation_replaces_a_saved_equation_and_keeps_the_one_beside_it() {
+    let kept = "<m:oMath><m:r><m:t>keep</m:t></m:r></m:oMath>";
+    let source = body().replace(
+        "<w:r><w:t>Epsilon plain</w:t></w:r>",
+        &format!(
+            "<w:r><w:t>Epsilon</w:t></w:r>{}{}",
+            declared(FRACTION),
+            declared(kept)
+        ),
+    );
+    let session = open(&package(&source));
+    let epsilon = key(&session, "body", "Epsilon");
+    insert_equation(
+        &session,
+        &epsilon,
+        7..8,
+        "<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>",
+    );
+    let xml = document_xml(&save(&session).bytes);
+    let new = declared("<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>");
+    assert!(xml.contains(&format!("{new}{}", declared(kept))), "{xml}");
+    assert!(!xml.contains("<m:f>"), "{xml}");
+}
+
+#[test]
+fn an_invalid_equation_is_refused_before_the_selection_goes() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    let before = session.story_segments("body").unwrap();
+    for omml in ["", "x", "<w:p/>", "<m:oMath><w:p/></m:oMath>"] {
+        let error = session
+            .insert_equation("body", &epsilon, 0, &epsilon, 7, omml, None, None)
+            .unwrap_err();
+        assert!(
+            error.message.starts_with("invalid equation: "),
+            "{}",
+            error.message
+        );
+    }
+    assert_eq!(session.story_segments("body").unwrap(), before);
+}
+
+#[test]
+fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_equation(
+            "body",
+            &epsilon,
+            0,
+            &epsilon,
+            7,
+            FRACTION,
+            Some(REVIEWER.to_owned()),
+            Some(DATE.to_owned()),
+        )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    let deleted = xml.find("<w:delText").unwrap();
+    // The change stands in the equation, as in Word: in the fraction and in each of its letters.
+    assert!(deleted < xml.find("<m:oMath ").unwrap(), "{xml}");
+    let (insertion, changes) = tracked_equation(&xml);
+    assert_eq!(changes, 3, "{insertion}");
+    assert_eq!(xml.matches("<w:ins ").count(), 3, "{xml}");
+    let reopened = open(&save(&session).bytes);
+    let listed: Value = serde_json::from_str(&reopened.list_revisions().unwrap()).unwrap();
+    let authors: Vec<_> = (listed.as_array().unwrap().iter())
+        .map(|change| (change["kind"].as_str(), change["author"].as_str()))
+        .collect();
+    assert!(
+        authors.contains(&(Some("insertion"), Some(REVIEWER))),
+        "{listed}"
+    );
+    let delta = key(&reopened, "body", "Delta");
+    reopened
+        .insert_text("body", &delta, 0, "X", None, None)
+        .unwrap();
+    assert!(document_xml(&save(&reopened).bytes).contains(insertion));
+}
+
+#[test]
+fn an_equation_of_another_program_saves_without_characters_xml_forbids() {
+    for mark in ["\u{1}", "&#1;", "\u{FFFE}", "&#xFFFE;"] {
+        let accent = |mark: &str| {
+            format!(
+                r#"<m:oMath><m:acc><m:accPr><m:chr m:val="{mark}"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath>"#
+            )
+        };
+        let session = open(&package(&body()));
+        let payload = serde_json::json!({ "display": "inline", "ommlXml": declared(&accent(mark)), "plainText": "x" });
+        let ops = serde_json::json!([{ "op": "insertEmbed", "index": 0, "kind": "math", "payload": payload }]);
+        session.apply_raw_ops("body", &ops.to_string()).unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert!(xml.contains(&declared(&accent(""))), "{mark:?}: {xml}");
+    }
+}
+
+fn suggest_equation(session: &EditSessionCore, range: std::ops::Range<u32>) -> String {
+    let epsilon = key(session, "body", "Epsilon");
+    session
+        .insert_equation(
+            "body",
+            &epsilon,
+            range.start,
+            &epsilon,
+            range.end,
+            FRACTION,
+            Some(REVIEWER.to_owned()),
+            Some(DATE.to_owned()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_suggested_equation_over_text_is_one_revision() {
+    for accept in [true, false] {
+        let session = open(&package(&body()));
+        let receipt: Value = serde_json::from_str(&suggest_equation(&session, 0..7)).unwrap();
+        let target = serde_json::json!({ "revisionId": receipt["revisionId"] }).to_string();
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert!(
+            !xml.contains("<w:del ") && !xml.contains("<w:ins "),
+            "{xml}"
+        );
+        assert_eq!(xml.contains("Epsilon"), !accept, "{xml}");
+        assert_eq!(xml.contains("<m:f>"), accept, "{xml}");
+    }
+}
+
+#[test]
+fn an_equation_joins_a_saved_suggestion_in_its_paragraph() {
+    let session = open(&package(&body()));
+    suggest_equation(&session, 7..7);
+    let saved = save(&session).bytes;
+    let written = document_xml(&saved);
+    let (suggested, changes) = tracked_equation(&written);
+    assert_eq!(changes, 3, "{suggested}");
+
+    let session = open(&saved);
+    let epsilon = key(&session, "body", "Epsilon");
+    let plain = "<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>";
+    insert_equation(&session, &epsilon, 0..0, plain);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(suggested), "{xml}");
+    assert!(xml.contains(&declared(plain)), "{xml}");
+
+    let session = open(&saved);
+    suggest_equation(&session, 3..3);
+    let saved = save(&session).bytes;
+    let xml = document_xml(&saved);
+    assert!(xml.contains(suggested), "{xml}");
+    assert_eq!(xml.matches("<m:f>").count(), 2, "{xml}");
+    let ids: BTreeSet<_> = revision_ids(&saved).into_iter().collect();
+    assert_eq!(ids, BTreeSet::from([("<w:ins ", 1), ("<w:ins ", 2)]));
 }
 
 #[test]
@@ -4221,6 +4459,7 @@ fn assert_legacy_rewrite(
         ordinal: 0,
         code,
         detail: detail.to_owned(),
+        front: None,
     };
     let patches = std::mem::take(&mut body.paragraph_patches);
     let reasons = std::mem::replace(&mut body.legacy_paragraphs, vec![expected.clone()]);
@@ -4485,6 +4724,7 @@ fn another_changed_paragraph_keeps_control_refusal() {
             ordinal: 0,
             code: PatchErrorCode::UnsupportedStructure,
             detail: "sdt: atom sdt".to_owned(),
+            front: None,
         }]
     );
 }
@@ -4515,6 +4755,7 @@ fn a_header_edit_keeps_the_body_control_legacy_reason() {
                 ordinal: 0,
                 code: PatchErrorCode::UnsupportedStructure,
                 detail: "sdt: atom sdt".to_owned(),
+                front: None,
             }]
         );
     }
@@ -4615,6 +4856,7 @@ fn header_insertions_after_inline_atoms_use_legacy_reasons() {
                 ordinal: 0,
                 code,
                 detail: detail.to_owned(),
+                front: None,
             }]
         );
     }

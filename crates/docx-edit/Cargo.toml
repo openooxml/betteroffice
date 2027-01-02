@@ -41,6 +41,7 @@ tiff = ["docx-parse/tiff"]
 metafile = ["docx-parse/metafile"]
 
 [dependencies]
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive", "indexmap", "serde_json"] }
 base64 = "0.22"
 betteroffice-fonts = { workspace = true, optional = true, features = ["woff2"] }
 # 0.27.3 is the newest crates.io release. The repository's minimumReleaseAge is a Bun/npm

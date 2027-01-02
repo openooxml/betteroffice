@@ -42,7 +42,10 @@ pub type PreviewConnectorSources =
 #[doc(hidden)]
 pub type PreviewWithConnectors = (S9WireEnvelope, bool, PreviewConnectorSources);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+crate::json::pairs! { MediaList of MediaPair (String, Arc<MediaFile>) }
+crate::json::pairs! { ChartList of ChartPair (String, Chart) }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct S9ParseOptions {
     pub parse_headers_footers: bool,
@@ -67,7 +70,7 @@ impl Default for S9ParseOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S9PackageWire {
     pub document: S9DocumentBodyWire,
@@ -78,8 +81,10 @@ pub struct S9PackageWire {
     pub settings: DocumentSettings,
     pub font_table: FontTable,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "crate::serializer::s13::StoryList")]
     pub header_entries: Option<Vec<(String, HeaderFooter)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "crate::serializer::s13::StoryList")]
     pub footer_entries: Option<Vec<(String, HeaderFooter)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footnotes: Option<Vec<Note>>,
@@ -89,12 +94,15 @@ pub struct S9PackageWire {
     pub footnote_separators: Option<Vec<Note>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endnote_separators: Option<Vec<Note>>,
+    #[hyperfly(via = "crate::relationships::RelationshipList")]
     pub relationship_entries: Vec<(String, Relationship)>,
+    #[hyperfly(via = "MediaList")]
     pub media_entries: Vec<(String, Arc<MediaFile>)>,
+    #[hyperfly(via = "ChartList")]
     pub chart_entries: Vec<(String, Chart)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S9DocumentBodyWire {
     pub content: Vec<BlockContent>,
@@ -108,7 +116,7 @@ pub struct S9DocumentBodyWire {
     pub comments: Option<Vec<crate::comments::Comment>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S9SectionWire {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,7 +169,7 @@ impl From<DocumentBody> for S9DocumentBodyWire {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S9DocumentWire {
     pub package: S9PackageWire,
@@ -171,14 +179,14 @@ pub struct S9DocumentWire {
     pub warnings: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryPartWire {
     pub path: String,
     pub base64: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S9WireEnvelope {
     pub wire_version: u8,

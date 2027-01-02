@@ -106,6 +106,14 @@ export declare function captureSessionSave(session: YrsSession, identities?: Doc
  * @internal
  */
 export declare function writeSessionSave(session: YrsSession, document: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer, options?: DocxSaveOptions, patches?: (part: string) => boolean, skipMutations?: boolean, splices?: (part: string) => boolean, yieldSave?: () => Promise<void>): Promise<DocxSavedDocument>;
+/** The parts a written file holds as in its source, but for the sections of the text. @internal */
+export declare const untouchedParts: WeakMap<Uint8Array<ArrayBufferLike>, ReadonlySet<string>>;
+/** `writeSessionSave` that can also check the new pictures of a save without giving `document` its ids. @internal */
+export declare function writeSessionSaveInternal(session: YrsSession, document: Document, capture: DocxSessionSave, originalBuffer: ArrayBuffer, options?: DocxSaveOptions, patches?: (part: string) => boolean, skipMutations?: boolean | 'check', splices?: (part: string) => boolean, yieldSave?: () => Promise<void>, 
+/** Whether `originalBuffer` is the source, the file the plan names paragraphs of. */
+own?: boolean, 
+/** Whether a line of which only the formatting changed is written as it is now even where it loses something the model does not hold. */
+formatted?: boolean): Promise<DocxSavedDocument>;
 /**
  * Saves a session opened from DOCX bytes and reports each saved paragraph's
  * persisted anchor, read from the same projection the bytes are written

@@ -121,6 +121,8 @@ export declare class EditSession {
   encode_state(): Uint8Array
   encode_state_vector(): Uint8Array
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
+  /** @internal */
+  encode_sticky_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): string
   encoded_selection(): string
   end_shared_reads(): void
   equal_row_heights(tableJson: string, firstRow: number, lastRow: number): string | undefined
@@ -149,6 +151,7 @@ export declare class EditSession {
   history_stories(): string[]
   insert_column(atJson: string, after: boolean): string
   insert_image(story: string, paraId: string, offset: number, payloadJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
+  insert_equation(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, omml: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_line_break(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_page_break(story: string, paraId: string, offset: number): void
   insert_row(atJson: string, after: boolean, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
@@ -175,6 +178,8 @@ export declare class EditSession {
   media_sources_json(): string
   media_type(token: string): string | undefined
   merge_cells(rangeJson: string): string
+  /** @internal */
+  mark_selection_emptied(): void
   merge_paragraphs(story: string, paraId: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   move_embed(story: string, paraId: string, offset: number, toStory: string, toParaId: string, toOffset: number): string
   constructor(clientId: number)
@@ -215,6 +220,8 @@ export declare class EditSession {
   resolve_paragraph_anchor(anchorJson: string): string
   resolve_raw_marks(): string
   resolve_sticky_position(story: string, position: Uint8Array): string
+  /** @internal */
+  resolve_sticky_selection(story: string, anchor: Uint8Array, head: Uint8Array, age: number, clock: number): string
   revision_ids_at(story: string, paraId: string, offset: number): string
   revision_stamps_json(idsJson: string): string
   run_inheritance(stylesJson: string): RunInheritance
@@ -497,6 +504,8 @@ export declare function wasm_live_bytes(): number
 
 /** The most bytes the calling thread held at once since it started or the last reset. */
 export declare function wasm_peak_bytes(): number
+
+export declare function write_docx_s13_message(message: Uint8Array, originalDocx: Uint8Array): Uint8Array
 
 export declare function write_docx_s13_wasm(requestJson: string, originalDocx: Uint8Array): Uint8Array
 

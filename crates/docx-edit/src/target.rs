@@ -141,8 +141,10 @@ pub struct TextAtom {
     pub offset: u32,
     pub kind: AtomKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "docx_parse::json::by_message")]
     pub drawing: Option<DrawingProperties>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "docx_parse::json::by_message")]
     pub drawings: Vec<DrawingProperties>,
 }
 

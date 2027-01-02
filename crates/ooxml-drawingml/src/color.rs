@@ -4,7 +4,7 @@ use crate::Theme;
 use crate::fmath;
 
 /// DrawingML transforms; hue and hue offsets use turns, other values use fractions.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum ColorTransform {
     Tint(f64),
@@ -168,7 +168,7 @@ impl ColorTransform {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ColorValue {
     #[serde(skip_serializing_if = "Option::is_none")]

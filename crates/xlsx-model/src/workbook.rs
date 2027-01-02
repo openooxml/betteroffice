@@ -116,6 +116,10 @@ pub struct Table {
     /// Set for a table no source part defines, which a save writes in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<CreatedTable>,
+    /// Whether a value is chosen in its own filter. Read from the table's part, so a table with
+    /// `created` has none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filtered: bool,
 }
 
 /// What a created table's part holds beyond its [`Table`].
@@ -217,6 +221,17 @@ impl ConditionalFormatRule {
         matches!(self.rule_type.as_str(), "cellIs" | "expression")
     }
 }
+
+/// The elements of an `autoFilter` that choose values.
+#[doc(hidden)]
+pub const FILTER_CRITERIA: [&str; 6] = [
+    "filters",
+    "customFilters",
+    "dynamicFilter",
+    "top10",
+    "colorFilter",
+    "iconFilter",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoFilter {
@@ -1937,6 +1952,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["a".into(), "b".into(), "c".into()],
                 style: Vec::new(),
+                filtered: false,
                 created: None,
             });
         }

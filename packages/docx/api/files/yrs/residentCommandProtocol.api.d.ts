@@ -514,6 +514,9 @@ export interface DocxCommandPayloads {
         id?: string;
         change: DocxShapeChange;
     };
+    insertEquation: DocxSelectionIntent & {
+        omml: string;
+    };
     /** Adds an empty footnote at the end of the selection and puts the caret in it. */
     insertFootnote: DocxSelectionIntent;
     /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -807,6 +810,8 @@ export interface DocxCommandRecoveryState {
     storedMarks: DocxStoredMarks | null;
     activePart?: ResidentPartTarget | null;
     stickyPositions: [string, YrsStickyPosition][];
+    /** @internal */
+    ranges?: [string, DocxKeptRange][];
     cellSelection: YrsTableRange | null;
     proposals: DocxProposalRegistryState;
     selections: [number, DocxCommandSelection | null][];
@@ -880,6 +885,8 @@ export interface PreparedDocxCommand {
     cellRanges?: YrsStoryRange[];
     /** The command leaves out text that a content control locks. */
     keepsLocked?: true;
+    /** @internal A delete whose chosen text is already gone: it only leaves a caret. */
+    emptied?: true;
     table?: DocxTableCommandTarget;
     paragraphChanges?: Array<{
         range: YrsStoryRange;
@@ -934,8 +941,10 @@ export interface DocxCommandHooksEnvironment {
     }, set?: DocxFrameReservations | null): void;
 }
 export type DocxCommandHooksFactory = (engine: ResidentEngineSession, init: DocxCommandInitRequest, environment?: DocxCommandHooksEnvironment) => Pick<DocxCommandHooks, 'preflight' | 'apply' | 'selection' | 'editState' | 'recoveryState' | 'end'> & {
-    /** Runs after the collaboration wrap applies a remote merge at `context.currentVersion`. */
-    afterRemoteMerge?(context: DocxCommandApplyContext): {
+    /** @internal Every update of other peers comes between this and `afterRemoteMerge`, which is told its answer: whether the selection covers something. */
+    beforeRemoteMerge?(): boolean;
+    /** Runs after a remote merge, which the collaboration wrap applies at `context.currentVersion`; null for an update that is no command. */
+    afterRemoteMerge?(context: DocxCommandApplyContext | null, held?: boolean): {
         cause: 'remote';
     } | void;
 };
@@ -1005,6 +1014,10 @@ export interface DocxWorkerCommandState {
     selection: DocxCommandSelection | null;
     storedMarks: DocxStoredMarks | null;
     stickyPositions: Map<string, YrsStickyPosition>;
+    /** @internal By the positions of both ends; a position read by itself has nothing here. */
+    ranges?: Map<string, DocxKeptRange>;
+    /** @internal The last command that was looked at. */
+    seq?: number;
     proposals?: DocxProposalRegistry;
     /** Host versions in `(from, to]`, all produced by applied remote merges and none by a local command. */
     remoteMerges?: {
@@ -1029,6 +1042,26 @@ export interface DocxWorkerCommandState {
         here?: string;
     };
 }
+/**
+ * What a selection is kept with beside its two positions. A range: `since`, and the `choice` it comes from, which it shares
+ * with what an update of other peers made of it: the `focus` that was made with, where the caret stands once a colleague took
+ * out its text, and `own` while one's own edit has taken that out. The caret a colleague left: `emptied`, until the next act
+ * of one's own; a command that names the selection of one before `seq` means a caret that stood there earlier.
+ * @internal
+ */
+export type DocxKeptRange = {
+    since: readonly [number, number];
+    choice: {
+        focus: Uint8Array;
+        own?: boolean;
+    };
+    emptied?: undefined;
+} | {
+    since?: undefined;
+    choice?: undefined;
+    emptied: true;
+    seq: number;
+};
 /** Sticky positions of the first and last characters one typing command wrote, and of the caret it left. */
 export interface DocxTypedText {
     story: string;
@@ -1040,11 +1073,18 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+/**
+ * @internal `emptied`: a colleague took out everything the selection was made over, so it is a caret now. `cut`: its two
+ * positions stand for more than is left of it.
+ */
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;
     range: YrsStoryRange;
+    emptied?: true;
+    cut?: true;
+    kept?: DocxKeptRange;
 } | {
     ok: false;
     reason: string;

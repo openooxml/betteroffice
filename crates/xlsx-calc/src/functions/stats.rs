@@ -2,10 +2,9 @@
 //! references, coerce literal arguments, propagate errors.
 
 use hashbrown::HashMap;
-use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use xlsx_model::{AutoFilter, CellRef, CellValue, ErrorValue, SheetId};
+use xlsx_model::{AutoFilter, CellRef, CellValue, ErrorValue, FILTER_CRITERIA, SheetId};
 
 use crate::eval::{Area, EvalContext, as_area, bound_area, err, evaluate, num, union_areas};
 use crate::fmath;
@@ -313,8 +312,7 @@ struct LeftOut {
 enum HiddenRows {
     /// hidden rows count.
     Counted,
-    /// left out where the sheet's own filter, with a value chosen, hides them.
-    /// the model does not hold a table's filter, so rows it hides count.
+    /// left out on a sheet where a filter has a value chosen, its own or that of a table.
     Filtered,
     /// left out however they were hidden.
     LeftOut,
@@ -323,22 +321,16 @@ enum HiddenRows {
 impl HiddenRows {
     /// the rows of `area` to leave out, or `None` when there is none.
     fn of(self, area: &Area, ctx: &EvalContext<'_>) -> Option<HiddenSpans> {
-        let mut rows = area.start.row..=u32::MAX;
         match self {
             Self::Counted => return None,
-            Self::Filtered => {
-                let sheet = ctx.provider.workbook()?.sheet(area.sheet)?;
-                let filter = sheet.auto_filter.as_ref().filter(|it| chooses(it))?;
-                let body = filter.range.start.row + 1..=filter.range.end.row;
-                rows = area.start.row.max(*body.start())..=*body.end();
-            }
-            Self::LeftOut => {}
+            Self::Filtered if !ctx.is_filtered(area.sheet) => return None,
+            Self::Filtered | Self::LeftOut => {}
         }
         let end = area.start.row + (area.rows as u32).checked_sub(1)?;
         let spans = ctx.hidden_rows(area.sheet, area.start.row..=end);
-        let next = spans.partition_point(|&(_, last)| last < *rows.start());
+        let next = spans.partition_point(|&(_, last)| last < area.start.row);
         let met = spans.get(next).is_some_and(|&(first, _)| first <= end);
-        met.then_some(HiddenSpans { spans, next, rows })
+        met.then_some(HiddenSpans { spans, next })
     }
 }
 
@@ -346,7 +338,6 @@ impl HiddenRows {
 struct HiddenSpans {
     spans: Rc<Vec<(u32, u32)>>,
     next: usize,
-    rows: RangeInclusive<u32>,
 }
 
 impl HiddenSpans {
@@ -356,25 +347,17 @@ impl HiddenSpans {
             self.next += 1;
         }
         let span = self.spans.get(self.next);
-        self.rows.contains(&row) && span.is_some_and(|&(first, _)| first <= row)
+        span.is_some_and(|&(first, _)| first <= row)
     }
 }
 
 /// whether a value is chosen; a column can also be listed to hide its button.
-fn chooses(filter: &AutoFilter) -> bool {
-    const CRITERIA: [&str; 6] = [
-        "filters",
-        "customFilters",
-        "dynamicFilter",
-        "top10",
-        "colorFilter",
-        "iconFilter",
-    ];
+pub(crate) fn chooses(filter: &AutoFilter) -> bool {
     let xml = filter.raw_xml.as_deref().unwrap_or_default();
     xml.split('<').any(|tag| {
         let end = tag.find(|c: char| !c.is_ascii_alphanumeric() && c != ':');
         let name = &tag[..end.unwrap_or(tag.len())];
-        CRITERIA.contains(&name.rsplit(':').next().unwrap_or(name))
+        FILTER_CRITERIA.contains(&name.rsplit(':').next().unwrap_or(name))
     })
 }
 
@@ -701,13 +684,12 @@ fn ranked_value(code: i64, mut nums: Vec<f64>, k: f64) -> CellValue {
 }
 
 /// SUBTOTAL(code, ...): one of eleven aggregates, chosen by code. 1-11 and
-/// 101-111 select the same function; the 100 series also leaves out rows
-/// hidden by hand, both leave out rows the sheet's filter hides. cells in
+/// 101-111 select the same function; the 100 series leaves out every hidden
+/// row, 1-11 does so on a sheet where a filter has a value chosen. cells in
 /// the references whose own formula contains a SUBTOTAL or AGGREGATE call
 /// (see [`contains_nested_aggregate`]) are skipped as if empty, for every
 /// code including COUNT and COUNTA, so a grand total over group subtotals
-/// does not double count. rows a table's filter hides are not told apart from
-/// rows hidden by hand, so 1-11 count them.
+/// does not double count.
 pub(crate) fn subtotal(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 {
         return err(ErrorValue::Value);

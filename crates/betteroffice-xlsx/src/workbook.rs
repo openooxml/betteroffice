@@ -97,8 +97,8 @@ use xlsx_render::{
 use crate::RenderedPng;
 use crate::authority::{
     AuthorityError, FILTER_DATABASE_NAME, HistoryUpdate, LocalHistory, MAX_STATE_VECTOR_ENTRIES,
-    SnapshotAdoption, StagedLocalUpdate, StagedUpdate, SyncOrigin, WorkbookAuthority,
-    WorkbookStructure, is_collaborative_local_layout_op, is_structural_op,
+    SnapshotAdoption, StagedLocalUpdate, StagedUpdate, SyncOrigin, WaitingUpdate,
+    WorkbookAuthority, WorkbookStructure, is_collaborative_local_layout_op, is_structural_op,
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
@@ -132,6 +132,8 @@ pub const MAX_COLLABORATION_CLIENT_ID: u64 = (1_u64 << 53) - 1;
 /// Maximum client entries accepted in a collaboration state vector.
 pub const MAX_COLLABORATION_STATE_VECTOR_ENTRIES: u32 = MAX_STATE_VECTOR_ENTRIES;
 const MAX_PENDING_COLLABORATION_UPDATES: usize = 4_096;
+/// Waiting updates tried together. So few bytes hold no more than any one update may.
+const MAX_JOINED_UPDATE_BYTES: usize = 1024 * 1024;
 pub const MAX_DISPLAY_CELLS: u64 = 250_000;
 pub const MAX_PIXMAP_DIM: u32 = 16_384;
 pub const MAX_PIXMAP_PIXELS: u64 = 16_777_216;
@@ -591,7 +593,7 @@ pub struct Workbook {
     pub(crate) fonts: Mutex<crate::font::FontRegistry>,
     authority: AuthoritySlot,
     mode: WorkbookMode,
-    pending_remote_updates: Vec<Vec<u8>>,
+    pending_remote_updates: Vec<WaitingUpdate>,
     model: WorkbookModel,
     source_package: Option<PackageSlot>,
     snapshot_package_lineage: Option<snapshot_assembly::Lineage>,
@@ -1591,7 +1593,7 @@ impl Workbook {
         let already_pending = self
             .pending_remote_updates
             .iter()
-            .position(|pending| pending == update);
+            .position(|pending| pending.bytes == update);
         let before = self.with_staged_model(WorkbookModel::clone);
         if self.restore_snapshot(update, options)? {
             return Ok(self.remote_mutation_result(&before, true));
@@ -1601,16 +1603,19 @@ impl Workbook {
         }
         let staged = self.stage_remote_updates(&[update], None, &structure)?;
         if staged.pending {
+            let unshown = staged.unshown;
+            let mut waiting = self.waiting_update(update, unshown)?;
             if already_pending.is_none() {
-                self.validate_pending_remote_update(update)?;
+                self.validate_pending_remote_update(&waiting)?;
             }
-            let mut applied = if staged.effective {
-                self.apply_staged_remote_update(staged, options)?.applied
-            } else {
-                false
-            };
-            if already_pending.is_none() {
-                self.pending_remote_updates.push(update.to_vec());
+            let mut applied = false;
+            if staged.effective {
+                applied = self.apply_staged_remote_update(staged, options)?.applied;
+                waiting = self.waiting_update(update, unshown)?;
+            }
+            match already_pending {
+                Some(index) => self.pending_remote_updates[index] = waiting,
+                None => self.pending_remote_updates.push(waiting),
             }
             applied |= self.resolve_pending_remote_updates(&structure, options)?;
             return Ok(self.remote_mutation_result(&before, applied));
@@ -1881,55 +1886,86 @@ impl Workbook {
         Ok(())
     }
 
+    fn waiting_update(&self, update: &[u8], unshown: bool) -> Result<WaitingUpdate> {
+        Ok(WaitingUpdate {
+            bytes: update.to_vec(),
+            awaited: self.authority()?.awaited(update, unshown),
+            tried_at: self.committed_changes,
+        })
+    }
+
+    /// Takes in the waiting updates that have become complete, together where the workbook lets
+    /// them in so, and what it can of the others.
     fn resolve_pending_remote_updates(
         &mut self,
         structure: &WorkbookStructure,
         options: CalculationOptions,
     ) -> Result<bool> {
         let mut applied = false;
-        let mut index = 0;
-        // Re-encoding this replica's state for each pending retry reads the
-        // same document until one is adopted, so the bytes are cached between
-        // iterations and dropped whenever an apply invalidates them.
+        // Halved where one that is refused is among them, and doubled as they go in.
+        let mut most = usize::MAX;
+        // Kept between tries that change nothing, for each would write the whole state anew.
         let mut baseline = None;
-        while index < self.pending_remote_updates.len() {
-            let update = self.pending_remote_updates[index].clone();
-            let staged = self.stage_remote_updates(
-                &[&update],
-                Some(
-                    baseline
-                        .get_or_insert_with(|| self.built_authority().encode_state_as_update_v1()),
-                ),
-                structure,
+        loop {
+            let waiting = &self.pending_remote_updates;
+            let mut tries = self.authority()?.next_tries(
+                waiting,
+                self.committed_changes,
+                MAX_JOINED_UPDATE_BYTES,
             );
-            let Ok(staged) = staged else {
-                self.pending_remote_updates.remove(index);
-                continue;
+            tries.truncate(most);
+            let Some(&first) = tries.first() else {
+                return Ok(applied);
             };
-            let pending = staged.pending;
-            match self.apply_staged_remote_update(staged, options) {
-                Ok(result) => {
-                    if !pending {
-                        self.pending_remote_updates.remove(index);
-                    }
+            let is_alone = tries.len() == 1;
+            let updates: Vec<&[u8]> = tries
+                .iter()
+                .map(|&index| waiting[index].bytes.as_slice())
+                .collect();
+            let baseline_bytes: &Vec<u8> =
+                baseline.get_or_insert_with(|| self.built_authority().encode_state_as_update_v1());
+            let staged = self.stage_remote_updates(&updates, Some(baseline_bytes), structure);
+            let (pending, unshown, result) = match staged {
+                Ok(staged) if is_alone || !staged.pending => {
+                    let (pending, unshown) = (staged.pending, staged.unshown);
+                    let result = self.apply_staged_remote_update(staged, options);
+                    (pending, unshown, Some(result))
+                }
+                _ => (false, false, None),
+            };
+            match result {
+                Some(Ok(result)) => {
                     if result.applied {
                         applied = true;
                         baseline = None;
-                        index = 0;
-                    } else if pending {
-                        index += 1;
                     }
                 }
-                Err(Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
-                    self.pending_remote_updates.remove(index);
+                None
+                | Some(Err(Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_)))) => {
+                    if is_alone {
+                        self.pending_remote_updates.remove(first);
+                        most = 1;
+                    } else {
+                        most = tries.len() / 2;
+                    }
+                    continue;
                 }
-                Err(error) => return Err(error),
+                Some(Err(error)) => return Err(error),
             }
+            if pending {
+                let update = std::mem::take(&mut self.pending_remote_updates[first].bytes);
+                self.pending_remote_updates[first] = self.waiting_update(&update, unshown)?;
+                continue;
+            }
+            tries.sort_unstable();
+            for index in tries.into_iter().rev() {
+                self.pending_remote_updates.remove(index);
+            }
+            most = most.saturating_mul(2);
         }
-        Ok(applied)
     }
 
-    fn validate_pending_remote_update(&self, update: &[u8]) -> Result<()> {
+    fn validate_pending_remote_update(&self, update: &WaitingUpdate) -> Result<()> {
         let updates = self.pending_remote_updates.len() + 1;
         if updates > MAX_PENDING_COLLABORATION_UPDATES {
             return Err(Error::CollaborationPendingUpdatesTooMany {
@@ -1937,13 +1973,13 @@ impl Workbook {
                 max: MAX_PENDING_COLLABORATION_UPDATES,
             });
         }
+        let size = |update: &WaitingUpdate| update.bytes.len() + update.awaited.size();
         let bytes = self
             .pending_remote_updates
             .iter()
-            .try_fold(update.len(), |total, pending| {
-                total.checked_add(pending.len())
-            })
-            .unwrap_or(usize::MAX);
+            .fold(size(update), |total, pending| {
+                total.saturating_add(size(pending))
+            });
         if bytes > MAX_COLLABORATION_BYTES {
             return Err(Error::CollaborationDataTooLarge {
                 bytes,

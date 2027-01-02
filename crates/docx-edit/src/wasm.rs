@@ -1369,6 +1369,49 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// @internal
+    /// The selection from anchor to head as [`EditSession::encoded_selection`]
+    /// gives this peer's own, without selecting it, and for a range with two
+    /// numbers `since` that tell what came later.
+    pub fn encode_sticky_selection(
+        &self,
+        story: &str,
+        anchor_para: &str,
+        anchor_offset: u32,
+        head_para: &str,
+        head_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .encode_sticky_selection(story, anchor_para, anchor_offset, head_para, head_offset)
+            .map_err(JsValue::from)
+    }
+
+    /// @internal
+    /// Marks the selected caret as all that is left of a range that other peers
+    /// deleted, where the range was kept outside this session.
+    pub fn mark_selection_emptied(&self) {
+        self.core.mark_selection_emptied();
+    }
+
+    /// @internal
+    /// Where a range from [`EditSession::encode_sticky_selection`] stands now:
+    /// `{"anchor":{"story","paraId","offset"},"head":{…},"emptied","cut"}`.
+    /// What other peers put at its edges since then is not part of it. `emptied`:
+    /// nothing of it is left, and both ends are the caret. `cut`: its two
+    /// positions stand for more than is left.
+    pub fn resolve_sticky_selection(
+        &self,
+        story: &str,
+        anchor: &[u8],
+        head: &[u8],
+        age: u32,
+        clock: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .resolve_sticky_selection(story, anchor, head, age, clock)
+            .map_err(JsValue::from)
+    }
+
     /// Resolves sticky bytes from [`EditSession::encode_sticky_position`] back
     /// to `{"story","paraId","offset"}`. Errors when the bytes are malformed
     /// or the position no longer resolves in `story`.
@@ -2068,7 +2111,8 @@ impl EditSession {
 
     /// Splits a paragraph at `(story, para_id, offset)` by inserting one
     /// pilcrow. The FIRST half keeps the original paraId and the second is
-    /// re-minted. A split at the paragraph end leaves the empty second half
+    /// re-minted; where the paragraph closes a section, the second half keeps
+    /// the section and the paraId, and the first may be the new one. A split at the paragraph end leaves the empty second half
     /// with only the inherited property subset; a mid-paragraph split keeps
     /// its properties. Paragraph borders are cleared either way. Suggesting
     /// mode stamps the new pilcrow `ins` and `pPrIns`. Receipt:
@@ -2089,7 +2133,8 @@ impl EditSession {
     /// Merges `para_id` with the FOLLOWING paragraph by deleting (plain) or
     /// `del`- and `pPrDel`-marking (suggesting) its pilcrow. On a plain merge
     /// the survivor adopts the deleted mark's properties and paraId, so the
-    /// earlier paragraph's identity wins. Receipt:
+    /// earlier paragraph's identity wins. A survivor that closes a section
+    /// keeps the section and its own paraId. Receipt:
     /// `{"revisionId": string|null}`. Errors on the story's final paragraph,
     /// which has no following paragraph to merge with.
     pub fn merge_paragraphs(
@@ -2377,6 +2422,35 @@ impl EditSession {
                 end_para,
                 end_offset,
                 shape_json,
+                author_name,
+                author_date,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// Puts an equation, given as OMML, in place of a range; an equation in the range is replaced.
+    /// The receipt is that of `insert_image`. Errors, before anything changes, when the OMML is
+    /// not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        omml: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_equation(
+                story,
+                start_para,
+                start_offset,
+                end_para,
+                end_offset,
+                omml,
                 author_name,
                 author_date,
             )

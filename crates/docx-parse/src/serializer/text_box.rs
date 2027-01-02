@@ -196,7 +196,7 @@ fn same_text(
     let mut scratch = context.clone();
     let mut model = String::new();
     for value in content {
-        let Ok(block) = serde_json::from_value::<BlockContent>(value.clone()) else {
+        let Ok(block) = crate::json::read_model_tree::<BlockContent>(value) else {
             return false;
         };
         let Ok(xml) = serialize_block_content(&block, &mut scratch) else {
@@ -373,7 +373,7 @@ pub(super) fn replay(
                 fragment[..tag.range.end].to_owned()
             };
             for value in &body.content {
-                let block: BlockContent = serde_json::from_value(value.clone())
+                let block: BlockContent = crate::json::read_model_tree(value)
                     .map_err(|error| ParseError::Canonical(error.to_string()))?;
                 xml.push_str(&serialize_block_content(&block, context)?);
             }

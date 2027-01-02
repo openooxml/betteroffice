@@ -808,14 +808,14 @@ describe('what a document others can have open leaves out of a tracked change', 
   const PARTED: Array<[string, string[], (session: YrsSession) => void, string[]]> = [
     ['a letter typed in front of it', ['{May} tail'], session => session.insertText(lineAt(0), 'X'), ['X{May} tail']],
     ['a letter typed into what it shows', ['{May} tail'], session => session.insertText(lineAt(1), 'X'), ['{MXay} tail']],
-    ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['ay tail']],
+    ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['{ay} tail']],
     ['all it shows deleted', ['{May} tail'], session => remove(session, 0, 3), [' tail']],
     ['one of two in the line deleted', ['A{x}B{y}C'], session => remove(session, 1, 2), ['AB{y}C']],
-    ['a letter typed ahead of its beginning', ['Head {', '}Next'], session => session.insertText(lineAt(0), 'X'), ['XHead ', 'Next']],
-    ['a letter typed at the end of its first line', ['Head {', '}Next'], session => session.insertText(lineAt(5), 'X'), ['Head X', 'Next']],
-    ['a letter typed at the start of its last line', ['Head {', '}Next'], session => session.insertText(second(0), 'X'), ['Head ', 'XNext']],
-    ['a letter typed in a last line that holds nothing else', ['Head {', '}'], session => session.insertText(second(0), 'X'), ['Head ', 'X']],
-    ['both lines edited', ['Head {', '}Next'], session => { session.insertText(lineAt(0), 'X'); session.insertText(second(4), 'X'); }, ['XHead ', 'NextX']],
+    ['a letter typed ahead of its beginning', ['Head {', '}Next'], session => session.insertText(lineAt(0), 'X'), ['XHead {', '}Next']],
+    ['a letter typed at the end of its first line', ['Head {', '}Next'], session => session.insertText(lineAt(5), 'X'), ['Head X{', '}Next']],
+    ['a letter typed at the start of its last line', ['Head {', '}Next'], session => session.insertText(second(0), 'X'), ['Head {', '}XNext']],
+    ['a letter typed in a last line that holds nothing else', ['Head {', '}'], session => session.insertText(second(0), 'X'), ['Head {', '}X']],
+    ['both lines edited', ['Head {', '}Next'], session => { session.insertText(lineAt(0), 'X'); session.insertText(second(4), 'X'); }, ['XHead {', '}NextX']],
     ['its lines joined', ['Head {', '}Next'], session => session.mergeParagraphs('body', '1A2B3C01'), ['Head Next']],
     ['its last line deleted', ['Head {', '}Next'], session => session.deleteRange({ story: 'body', start: { paraId: '1A2B3C04', offset: 0 }, end: { paraId: '1A2B3C21', offset: 0 } }), ['Head ']],
   ];
@@ -1551,7 +1551,9 @@ describe('what a document others can have open leaves out of a tracked change', 
       edit(session, session.paragraphs('body').map(({ paraId }) => paraId));
       const saved = await documentOf(session);
       expect(whole(saved), `${shape} ${named ? 'with' : 'without'} IDs, act ${act}`).toBe(true);
-      if (across.slice(0, 4).includes(shape)) expect(count(saved, /w:fldChar /g), shape).toBe(0);
+      // Edits ahead of a field leave it whole, but for one whose code goes on in the next line.
+      const stays = act < 2 && shape.indexOf('|') < shape.indexOf(' ');
+      if (across.slice(0, 4).includes(shape)) expect(count(saved, /w:fldChar /g), `${shape}, act ${act}`).toBe(stays ? 3 : 0);
     }
 
     // A field whose separator was deleted and written anew, in the line or in the next, covers for no other one.
@@ -1643,7 +1645,7 @@ describe('what a document others can have open leaves out of a tracked change', 
       }
     });
 
-    it('leaves no change open around text whose own change was decided', async () => {
+    it('leaves no change open around a field whose own changes were decided', async () => {
       for (const [field, decision] of [
         ['[{=][|][x][}]', 'accept'], ['[{=]|[x][}]', 'accept'], ['[{=|][x][}]', 'accept'], ['[{][=][|][x][}]', 'accept'],
         ['({=|)(x)(})', 'reject'], ['({=)(|)(x)(})', 'reject'], ['({=)|(x)(})', 'reject'],
@@ -1651,7 +1653,7 @@ describe('what a document others can have open leaves out of a tracked change', 
         const saved = await savedAfter(docx(`${drawn(`A${field}B`).join('')}${MORE}`), (session) => {
           for (const { revisionId } of session.listRevisions()) session[`${decision}Change`]({ revisionId });
         });
-        expect(saved[0], field).toBe('AxB');
+        expect(saved[0], field).toBe('A{=|x}B');
       }
     });
 
@@ -1663,7 +1665,7 @@ describe('what a document others can have open leaves out of a tracked change', 
       }
     });
 
-    it('goes when something new stands between two of its lines', async () => {
+    it('goes when something new stands between two lines of its code, and stays whole beside what stands elsewhere', async () => {
       const at = (paraId: string, offset: number) => ({ story: 'body', paraId, offset });
       const type = (session: YrsSession) => session.insertText(at(session.paragraphs('body')[1]!.paraId, 0), 'X');
       const ACTS: Array<[string, (session: YrsSession, ids: string[]) => void]> = [
@@ -1681,7 +1683,9 @@ describe('what a document others can have open leaves out of a tracked change', 
       for (const shape of ['A[{=] [|]x[}]B', 'A[{=] [=|]x[}]B', 'A[{=|] x[}]B', 'A[{=|]x y[}]B']) for (const [name, act] of ACTS) {
         const saved = (await savedAfter(docx(`${drawn(shape).join('')}${MORE}`), act)).join(' / ');
         expect(count(saved, /X/g), `${shape} ${name}: ${saved}`).toBe(1);
-        expect(saved, `${shape} ${name}`).not.toMatch(/[{|}=]/);
+        // With its separator in the first line all behind it is what the field shows.
+        if (shape.includes('|] ') || shape.includes('|]x ')) expect(saved, `${shape} ${name}`).toMatch(/^[^{=|}]*\{=\|[^{=|}]*\}[^{=|}]*$/);
+        else expect(saved, `${shape} ${name}`).not.toMatch(/[{|}=]/);
       }
     });
   });

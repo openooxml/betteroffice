@@ -177,25 +177,43 @@ test('what is typed in a field right after a command that the lock refuses is th
   await expect(page.locator('section[aria-live="polite"] [data-sonner-toast]')).toHaveText(['This part of the document is locked.']);
 });
 
-test('behind a picture dropped on locked words no letter goes', async ({ page }, info) => {
-  await slowWorker(page);
+for (const [before, after, line, pictures] of [
+  [['ArrowRight', 'Delete'], [], 'ail', 1], [['ArrowRight'], ['Delete'], 'ail', 1], [[], ['ArrowRight', 'Delete'], 'ail', 1],
+  // A Delete by itself is for the picture, which is chosen.
+  [['Delete'], [], 'Tail', 0], [[], ['Delete'], 'Tail', 0],
+] as const) test(`keys behind a picture dropped on locked words do what they do without the drop (${before.join(', ') || 'none'} before the refusal, ${after.join(', ') || 'none'} after it)`, async ({ page }, info) => {
+  type Held = { __held?: Promise<unknown> };
+  await page.addInitScript(() => {
+    const Native = window.Worker;
+    let delivery: Promise<unknown> = Promise.resolve();
+    window.Worker = class extends Native {
+      postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
+        const post = () => Array.isArray(transfer) ? super.postMessage(message, transfer) : super.postMessage(message, transfer);
+        if ((message as { type?: string }).type !== 'edit') return post();
+        delivery = delivery.then(() => (window as unknown as Held).__held).then(post);
+      }
+    };
+  });
   const input = await open(page, '&peerless=1', true);
   const mirror = page.locator('.canvas-page-mirror');
   const middle = async (at: ReturnType<typeof mirror.locator>) => { const box = (await at.first().boundingBox())!; return [box.x + box.width / 2, box.y + box.height / 2] as const; };
   await page.mouse.move(...await middle(mirror.locator('.layout-run-image')));
   await page.mouse.down();
   await page.mouse.move(...await middle(mirror.getByText('Locked words')), { steps: 6 });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { (window as unknown as Held).__held = new Promise((resolve) => window.addEventListener('answer', resolve, { once: true })); });
   await page.mouse.up();
-  await input.press('ArrowRight');
-  await input.press('Delete');
-  // Everything sent so far is answered once a letter typed elsewhere is there.
+  for (const key of before) await input.press(key);
+  await page.evaluate(() => { window.dispatchEvent(new Event('answer')); });
+  await page.waitForTimeout(600);
+  for (const key of after) await input.press(key);
   await page.waitForTimeout(600);
   const box = (await mirror.getByText('Last words').first().boundingBox())!;
   await page.mouse.click(box.x + 2, box.y + box.height / 2);
   await input.press('Home');
   await input.pressSequentially('n');
-  await expect.poll(() => saved(page, info)).toEqual(['Tail', 'First words', 'Locked words', 'Locked cell', 'Field words', 'nLast words']);
-  await expect(mirror.locator('.layout-run-image')).toHaveCount(1);
+  await expect.poll(() => saved(page, info)).toEqual([line, 'First words', 'Locked words', 'Locked cell', 'Field words', 'nLast words']);
+  await expect(mirror.locator('.layout-run-image')).toHaveCount(pictures);
 });
 
 for (const [name, query] of [['default', '&peerless=1'], ['in-page', '&peerless=0']] as const) {

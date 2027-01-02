@@ -551,3 +551,10 @@ export function permissionRangesDroppedWarning(
     return undefined;
   }
 }
+
+/** The bytes of one part of a file. @internal */
+export function partOf(file: ArrayBuffer, path: string): Uint8Array | undefined {
+  const directory = readModelSaveDirectory(file), member = directory?.get(path);
+  if (directory && !member) return undefined;
+  return (member && readModelSaveMember(new DataView(file), member)) ?? unzipContainer(new Uint8Array(file))[path];
+}

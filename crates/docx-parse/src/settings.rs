@@ -9,7 +9,7 @@ pub const DEFAULT_TAB_STOP_TWIPS: f64 = 720.0;
 const MAX_TAB_STOP_TWIPS: f64 = 31_680.0;
 const MS_WORD_COMPAT_SETTING_URI: &str = "http://schemas.microsoft.com/office/word";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CompatibilityFlags {
     pub compatibility_mode: u8,
@@ -40,7 +40,9 @@ impl Default for CompatibilityFlags {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeFontLanguage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,7 +51,7 @@ pub struct ThemeFontLanguage {
     pub bidi: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RevisionView {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,7 +64,7 @@ pub struct RevisionView {
     pub formatting: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSettings {
     pub default_tab_stop: f64,

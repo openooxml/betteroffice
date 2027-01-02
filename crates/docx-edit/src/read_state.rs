@@ -846,7 +846,14 @@ impl EditingDoc {
                                 let changes = docx_parse::equation_changes::listed(omml);
                                 let mut changes = changes.into_iter();
                                 let own = changes.find(|own| own.ids.contains(&change.revision_id));
-                                let words = own.map(|own| own.words).unwrap_or_default();
+                                // A change around the equation has all its letters.
+                                let words = match (own, &chunk.kind) {
+                                    (Some(own), _) => own.words,
+                                    (None, ChunkKind::Embed(Some(map))) => {
+                                        map_string(map, &txn, "plainText").unwrap_or_default()
+                                    }
+                                    _ => String::new(),
+                                };
                                 full.push_str(field_words(Some(&Any::from(words))));
                                 continue;
                             }

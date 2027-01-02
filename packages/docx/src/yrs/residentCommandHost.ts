@@ -72,7 +72,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
         version += 1;
       }
       const selection = hooks.selection();
-      if (result.status === 'applied' || result.status === 'noop') {
+      if (result.status === 'applied' || result.status === 'noop' || (result.status === 'refused' && result.inert)) {
         selections.set(command.seq, structuredClone(selection));
         if (selections.size > selectionLimit) selections.delete(selections.keys().next().value!);
       }

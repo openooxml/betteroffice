@@ -709,8 +709,9 @@ impl Workbook {
     }
 
     /// Refuses inserting or deleting rows or columns of a protected sheet whose protection does
-    /// not allow it, as Excel does. `staged` and `origins` are the workbook as the ops before
-    /// this one in the batch leave it.
+    /// not allow it, and adding, removing, moving or renaming sheets of a workbook whose structure
+    /// is protected, as Excel does. `staged` and `origins` are the workbook as the ops before this
+    /// one in the batch leave it.
     pub(super) fn ensure_structure_allowed(
         &self,
         staged: &xlsx_model::Workbook,
@@ -737,6 +738,16 @@ impl Workbook {
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
             Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
             Op::AddTable { sheet, .. } => (sheet, "", "adding tables"),
+            Op::AddSheet { .. } => return self.ensure_sheets_editable("adding sheets"),
+            Op::RemoveSheet { .. } => return self.ensure_sheets_editable("deleting sheets"),
+            Op::MoveSheet { from, to } if from != to => {
+                return self.ensure_sheets_editable("moving sheets");
+            }
+            Op::RenameSheet { sheet, ref name }
+                if staged.sheet(sheet).is_none_or(|sheet| sheet.name != *name) =>
+            {
+                return self.ensure_sheets_editable("renaming sheets");
+            }
             _ => return Ok(()),
         };
         let (Some(origin), Some(slot)) = (
@@ -756,6 +767,18 @@ impl Workbook {
         Err(Error::LockedTarget(format!(
             "sheet {name:?} is protected against {action}"
         )))
+    }
+
+    fn ensure_sheets_editable(&self, action: &str) -> Result<()> {
+        let Some(slot) = &self.source_package else {
+            return Ok(());
+        };
+        if slot.structure_is_locked()? {
+            return Err(Error::LockedTarget(format!(
+                "the workbook's structure is protected against {action}"
+            )));
+        }
+        Ok(())
     }
 
     fn protected_sheet(&self, sheet: SheetId) -> Error {

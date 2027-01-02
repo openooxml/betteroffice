@@ -9,7 +9,7 @@ use crate::notes::{NoteProperties, parse_endnote_properties, parse_footnote_prop
 use crate::scalars::ColorValue;
 use crate::xml::{XmlElement, parse_twips_measure};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Column {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
@@ -17,7 +17,7 @@ pub struct Column {
     pub space: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct StoryReference {
     #[serde(rename = "type")]
     pub reference_type: String,
@@ -25,7 +25,7 @@ pub struct StoryReference {
     pub relationship_id: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct LineNumbering {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,7 +38,7 @@ pub struct LineNumbering {
     pub restart: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct PageBorders {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top: Option<BorderSpec>,
@@ -56,7 +56,7 @@ pub struct PageBorders {
     pub z_order: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionBackground {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ pub struct SectionBackground {
     pub theme_shade: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentGrid {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -80,7 +80,7 @@ pub struct DocumentGrid {
     pub char_space: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PageNumberingProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ pub struct PageNumberingProperties {
     pub chapter_separator: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionProperties {
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -9,6 +9,7 @@ import initPreflight, { font_preflight as wasmFontPreflight } from '../../packag
 import * as wasmYrs from '../../packages/docx/src/yrs';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import { readTableFragment, type ClipboardTableReader } from '../../packages/docx/src/yrs/clipboardFragment';
+import { type SaveRequest, writeSaveMessage } from '../../packages/docx/src/docx/saveMessage';
 import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelection';
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
@@ -626,6 +627,10 @@ function saveRequest(engine: DocxEngine): string {
     document: { content, finalSectionProperties },
     options: { updateModifiedDate: false },
   });
+}
+
+function saveMessage(engine: DocxEngine): Uint8Array {
+  return writeSaveMessage(JSON.parse(saveRequest(engine)) as SaveRequest)!;
 }
 
 const DETERMINISM = { seed: '0'.repeat(64), now: '2000-01-01T00:00:00.000Z' };
@@ -1370,6 +1375,7 @@ const rows: Row<Docx>[] = [
   }),
   { method: 'EditSession.set_shape', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.set_shape('404', '{}') },
   { method: 'EditSession.shape_properties', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.shape_properties('404') },
+  { method: 'EditSession.insert_equation', mutates: true, call: ({ session: s }) => s.insert_equation(...span(s, 'Second body', 0, 6), '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>') },
   { method: 'EditSession.insert_line_break', mutates: true, call: ({ session: s }) => s.insert_line_break('body', paraId(s, 'Second body'), 3) },
   { method: 'EditSession.insert_table', mutates: true, call: ({ session: s }) => s.insert_table('body', paraId(s, 'Final'), 0, 1, 2) },
   { method: 'EditSession.format_range', mutates: true, call: ({ session: s }) => s.format_range(...span(s, 'First body', 0, 5), JSON.stringify({ bold: true })) },
@@ -1472,8 +1478,9 @@ const rows: Row<Docx>[] = [
       return f;
     },
     call: (_, f) => {
-      const body = JSON.parse(f.paragraphs('body')) as { paraId: string }[];
-      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, body.at(-1)!.paraId, 0)) as { parts: { story: string }[]; locked: boolean };
+      const body = JSON.parse(f.paragraphs('body')) as { paraId: string; text: string }[];
+      const last = body.at(-1)!;
+      const found = JSON.parse(f.paragraph_parts('body', body[0]!.paraId, 0, last.paraId, last.text.length)) as { parts: { story: string }[]; locked: boolean };
       const texts = found.parts.map(({ story }) => (JSON.parse(f.paragraphs(story)) as { text: string }[])[0]!.text);
       if (!found.locked || !texts.includes('Open field') || texts.includes('Locked words')) throw new Error(`paragraph parts were ${JSON.stringify(texts)}`);
       return found;
@@ -1695,6 +1702,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.story_paragraph_ids', call: ({ session: s }) => s.story_paragraph_ids('body') },
   { method: 'write_docx_s13_wasm', call: ({ engine }) => new ZipReturn(engine.write_docx_s13_wasm(saveRequest(engine), fixture)) },
   { method: 'write_docx_s13_wasm_with_warnings', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_wasm_with_warnings(saveRequest(engine), fixture)) },
+  { method: 'write_docx_s13_message', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_message(saveMessage(engine), fixture)) },
   { method: 'parse_docx_s9', call: ({ engine }) => engine.parse_docx_s9(fixture, '') },
   { method: 'export_docx_structured_json', call: ({ engine }) => engine.export_docx_structured_json(fixture, EXPORT) },
   { method: 'export_docx_markdown_json', call: ({ engine }) => engine.export_docx_markdown_json(fixture, EXPORT) },
@@ -3371,6 +3379,49 @@ const rows: Row<Docx>[] = [
     name: 'EditSession.encode_sticky_position (unknown paragraph)',
     throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
     call: ({ session: s }) => s.encode_sticky_position('body', '7FFFFFFF', 0),
+  },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    call: ({ session: s }) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return [[near, far], [far, near], [far, far]].map(([anchor, head]) => s.encode_sticky_selection(...anchor!, head![1], head![2]));
+    },
+  },
+  {
+    method: 'EditSession.mark_selection_emptied',
+    mutates: true,
+    call: ({ session: s }) => {
+      const [story, para, offset] = stickyAt(s, 'Second body', 6);
+      s.set_selection(story, para, offset, para, offset);
+      s.mark_selection_emptied();
+      return s.selection();
+    },
+  },
+  defineRow({
+    method: 'EditSession.resolve_sticky_selection',
+    mutates: true,
+    setup: ({ session: s }: Docx) => {
+      const near = stickyAt(s, 'Second body', 0), far = stickyAt(s, 'Second body', 6);
+      return JSON.parse(s.encode_sticky_selection(...near, far[1], far[2])) as { anchor: number[]; head: number[]; since: [number, number] };
+    },
+    call: ({ session: s }, { anchor, head, since }) => {
+      const now = () => s.resolve_sticky_selection('body', Uint8Array.from(anchor), Uint8Array.from(head), ...since);
+      const before = now();
+      peerEdit(s, 'Second body', 'Moved ');
+      return { before, after: now() };
+    },
+  }),
+  {
+    method: 'EditSession.resolve_sticky_selection',
+    name: 'EditSession.resolve_sticky_selection (malformed position)',
+    throws: { name: 'string', reason: 'a sticky position that does not decode is refused' },
+    call: ({ session: s }) => s.resolve_sticky_selection('body', MALFORMED_UPDATE, MALFORMED_UPDATE, 0, 0),
+  },
+  {
+    method: 'EditSession.encode_sticky_selection',
+    name: 'EditSession.encode_sticky_selection (unknown paragraph)',
+    throws: { name: 'string', reason: 'a paragraph id the story does not hold is refused' },
+    call: ({ session: s }) => s.encode_sticky_selection('body', '7FFFFFFF', 0, '7FFFFFFF', 1),
   },
   defineRow({
     method: 'EditSession.resolve_sticky_position',

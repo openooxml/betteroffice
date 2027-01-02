@@ -63,7 +63,7 @@ import type {
   DocxParagraphSavePlan,
 } from './paragraphIdentity';
 import { decodeS9Envelope, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
-import { decodeEncodedSelection } from './encodedSelection';
+import { decodeEncodedSelection, encodeStickySelection, resolveStickySelection } from './encodedSelection';
 import type { CollaborationTextInsertion, CollaborationUpdateOrigin } from '../collaboration/types';
 import { shapeJson, type DocxShapeProperties } from './shapeDraft';
 import type { DocxListStoriesResult } from './stories';
@@ -410,6 +410,7 @@ export function wrapSession(
       ? {
           anchor: { ...value.anchor },
           head: { ...value.head },
+          ...(value.emptied ? { emptied: value.emptied } : {}),
         }
       : null;
 
@@ -1003,6 +1004,8 @@ export function wrapSession(
       story: loc.story,
       encoded: session.encode_sticky_position(loc.story, loc.paraId, loc.offset),
     }),
+    encodeStickySelection: (anchor, head) => encodeStickySelection(session, anchor, head),
+    resolveStickySelection: (kept) => resolveStickySelection(session, kept),
     resolveStickyPosition: (position) => {
       try {
         return JSON.parse(
@@ -1020,6 +1023,10 @@ export function wrapSession(
         head: { ...head },
       };
       recordYrsSelectionCause(facade, undefined, cachedSelection);
+    },
+    markSelectionEmptied: () => {
+      session.mark_selection_emptied();
+      cachedSelection = undefined;
     },
     selection: () => {
       if (cachedSelection !== undefined) return cloneSelection(cachedSelection);
@@ -1302,6 +1309,13 @@ export function wrapSession(
       return mutate(() => JSON.parse(session.insert_shape(
         range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
         json, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
+    insertEquation: (range, omml, suggesting) => {
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_equation(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        omml, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
     deleteRange: (range, suggesting) => {

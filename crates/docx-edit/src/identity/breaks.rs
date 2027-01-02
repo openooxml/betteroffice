@@ -1,4 +1,4 @@
-//! Which page and column breaks of the body are those its source holds, and where each belongs.
+//! Which page and column breaks of a story are those its source holds, and where each belongs.
 //!
 //! The story holds a break behind the whole line it stands in, the source between its words. The
 //! document still knows every unit it was opened with, also the deleted ones, so it tells which
@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, ReadTxn};
 
-/// The pilcrows of a document by the keys of their lines.
-type Marks<'a> = HashMap<&'a str, &'a Pilcrow>;
+/// The pilcrows of a story by the keys of their lines.
+pub(super) type Marks<'a> = HashMap<&'a str, &'a Pilcrow>;
 
 fn nested(mark: &yrs::MapRef) -> Option<yrs::ID> {
     match AsRef::<Branch>::as_ref(mark).id() {
@@ -21,20 +21,23 @@ fn nested(mark: &yrs::MapRef) -> Option<yrs::ID> {
     }
 }
 
-/// What is told of the breaks of the body, which was opened as the first and is the second of the
-/// `stories`. `xml` is the line of the part that starts at a place, `fill` the unit the body was
-/// opened with as its first one. `None` where there are none, or where they do not fit the source.
+/// What is told of the breaks of `story`, which was opened as the first and is the second of the
+/// states. `ordinal` is the number of a line in the source and `xml` what it holds there, `marks` are
+/// those of the story and `fill` the unit it was opened with as its first one. `None` where there
+/// are none, or where they do not fit the source.
 pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
+    story: &'b str,
     [was, now]: [&'a StoryState; 2],
     [seeded, live]: [&UnitIndex<'a>; 2],
-    part: &SourcePart,
-    xml: impl Fn(usize) -> Option<&'b str>,
-    marks: &Marks<'_>,
+    ordinal: impl Fn(&str) -> Option<u32>,
+    xml: impl Fn(u32) -> Option<&'b str>,
+    marks: &'b Marks<'b>,
     fill: impl FnOnce() -> Option<yrs::ID>,
     positions: impl FnOnce() -> &'b crate::provenance::UnitPositions<'b, T>,
 ) -> Option<TellBreaks> {
     let (breaks, stand) = (story_breaks(was, seeded)?, story_breaks(now, seeded)?);
-    if breaks.is_empty() && stand.is_empty() {
+    // A table cell was opened with some the document does not hold, so a new one is counted there.
+    if breaks.is_empty() && (stand.is_empty() || story != "body") {
         return None;
     }
     let (opened, places) = (
@@ -42,11 +45,12 @@ pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
         LinePlaces::read(now, &stand),
     );
     let positions = positions();
-    let first = || fill().or_else(|| first_unit(&opened, &breaks, marks, positions));
+    let first = || fill().or_else(|| first_unit(story, &opened, &breaks, marks, positions));
     let units = if breaks.is_empty() {
         None
     } else {
         Some(OpenedUnits {
+            story,
             was: &opened,
             now: &places,
             lines: places.by_key(),
@@ -65,15 +69,11 @@ pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
             break_origins([&breaks, &stand], units)?
         }
     };
-    let ordinals = part.backed.iter();
-    let ordinals = ordinals.filter_map(|(at, keys)| Some((keys.first()?.as_str(), *at)));
-    let ordinals: HashMap<&str, u32> = ordinals.collect();
     let of_line = |line: &str| {
-        let Some(at) = ordinals.get(line) else {
+        let Some(at) = ordinal(line) else {
             return Some((Vec::new(), None));
         };
-        let xml = xml(part.occurrence(*at)?.tag.start)?;
-        let (breaks, units) = docx_parse::serializer::breaks_of_line(xml)?;
+        let (breaks, units) = docx_parse::serializer::breaks_of_line(xml(at)?)?;
         let same = opened.at(seeded.get(line)?.1.end) == Some((Some(line), units));
         Some((breaks, same.then_some(units)))
     };
@@ -83,17 +83,25 @@ pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
         .collect();
     let of = source_breaks(&lines, &breaks, of_line)?;
     let left = lines.iter().filter_map(|(key, opened)| {
-        let (story, now) = live.get(key)?;
+        let (held_in, now) = live.get(key)?;
         let now = now.segments.as_ref().map_or(*opened, |_| opens(now));
-        (*story == "body").then_some((*key, *ordinals.get(key)?, [*opened, now]))
+        (*held_in == story).then_some((*key, ordinal(key)?, [*opened, now]))
     });
+    // One joined with the line behind it that closes a section leaves that one its settings.
+    let joined = |line: &str| {
+        let at = lines.iter().position(|(key, _)| *key == line);
+        let closes = live.get(line).is_some_and(|(_, now)| now.closes_section);
+        let ahead = lines[..at.filter(|_| closes).unwrap_or(0)].iter().rev();
+        let mut gone = ahead.take_while(|(key, _)| !live.contains_key(key));
+        gone.any(|(_, opened)| *opened)
+    };
     let home = |of: &SourceBreak<'_>| units.as_ref()?.home(of);
     let stays = |line: &str, at: u32| {
-        let source = || xml(part.occurrence(*ordinals.get(line)?)?.tag.start);
+        let source = || xml(ordinal(line)?);
         places.width(line) == Some(at) && source().is_some_and(holds_more_than_words)
     };
     let left: Vec<_> = left.collect();
-    let mut told = told_breaks(&of, &stand, &origins, &left, home, stays)?;
+    let mut told = told_breaks(&of, &stand, &origins, &left, joined, home, stays)?;
     let opened = |line: &UnitState| {
         // One that reads as it was opened holds no segments of its own.
         let same = || {
@@ -118,17 +126,23 @@ fn holds_more_than_words(xml: &str) -> bool {
         .any(|tag| xml.contains(tag))
 }
 
-/// The paragraphs of the tables and controls of `part`, if one of them holds a break or held one.
-pub(super) fn beside_the_body(part: &SourcePart, units: [&UnitIndex<'_>; 2]) -> Vec<u32> {
+/// The paragraphs of the tables and controls of `part` of whose breaks nothing is `told`, if one of
+/// them holds a break or held one.
+pub(super) fn beside_the_told(
+    part: &SourcePart,
+    units: [&UnitIndex<'_>; 2],
+    told: &BTreeSet<&str>,
+) -> Vec<u32> {
+    let beside = |story: &str| story != "body" && !told.contains(story);
     let holds = |(story, line): &(&str, &UnitState)| {
-        *story != "body" && line.segments.iter().flatten().any(is_break)
+        beside(story) && line.segments.iter().flatten().any(is_break)
     };
     if !units.iter().any(|lines| lines.values().any(holds)) {
         return Vec::new();
     }
     let lines = part.backed.iter().filter(|(_, keys)| {
         let line = keys.first().and_then(|key| units[0].get(key.as_str()));
-        line.is_some_and(|(story, _)| *story != "body")
+        line.is_some_and(|(story, _)| beside(story))
     });
     let mut lines: Vec<u32> = lines.map(|(at, _)| *at).collect();
     lines.sort_unstable();
@@ -136,16 +150,17 @@ pub(super) fn beside_the_body(part: &SourcePart, units: [&UnitIndex<'_>; 2]) -> 
 }
 
 /// Whether a page break opens the words of `line`, which is a setting of its mark.
-fn opens(line: &UnitState) -> bool {
+pub(super) fn opens(line: &UnitState) -> bool {
     line.segments.iter().flatten().any(|segment| {
         matches!(&segment.content, crate::SegmentContent::Pilcrow(mark)
             if mark.values.get("pageBreakBeforeRun") == Some(&Any::Bool(true)))
     })
 }
 
-/// The first unit the body was opened with, told by the oldest mark that is left: where the last
+/// The first unit the `story` was opened with, told by the oldest mark that is left: where the last
 /// line is a new one, its mark tells nothing.
 fn first_unit<T: ReadTxn>(
+    story: &str,
     opened: &LinePlaces<'_>,
     breaks: &[Break<'_>],
     marks: &Marks<'_>,
@@ -161,10 +176,9 @@ fn first_unit<T: ReadTxn>(
             .filter(|of| of.before.is_none())
             .map(|of| of.place),
     );
-    let marks = marks.values().filter(|mark| mark.story == "body");
-    let mut marks: Vec<_> = marks.map(|mark| (end, &mark.map)).collect();
+    let mut marks: Vec<_> = marks.values().map(|mark| (end, &mark.map)).collect();
     marks.sort_unstable_by_key(|(_, mark)| nested(mark).map(|id| id.clock));
-    positions.first_unit("body", &places, &marks)
+    positions.first_unit(story, &places, &marks)
 }
 
 pub(super) fn is_break(segment: &crate::StorySegment) -> bool {
@@ -437,6 +451,7 @@ fn source_breaks<'a>(
 type ToldBreaks = (u32, Vec<u32>, Vec<bool>);
 
 /// What is told of the breaks of a story.
+#[derive(Default)]
 pub(super) struct TellBreaks {
     pub(super) lines: Vec<ToldBreaks>,
     /// See [`ParagraphSavePlan::break_places`](super::ParagraphSavePlan::break_places).
@@ -445,15 +460,27 @@ pub(super) struct TellBreaks {
     pub(super) hold_others: BTreeSet<u32>,
 }
 
+impl TellBreaks {
+    /// Takes what is told of another story of the same part.
+    pub(super) fn extend(&mut self, other: Self) {
+        self.lines.extend(other.lines);
+        self.places.extend(other.places);
+        self.hold_others.extend(other.hold_others);
+    }
+}
+
 /// What is told of the breaks `now`. `home` is where the words beside one of the source are, and
 /// `stays` whether a line keeps its source rather than hold one of another line behind that many of
-/// its units: in front of the next line it is on the same page.
+/// its units: in front of the next line it is on the same page. `joined` is whether the page break
+/// that opens a line now is one that opened a line joined with it. `None` where one opens a line now
+/// and did not for any other reason.
 fn told_breaks<'a>(
     of: &[SourceBreak<'a>],
     now: &[Break<'a>],
     origins: &[Option<u32>],
     // The lines that are left, each with whether a page break opened it and opens it now.
     lines: &[(&'a str, u32, [bool; 2])],
+    joined: impl Fn(&str) -> bool,
     home: impl Fn(&SourceBreak<'a>) -> Option<BreakHome<'a>>,
     stays: impl Fn(&str, u32) -> bool,
 ) -> Option<TellBreaks> {
@@ -489,9 +516,10 @@ fn told_breaks<'a>(
             told.entry(*line).or_default().0.push(of.number);
         }
     }
-    for (_, ordinal, [opened, opens]) in lines {
+    for (line, ordinal, [opened, opens]) in lines {
         match (opened, opens) {
             (true, false) => told.entry(*ordinal).or_default().0.push(0),
+            (false, true) if joined(line) => _ = hold_others.insert(*ordinal),
             (false, true) => return None,
             _ => {}
         }
@@ -520,8 +548,9 @@ fn told_breaks<'a>(
 /// How many deleted units on one side of a break are asked whether an undo brought them back.
 const BROUGHT_BACK: u32 = 64;
 
-/// Where the units the body was opened with are now.
+/// Where the units a story was opened with are now.
 struct OpenedUnits<'a, 'b, T: ReadTxn> {
+    story: &'b str,
     was: &'b LinePlaces<'a>,
     now: &'b LinePlaces<'a>,
     /// The lines there are now by their keys.
@@ -554,7 +583,7 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
             .filter_map(|(key, end)| Some((key, own(end)?)))
             .collect();
         let filled: HashSet<&yrs::ID> = own.values().collect();
-        let marks = self.marks.iter().filter(|(_, mark)| mark.story == "body");
+        let marks = self.marks.iter();
         let marks = marks.filter_map(|(key, mark)| Some((*key, nested(&mark.map)?)));
         let now: HashMap<&str, yrs::ID> = marks.collect();
         let holders: HashMap<&yrs::ID, &str> = now.iter().map(|(key, id)| (id, *key)).collect();
@@ -594,7 +623,7 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
         if let Some(begins) = *whole.entry(at).or_insert_with(|| self.whole(at)) {
             return Some(begins + (place - self.was.lines[at].1));
         }
-        self.positions.stands("body", self.unit(clock), false)
+        self.positions.stands(self.story, self.unit(clock), false)
     }
 
     /// [`UnitPositions::up_to`](crate::provenance::UnitPositions::up_to) for a unit of the opening.
@@ -616,7 +645,7 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
         }
         let ask = |clock| {
             let mut asked = self.asked.borrow_mut();
-            let ask = || self.positions.up_to("body", self.unit(clock));
+            let ask = || self.positions.up_to(self.story, self.unit(clock));
             *asked.entry(clock).or_insert_with(ask)
         };
         let place = ask(from)?;
@@ -629,7 +658,7 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
     /// Whether somebody put a line in front of the break at `place` before it came: then it is one
     /// that was put in front of the next line.
     fn put_between(&self, place: u32) -> Option<bool> {
-        let id = self.positions.unit_at("body", place)?;
+        let id = self.positions.unit_at(self.story, place)?;
         let old = |mark: &yrs::ID| {
             let place = mark.clock.checked_sub(self.first.clock);
             let mut lines = self.was.lines.iter();
@@ -657,7 +686,7 @@ impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
         let asked = asks.get() <= BROUGHT_BACK;
         let end = asked.then(|| self.up_to(clock));
         let back = end.flatten()?.checked_sub(1)?;
-        let unit = self.positions.unit_at("body", back)?;
+        let unit = self.positions.unit_at(self.story, back)?;
         let last = self.was.lines.last()?.0.end;
         let place =
             (unit.client == self.first.client).then(|| unit.clock.checked_sub(self.first.clock));
@@ -837,8 +866,16 @@ mod tests {
         let home = |of: &SourceBreak<'static>| Some(BreakHome::Line(of.line, [of.beside?[0]; 3]));
         let lines = [("a", 0, [false; 2]), ("b", 1, [false; 2])];
         let tell = |now: &[(Option<&'static str>, &str)], origins: &[Option<u32>]| {
-            let told =
-                told_breaks(&opened, &gaps(now), origins, &lines, home, |_, _| false).unwrap();
+            let told = told_breaks(
+                &opened,
+                &gaps(now),
+                origins,
+                &lines,
+                |_| false,
+                home,
+                |_, _| false,
+            )
+            .unwrap();
             (told.lines, told.places)
         };
         let own = |kind, line: &str, at| (kind, line.to_owned(), [at; 3]);
@@ -866,5 +903,17 @@ mod tests {
         assert_eq!(between.0, [(1, vec![0], vec![])]);
         assert_eq!(between.1[..2], all_own[..2]);
         assert_eq!(between.1[2], own("column", "new", 0));
+    }
+
+    #[test]
+    fn a_page_break_that_came_to_open_a_line_is_told_only_where_a_line_was_joined_with_it() {
+        let home = |_: &SourceBreak<'static>| None;
+        let lines = [("a", 0, [false; 2]), ("b", 1, [false, true])];
+        let tell = |joined: bool| {
+            told_breaks(&[], &[], &[], &lines, |_| joined, home, |_, _| false)
+                .map(|told| (told.lines, told.hold_others))
+        };
+        assert_eq!(tell(true), Some((Vec::new(), BTreeSet::from([1]))));
+        assert_eq!(tell(false), None);
     }
 }

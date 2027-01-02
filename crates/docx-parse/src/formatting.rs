@@ -11,7 +11,7 @@ use crate::tabs::TabStop;
 use crate::theme::{Theme, resolve_theme_font_ref};
 use crate::xml::{XmlElement, parse_on_off};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct FontFamily {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,7 +34,9 @@ pub struct FontFamily {
     pub hint: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct RunLanguage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,7 +47,7 @@ pub struct RunLanguage {
     pub bidi: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextGlow {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,7 +56,7 @@ pub struct TextGlow {
     pub radius: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextShadow {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,7 +69,7 @@ pub struct TextShadow {
     pub direction: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextReflection {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,7 +84,7 @@ pub struct TextReflection {
     pub direction: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct TextGradientStop {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
@@ -90,7 +92,7 @@ pub struct TextGradientStop {
     pub color: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextFill {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,7 +105,7 @@ pub struct TextFill {
     pub stops: Option<Vec<TextGradientStop>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextOutline {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,7 +118,7 @@ pub struct TextOutline {
     pub no_fill: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextModernEffects {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,7 +133,7 @@ pub struct TextModernEffects {
     pub text_outline: Option<TextOutline>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,7 +490,7 @@ fn replace_font_pair(
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct NumberingProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -497,7 +499,9 @@ pub struct NumberingProperties {
     pub ilvl: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct SpacingExplicit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<bool>,
@@ -505,7 +509,7 @@ pub struct SpacingExplicit {
     pub after: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -528,7 +532,9 @@ pub struct ParagraphFrame {
     pub wrap: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphCnfStyle {
     #[serde(rename = "val", skip_serializing_if = "Option::is_none")]
@@ -559,7 +565,7 @@ pub struct ParagraphCnfStyle {
     pub last_row_last_column: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -893,14 +899,14 @@ fn merge_borders(target: Option<&Borders>, source: &Borders) -> Borders {
     result
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct TableMeasurement {
     pub value: f64,
     #[serde(rename = "type")]
     pub kind: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct CellMargins {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top: Option<TableMeasurement>,
@@ -916,7 +922,9 @@ pub struct CellMargins {
     pub end: Option<TableMeasurement>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableLook {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -935,7 +943,9 @@ pub struct TableLook {
     pub value: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ConditionalFormatStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -964,7 +974,7 @@ pub struct ConditionalFormatStyle {
     pub se_cell: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct FloatingTableProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -989,7 +999,7 @@ pub struct FloatingTableProperties {
     pub right_from_text: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1028,7 +1038,7 @@ pub struct TableFormatting {
     pub style_col_band_size: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRowFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1062,7 +1072,7 @@ pub struct TableRowFormatting {
     pub width_after: Option<TableMeasurement>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]

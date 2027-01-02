@@ -62,7 +62,9 @@ pub mod relationship_types {
         "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+crate::json::pairs! { RelationshipList of RelationshipPair (String, Relationship) }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Relationship {
     pub id: String,
@@ -73,7 +75,9 @@ pub struct Relationship {
     pub target_mode: Option<TargetMode>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum TargetMode {
     External,
     Internal,
@@ -85,17 +89,18 @@ pub enum RelationshipTarget {
     External(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct WireEnvelope {
     pub wire_version: u8,
     pub relationship_parts: Vec<RelationshipPart>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RelationshipPart {
     pub path: String,
+    #[hyperfly(via = "RelationshipList")]
     pub relationships: Vec<(String, Relationship)>,
     pub canonical_base64: String,
     pub canonical_sha256: String,

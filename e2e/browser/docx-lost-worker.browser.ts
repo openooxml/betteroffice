@@ -141,7 +141,8 @@ const STEPS: Record<string, readonly [RegExp, (page: Page, info: TestInfo) => Pr
   }],
   'an undo': [/Last line after/, async page => {
     await type(page, ' and more');
-    await press(page, 'ControlOrMeta+z');
+    // What is typed with a pause in between is taken back in two steps.
+    while ((await mirror(page).textContent())?.includes('line before')) await press(page, 'ControlOrMeta+z');
   }],
   'a link': [/<w:hyperlink/, async page => {
     await selectWord(page);

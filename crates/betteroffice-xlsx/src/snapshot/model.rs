@@ -78,6 +78,9 @@ const HAS_DATA_VALIDATIONS: u8 = 1 << 2;
 
 /// Each sheet's data validation edits in their stored form.
 type DataValidationSnapshot = Vec<Vec<StoredBytes>>;
+/// A table record laid out as `STYLED_TABLE` whose own filter has a value
+/// chosen.
+const FILTERED_TABLE: u8 = 41;
 
 /// A `STYLED_TABLE` record: the `TABLE` layout, then the style.
 type StyledTableRecord = (
@@ -100,7 +103,7 @@ fn run_tag(tag: u8) -> u8 {
         CONDITIONAL_HEADER | AUTO_FILTER_HEADER | FEATURE_HEADER => HEADER,
         STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => SHEET,
         CHART_XML => CHART,
-        STYLED_TABLE | CREATED_TABLE => TABLE,
+        STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => TABLE,
         XF_V2 => XF,
         CONDITIONAL_FORMATS_V2 => CONDITIONAL_FORMATS,
         FILL_V2 => FILL,
@@ -479,6 +482,7 @@ impl MetadataCursor {
             let tag = match self.phase {
                 TABLE if self.child != 0 => TABLE_COLUMN,
                 TABLE if model.tables[self.index].created.is_some() => CREATED_TABLE,
+                TABLE if model.tables[self.index].filtered => FILTERED_TABLE,
                 TABLE if !model.tables[self.index].style.is_empty() => STYLED_TABLE,
                 FILL => FILL_V2,
                 BORDER => BORDER_V2,
@@ -889,7 +893,7 @@ impl ModelSnapshotBuilder {
                 String,
                 (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
             )),
-            STYLED_TABLE => preflight!(StyledTableRecord),
+            STYLED_TABLE | FILTERED_TABLE => preflight!(StyledTableRecord),
             CREATED_TABLE => preflight!(CreatedTableRecord),
             CHART => preflight!((String, (String, (usize, (ChartAnchor, usize))))),
             CHART_XML => preflight!((String, (String, (usize, (ChartAnchor, (usize, String)))))),
@@ -1032,13 +1036,13 @@ impl ModelSnapshotBuilder {
                     .push(value);
                 end
             }
-            TABLE | STYLED_TABLE | CREATED_TABLE => {
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => {
                 let (table, style, created, end) = match tag {
                     CREATED_TABLE => {
                         let (((table, style), named), end) = decoded!(CreatedTableRecord);
                         (table, style, Some(CreatedTable { style: named }), end)
                     }
-                    STYLED_TABLE => {
+                    STYLED_TABLE | FILTERED_TABLE => {
                         let ((table, style), end) = decoded!(StyledTableRecord);
                         (table, style, None, end)
                     }
@@ -1060,6 +1064,7 @@ impl ModelSnapshotBuilder {
                     columns: Vec::new(),
                     style,
                     created,
+                    filtered: tag == FILTERED_TABLE,
                 });
                 if columns != 0 {
                     self.runs.push_front((TABLE_COLUMN, columns));
@@ -1107,7 +1112,7 @@ impl ModelSnapshotBuilder {
         };
         let index = if matches!(
             tag,
-            TABLE | STYLED_TABLE | CREATED_TABLE | CHART | CHART_XML
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE | CHART | CHART_XML
         ) {
             usize::from(
                 self.runs
@@ -1387,8 +1392,9 @@ impl ModelSnapshotBuilder {
                 self.theme_index += 1;
             }
             INDEXED => self.model.styles.indexed_colors.push(r.str()?.to_owned()),
-            TABLE | STYLED_TABLE | CREATED_TABLE => {
+            TABLE | STYLED_TABLE | CREATED_TABLE | FILTERED_TABLE => {
                 let (mut table, columns) = read_table(r)?;
+                table.filtered = raw == FILTERED_TABLE;
                 if raw != TABLE {
                     table.style = Codec::read(r)?;
                 }
@@ -1800,6 +1806,7 @@ fn write_table(w: &mut Writer, value: &Table) {
         columns,
         style: _,
         created: _,
+        filtered: _,
     } = value;
     let SheetId(index) = sheet;
     w.str(name);
@@ -1819,6 +1826,7 @@ fn read_table(r: &mut Reader<'_>) -> SnapshotResult<(Table, usize)> {
         totals_rows: r.var_u32()?,
         columns: Vec::new(),
         style: Vec::new(),
+        filtered: false,
         created: None,
     };
     Ok((table, r.var_usize()?))
@@ -2923,7 +2931,7 @@ mod tests {
                 .unwrap();
             let (kind, ordinal, payload) = unframe(chunk).unwrap();
             let mut payload = payload.to_vec();
-            payload[0] = DATA_VALIDATIONS + 1;
+            payload[0] = FILTERED_TABLE + 1;
             *chunk = frame(kind, ordinal, &payload);
             let mut builder = ModelSnapshotBuilder::new();
             let refused = unknown
@@ -3748,6 +3756,7 @@ mod tests {
                     totals_rows: u32::MAX,
                     columns: vec!["same".into(), String::new(), "same".into()],
                     style: Vec::new(),
+                    filtered: false,
                     created: None,
                 },
                 Table {
@@ -3765,6 +3774,7 @@ mod tests {
                             ..Default::default()
                         },
                     }],
+                    filtered: false,
                     created: None,
                 },
                 Table {
@@ -3775,6 +3785,7 @@ mod tests {
                     totals_rows: 0,
                     columns: vec!["First".into(), "Second".into()],
                     style: Vec::new(),
+                    filtered: false,
                     created: Some(CreatedTable {
                         style: Some("TableStyleLight1".into()),
                     }),
@@ -3787,7 +3798,19 @@ mod tests {
                     totals_rows: 0,
                     columns: Vec::new(),
                     style: Vec::new(),
+                    filtered: false,
                     created: Some(CreatedTable { style: None }),
+                },
+                Table {
+                    name: "Filtered".into(),
+                    sheet: SheetId(0),
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: vec!["First".into()],
+                    style: Vec::new(),
+                    filtered: true,
+                    created: None,
                 },
             ],
         }

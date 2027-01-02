@@ -1,6 +1,7 @@
 //! The names a Word document's own parts are handed out under. A document names its styles, its
 //! notes and such by relationship and may call them anything. Readers ask for them under the names
-//! Word gives them, so a part linked under another name is handed out under that one.
+//! Word gives them, so a part linked under another name is handed out under that one. So is the
+//! main part of a workbook.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -26,6 +27,8 @@ const TYPES: [&str; 3] = [
     "http://purl.oclc.org/ooxml/officeDocument/relationships/",
     "http://schemas.microsoft.com/office/",
 ];
+/// The name of a workbook's main part that readers ask for.
+const WORKBOOK: &str = "xl/workbook.xml";
 /// What is read at most of the content types or of a part's links, and what they take at most with
 /// other names in them.
 pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -68,8 +71,8 @@ impl PartNames {
                 || USUAL.iter().any(|(_, usual)| usual == *name)
                 || OTHERS.iter().any(|other| name.starts_with(*other))
         };
-        let is_other_format = |name: &&str| name.starts_with("xl/") || name.starts_with("ppt/");
-        if names.iter().all(|name| is_usual(&name)) || names.iter().any(is_other_format) {
+        let has = |folder: &str| names.iter().any(|name| name.starts_with(folder));
+        if names.iter().all(|name| is_usual(&name)) || has("ppt/") {
             return None;
         }
         let named = |path: &str| names.iter().find(|name| name.eq_ignore_ascii_case(path));
@@ -77,10 +80,16 @@ impl PartNames {
         let main = links(&text(PACKAGE_LINKS)?, "")
             .into_iter()
             .find(|link| link.kind() == Some("officeDocument"))?
-            .path?;
+            .path
+            .filter(|main| !main.eq_ignore_ascii_case(WORKBOOK))?;
         let main = *named(&main)?;
-        let types = text(CONTENT_TYPES)?;
-        if !is_word(&types, main) {
+        let kind = content_type(&text(CONTENT_TYPES)?, main)?;
+        if is_workbook(&kind) && has_type_of_its_own(main) {
+            let pairs = changed_places(names, main, WORKBOOK);
+            return Some(Self { pairs });
+        }
+        let is_word = kind.contains("wordprocessingml") || kind.contains("ms-word");
+        if !is_word || has("xl/") {
             return None;
         }
         let links = links(&text(&links_of(main))?, main);
@@ -241,8 +250,14 @@ fn links(xml: &str, owner: &str) -> Vec<Link> {
     tags.into_iter().filter_map(link).collect()
 }
 
-/// Whether `main` is a Word document by its own content type or else by the one of its ending.
-fn is_word(types: &str, main: &str) -> bool {
+/// Whether a part of the content type `kind` is the main part of a workbook, of one with macros or
+/// of a template. That of a binary workbook is no XML.
+fn is_workbook(kind: &str) -> bool {
+    kind.ends_with(".main+xml") && (kind.contains("spreadsheetml") || kind.contains("ms-excel"))
+}
+
+/// The content type of `part`, its own or else the one of its ending.
+fn content_type(types: &str, part: &str) -> Option<String> {
     let type_of = |element, attribute, wanted: &str| {
         let value = |tag: &Tag<'_>, name| tag.attribute(name).map(|(_, value)| value);
         let tags = elements(types, element).unwrap_or_default();
@@ -252,10 +267,8 @@ fn is_word(types: &str, main: &str) -> bool {
         })?;
         value(tag, "ContentType")
     };
-    let ending = main.rsplit('.').next().unwrap_or_default();
-    type_of("Override", "PartName", main)
-        .or_else(|| type_of("Default", "Extension", ending))
-        .is_some_and(|kind| kind.contains("wordprocessingml") || kind.contains("ms-word"))
+    let ending = part.rsplit('.').next().unwrap_or_default();
+    type_of("Override", "PartName", part).or_else(|| type_of("Default", "Extension", ending))
 }
 
 /// An element's tag in `xml`, as written there.
@@ -817,7 +830,7 @@ mod tests {
                 "ppt/presentation.xml",
                 "presentationml.presentation",
             ),
-            (&office, "book/main.xml", "spreadsheetml.sheet"),
+            (&office, "deck/main.xml", "presentationml.presentation"),
             (drawing, "visio/document.xml", "visio.drawing"),
         ] {
             let (folder, name) = main.split_once('/').unwrap();
@@ -894,6 +907,93 @@ mod tests {
             for (name, text) in parts {
                 assert_eq!(all[name], text, "{name}");
             }
+        }
+    }
+
+    /// A workbook whose main part is `main`, of the content type `kind`, with `parts` beside it.
+    fn workbook(main: &str, kind: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+        let mut types = format!(r#"<Override PartName="/{main}" ContentType="{kind}"/>"#);
+        if parts.iter().any(|(name, _)| *name == "xl/workbook.xml") {
+            types +=
+                &format!(r#"<Override PartName="/xl/workbook.xml" ContentType="{SHEET_MAIN}"/>"#);
+        }
+        let mut all = vec![
+            (
+                "[Content_Types].xml".to_owned(),
+                format!("<Types>{types}</Types>").into_bytes(),
+            ),
+            (
+                "_rels/.rels".to_owned(),
+                links(&[("officeDocument", main)]).into_bytes(),
+            ),
+            (main.to_owned(), b"linked".to_vec()),
+            (
+                super::links_of(main),
+                links(&[("worksheet", "/xl/worksheets/a.xml")]).into_bytes(),
+            ),
+            ("xl/worksheets/a.xml".to_owned(), b"sheet".to_vec()),
+        ];
+        let parts = parts.iter();
+        all.extend(parts.map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())));
+        rezip_parts(&all).unwrap()
+    }
+
+    const SHEET_MAIN: &str =
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+
+    #[test]
+    fn the_linked_workbook_has_the_usual_name() {
+        for kind in [
+            SHEET_MAIN,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+            "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+            "application/vnd.ms-excel.template.macroEnabled.main+xml",
+        ] {
+            for main in ["xl/workbook2.xml", "book.xml", "other/Main.xml"] {
+                let parts = read(&workbook(main, kind, &[]));
+                assert_eq!(parts["xl/workbook.xml"], "linked");
+                assert!(!parts.contains_key(main));
+                assert!(parts["xl/_rels/workbook.xml.rels"].contains("/xl/worksheets/a.xml"));
+                assert!(parts["_rels/.rels"].contains(r#"Target="xl/workbook.xml""#));
+                let types = &parts["[Content_Types].xml"];
+                assert!(types.contains(&format!(
+                    r#"PartName="/xl/workbook.xml" ContentType="{kind}""#
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn a_workbook_that_nothing_links_stays_beside_the_linked_one() {
+        let data = workbook(
+            "xl/workbook2.xml",
+            SHEET_MAIN,
+            &[
+                ("xl/workbook.xml", "unlinked"),
+                ("xl/_rels/workbook.xml.rels", "<Relationships/>"),
+            ],
+        );
+        let parts = read(&data);
+        assert_eq!(parts["xl/workbook.xml"], "linked");
+        assert!(parts["xl/_rels/workbook.xml.rels"].contains("a.xml"));
+        assert_eq!(parts["xl/workbook2.xml"], "unlinked");
+        assert_eq!(parts["xl/_rels/workbook2.xml.rels"], "<Relationships/>");
+        assert!(parts["_rels/.rels"].contains(r#"Target="xl/workbook.xml""#));
+        let given: Vec<_> = unzip_parts(&data).unwrap();
+        assert_eq!(rezip_parts_preserving(&given, &data).unwrap(), data);
+    }
+
+    #[test]
+    fn other_packages_with_a_workbook_keep_their_names() {
+        let binary = "application/vnd.ms-excel.sheet.binary.macroEnabled.main";
+        for (main, kind) in [
+            ("xl/workbook.xml", SHEET_MAIN),
+            ("xl/Workbook.xml", SHEET_MAIN),
+            ("xl/workbook.bin", binary),
+            ("xl/other.xml", "application/xml"),
+        ] {
+            let parts = read(&workbook(main, kind, &[]));
+            assert_eq!(parts[main], "linked");
         }
     }
 }

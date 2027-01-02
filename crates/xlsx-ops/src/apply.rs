@@ -6554,6 +6554,7 @@ mod track_move_tests {
             totals_rows: 0,
             columns: Vec::new(),
             style: Vec::new(),
+            filtered: false,
             created: None,
         });
         let base = wb.clone();

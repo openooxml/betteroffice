@@ -23,7 +23,7 @@ use super::s10::{CanonicalXmlEvent, SerializerDeterminism, canonical_xml_events}
 use super::sdt::serialize_block_sdt;
 use super::table::serialize_table;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "family", rename_all = "camelCase", deny_unknown_fields)]
 pub enum S11SerializeRequest {
     Run {
@@ -70,7 +70,7 @@ impl S11SerializeRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S11SerializeResponse {
     pub wire_version: u8,

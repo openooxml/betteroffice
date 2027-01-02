@@ -165,6 +165,7 @@ fn language_only_paragraph_with_run_revision_stays_patchable() {
         mark_inherit: Attrs::new(),
         result_sha256: result_sha256(&result, &Attrs::new()),
         inheritance: Default::default(),
+        front: None,
     };
     assert_eq!(
         ok(patch_inner(

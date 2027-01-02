@@ -6,12 +6,14 @@ use std::path::Path;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Cluster, Color, Document, Element, ElementId, Font, FontId, Glyph, GlyphRun, Kid,
-    Language, LineCap, LineJoin, LinkTarget, Op, Page, Paint, PdfError, Point, Rect, Role, Stroke,
-    Structure, TextMode, WriteOptions, write,
+    Affine, Cluster, Color, Document, Element, ElementId, FillRule, Font, FontId, Glyph, GlyphRun,
+    Kid, Language, LineCap, LineJoin, LinkTarget, Op, Page, Paint, PathSeg, PdfError, Point, Rect,
+    Role, Stroke, Structure, TextMode, WriteOptions, write,
 };
 
 include!("support/fixture_font_metrics.rs");
+#[path = "support/objects.rs"]
+mod objects;
 
 const LATIN: &str = "crates/base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf";
 const KOREAN: &str = "crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf";
@@ -337,7 +339,7 @@ fn marks_stand_side_by_side_and_move_no_glyph() {
     let bytes = file(parts, true).unwrap();
     let marked = content_streams(&bytes, 1).remove(0);
     assert!(shown_glyphs(&marked).eq(shown_glyphs(&plain)));
-    assert_eq!(marked.matches(" Tm\n").count(), 4);
+    assert_eq!(marked.matches(" Tm\n").count(), 5);
 
     let mut numbers = Vec::new();
     let mut is_open = false;
@@ -356,7 +358,7 @@ fn marks_stand_side_by_side_and_move_no_glyph() {
             _ => {}
         }
     }
-    assert_eq!(numbers, ["0", "1", "2", "3", "4", "5", "6"]);
+    assert_eq!(numbers, ["0", "1", "2", "3", "4", "5", "6", "7"]);
     for stream in [&marked, &plain] {
         assert_eq!(stream.matches("/ActualText").count(), 1);
     }
@@ -434,7 +436,8 @@ fn a_mark_around_a_group_carries_its_text() {
         let mark = "/Span << /MCID 0 /ActualText <FEFF00480048> >> BDC\n";
         assert_eq!(outer.contains(mark), is_tagged, "{outer}");
         assert_eq!(inner.contains(" BDC\n"), !is_tagged, "{inner}");
-        assert_eq!(inner.matches(" TJ").count(), 1, "{inner}");
+        let parts = if is_tagged { 1 } else { 2 };
+        assert_eq!(inner.matches(" TJ").count(), parts, "{inner}");
     }
 }
 
@@ -769,6 +772,8 @@ fn keeps_large_gaps_in_both_directions_in_the_same_text_matrix() {
     let font = font(LATIN);
     let mut run = simple_run(&font, "ABC", [(0.0, 0.0), (90.0, 0.0), (4.0, 0.0)]);
     run.level = 1;
+    // Text that no glyph names keeps the glyphs in the order of the run.
+    run.text.push(' ');
     let output = write(
         &document(font, vec![Op::GlyphRun(run)]),
         &WriteOptions::default(),
@@ -1122,6 +1127,574 @@ fn writes_actual_text_for_text_its_glyphs_do_not_name() {
         stream.matches(" BDC").count(),
         stream.matches("EMC\n").count()
     );
+}
+
+/// A run of letters from left to right as they are drawn: the glyphs of each, a letter's dots
+/// behind its body, and its text.
+fn drawn(font: &Font, text: &str, letters: &[(&str, &str)], x: f32, y: f32) -> GlyphRun {
+    let mut glyphs = Vec::new();
+    let mut clusters = Vec::new();
+    for (place, (shapes, letter)) in letters.iter().enumerate() {
+        let first = glyphs.len() as u32;
+        for (index, shape) in shapes.chars().enumerate() {
+            let (at, over) = (place as f32 * 10.0 + index as f32 * 4.0, index as f32 * 3.0);
+            glyphs.push(Glyph {
+                advance: if index == 0 { 10.0 } else { 0.0 },
+                ..glyph(font, shape, at, over)
+            });
+        }
+        let start = text.find(letter).unwrap() as u32;
+        clusters.push(Cluster {
+            glyphs: first..glyphs.len() as u32,
+            text: start..start + letter.len() as u32,
+        });
+    }
+    let mut run = run(text, glyphs, clusters);
+    run.origin = Point { x, y };
+    run.level = 1;
+    run
+}
+
+/// A tagged file of one page. `owners` says whose each operation is: the first paragraph's, the
+/// second's, or that of a link in the first.
+fn tagged(font: &Font, ops: Vec<Op>, owners: &[usize], languages: Vec<Language>) -> Vec<u8> {
+    let roles = [Role::Paragraph, Role::Paragraph, Role::Link];
+    let used = if owners.contains(&2) { 3 } else { 2 };
+    let mut elements: Vec<_> = roles.into_iter().take(used).map(Element::new).collect();
+    let mut start = 0;
+    for part in owners.chunk_by(|a, b| a == b) {
+        let ops = start..start + part.len();
+        start = ops.end;
+        if part[0] == 2 {
+            elements[0].kids.push(Kid::Element(ElementId(2)));
+        }
+        elements[part[0]].kids.push(Kid::Content { page: 0, ops });
+    }
+    let mut doc = document(font.clone(), ops);
+    doc.structure = Some(Structure {
+        elements,
+        kids: vec![ElementId(0), ElementId(1)],
+        languages,
+    });
+    write(&doc, &WriteOptions::default()).unwrap().bytes
+}
+
+/// What each element of such a file owns: its role, with its language, and the shapes of its
+/// sequences in the order it names them. The list of parents has to name the same elements.
+fn owned(font: &Font, bytes: &[u8]) -> Vec<(String, String)> {
+    let objects = objects::objects(bytes);
+    let content = objects::page_content(bytes, &objects, 0);
+    let shape = |id| ('!'..='z').find(|&ch| glyph_id(font, ch) == id).unwrap();
+    let mut sequences = BTreeMap::new();
+    for part in content
+        .split("EMC\n")
+        .filter(|part| part.contains("/MCID "))
+    {
+        let shapes: String = shown_glyphs(part).map(|(_, id)| shape(id)).collect();
+        let known = sequences.insert(objects::number(part, "/MCID "), shapes);
+        assert!(known.is_none(), "{content}");
+    }
+    let (_, tree) = objects::with(&objects, "/Type/StructTreeRoot");
+    let parents = objects::number(&tree[tree.find("/Nums").unwrap()..], "0 ");
+    let parents: Vec<usize> = objects[&parents]
+        .trim_matches(['[', ']'])
+        .split_whitespace()
+        .step_by(3)
+        .map(|id| id.parse().unwrap())
+        .collect();
+    assert_eq!(parents.len(), sequences.len());
+    let mut found = Vec::new();
+    for (&id, object) in &objects {
+        let Some((_, role)) = object.split_once("/S/") else {
+            continue;
+        };
+        let mut role = role.split(['/', ' ', '>']).next().unwrap().to_owned();
+        if !["P", "Link", "Span"].contains(&role.as_str()) {
+            continue;
+        }
+        if let Some((_, lang)) = object.split_once("/Lang") {
+            role += lang.split_inclusive(')').next().unwrap().trim();
+        }
+        let kids = object.split_once("/K[").map_or("", |(_, kids)| kids);
+        let kids: Vec<_> = kids.split(']').next().unwrap().split_whitespace().collect();
+        let mut shapes = Vec::new();
+        let mut at = 0;
+        while at < kids.len() {
+            if kids.get(at + 2) == Some(&"R") {
+                at += 3;
+                continue;
+            }
+            let number: usize = kids[at].parse().unwrap();
+            assert_eq!(parents[number], id, "{object}");
+            shapes.push(sequences[&number].clone());
+            at += 1;
+        }
+        found.push((role, shapes.join(" ")));
+    }
+    found
+}
+
+#[test]
+fn each_element_owns_its_text_when_a_line_is_written_by_place() {
+    let font = font(LATIN);
+    let word = |letters, x| Op::GlyphRun(drawn(&font, "\u{628}\u{62c}", letters, x, 30.0));
+    let left = || word(&[("A", "\u{62c}"), ("B.", "\u{628}")], 4.0);
+    let middle = || word(&[("C,", "\u{62c}"), ("D", "\u{628}")], 24.0);
+    let right = || word(&[("E", "\u{62c}"), ("F-", "\u{628}")], 44.0);
+    let plain = || word(&[("G", "\u{62c}"), ("H", "\u{628}")], 4.0);
+    let mut year = simple_run(&font, "12", [(0.0, 0.0), (10.0, 0.0)]);
+    year.origin.x = 24.0;
+    let cases = [
+        // a link left of its paragraph
+        (vec![right(), plain()], vec![0, 2], ["EF -", "", "GH"]),
+        (vec![right(), left()], vec![0, 2], ["EF -", "", "AB ."]),
+        // two cells side by side
+        (vec![right(), left()], vec![0, 1], ["EF -", "AB .", ""]),
+        (vec![left(), right()], vec![0, 1], ["AB .", "EF -", ""]),
+        // a link between two pieces of its paragraph
+        (
+            vec![right(), middle(), left()],
+            vec![0, 2, 0],
+            ["EF - AB .", "", "CD ,"],
+        ),
+        (
+            vec![left(), middle(), right()],
+            vec![0, 2, 0],
+            ["AB . EF -", "", "CD ,"],
+        ),
+        // a number between two words
+        (
+            vec![right(), Op::GlyphRun(year), left()],
+            vec![0, 0, 0],
+            ["EF - 12 AB .", "", ""],
+        ),
+    ];
+    for (ops, owners, [first, second, link]) in cases {
+        let found = owned(&font, &tagged(&font, ops, &owners, Vec::new()));
+        let mut wanted = vec![("P".to_owned(), first), ("P".to_owned(), second)];
+        if owners.contains(&2) {
+            wanted.push(("Link".to_owned(), link));
+        }
+        let found: Vec<_> = found
+            .iter()
+            .map(|(role, shapes)| (role.clone(), shapes.as_str()))
+            .collect();
+        assert_eq!(found, wanted, "{owners:?}");
+    }
+}
+
+#[test]
+fn a_mark_holds_its_text_as_it_is_read() {
+    let font = font(LATIN);
+    let word = |shape: &str, letter, x, y, level| {
+        let mut word = drawn(&font, letter, &[(shape, letter)], x, y);
+        word.level = level;
+        Op::GlyphRun(word)
+    };
+    let mut empty = run("", Vec::new(), Vec::new());
+    empty.origin.y = 60.0;
+    let blank = run("", Vec::new(), Vec::new());
+    let english = Language {
+        page: 0,
+        op: 1,
+        text: 0..1,
+        lang: "en".into(),
+    };
+    let first = || word("A", "\u{5d0}", 44.0, 30.0, 1);
+    for (ops, owners, languages, wanted) in [
+        // two words of one paragraph, right to left
+        (
+            vec![first(), word("B", "\u{5d1}", 4.0, 30.0, 1)],
+            vec![0, 0],
+            Vec::new(),
+            vec!["A B", ""],
+        ),
+        // an English word at the end of the line, and the next line
+        (
+            vec![
+                first(),
+                word("X", "X", 4.0, 30.0, 0),
+                word("Y", "Y", 4.0, 60.0, 0),
+            ],
+            vec![0, 0, 0],
+            vec![english],
+            vec!["A Y", "", "X"],
+        ),
+        // words that stand as they are written, over two lines
+        (
+            vec![
+                word("E", "\u{5d3}", 4.0, 30.0, 1),
+                word("F", "\u{5d4}", 44.0, 30.0, 1),
+                word("G", "\u{5d5}", 4.0, 60.0, 1),
+            ],
+            vec![0, 0, 0],
+            Vec::new(),
+            vec!["EFG", ""],
+        ),
+        // a link without any text beside a word
+        (
+            vec![word("H", "\u{5d6}", 4.0, 30.0, 1), Op::GlyphRun(blank)],
+            vec![0, 2],
+            Vec::new(),
+            vec!["H", "", ""],
+        ),
+        // an empty run in front of a link
+        (
+            vec![
+                word("C", "C", 4.0, 30.0, 0),
+                Op::GlyphRun(empty),
+                word("D", "\u{5d2}", 44.0, 60.0, 1),
+            ],
+            vec![0, 0, 2],
+            Vec::new(),
+            vec!["C", "", "D"],
+        ),
+    ] {
+        let found = owned(&font, &tagged(&font, ops, &owners, languages));
+        let owns: Vec<_> = found.iter().map(|(_, shapes)| shapes.as_str()).collect();
+        assert_eq!(owns, wanted);
+    }
+}
+
+#[test]
+fn right_to_left_words_in_a_mixed_run_keep_their_language() {
+    let font = font(LATIN);
+    let letters = [("A", "A"), ("B", "\u{62c}"), ("C.", "\u{628}"), ("D", "D")];
+    let mut mixed = drawn(&font, "A\u{628}\u{62c}D", &letters, 4.0, 30.0);
+    mixed.level = 0;
+    let arabic = Language {
+        page: 0,
+        op: 0,
+        text: 1..5,
+        lang: "ar".into(),
+    };
+    let bytes = tagged(&font, vec![Op::GlyphRun(mixed)], &[0], vec![arabic]);
+    let found = owned(&font, &bytes);
+    let found: Vec<_> = found
+        .iter()
+        .map(|(role, shapes)| (role.as_str(), shapes.as_str()))
+        .collect();
+    assert_eq!(found, [("P", "A D ."), ("P", ""), ("Span(ar)", "BC")]);
+}
+
+#[test]
+fn a_mark_goes_on_until_its_last_line_is_written() {
+    let font = font(LATIN);
+    let word = |text: &str, x, y| {
+        let mut word = simple_run(&font, text, [(0.0, 0.0), (10.0, 0.0)]);
+        word.origin = Point { x, y };
+        Op::GlyphRun(word)
+    };
+    let mut empty = run("", Vec::new(), Vec::new());
+    empty.origin.y = 60.0;
+    for (second, first_owns) in [(Op::GlyphRun(empty), "AB"), (word("EF", 4.0, 60.0), "ABEF")] {
+        let ops = vec![word("AB", 4.0, 30.0), second, word("CD", 44.0, 60.0)];
+        let found = owned(&font, &tagged(&font, ops, &[0, 0, 2], Vec::new()));
+        let owns: Vec<_> = found.iter().map(|(_, shapes)| shapes.as_str()).collect();
+        assert_eq!(owns, [first_owns, "", "CD"]);
+    }
+}
+
+/// The glyphs of a page in the order it draws them, and its content.
+fn order_of(font: &Font, ops: Vec<Op>) -> (String, String) {
+    let output = write(&document(font.clone(), ops), &WriteOptions::default()).unwrap();
+    let stream = content_streams(&output.bytes, 1).remove(0);
+    let shape = |id| ('!'..='z').find(|&ch| glyph_id(font, ch) == id).unwrap();
+    let order = shown_glyphs(&stream).map(|(_, id)| shape(id)).collect();
+    (order, stream)
+}
+
+#[test]
+fn writes_the_dots_of_right_to_left_letters_at_the_end_of_their_line() {
+    let font = font(LATIN);
+    let word = |letters, x, y| Op::GlyphRun(drawn(&font, "بج", letters, x, y));
+    let ops = vec![
+        word(&[("A", "ج"), ("B.", "ب")], 4.0, 30.0),
+        word(&[("C,", "ج"), ("D", "ب")], 24.0, 30.0),
+        word(&[("E", "ج"), ("F-", "ب")], 4.0, 60.0),
+        Op::PushState,
+        word(&[("G", "ج"), ("H!", "ب")], 40.0, 60.0),
+        Op::PopState,
+    ];
+    let (order, stream) = order_of(&font, ops);
+    assert_eq!(order, "ABCD.,EF-GH!");
+    let dots = "/Span << /ActualText <FEFF> >> BDC\n";
+    assert_eq!(stream.matches(dots).count(), 4);
+    assert_eq!(stream.matches(" BDC").count(), 4);
+}
+
+/// A paragraph that holds a link, and a paragraph beside it on the same line, such as one of the
+/// next cell.
+#[test]
+fn each_part_of_a_line_with_right_to_left_text_stands_in_a_mark_of_its_own() {
+    let font = font(LATIN);
+    let word = |letters, x, y| Op::GlyphRun(drawn(&font, "بج", letters, x, y));
+    let ops = vec![
+        word(&[("G", "ج"), ("H!", "ب")], 64.0, 30.0),
+        word(&[("E", "ج"), ("F-", "ب")], 44.0, 30.0),
+        word(&[("C,", "ج"), ("D", "ب")], 24.0, 30.0),
+        word(&[("A", "ج"), ("B.", "ب")], 4.0, 30.0),
+        word(&[("I", "ج"), ("J", "ب")], 4.0, 60.0),
+    ];
+    let content = |ops| Kid::Content { page: 0, ops };
+    let [mut first, mut link, mut second] =
+        [Role::Paragraph, Role::Link, Role::Paragraph].map(Element::new);
+    first.kids = vec![content(0..1), Kid::Element(ElementId(1)), content(2..3)];
+    link.kids = vec![content(1..2)];
+    second.kids = vec![content(3..5)];
+    let mut doc = document(font.clone(), ops);
+    let plain = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    doc.structure = Some(Structure {
+        elements: vec![first, link, second],
+        kids: vec![ElementId(0), ElementId(2)],
+        languages: Vec::new(),
+    });
+    let tagged = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    let [plain, tagged] = [plain, tagged].map(|bytes| content_streams(&bytes, 1).remove(0));
+    let shape = |id| ('!'..='Z').find(|&ch| glyph_id(&font, ch) == id).unwrap();
+    let shapes = |content: &str| -> String {
+        let glyphs = shown_glyphs(content);
+        glyphs.map(|(_, id)| shape(id)).collect()
+    };
+    assert_eq!(shapes(&plain), "ABCDEFGH.,-!IJ");
+    assert_eq!(shapes(&tagged), shapes(&plain));
+    let marks: Vec<_> = tagged.split("EMC\n").map(shapes).collect();
+    assert_eq!(
+        marks,
+        ["AB", "CD", "EF", "GH", ".", ",", "-", "!", "IJ", ""]
+    );
+    for mark in tagged.split("EMC\n").take(9) {
+        assert_eq!(mark.matches(" BDC\n").count(), 1, "{tagged}");
+        assert_eq!(mark.matches("/MCID ").count(), 1, "{tagged}");
+    }
+}
+
+#[test]
+fn a_mark_ends_before_dots_that_follow_their_letters_at_once() {
+    let font = font(LATIN);
+    let word = |letters, x| Op::GlyphRun(drawn(&font, "\u{628}\u{62c}", letters, x, 30.0));
+    let ops = vec![
+        word(&[("A", "\u{62c}"), ("B.", "\u{628}")], 4.0),
+        word(&[("C", "\u{62c}"), ("D", "\u{628}")], 14.0),
+    ];
+    let mut doc = document(font.clone(), ops);
+    let mut paragraph = Element::new(Role::Paragraph);
+    paragraph.kids = vec![Kid::Content { page: 0, ops: 0..2 }];
+    doc.structure = Some(Structure {
+        elements: vec![paragraph],
+        kids: vec![ElementId(0)],
+        languages: Vec::new(),
+    });
+    let bytes = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    let content = content_streams(&bytes, 1).remove(0);
+    let shape = |id| ('!'..='Z').find(|&ch| glyph_id(&font, ch) == id).unwrap();
+    let marks: Vec<String> = content
+        .split("EMC\n")
+        .map(|mark| shown_glyphs(mark).map(|(_, id)| shape(id)).collect())
+        .collect();
+    assert_eq!(marks, ["AB", ".", "CD", ""]);
+    for mark in content.split("EMC\n").take(3) {
+        assert_eq!(mark.matches(" BDC\n").count(), 1, "{content}");
+        assert_eq!(mark.matches("/MCID ").count(), 1, "{content}");
+    }
+}
+
+#[test]
+fn writes_dots_before_what_covers_them() {
+    let font = font(LATIN);
+    let first = Op::GlyphRun(drawn(&font, "بج", &[("A", "ج"), ("B.", "ب")], 4.0, 30.0));
+    let second = |x| {
+        let letters = [("C", "ج"), ("D", "ب")];
+        Op::GlyphRun(drawn(&font, "بج", &letters, x, 30.0))
+    };
+    let (order, _) = order_of(&font, vec![first.clone(), second(14.0)]);
+    assert_eq!(order, "AB.CD");
+    let highlight = Op::FillPath {
+        path: ooxml_pdf::Path(vec![
+            PathSeg::MoveTo(Point { x: 20.0, y: 20.0 }),
+            PathSeg::LineTo(Point { x: 50.0, y: 20.0 }),
+            PathSeg::LineTo(Point { x: 50.0, y: 40.0 }),
+            PathSeg::Close,
+        ]),
+        rule: FillRule::NonZero,
+        paint: Paint::Solid(Color {
+            r: 255,
+            g: 255,
+            b: 0,
+            a: 255,
+        }),
+    };
+    let (order, stream) = order_of(&font, vec![first, highlight, second(24.0)]);
+    assert_eq!(order, "AB.CD");
+    let (before, _) = stream.split_once("\nf\n").unwrap();
+    assert_eq!(shown_glyphs(before).count(), 3);
+}
+
+#[test]
+fn writes_a_line_with_right_to_left_text_from_left_to_right() {
+    let font = font(LATIN);
+    let word = |[first, second]: [char; 2], x, level| {
+        let letter = |at: u32| Cluster {
+            glyphs: at..at + 1,
+            text: at * 2..at * 2 + 2,
+        };
+        let glyphs = vec![
+            glyph(&font, first, 10.0, 0.0),
+            glyph(&font, second, 0.0, 0.0),
+        ];
+        let mut word = run("אב", glyphs, vec![letter(0), letter(1)]);
+        word.origin.x = x;
+        word.level = level;
+        Op::GlyphRun(word)
+    };
+    let (order, stream) = order_of(
+        &font,
+        vec![word(['D', 'C'], 24.0, 1), word(['B', 'A'], 4.0, 1)],
+    );
+    assert_eq!(order, "ABCD");
+    assert!(!stream.contains("BDC"));
+    let (order, _) = order_of(
+        &font,
+        vec![word(['D', 'C'], 24.0, 0), word(['B', 'A'], 4.0, 0)],
+    );
+    assert_eq!(order, "DCBA");
+}
+
+#[test]
+fn writes_runs_that_touch_each_other_in_their_own_order() {
+    let font = font(LATIN);
+    let letter = |shape, x, advance| {
+        let shape = Glyph {
+            advance,
+            ..glyph(&font, shape, 0.0, 0.0)
+        };
+        let whole = Cluster {
+            glyphs: 0..1,
+            text: 0..2,
+        };
+        let mut letter = run("\u{5d0}", vec![shape], vec![whole]);
+        letter.origin.x = x;
+        letter.level = 1;
+        Op::GlyphRun(letter)
+    };
+    for (second, advance) in [(4.0, 0.0), (4.0, 10.0), (-5.9, 10.0), (13.9, 10.0)] {
+        let (order, _) = order_of(
+            &font,
+            vec![letter('B', 4.0, advance), letter('A', second, advance)],
+        );
+        assert_eq!(order, "BA", "{second} {advance}");
+    }
+    let mut narrow = drawn(&font, "\u{628}", &[("B.", "\u{628}")], 4.0, 30.0);
+    narrow.glyphs[0].advance = 0.03;
+    narrow.glyphs[1].x = 0.0;
+    let mut larger = letter('A', 4.0, 10.0);
+    if let Op::GlyphRun(run) = &mut larger {
+        run.size = 40.0;
+    }
+    let (order, _) = order_of(&font, vec![Op::GlyphRun(narrow), larger]);
+    assert_eq!(order, "B.A");
+    let (order, _) = order_of(&font, vec![letter('B', 4.0, 10.0), letter('A', -6.0, 10.0)]);
+    assert_eq!(order, "AB");
+}
+
+#[test]
+fn runs_in_two_colours_keep_their_order_where_their_outlines_meet() {
+    let font = font(LATIN);
+    let letter = |shape: &str, x, r| {
+        let mut letter = drawn(&font, "\u{5d0}", &[(shape, "\u{5d0}")], x, 30.0);
+        letter.paint = Paint::Solid(Color {
+            r,
+            g: 0,
+            b: 0,
+            a: 255,
+        });
+        letter.mode = TextMode::FillStroke(Stroke {
+            width: 4.0,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            miter_limit: 10.0,
+            dash: None,
+        });
+        Op::GlyphRun(letter)
+    };
+    for (red, x, order) in [(255, 14.0, "BA"), (0, 14.0, "AB"), (255, 19.0, "AB")] {
+        let (found, _) = order_of(&font, vec![letter("B", x, red), letter("A", 4.0, 0)]);
+        assert_eq!(found, order, "{red} {x}");
+    }
+    // a blank between two bold words has no outline
+    let mut blank = letter("B", 14.0, 0);
+    if let Op::GlyphRun(run) = &mut blank {
+        run.mode = TextMode::Fill;
+    }
+    let (found, _) = order_of(&font, vec![blank, letter("A", 4.0, 0)]);
+    assert_eq!(found, "AB");
+    // one paint is the colour of letters and outlines, however wide
+    let mut thin = letter("B", 14.0, 0);
+    if let Op::GlyphRun(run) = &mut thin
+        && let TextMode::FillStroke(stroke) = &mut run.mode
+    {
+        stroke.width = 0.5;
+    }
+    let (found, stream) = order_of(&font, vec![thin, letter("A", 4.0, 0)]);
+    assert_eq!(found, "AB");
+    assert_eq!(stream.matches("0 0 0 rg\n0 0 0 RG\n").count(), 2);
+    // a mark without a width keeps its place in the order
+    let mut mark = letter("B", 20.0, 255);
+    if let Op::GlyphRun(run) = &mut mark {
+        run.glyphs[0].advance = 0.0;
+    }
+    let (found, _) = order_of(&font, vec![mark, letter("A", 0.0, 0)]);
+    assert_eq!(found, "BA");
+}
+
+#[test]
+fn leaves_an_empty_run_out_of_its_line() {
+    let font = font(LATIN);
+    let word = |x| {
+        let mut word = simple_run(&font, "AB", [(0.0, 0.0), (10.0, 0.0)]);
+        word.origin.x = x;
+        Op::GlyphRun(word)
+    };
+    let mut empty = run("", Vec::new(), Vec::new());
+    empty.level = 1;
+    let plain = order_of(&font, vec![word(40.0), word(4.0)]);
+    let with_empty = order_of(&font, vec![word(40.0), word(4.0), Op::GlyphRun(empty)]);
+    assert_eq!(plain, with_empty);
+}
+
+#[test]
+fn keeps_the_text_of_a_mixed_run_with_wide_gaps() {
+    let font = font(LATIN);
+    let places = [("H", "H"), ("i", "i"), ("B", "\u{5d1}"), ("A", "\u{5d0}")];
+    let mut mixed = drawn(&font, "Hi\u{5d0}\u{5d1}", &places, 4.0, 30.0);
+    mixed.level = 0;
+    for (glyph, x) in mixed.glyphs.iter_mut().zip([0.0, 30.0, 40.0, 50.0]) {
+        glyph.x = x;
+    }
+    let (_, stream) = order_of(&font, vec![Op::GlyphRun(mixed)]);
+    assert!(stream.contains("/Span << /ActualText <FEFF00480069> >> BDC"));
+}
+
+#[test]
+fn writes_right_to_left_letters_of_a_mixed_run_in_the_same_way() {
+    let font = font(LATIN);
+    let letters = [("A", "A"), ("B", "ج"), ("C.", "ب"), ("D", "D")];
+    let mut mixed = drawn(&font, "AبجD", &letters, 4.0, 30.0);
+    mixed.level = 0;
+    let (order, stream) = order_of(&font, vec![Op::GlyphRun(mixed)]);
+    assert_eq!(order, "ABCD.");
+    assert_eq!(stream.matches(" BDC").count(), 1);
+}
+
+#[test]
+fn keeps_a_mark_of_its_own_in_the_text_of_its_run() {
+    let font = font(LATIN);
+    for (mark, text) in [("ب\u{650}", "06280650"), ("ب\u{89e}", "0628089E")] {
+        let run = drawn(&font, mark, &[("A.", mark)], 4.0, 30.0);
+        let (order, stream) = order_of(&font, vec![Op::GlyphRun(run)]);
+        assert_eq!(order, "A.");
+        assert!(stream.contains(&format!("/ActualText <FEFF{text}> >> BDC")));
+    }
 }
 
 #[test]

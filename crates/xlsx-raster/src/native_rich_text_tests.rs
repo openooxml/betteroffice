@@ -100,6 +100,45 @@ fn pixels(fonts: &RasterFonts, commands: Vec<DrawCmd>) -> Pixmap {
     Pixmap::decode_png(&png(fonts, commands)).unwrap()
 }
 
+fn pixels_sized(fonts: &RasterFonts, commands: Vec<DrawCmd>, width: f32, height: f32) -> Pixmap {
+    let list = DisplayList {
+        width,
+        height,
+        commands,
+        grid: GridMeta::default(),
+        hyperlinks: Vec::new(),
+        charts: Vec::new(),
+        pictures: Vec::new(),
+        truncated: false,
+    };
+    Pixmap::decode_png(&render_png_with_fonts(&list, fonts).unwrap()).unwrap()
+}
+
+fn dark_count(pixmap: &Pixmap) -> usize {
+    (0..pixmap.height())
+        .flat_map(|y| (0..pixmap.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let pixel = pixmap.pixel(x, y).unwrap();
+            dark(pixel.red(), pixel.green(), pixel.blue())
+        })
+        .count()
+}
+
+fn dark_bounds(pixmap: &Pixmap) -> (u32, u32) {
+    let mut left = pixmap.width();
+    let mut right = 0;
+    for y in 0..pixmap.height() {
+        for x in 0..pixmap.width() {
+            let pixel = pixmap.pixel(x, y).unwrap();
+            if dark(pixel.red(), pixel.green(), pixel.blue()) {
+                left = left.min(x);
+                right = right.max(x);
+            }
+        }
+    }
+    (left, right)
+}
+
 fn has_ink(pixmap: &Pixmap, columns: std::ops::Range<u32>, ink: fn(u8, u8, u8) -> bool) -> bool {
     columns.into_iter().any(|x| {
         (0..pixmap.height()).any(|y| {
@@ -144,6 +183,68 @@ fn two_runs_paint_as_adjacent_single_style_commands() {
             text(json!({ "x": left + ab, "text": "CD" })),
         ];
         assert_eq!(png(&fonts, vec![painted]), png(&fonts, pieces), "{align}");
+    }
+}
+
+#[test]
+fn a_made_bold_letter_at_the_edge_of_its_cell_stays_in_it() {
+    let fonts = fonts();
+    let paint = |bold: bool| {
+        let command = text(json!({
+            "text": "A",
+            "fontFamily": "Body",
+            "fontSize": 96.0,
+            "bold": bold,
+            "x": 40.0,
+            "y": 130.0,
+            "clip": { "x": 40.0, "y": 0.0, "w": 140.0, "h": 170.0 },
+        }));
+        dark_bounds(&pixels_sized(&fonts, vec![command], 200.0, 170.0))
+    };
+    let (plain, bold) = (paint(false), paint(true));
+    assert!(
+        plain.0 <= 42,
+        "the letter stands away from the edge: {plain:?}"
+    );
+    assert!(bold.0 >= 40, "{bold:?}");
+    assert!(bold.1 > plain.1, "{plain:?} {bold:?}");
+}
+
+#[test]
+fn made_bold_body_text_is_clearly_bolder_at_small_and_large_sizes() {
+    let fonts = fonts();
+    for size in [11.0, 44.0] {
+        let height = size * 4.0 + 40.0;
+        let render = |bold: bool| {
+            let command = text(json!({
+                "text": "Bold",
+                "fontFamily": "Body",
+                "fontSize": size,
+                "bold": bold,
+                "x": 20.0,
+                "y": size * 2.0,
+                "clip": { "x": 0.0, "y": 0.0, "w": 480.0, "h": height },
+            }));
+            pixels_sized(&fonts, vec![command], 480.0, height)
+        };
+        let plain = render(false);
+        let bold = render(true);
+        let (plain_dark, bold_dark) = (dark_count(&plain), dark_count(&bold));
+        assert!(
+            bold_dark as f32 >= plain_dark as f32 * 1.12,
+            "{size}pt: {bold_dark} dark pixels against {plain_dark}"
+        );
+        let (plain_left, plain_right) = dark_bounds(&plain);
+        let (bold_left, bold_right) = dark_bounds(&bold);
+        let tolerance = (size / 32.0).max(1.0);
+        assert!(
+            (bold_left as f32 - plain_left as f32).abs() <= tolerance,
+            "{size}pt: bold begins at {bold_left}, plain at {plain_left}"
+        );
+        assert!(
+            (bold_right as f32 - plain_right as f32).abs() <= tolerance,
+            "{size}pt: bold ends at {bold_right}, plain at {plain_right}"
+        );
     }
 }
 
@@ -672,22 +773,29 @@ fn a_boundary_inside_a_ligature_combining_mark_or_surrogate_pair_paints_all_the_
 #[test]
 fn pieces_of_right_to_left_text_stand_in_the_order_they_are_seen() {
     let fonts = fonts();
-    let run = |start: u32, end: u32, level: u8, style: &str| {
-        format!(r#"{{"start":{start},"end":{end},"bidiLevel":{level}{style}}}"#)
+    let run = |start, end, level| xlsx_render::TextRun {
+        start,
+        end,
+        bidi_level: Some(level),
+        ..Default::default()
     };
-    let red_run = |start, end, level| run(start, end, level, r##","color":"#ff0000""##);
     let width = |part: &str| measure(&fonts, "Calibri", false, part);
     for (align, x) in [("left", 10.0), ("right", 150.0)] {
         let whole = "ab אבג cd";
-        let with = [
-            run(0, 3, 0, ""),
-            run(3, 4, 1, ""),
-            red_run(4, 5, 1),
-            run(5, 6, 1, ""),
-            run(6, 9, 0, ""),
+        let mut painted = text(json!({ "text": whole, "x": x, "align": align }));
+        let DrawCmd::Text { runs, .. } = &mut painted else {
+            unreachable!()
+        };
+        *runs = vec![
+            run(0, 3, 0),
+            run(3, 4, 1),
+            xlsx_render::TextRun {
+                color: Some("#ff0000".into()),
+                ..run(4, 5, 1)
+            },
+            run(5, 6, 1),
+            run(6, 9, 0),
         ];
-        let with: Vec<&str> = with.iter().map(String::as_str).collect();
-        let painted = rich(json!({ "text": whole, "x": x, "align": align }), &with);
         let seen = [
             ("ab ", false),
             ("ג", false),
@@ -872,4 +980,23 @@ fn a_wrapped_command_measures_each_piece_once() {
         &[RED_BOLD_BODY, blue_bold],
     );
     assert_eq!(run_work(&fonts, vec![painted]), (1, 1, 4));
+}
+
+#[test]
+fn a_wrapped_line_from_right_to_left_breaks_where_it_is_painted_too_wide() {
+    let fonts = fonts();
+    let wide = |text: &str| measure(&fonts, "Body", false, text);
+    // From left to right the stop moves under the T; in the other order the two do not meet.
+    let (together, apart) = (wide("אT."), wide("א") + wide("T") + wide("."));
+    assert!(apart > together + 0.5, "{together} {apart}");
+    let wrapped = |width: f32| {
+        let wrap = json!({ "width": width, "lineHeight": 18.0, "valign": "top" });
+        let cell = json!({
+            "x": 150.0, "align": "right", "text": "אT.", "fontFamily": "Body", "rtl": true, "wrap": wrap,
+        });
+        png(&fonts, vec![text(cell)])
+    };
+    let between = wrapped((together + apart) / 2.0);
+    assert!(between == wrapped(together - 0.5));
+    assert!(between != wrapped(apart + 0.5));
 }

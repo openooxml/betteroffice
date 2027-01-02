@@ -522,7 +522,11 @@ fn defined_name() -> S<DefinedName> {
     })
 }
 
-fn table(style: std::ops::Range<usize>, created: S<Option<CreatedTable>>) -> S<Table> {
+fn table(
+    style: std::ops::Range<usize>,
+    created: S<Option<CreatedTable>>,
+    filtered: S<bool>,
+) -> S<Table> {
     record!(Table {
         name: text(),
         sheet: sheet(),
@@ -543,7 +547,8 @@ fn table(style: std::ops::Range<usize>, created: S<Option<CreatedTable>>) -> S<T
             }),
             style
         ),
-        created: created
+        created: created,
+        filtered: filtered
     })
 }
 
@@ -739,7 +744,10 @@ fn op(tag: u8) -> S<Op> {
             formulas: prop::collection::vec((sheet(), at(), cell()), 0..4)
         }),
         37 => operation!(SetTables {
-            tables: prop::collection::vec(table(0..1, Just(None).boxed()), 0..3)
+            tables: prop::collection::vec(
+                table(0..1, Just(None).boxed(), Just(false).boxed()),
+                0..3
+            )
         }),
         38 => operation!(MoveCols {
             sheet: sheet(),
@@ -776,7 +784,10 @@ fn op(tag: u8) -> S<Op> {
             spill: range()
         }),
         44 => operation!(SetTables {
-            tables: prop::collection::vec(table(1..3, Just(None).boxed()), 1..3)
+            tables: prop::collection::vec(
+                table(1..3, Just(None).boxed(), Just(false).boxed()),
+                1..3
+            )
         }),
         45 => operation!(AddTable {
             sheet: sheet(),
@@ -788,7 +799,11 @@ fn op(tag: u8) -> S<Op> {
         }),
         46 => operation!(SetTables {
             tables: prop::collection::vec(
-                table(0..3, opt(record!(CreatedTable { style: opt(text()) }))),
+                table(
+                    0..3,
+                    opt(record!(CreatedTable { style: opt(text()) })),
+                    any::<bool>().boxed()
+                ),
                 1..3
             )
         }),
@@ -797,7 +812,8 @@ fn op(tag: u8) -> S<Op> {
             index: any::<usize>(),
             table: opt(table(
                 0..3,
-                opt(record!(CreatedTable { style: opt(text()) }))
+                opt(record!(CreatedTable { style: opt(text()) })),
+                any::<bool>().boxed()
             ))
         }),
         48 => operation!(AddDataValidation {

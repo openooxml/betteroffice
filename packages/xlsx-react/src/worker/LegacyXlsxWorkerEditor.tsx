@@ -62,6 +62,7 @@ import { useXlsxPluginHost } from '../plugins/useXlsxPluginHost';
 import { ProposalsPanel } from '../proposals/ProposalsPanel';
 import { cellInViewport, coversWholeTrack, deriveLimits, expandRangeToMergedCells, extendScrollExtent, laidOutCellRect, nearestCellScroll, positionAtPoint, scaledRect } from '../viewer/sessionGeometry';
 import { cellEditorColors } from '../viewer/cellEditorColors';
+import { paintedText, readsRightToLeft } from '../viewer/cellReadingOrder';
 import { ACTIVE_CELL_WIDTH, marqueeBox, marqueeFills, MARQUEE_COLOR, MARQUEE_WIDTH, SELECTION_FILL } from '../selectionOutline';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 
@@ -2258,6 +2259,7 @@ export function LegacyXlsxWorkerEditor(props: EditableSessionWorkbookProps) {
                       onStart={(handle, event) => { flushNudgeRef.current(); startChartResize(handle, event); }}
                       onNudge={nudgeChartResize} />}
                     {editing && editRect && <input ref={attachCellInput} data-testid="xlsx-cell-editor"
+                      dir={readsRightToLeft(editing.value, paintedText(editing.sheet === painted?.request.sheet ? painted?.displayList : null, editRect)) ? 'rtl' : 'ltr'}
                       value={(composition.current?.source === 'cell' ? editorInputRef.current?.value : undefined) ?? editing.value}
                       disabled={Boolean(error) || props.readOnly}
                       onChange={(event) => {

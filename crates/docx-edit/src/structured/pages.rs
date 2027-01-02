@@ -517,7 +517,7 @@ pub(crate) fn metadata_mismatch(
                 }
                 let mut properties: docx_parse::SectionProperties = section
                     .and_then(|value| serde_json::to_value(value).ok())
-                    .and_then(|value| serde_json::from_value(value).ok())
+                    .and_then(|value| docx_parse::json::read_model_tree(&value).ok())
                     .unwrap_or_default();
                 if properties.section_start.is_none()
                     && let Some(Any::String(start)) = break_type
@@ -537,8 +537,7 @@ pub(crate) fn metadata_mismatch(
                 .map(|section| {
                     section
                         .get("properties")
-                        .cloned()
-                        .and_then(|value| serde_json::from_value(value).ok())
+                        .and_then(|value| docx_parse::json::read_model_tree(value).ok())
                         .unwrap_or_default()
                 })
                 .collect()
@@ -616,7 +615,7 @@ fn normalized_region_settings(
     if !compare_flags {
         settings.compatibility_flags = None;
     } else if let Some(flags) = settings.compatibility_flags.as_ref().and_then(|value| {
-        serde_json::from_value::<docx_parse::CompatibilityFlags>(value.clone()).ok()
+        docx_parse::json::read_model_tree::<docx_parse::CompatibilityFlags>(value).ok()
     }) {
         settings.compatibility_flags = if flags == docx_parse::CompatibilityFlags::default() {
             None

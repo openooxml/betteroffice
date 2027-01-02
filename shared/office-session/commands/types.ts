@@ -44,6 +44,8 @@ export type CommandOutcome = {
   reason?: string;
   /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
   declined?: true;
+  /** With `refused`: nothing hangs on it, so what was sent behind it goes on. Only the queue reads this; no ticket tells it. */
+  inert?: true;
   committed?: false;
   affectedSeqs?: number[];
 };
@@ -86,7 +88,7 @@ export type CommandMethods<P, S, E, F> = {
 };
 
 /** @internal Local outcome; unsent cancellations have no sequence. */
-export type TicketOutcome = Omit<CommandOutcome, 'seq'> & { seq?: number };
+export type TicketOutcome = Omit<CommandOutcome, 'seq' | 'inert'> & { seq?: number };
 
 /** @internal Non-rejecting presentation settlement for tickets and coverage waiters. */
 export type PresentationStatus = 'presented' | 'dropped';
@@ -209,6 +211,7 @@ export type ApplyResult<S, E> =
   | {
     status: 'refused';
     reason: string;
+    inert?: true;
     selection?: S;
     editState?: E;
     affectedSeqs?: number[];
@@ -468,6 +471,7 @@ function outcome(value: unknown): value is CommandOutcome {
       value.status === 'cancelled' || value.status === 'duplicate') &&
     (value.reason === undefined || typeof value.reason === 'string') &&
     (value.declined === undefined || (value.declined === true && value.status === 'noop')) &&
+    (value.inert === undefined || (value.inert === true && value.status === 'refused')) &&
     (value.committed === undefined || value.committed === false) &&
     (value.affectedSeqs === undefined ||
       (Array.isArray(value.affectedSeqs) && value.affectedSeqs.every(sequence)));

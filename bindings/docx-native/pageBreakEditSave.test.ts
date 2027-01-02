@@ -115,6 +115,15 @@ const ROWS: Array<[string, string, boolean]> = [
   ['own paragraph', 'join the next paragraph', true],
 ];
 
+/**
+ * The text that opens each page of the saved file in Word, where the session holds the break behind the words of its
+ * paragraph and the file between them.
+ */
+const IN_WORD: Record<string, string[]> = {
+  'middle | split before the break': ['L', 'C'],
+  'middle in three runs | split before the break': ['L', 'C'],
+};
+
 const blockBreaks = (session: Session, kind: string) => session.storySegments('body')
   .filter((segment) => segment.kind === 'embed' && segment.embedKind === (kind === 'page' ? 'pageBreak' : 'columnBreak')).length
   + (kind === 'page' ? session.storySegments('body').filter((segment) => segment.kind === 'pilcrow' && segment.properties.pageBreakBeforeRun === true).length : 0);
@@ -177,8 +186,9 @@ async function row(yrs: Yrs, kind: string, shape: string, edit: string, mode: Mo
       if (written !== live) problems.push(`${who} saved ${written} ${kind} breaks, live ${live}`);
       const reopened = await open(save.bytes, true);
       if (blockBreaks(reopened, kind) !== live) problems.push(`${who} reopened ${blockBreaks(reopened, kind)} ${kind} breaks, live ${live}`);
-      if (kind === 'page' && JSON.stringify(pageStarts(reopened)) !== JSON.stringify(pageStarts(host))) {
-        problems.push(`${who} reopened pages start ${JSON.stringify(pageStarts(reopened))}, live ${JSON.stringify(pageStarts(host))}`);
+      const starts = IN_WORD[`${shape} | ${edit}`] ?? pageStarts(host);
+      if (kind === 'page' && JSON.stringify(pageStarts(reopened)) !== JSON.stringify(starts)) {
+        problems.push(`${who} reopened pages start ${JSON.stringify(pageStarts(reopened))}, expected ${JSON.stringify(starts)}`);
       }
       if (keepsL && mode !== 'tracked' && !save.xml.includes(L)) problems.push(`${who} rewrote the untouched paragraph`);
       const next = save.xml.match(/<w:p w14:paraId="72000003"[^>]*>[\s\S]*?<\/w:p>/)?.[0];

@@ -530,6 +530,12 @@ export interface TextCmd {
     rotationBox?: Rect;
     rotationValign?: 'top' | 'center' | 'bottom';
     stacked?: boolean;
+    /** whether each line of the text runs from right to left. */
+    rtl?: boolean;
+    /** the reading order the cell sets; absent when its text decides. */
+    readingOrder?: 'ltr' | 'rtl';
+    /** the cell sets the side its text stands at; otherwise its value decides. */
+    explicitAlign?: true;
     wrap?: TextWrap;
     /** Spans of `text` in fonts of their own; absent when the cell has no source runs, does not paint its stored text as it is, or its row has no room for the runs' layout. */
     runs?: TextRun[];
@@ -977,7 +983,8 @@ export interface XlsxEditRequest {
 }
 /**
  * `locked-target` covers any write to merged-cell followers, array-formula cells and locked
- * cells of protected sheets, and formats on protected sheets that do not allow formatting cells.
+ * cells of protected sheets, formats on protected sheets that do not allow formatting cells, and
+ * sheets added, removed, moved or renamed in a workbook whose structure is protected.
  * `read-only` comes only from an editor that does not accept edits.
  */
 export type XlsxEditFailureCode = 'stale-version' | 'missing-target' | 'content-mismatch' | 'overlapping-steps' | 'locked-target' | 'read-only' | 'unsupported' | 'invalid-step' | 'limit-exceeded';
@@ -3082,6 +3089,8 @@ export type CommandOutcome = {
     reason?: string;
     /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
     declined?: true;
+    /** With `refused`: nothing hangs on it, so what was sent behind it goes on. Only the queue reads this; no ticket tells it. */
+    inert?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -3122,7 +3131,7 @@ export type CommandMethods<P, S, E, F> = {
     checkpoint(): Checkpoint;
 };
 /** @internal Local outcome; unsent cancellations have no sequence. */
-export type TicketOutcome = Omit<CommandOutcome, 'seq'> & {
+export type TicketOutcome = Omit<CommandOutcome, 'seq' | 'inert'> & {
     seq?: number;
 };
 /** @internal Non-rejecting presentation settlement for tickets and coverage waiters. */
@@ -3240,6 +3249,7 @@ export type ApplyResult<S, E> = {
 } | {
     status: 'refused';
     reason: string;
+    inert?: true;
     selection?: S;
     editState?: E;
     affectedSeqs?: number[];

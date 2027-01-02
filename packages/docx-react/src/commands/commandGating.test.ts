@@ -189,6 +189,17 @@ describe('command gate', () => {
     }
   });
 
+  test('an equation goes wherever text does and needs its OMML', () => {
+    const gate = (args: unknown, overrides: Partial<DocxCommandEnvironment> = {}) =>
+      evaluateDocxCommand('insertEquation', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
+    const args = { omml: '<m:oMath/>' };
+    expect(gate(args, { bodyStory: false })).toBeNull();
+    expect(gate(args, { mode: 'suggesting' })).toBeNull();
+    expect(gate(args, { selection: null })).toBe('selection-required');
+    expect(gate(args, { readOnly: true })).toBe('read-only');
+    for (const invalid of [null, {}, { omml: ' ' }, { omml: 1 }]) expect(gate(invalid)).toBe('invalid-arguments');
+  });
+
   test('footnotes are added in the body and removed anywhere the editor can', () => {
     for (const id of ['insertFootnote', 'deleteFootnote'] as const) {
       const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));

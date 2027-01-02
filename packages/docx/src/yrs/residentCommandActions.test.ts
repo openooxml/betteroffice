@@ -17,6 +17,7 @@ import { readResidentProperties } from './residentProperties';
 import { propertyCommandTarget } from './residentPropertyCommands';
 import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { SuggestedFormattingOverContainerError } from './index';
 import type {
   DocxCommandEnvelope, DocxCommandIntent, DocxCommandPayload, DocxCommandPayloads, DocxCommandSelection, DocxEditState,
@@ -27,6 +28,7 @@ import {
 } from './residentCommandTestSupport';
 
 afterEach(closeCommandEngines);
+afterEach(() => readFieldsInChanges?.(false));
 
 test('d1a_types_replaces_deletes_and_breaks_without_peer', async () => {
   const arm = await openCommandEngine();
@@ -602,6 +604,24 @@ test('d1a_formatting_and_stored_marks_apply_in_worker', async () => {
   expect(texts(stored)).toEqual(['XYabc']);
   expect(stored.engine.selectionContext(storyRange(selection(storedId, 1, 2))).bold).toBe(false);
   expect(stored.version).toBe(2);
+}, TIMEOUT);
+
+for (const added of [false, true]) test.skipIf(!readFieldsInChanges)(`bold switched on in ${added ? 'a new' : 'the'} line before Delete joins the one that closes a section is kept`, async () => {
+  readFieldsInChanges!(true);
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>One</w:t></w:r></w:p><w:p w14:paraId="00000002"><w:pPr><w:sectPr><w:pgMar w:left="1111"/></w:sectPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p w14:paraId="00000003"/>';
+  const arm = await openCommandEngine([], { bodyXml });
+  const [first, closing] = arm.engine.paragraphs('body').map(paragraph => paragraph.paraId);
+  execute(arm, command(arm, 'select', { selection: selection(first!, 3) }));
+  if (added) execute(arm, command(arm, 'paragraphBreak', {}));
+  execute(arm, command(arm, 'toggleMark', { mark: { type: 'bold' } }));
+  expect(execute(arm, command(arm, 'deleteForward', {})).status).toBe('applied');
+  expect(execute(arm, command(arm, 'insertText', { text: 'X' })).status).toBe('applied');
+  expect(texts(arm)).toEqual(added ? ['One', 'XTwo', ''] : ['OneXTwo', '']);
+  const joined = arm.engine.paragraphs('body')[added ? 1 : 0]!;
+  expect(joined.paraId).toBe(closing!);
+  expect(arm.engine.sectionProperties().sections).toHaveLength(2);
+  const at = joined.text.indexOf('X');
+  expect(arm.engine.selectionContext(storyRange(selection(joined.paraId, at, at + 1))).bold).toBe(true);
 }, TIMEOUT);
 
 test('d1a_rebased_caret_keeps_stored_marks_after_remote_insertion', async () => {

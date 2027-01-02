@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::is_valid_utf8_xml_text;
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_xml};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct FontEmbed {
     pub rel_id: String,
@@ -15,7 +15,7 @@ pub struct FontEmbed {
     pub subsetted: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct FontInfo {
     pub name: String,
@@ -39,7 +39,9 @@ pub struct FontInfo {
     pub embed_bold_italic: Option<FontEmbed>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct FontTable {
     pub fonts: Vec<FontInfo>,
 }

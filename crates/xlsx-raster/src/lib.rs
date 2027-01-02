@@ -276,6 +276,9 @@ pub fn render_png_report(dl: &DisplayList, images: &ImageMap<'_>) -> Result<Rend
                 rotation_box,
                 rotation_valign,
                 stacked,
+                rtl: _,
+                reading_order: _,
+                explicit_align: _,
                 wrap,
                 runs,
             } => {
@@ -980,10 +983,11 @@ mod tests {
         sheet.col_widths.insert(0, 8.0 / 7.0);
         sheet.row_heights.insert(0, 6.0);
         let mut format = workbook.styles.cell_format(None);
-        format.fill = serde_json::from_value(serde_json::json!({"Pattern": {
-            "pattern": "lightUp", "fg": {"Rgb": "#000000"}, "bg": {"Rgb": "#ffffff"}
-        }}))
-        .unwrap();
+        format.fill = xlsx_model::Fill::Pattern {
+            pattern: xlsx_model::PatternType::LightUp,
+            fg: Some(xlsx_model::Color::Rgb("#000000".into())),
+            bg: Some(xlsx_model::Color::Rgb("#ffffff".into())),
+        };
         let style = workbook.styles.intern_cell_format(&format).unwrap();
         for col in 0..3 {
             sheet.set_cell(
@@ -1251,6 +1255,44 @@ mod tests {
         points: Vec<f32>,
     }
 
+    pub(super) fn text_command(
+        text: &str,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        clip: DlRect,
+    ) -> DrawCmd {
+        DrawCmd::Text {
+            x,
+            y,
+            text: text.into(),
+            font_size,
+            color: "#000000".into(),
+            clip,
+            align: Align::Left,
+            bold: false,
+            italic: false,
+            underline: false,
+            underline_style: None,
+            strike: false,
+            highlight: None,
+            dashed_underline: false,
+            font_family: None,
+            number_format: None,
+            ghost: false,
+            chart: false,
+            rotation_deg: None,
+            rotation_box: None,
+            rotation_valign: None,
+            stacked: false,
+            rtl: false,
+            reading_order: None,
+            explicit_align: false,
+            wrap: None,
+            runs: Vec::new(),
+        }
+    }
+
     #[test]
     fn renders_png_with_magic_bytes() {
         let dl = DisplayList {
@@ -1277,37 +1319,18 @@ mod tests {
                     rail: None,
                     clip: None,
                 },
-                DrawCmd::Text {
-                    x: 2.0,
-                    y: 12.0,
-                    text: "painted".into(),
-                    font_size: 11.0,
-                    color: "#000000".into(),
-                    clip: DlRect {
+                text_command(
+                    "painted",
+                    2.0,
+                    12.0,
+                    11.0,
+                    DlRect {
                         x: 0.0,
                         y: 0.0,
                         w: 40.0,
                         h: 20.0,
                     },
-                    align: xlsx_render::Align::Left,
-                    bold: false,
-                    italic: false,
-                    underline: false,
-                    underline_style: None,
-                    strike: false,
-                    highlight: None,
-                    dashed_underline: false,
-                    font_family: None,
-                    number_format: None,
-                    ghost: false,
-                    chart: false,
-                    rotation_deg: None,
-                    rotation_box: None,
-                    rotation_valign: None,
-                    stacked: false,
-                    wrap: None,
-                    runs: Vec::new(),
-                },
+                ),
             ],
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
@@ -1358,6 +1381,9 @@ mod tests {
                 rotation_box: Some(cell),
                 rotation_valign: Some(xlsx_render::TextValign::Bottom),
                 stacked: false,
+                rtl: false,
+                reading_order: None,
+                explicit_align: false,
                 wrap: None,
                 runs: Vec::new(),
             }],
@@ -1423,6 +1449,9 @@ mod tests {
                 rotation_box: Some(cell),
                 rotation_valign: Some(xlsx_render::TextValign::Top),
                 stacked,
+                rtl: false,
+                reading_order: None,
+                explicit_align: false,
                 wrap: None,
                 runs: Vec::new(),
             }],
@@ -1597,16 +1626,16 @@ mod tests {
             h: 100.0,
         };
         let bands = |max_lines: Option<u32>| {
-            let wrap = serde_json::json!({
-                "width": 30.0,
-                "lineHeight": 20.0,
-                "valign": "center",
-                "maxLines": max_lines,
-            });
             let mut dl = text_dl("one two six", cell, false, None, false);
-            if let DrawCmd::Text { wrap: slot, .. } = &mut dl.commands[0] {
-                *slot = Some(serde_json::from_value(wrap).unwrap());
-            }
+            let DrawCmd::Text { wrap, .. } = &mut dl.commands[0] else {
+                unreachable!()
+            };
+            *wrap = Some(xlsx_render::TextWrap {
+                width: 30.0,
+                line_height: 20.0,
+                valign: xlsx_render::TextValign::Center,
+                max_lines,
+            });
             ink_row_bands(&dl).len()
         };
         let kept = [Some(1), Some(2), Some(u32::MAX), None].map(bands);

@@ -37,6 +37,7 @@ export type YrsEditorCommand =
   | { type: 'insertImage'; image: Readonly<Record<string, unknown>> }
   | { type: 'insertShape'; shape: ShapeDraft }
   | { type: 'setShape'; id?: string; change: DocxShapeChange }
+  | { type: 'insertEquation'; omml: string }
   | {
       type: 'contentControlValue';
       pmPos: number;
@@ -100,6 +101,12 @@ export interface YrsHyperlinkHit {
   tooltip?: string;
   text: string;
   range: YrsStoryRange;
+}
+
+/** A format of one's own ends what holds back the next delete where a colleague took out the selected text. */
+export function endEmptiedSelection(session: Pick<YrsSession, 'selection' | 'setSelection'>): void {
+  const now = session.selection();
+  if (now?.emptied) session.setSelection(now.head);
 }
 
 export function yrsStoryOffsetForLoc(session: YrsSession, loc: YrsLoc): number {

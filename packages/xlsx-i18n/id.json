@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Isian ini tidak dapat diterapkan: isian akan mengubah sel yang memiliki tautan, catatan, atau aturan. Buku kerja tidak berubah.",
       "editUnsupportedCellPicture": "Sel berisi gambar tetap di tempatnya.",
       "sheetProtected": "Sel ini berada di lembar yang dilindungi.",
+      "structureProtected": "Struktur buku kerja dilindungi, jadi lembar tidak dapat ditambahkan, dihapus, dipindahkan, atau diganti namanya.",
       "hostRefused": "Pengeditan ini tidak diizinkan.",
       "tooManyToCheck": "Terlalu banyak sel untuk diperiksa plugin (batas {limit}).",
       "hostStarting": "Editor masih dimulai. Coba lagi sebentar lagi.",

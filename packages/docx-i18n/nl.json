@@ -891,6 +891,7 @@
     "fontFamily": "Lettertype",
     "insertShape": "Vorm invoegen",
     "setShape": "Vorm wijzigen",
+    "insertEquation": "Vergelijking invoegen",
     "imageWrap": "Tekstterugloop",
     "editingMode": "Bewerkingsmodus",
     "review": "Controleren",

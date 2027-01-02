@@ -59,6 +59,7 @@ type Engine = Pick<
   | 'wasm_peak_bytes'
   | 'write_docx_s13_wasm'
   | 'write_docx_s13_wasm_with_warnings'
+  | 'write_docx_s13_message'
 >;
 
 const binding = createRequire(import.meta.url)('../index.js') as Engine;
@@ -120,6 +121,7 @@ export const wasm_live_bytes = binding.wasm_live_bytes;
 export const wasm_peak_bytes = binding.wasm_peak_bytes;
 export const write_docx_s13_wasm = binding.write_docx_s13_wasm;
 export const write_docx_s13_wasm_with_warnings = binding.write_docx_s13_wasm_with_warnings;
+export const write_docx_s13_message = binding.write_docx_s13_message;
 
 export const engineKind: 'wasm' | 'native' = 'native';
 

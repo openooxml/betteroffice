@@ -36,6 +36,7 @@ type Engine = Pick<
   | 'vertical_move_json'
   | 'write_docx_s13_wasm'
   | 'write_docx_s13_wasm_with_warnings'
+  | 'write_docx_s13_message'
 >;
 
 const binding = createRequire(import.meta.url)('../index.js') as Engine;
@@ -71,6 +72,7 @@ export const vertical_move_by_handle = binding.vertical_move_by_handle;
 export const vertical_move_json = binding.vertical_move_json;
 export const write_docx_s13_wasm = binding.write_docx_s13_wasm;
 export const write_docx_s13_wasm_with_warnings = binding.write_docx_s13_wasm_with_warnings;
+export const write_docx_s13_message = binding.write_docx_s13_message;
 
 export const engineKind: 'wasm' | 'native' = 'native';
 

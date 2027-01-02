@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 use xlsx_model::styles::Stylesheet;
 use xlsx_model::{RichRun, RunBaseline, RunUnderline};
@@ -256,6 +256,31 @@ pub(crate) fn cell_runs(
             })
         })
         .collect()
+}
+
+fn is_right_to_left_letter(character: char) -> bool {
+    matches!(bidi_class(character), BidiClass::R | BidiClass::AL)
+}
+
+/// Whether the lines of a cell run from right to left: as its reading order says, or as the first
+/// character that is no blank does. Text without right-to-left letters never does.
+pub(crate) fn reads_right_to_left(reading_order: Option<u32>, text: &str) -> bool {
+    match reading_order {
+        Some(1) => false,
+        Some(2) => has_right_to_left(text),
+        _ => text
+            .chars()
+            .find(|character| !character.is_whitespace())
+            .is_some_and(is_right_to_left_letter),
+    }
+}
+
+/// Whether a text stands at the right of its cell when the cell names no side: its first character
+/// that is neither a blank nor a digit is a right-to-left letter.
+pub(crate) fn begins_at_the_right(text: &str) -> bool {
+    text.chars()
+        .find(|character| !character.is_whitespace() && !character.is_numeric())
+        .is_some_and(is_right_to_left_letter)
 }
 
 /// The runs of a text with a right-to-left character, cut where the writing direction changes on a

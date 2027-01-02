@@ -8,7 +8,7 @@ use crate::settings::is_valid_utf8_xml_text;
 use crate::tabs::TabStop;
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_xml};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct NumberingDefinitions {
     pub abstract_nums: Vec<AbstractNumbering>,
@@ -17,14 +17,14 @@ pub struct NumberingDefinitions {
     pub first_picture_bullet: Option<PictureBulletSize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureBulletSize {
     pub width: f64,
     pub height: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct AbstractNumbering {
     pub abstract_num_id: f64,
@@ -39,7 +39,7 @@ pub struct AbstractNumbering {
     pub name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct NumberingInstance {
     pub num_id: f64,
@@ -48,7 +48,7 @@ pub struct NumberingInstance {
     pub level_overrides: Option<Vec<LevelOverride>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct LevelOverride {
     pub ilvl: f64,
@@ -58,7 +58,7 @@ pub struct LevelOverride {
     pub lvl: Option<ListLevel>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ListLevel {
     pub ilvl: f64,
@@ -82,7 +82,7 @@ pub struct ListLevel {
     pub legacy: Option<LegacyLevel>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacyLevel {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ pub struct LegacyLevel {
     pub legacy_indent: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ListRendering {
     pub marker: String,

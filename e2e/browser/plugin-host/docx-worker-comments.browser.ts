@@ -217,7 +217,11 @@ test('letters typed after a click on a card reach the text where the caret stand
   await expect(change).toBeVisible();
 
   const reply = comment.locator('.docx-review-input');
-  if (!await reply.isVisible()) await click(comment.locator('.docx-review-card__name'));
+  // A card may open by itself, and a click on an open one closes it.
+  await expect(async () => {
+    if (!await reply.isVisible()) await click(comment.locator('.docx-review-card__name'));
+    await expect(reply).toBeVisible({ timeout: 1000 });
+  }).toPass();
   await click(reply);
   await page.keyboard.type('Reply words');
   await expect(reply).toHaveValue('Reply words');

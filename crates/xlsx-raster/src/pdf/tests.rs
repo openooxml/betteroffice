@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::text_command;
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
@@ -102,14 +103,31 @@ fn dash_lengths_follow_the_original_pen() {
     assert_eq!(path.0[0], PathSeg::MoveTo(Point { x: 1.25, y: 10.25 }));
 }
 
+const PAGE_CLIP: DlRect = DlRect {
+    x: 0.0,
+    y: 0.0,
+    w: PAGE.width_pt,
+    h: PAGE.height_pt,
+};
+
 fn number() -> DrawCmd {
-    serde_json::from_value(serde_json::json!({
-        "op": "text", "text": "123.45", "fontSize": 12.0,
-        "color": "#000000", "x": 110.0, "y": 28.0, "align": "right",
-        "numberFormat": { "left": 10.0, "width": 100.0, "parts": [] },
-        "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
-    }))
-    .unwrap()
+    let mut label = text_command("123.45", 110.0, 28.0, 12.0, PAGE_CLIP);
+    if let DrawCmd::Text {
+        align,
+        number_format,
+        ..
+    } = &mut label
+    {
+        *align = xlsx_render::Align::Right;
+        *number_format = Some(xlsx_render::NumberFormatLayout {
+            left: 10.0,
+            width: 100.0,
+            parts: Vec::new(),
+            general: None,
+            overflow: false,
+        });
+    }
+    label
 }
 
 #[test]
@@ -150,12 +168,17 @@ fn a_pdf_number_uses_the_cell_padding_before_it_turns_into_hashes() {
 #[test]
 fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
     let width = crate::measure_text("é", 12.0);
-    let label: DrawCmd = serde_json::from_value(serde_json::json!({
-        "op": "text", "text": "éééé", "fontSize": 12.0,
-        "color": "#000000", "x": 0.0, "y": 28.0, "align": "left",
-        "clip": { "x": width, "y": 0.0, "w": 2.0 * width, "h": 60.0 }
-    }))
-    .unwrap();
+    let label = text_command(
+        "éééé",
+        0.0,
+        28.0,
+        12.0,
+        DlRect {
+            x: width,
+            w: 2.0 * width,
+            ..PAGE_CLIP
+        },
+    );
     let paint_between = |edges| {
         let mut painter = SheetPdfPainter::default();
         painter.set_spill_edges([(0, edges)].into());
@@ -236,7 +259,8 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
         let mut cache = face.cache.borrow_mut();
         for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
             assert_eq!(Some(glyph.id), face.store.glyph_id(face.id, ch).unwrap());
-            let path = crate::font::glyph_path(face, &mut cache, u32::from(glyph.id)).unwrap();
+            let (path, _) =
+                crate::font::glyph_path(face, &mut cache, u32::from(glyph.id), false).unwrap();
             let transform = Transform::from_row(
                 scale,
                 0.0,
@@ -283,12 +307,19 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(runs.len(), 2);
-    assert_eq!(
-        runs[1].origin.x - runs[0].origin.x,
-        crate::font::BOLD_OFFSET_PX
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].text, "123.45");
+    assert!(
+        runs[0]
+            .clusters
+            .iter()
+            .all(|cluster| !cluster.text.is_empty())
     );
-    assert!(runs[1].text.is_empty());
+    let TextMode::FillStroke(stroke) = &runs[0].mode else {
+        panic!("made-bold run must fill and stroke")
+    };
+    assert_eq!(stroke.width, runs[0].size * EMBOLDEN_EM_PER_SIDE * 2.0);
+    assert_eq!(stroke.join, LineJoin::Round);
     assert_eq!(
         ops.iter()
             .filter(|op| matches!(op, Op::FillPath { .. }))
@@ -799,6 +830,20 @@ fn oversized_text_and_number_format_fills_are_refused() {
     assert!(error.contains("glyph limit"));
 }
 
+fn sans_label(text: &str, y: f32, underline: bool) -> DrawCmd {
+    let mut label = text_command(text, 2.0, y, 12.0, PAGE_CLIP);
+    if let DrawCmd::Text {
+        font_family,
+        underline: line,
+        ..
+    } = &mut label
+    {
+        *font_family = Some("Sans".into());
+        *line = underline;
+    }
+    label
+}
+
 #[test]
 fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
     let mut fonts = RasterFonts::default();
@@ -814,12 +859,7 @@ fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
         ("שלום", "םולש"),
         (long.as_str(), long.as_str()),
     ] {
-        let label: DrawCmd = serde_json::from_value(serde_json::json!({
-            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
-            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
-            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
-        }))
-        .unwrap();
+        let label = sans_label(text, 28.0, true);
         let mut painter = SheetPdfPainter::default();
         let images = ImageMap::new();
         painter
@@ -867,12 +907,7 @@ fn the_pieces_of_a_cell_in_several_fonts_know_their_place_in_its_text() {
         ("שלום مرحبا 12 now", 4),
         (long.as_str(), 5),
     ] {
-        let label: DrawCmd = serde_json::from_value(serde_json::json!({
-            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
-            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
-            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
-        }))
-        .unwrap();
+        let label = sans_label(text, 28.0, true);
         let mut painter = SheetPdfPainter::default();
         let images = ImageMap::new();
         painter
@@ -910,14 +945,16 @@ fn the_pieces_of_a_wrapped_cell_in_two_fonts_keep_the_order_of_the_cell() {
             .register_font("Sans", false, false, data.to_vec(), false, false)
             .unwrap();
     }
-    let wrap = serde_json::json!({ "width": 100.0, "lineHeight": 16.0, "valign": "top" });
     for text in ["Aم\nBمA", "א1م\nAمאB"] {
-        let label = serde_json::json!({
-            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans",
-            "color": "#000000", "x": 2.0, "y": 14.0, "align": "left", "wrap": wrap,
-            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
-        });
-        let label: DrawCmd = serde_json::from_value(label).unwrap();
+        let mut label = sans_label(text, 14.0, false);
+        if let DrawCmd::Text { wrap, .. } = &mut label {
+            *wrap = Some(xlsx_render::TextWrap {
+                width: 100.0,
+                line_height: 16.0,
+                valign: xlsx_render::TextValign::Top,
+                max_lines: None,
+            });
+        }
         let mut painter = SheetPdfPainter::default();
         let images = ImageMap::new();
         painter

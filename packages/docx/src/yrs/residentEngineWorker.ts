@@ -22,7 +22,7 @@ import { buildCommandFrame, exactFrameBuffer, packResidentFrame } from './reside
 import { createResidentCommandHost, isSelectionStepCommand } from './residentCommandHost';
 import { createResidentDocxCommandHooks, holdsWords } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
-import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
+import { currentSelectionRange, readCommandStickyPosition, readCommandStickyRange } from './residentCommandAnchors';
 import { selectedShape, shapeRefusal } from './shapeDraft';
 import { projectCommandEchoContext } from './residentCommandViewProjection';
 import { EchoGlyphSources, type EchoGlyphEngine } from './residentEchoGlyphSource';
@@ -856,7 +856,11 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           engine.setDisplayWindow(...commandDisplayWindow);
         }
         const updates = changes.updates.splice(0);
-        for (const update of updates) engine.applyUpdate(update);
+        if (updates.length) {
+          const held = hooks.beforeRemoteMerge?.();
+          for (const update of updates) engine.applyUpdate(update);
+          hooks.afterRemoteMerge?.(null, held);
+        }
         if (updates.length || changes.layoutStale) relayout();
         documentVersion = engine.proposalEngine.version();
         const framePreviewVersion = layoutPreviewVersion;
@@ -1728,7 +1732,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertEquation' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
@@ -2758,14 +2762,16 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'stickyAnchors': {
         const currentSession = session;
         const { locs, words } = request.read;
-        value = locs.map((loc, index) => {
+        const held = locs.map((loc, index) => {
           try {
-            const held = words?.[index];
-            return held && !holdsWords(currentSession, loc, held) ? null : readCommandStickyPosition(currentSession, loc);
+            const said = words?.[index];
+            return said && !holdsWords(currentSession, loc, said) ? null : readCommandStickyPosition(currentSession, loc);
           } catch {
             return null;
           }
         });
+        if (held[0] && held[1]) readCommandStickyRange(currentSession, held[0], held[1]);
+        value = held;
         break;
       }
     }

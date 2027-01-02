@@ -1,7 +1,7 @@
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeColorScheme {
     pub dk1: String,
@@ -76,7 +76,7 @@ impl ThemeColorScheme {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ThemeFont {
     pub latin: String,
     pub ea: String,
@@ -113,7 +113,7 @@ impl ThemeFont {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeFontScheme {
     pub major_font: ThemeFont,
@@ -131,7 +131,9 @@ impl Default for ThemeFontScheme {
 
 /// `p:clrMap`: the `a:clrScheme` slot each `tx1`/`bg1`-style name resolves to.
 /// Only non-identity entries are stored, so an empty map is the identity.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(transparent)]
 pub struct ColorMap(IndexMap<String, String>);
 
@@ -177,7 +179,7 @@ fn identity_color_slot(name: &str) -> &str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Theme {
     pub name: String,

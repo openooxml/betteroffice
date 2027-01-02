@@ -12,9 +12,13 @@ import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/docum
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
 import {
   isLockedContentRefusal,
+  keepSelection,
+  keptSelection,
   shapeRefusal,
+  equationRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
+  type YrsKeptSelection,
   type YrsRevisionInfo,
   type YrsSession,
   type YrsStoryRange,
@@ -189,7 +193,7 @@ const DIALOG_COMMANDS: {
 
 interface EditorOrigin extends DocxCommandOrigin {
   readonly document: YrsSession;
-  readonly selection: ReturnType<YrsSession['encodeSelection']> | null;
+  readonly selection: YrsKeptSelection | null;
   readonly cells: readonly [string, string] | null;
   readonly pasteTargetChanged?: (current: YrsSession | null) => boolean;
 }
@@ -736,6 +740,15 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             if (message === null) throw error;
             return { ok: false, failure: { code: 'invalid-arguments', message } };
           }
+        case 'insertEquation':
+          try {
+            return executed(editor?.command({ type: 'insertEquation', ...(args as DocxCommandArgs['insertEquation']) }) ?? false);
+          } catch (error) {
+            if (isLockedContentRefusal(error)) return executed(false);
+            const message = equationRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
         case 'insertPageBreak':
           return executed(editor?.command({ type: 'insertPageBreak' }) ?? false);
         case 'insertSectionBreakNextPage':
@@ -1023,9 +1036,12 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
       capture(target): EditorOrigin | null {
         const session = bridge()?.session() ?? null;
         if (!session) return null;
+        const chosen = target === 'selection' ? session.selection() : null, ends = chosen && session.encodeSelection();
         return {
           document: session,
-          selection: target === 'selection' ? session.encodeSelection() : null,
+          // The two positions it has, and what tells what others write at its edges from now on.
+          selection: chosen && ends && { ...keepSelection(session, chosen.anchor, chosen.head),
+            anchor: { story: ends.story, encoded: ends.anchor }, head: { story: ends.story, encoded: ends.head } },
           cells: target === 'selection' ? yrsTableSelectionStories(session) : null,
           pasteTargetChanged: target === 'paste' ? capturePasteTarget(session) : undefined,
         };
@@ -1037,7 +1053,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
         if (session !== document) return 'document-replaced';
         if (pasteTargetChanged) return pasteTargetChanged(session) ? 'target-changed' : null;
         if (selection) {
-          const opened = session.resolveSelection(selection);
+          const opened = keptSelection(session, selection);
           if (!opened || !sameYrsSelection(opened, session.selection())) return 'target-changed';
         }
         if (cells && !sameCells(cells, yrsTableSelectionStories(session))) return 'target-changed';

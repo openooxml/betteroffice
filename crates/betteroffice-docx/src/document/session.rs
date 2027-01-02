@@ -26,7 +26,9 @@ use docx_parse::relationships::{
 };
 use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use docx_parse::serializer::s13::{element_span, write_docx_s13_parts_with_used_patches};
-use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor};
+use docx_parse::serializer::{
+    DroppedStructure, S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
+};
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
@@ -1122,7 +1124,7 @@ impl Document {
         if report
             .structure_dropped
             .iter()
-            .any(|part| part.part == body_part)
+            .any(|part| part.part == body_part && drops_structure(part))
             && let Some(part) = request.paragraph_ids.as_ref().and_then(|plan| {
                 plan.spliced_parts
                     .iter()
@@ -1956,6 +1958,15 @@ impl SessionTarget<'_> {
     }
 }
 
+/// Whether a save dropped more of `part` than marks of editable passages inside its paragraphs, which
+/// it only reports.
+fn drops_structure(part: &DroppedStructure) -> bool {
+    part.dropped.iter().any(|name| {
+        !matches!(name.as_str(), "w:permStart" | "w:permEnd")
+            || !(part.paragraphs.iter()).any(|paragraph| paragraph.dropped.contains(name))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
@@ -1970,7 +1981,10 @@ mod tests {
     use docx_parse::paragraph::ParagraphContent;
     use serde_json::{Value, json};
 
-    use super::{Document, Outcome, SessionOp, SessionSaveError, SessionSaveOptions, Unsupported};
+    use super::{
+        Document, DroppedStructure, Outcome, SessionOp, SessionSaveError, SessionSaveOptions,
+        Unsupported, drops_structure,
+    };
     use crate::Error;
     use crate::document::collect_paragraphs;
 
@@ -2053,6 +2067,28 @@ mod tests {
             }
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn marks_of_passages_inside_paragraphs_are_only_reported() {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let drops = |part: &[&str], inside: &[&str]| {
+            drops_structure(&DroppedStructure {
+                part: "word/document.xml".to_owned(),
+                dropped: names(part),
+                paragraphs: vec![docx_parse::serializer::DroppedParagraph {
+                    ordinal: 1,
+                    para_id: String::new(),
+                    text: String::new(),
+                    dropped: names(inside),
+                }],
+            })
+        };
+        let marks = ["w:permStart", "w:permEnd"];
+        assert!(!drops(&marks, &marks));
+        assert!(drops(&marks, &[]));
+        assert!(drops(&marks, &marks[..1]));
+        assert!(drops(&["w:permStart", "w:smartTag"], &marks));
     }
 
     #[test]
