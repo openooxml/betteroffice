@@ -47,7 +47,13 @@ impl EditSessionCore {
         };
         let mut entries: Vec<_> = payload
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, value)| {
+                let plain = match value {
+                    Any::String(url) if key == "src" => docx_parse::data_url::plain(url),
+                    _ => None,
+                };
+                (key.clone(), plain.map_or_else(|| value.clone(), Any::from))
+            })
             .collect();
         if !payload.contains_key("noChangeAspect") {
             entries.push(("noChangeAspect".to_owned(), Any::Bool(true)));

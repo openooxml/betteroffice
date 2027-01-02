@@ -190,6 +190,10 @@ pub struct SerializerContext {
     group_drawings: HashMap<String, String>,
     text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
+    /// The relationships of the part being written that lead to something else than a picture.
+    pub(crate) not_pictures: HashSet<String>,
+    /// Whether a picture of the part was written without its link to one of them.
+    pub(crate) unlinked_picture: bool,
     /// Whether the part being written holds passages only some may edit.
     pub(crate) holds_passages: bool,
     warnings: Vec<String>,
@@ -273,6 +277,8 @@ impl SerializerContext {
             group_drawings: HashMap::new(),
             text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
+            not_pictures: HashSet::new(),
+            unlinked_picture: false,
             holds_passages: false,
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),

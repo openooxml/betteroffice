@@ -1094,12 +1094,7 @@ fn write_note_reference(
 /// The `a:ext` uri Office writes a blip's SVG relationship under.
 pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
-fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContext) -> String {
-    let relationship_id = if image.relationship_id.is_empty() {
-        "rId1"
-    } else {
-        &image.relationship_id
-    };
+fn serialize_picture_graphic(image: &Image, id: &str, context: &mut SerializerContext) -> String {
     let name = image
         .filename
         .as_deref()
@@ -1133,8 +1128,12 @@ fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContex
         .end_element()
         .end_element()
         .start_element("pic:blipFill")
-        .start_element("a:blip")
-        .attribute("r:embed", relationship_id);
+        .start_element("a:blip");
+    if context.not_pictures.contains(&image.relationship_id) {
+        context.unlinked_picture = true;
+    } else if !image.relationship_id.is_empty() {
+        writer.attribute("r:embed", &image.relationship_id);
+    }
     if image.opacity.is_some_and(|opacity| opacity < 1.0) {
         let amount = image.opacity.unwrap_or_default().clamp(0.0, 1.0) * 100_000.0;
         writer

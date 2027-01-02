@@ -1755,32 +1755,180 @@ test('a_picture_put_into_a_table_cell_is_in_every_server_file_of_one_session', a
   } finally { server.destroy(); }
 }, TIMEOUT);
 
+test('a document saves with a picture however its address is written, and without one that has no bytes', async () => {
+  const unpadded = PIXEL.replace(/=+$/, '');
+  for (const [src, pictures] of [
+    [`data:image/png;BASE64,${PIXEL}`, 2], [`DATA:IMAGE/PNG;base64,${PIXEL}`, 2], [`data:image/png;base64,${unpadded}`, 2],
+    [`data:image/png;name=a.png;base64,${encodeURIComponent(PIXEL)}`, 2], [` data:image/png;base64,${PIXEL}`, 2], [`data:image/png;base64,${unpadded}=`, 2], [`data:image/png;base64,${unpadded.slice(0, 5)}`, 1], ['data:image/png;base64,', 1],
+  ] as const) {
+    const server = await openServer(documentBytes());
+    try {
+      const at = { story: 'body', paraId: server.paragraphs('body')[0]!.paraId, offset: 0 };
+      for (const each of [`data:image/png;base64,${PIXEL}`, src]) server.insertImage(at, { src: each, width: 20, height: 20 });
+      for (let save = 0; save < 2; save += 1) {
+        const files = unzipContainer((await saveYrsDocx(server)).bytes), read = (path: string) => new TextDecoder().decode(files[path]!);
+        const ids = [...read('word/document.xml').matchAll(/r:embed="([^"]*)"/g)].map(([, id]) => id);
+        expect(ids, src).toHaveLength(pictures);
+        for (const id of ids) {
+          const tag = read('word/_rels/document.xml.rels').match(/<Relationship\b[^>]*>/g)?.find((entry) => entry.includes(`Id="${id}"`));
+          expect(files[`word/${/Target="([^"]*)"/.exec(tag ?? '')?.[1]}`], src).toEqual(Uint8Array.from(atob(PIXEL), (letter) => letter.charCodeAt(0)));
+        }
+      }
+    } finally { server.destroy(); }
+  }
+}, TIMEOUT);
+
+/** The bytes each picture of the story parts leads to. */
+const pictureFiles = (bytes: Uint8Array) => {
+  const files = unzipContainer(bytes), read = (path: string) => files[path] ? new TextDecoder().decode(files[path]) : '';
+  return Object.keys(files).filter((path) => /^\w+\/\w+\.xml$/.test(path)).flatMap((path) => {
+    const folder = path.slice(0, path.lastIndexOf('/') + 1), links = read(`${folder}_rels/${path.slice(folder.length)}.rels`).match(/<(?:\w+:)?Relationship\b[^>]*>/g);
+    return Array.from(read(path).matchAll(/<a:blip\b[^>]*>/g), ([blip]) => {
+      const id = /r:embed="([^"]*)"/.exec(blip)?.[1], target = /Target="([^"]*)"/.exec(links?.find((tag) => tag.includes(`Id="${id}"`)) ?? '')?.[1];
+      return target && files[target.startsWith('/') ? target.slice(1) : folder + target];
+    });
+  });
+};
+const pixel = Uint8Array.from(atob(PIXEL), (letter) => letter.charCodeAt(0));
+const shownPictures = (session: YrsSession) => session.storyIds().flatMap((id) => session.storySegments(id)).filter((segment) => segment.kind === 'embed' && segment.embedKind === 'image').length;
+const INSIDE = '<w:p><w:r><w:t>Inside</w:t></w:r></w:p>';
 const CELL = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+const mainPartAt = (path: string) => editedBytes(documentBytes(undefined, CELL + control(INSIDE) + SEED_BODY), (parts, read) => {
+  parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('/word/document.xml', `/${path}`));
+  parts['_rels/.rels'] = toBytes(read('_rels/.rels').replace('word/document.xml', path));
+  parts[path] = parts['word/document.xml']!;
+  delete parts['word/document.xml'];
+});
 for (const [name, source] of [
-  ['with_prefixed_relationships', () => editedBytes(documentBytes(undefined, `${CELL}<w:p/>`), (parts) => {
+  ['with_prefixed_relationships', () => editedBytes(documentBytes(undefined, CELL + control(INSIDE) + SEED_BODY), (parts) => {
     parts['word/_rels/document.xml.rels'] = toBytes(`<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships"><p:Relationship Id="rId1" Type="${REL}/hyperlink" Target="https://example.com" TargetMode="External"/></p:Relationships>`);
   })],
-  ['with_its_main_part_in_another_folder', () => editedBytes(documentBytes(undefined, CELL), (parts, read) => {
-    parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('/word/document.xml', '/docs/main.xml'));
-    parts['_rels/.rels'] = toBytes(read('_rels/.rels').replace('word/document.xml', 'docs/main.xml'));
-    parts['docs/main.xml'] = parts['word/document.xml']!;
-    delete parts['word/document.xml'];
+  ['with_prefixed_relationships_and_content_types', () => editedBytes(documentBytes(undefined, CELL + control(INSIDE) + SEED_BODY), (parts, read) => {
+    parts['word/_rels/document.xml.rels'] = toBytes('<ns0:Relationships xmlns:ns0="http://schemas.openxmlformats.org/package/2006/relationships"></ns0:Relationships>');
+    parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace(/<(\/?)(?=\w)/g, '<$1ns0:').replace('xmlns=', 'xmlns:ns0='));
   })],
-] as const) test(`a_new_picture_the_server_cannot_register_in_a_file_${name}_is_refused`, async () => {
+  ['with_its_main_part_in_another_folder', () => mainPartAt('docs/main.xml')],
+  ['with_another_name_of_its_main_part', () => mainPartAt('word/document2.xml')],
+] as const) test(`new_pictures_in_the_text_a_cell_and_a_control_are_in_every_server_file_of_a_file_${name}`, async () => {
   const server = await openServer(source());
   try {
-    const story = server.storyIds().find(id => server.paragraphs(id)[0]?.text === 'Cell')!;
-    server.insertImage({ story, paraId: server.paragraphs(story)[0]!.paraId, offset: 0 }, { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 });
-    await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
-    await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
+    for (const word of ['Seed', 'Cell', 'Inside']) {
+      const story = server.storyIds().find(id => server.paragraphs(id).some(({ text }) => text === word))!;
+      server.insertImage({ story, paraId: server.paragraphs(story).find(({ text }) => text === word)!.paraId, offset: 0 }, { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 });
+    }
+    for (let save = 0; save < 2; save += 1) {
+      const { bytes, structureDropped } = await saveYrsDocx(server);
+      expect(pictureFiles(bytes)).toEqual([pixel, pixel, pixel]);
+      expect(new TextDecoder().decode(unzipContainer(bytes)['[Content_Types].xml']).match(/<(?:ns0:)?Default Extension="png" ContentType="image\/png"\/>/g)).toHaveLength(1);
+      expect(structureDropped ?? []).toEqual([]);
+      const again = await openServer(bytes);
+      try { expect(shownPictures(again)).toBe(3); } finally { again.destroy(); }
+    }
   } finally { server.destroy(); }
 }, TIMEOUT);
+
+for (const [place, source] of [
+  ['the_text', () => documentBytes(undefined, INSIDE + SEED_BODY)],
+  ['a_cell', () => documentBytes(undefined, CELL.replace('Cell', 'Inside') + SEED_BODY)],
+  ['a_control', () => documentBytes(undefined, control(INSIDE) + SEED_BODY)],
+  ['a_header', () => documentBytes('Inside')],
+] as const) for (const [what, from, to] of [['alone', 3, 4], ['with_the_words_around_it', 0, 7]] as const)
+  test(`a_new_picture_in_${place}_that_is_made_a_link_${what}_is_in_every_server_file`, async () => {
+    const server = await openServer(source());
+    try {
+      const story = server.storyIds().find(id => server.paragraphs(id)[0]?.text === 'Inside')!, { paraId } = server.paragraphs(story)[0]!;
+      server.insertImage({ story, paraId, offset: 3 }, { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 });
+      server.setHyperlink({ story, start: { paraId, offset: from }, end: { paraId, offset: to } }, { href: 'https://example.com/' });
+      for (let save = 0; save < 2; save += 1) {
+        const { bytes } = await saveYrsDocx(server), files = unzipContainer(bytes);
+        expect(pictureFiles(bytes)).toEqual([pixel]);
+        expect(new TextDecoder().decode(files[place === 'a_header' ? 'word/header1.xml' : 'word/document.xml'])).toMatch(/<w:hyperlink\b(?:(?!<\/w:hyperlink>).)*<w:drawing/s);
+        const again = await openServer(bytes);
+        try { expect(shownPictures(again)).toBe(1); } finally { again.destroy(); }
+      }
+    } finally { server.destroy(); }
+  }, TIMEOUT);
 
 const noteBytes = () => editedBytes(documentBytes(undefined, '<w:p><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>'), (parts, read) => {
   parts['word/footnotes.xml'] = toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>Old note</w:t></w:r></w:p></w:footnote></w:footnotes>');
   parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN" Type="${REL}/footnotes" Target="footnotes.xml"/></Relationships>`);
   parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('</Types>', '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>'));
 });
+function control(content: string): string { return `<w:sdt><w:sdtPr/><w:sdtContent>${content}</w:sdtContent></w:sdt>`; }
+const partOf = (bytes: Uint8Array, path: string, from: string, to: string) => editedBytes(bytes, (parts, read) => {
+  expect(read(path)).toContain(from);
+  parts[path] = toBytes(read(path).replace(from, to));
+});
+for (const [place, source] of [
+  ['the_text', () => documentBytes(undefined, control(INSIDE) + SEED_BODY)],
+  ['a_cell', () => documentBytes(undefined, CELL.replace(/<w:p>.*<\/w:p>/, `${control(INSIDE)}<w:p/>`) + SEED_BODY)],
+  ['a_control', () => documentBytes(undefined, control(control(INSIDE)) + SEED_BODY)],
+  ['the_text_around_a_table', () => documentBytes(undefined, control(CELL.replace(/<w:p>.*<\/w:p>/, INSIDE)) + SEED_BODY)],
+  ['a_header', () => partOf(documentBytes('Header'), 'word/header1.xml', '<w:p><w:r><w:t>Header</w:t></w:r></w:p>', control(INSIDE) + '<w:p/>')],
+  ['a_footnote', () => partOf(noteBytes(), 'word/footnotes.xml', '<w:p><w:r><w:t>Old note</w:t></w:r></w:p>', control(INSIDE))],
+  ['the_text_of_a_file_with_styles', () => editedBytes(documentBytes(undefined, control(INSIDE) + SEED_BODY), (parts, read) => {
+    parts['word/styles.xml'] = toBytes('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>');
+    parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/></Relationships>`);
+    parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('</Types>', '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+  })],
+] as const) test(`pictures_put_into_a_content_control_in_${place}_are_in_every_server_file`, async () => {
+  const server = await openServer(source());
+  try {
+    for (const word of ['Inside', 'Inside', 'Seed']) {
+      const story = server.storyIds().find((id) => server.paragraphs(id).some(({ text }) => text.includes(word.slice(1))))!;
+      const { paraId } = server.paragraphs(story).find(({ text }) => text.includes(word.slice(1)))!;
+      server.insertImage({ story, paraId, offset: 0 }, { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 });
+    }
+    for (let save = 0; save < 2; save += 1) {
+      const { bytes } = await saveYrsDocx(server);
+      expect(pictureFiles(bytes)).toEqual([pixel, pixel, pixel]);
+      const again = await openServer(bytes);
+      try { expect(shownPictures(again)).toBe(3); } finally { again.destroy(); }
+    }
+  } finally { server.destroy(); }
+}, TIMEOUT);
+
+const A = 'http://schemas.openxmlformats.org/drawingml/2006';
+const LOST = `<w:p w14:paraId="00000001" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:r><w:t>Inside</w:t></w:r><w:r><w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="1143000" cy="571500"/><wp:docPr id="1" name="Picture 1"/><a:graphic xmlns:a="${A}/main"><a:graphicData uri="${A}/picture"><pic:pic xmlns:pic="${A}/picture"><pic:nvPicPr><pic:cNvPr id="1" name="image1"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="${REL}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1143000" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+for (const [target, source] of [
+  ['the_styles', () => editedBytes(documentBytes(undefined, LOST + SEED_BODY), (parts) => {
+    parts['word/styles.xml'] = toBytes('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>');
+    parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/></Relationships>`);
+  })],
+  ['the_styles_by_a_prefixed_relationship', () => editedBytes(documentBytes(undefined, LOST + SEED_BODY), (parts) => {
+    parts['word/styles.xml'] = toBytes('<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>');
+    parts['word/_rels/document.xml.rels'] = toBytes(`<p:Relationships xmlns:p='http://schemas.openxmlformats.org/package/2006/relationships'><p:Relationship Id='rId1' Type='${REL}/styles' Target='styles.xml'/></p:Relationships>`);
+  })],
+  ['nothing', () => documentBytes(undefined, LOST + SEED_BODY)],
+] as const) test(`a_picture_whose_link_leads_to_${target}_stays_as_it_is_until_its_paragraph_is_written`, async () => {
+  const bytes = source(), saved = async (edit: (server: YrsSession, at: (word: string) => { story: string; paraId: string; offset: number }) => void) => {
+    const server = await openServer(bytes);
+    try {
+      edit(server, (word) => ({ story: 'body', paraId: server.paragraphs('body').find(({ text }) => text.includes(word))!.paraId, offset: 0 }));
+      const result = await saveYrsDocx(server), files = unzipContainer(result.bytes), read = (path: string) => files[path] ? new TextDecoder().decode(files[path]) : '';
+      const links = new Map((read('word/_rels/document.xml.rels').match(/<(?:\w+:)?Relationship\b[^>]*>/g) ?? []).map((tag) => [/\bId=["']([^"']*)/.exec(tag)?.[1], /Target=["']([^"']*)/.exec(tag)?.[1]]));
+      return { xml: read('word/document.xml'), dropped: result.structureDropped ?? [], targets: Array.from(read('word/document.xml').matchAll(/r:embed="([^"]*)"/g), ([, id]) => links.get(id) ?? 'nothing') };
+    } finally { server.destroy(); }
+  };
+  const picture = { src: `data:image/png;base64,${PIXEL}`, width: 20, height: 20 };
+  expect((await saved(() => {})).xml).toBe(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']));
+  const beside = await saved((server, at) => server.insertText(at('Seed'), 'x'));
+  expect(beside.xml).toContain(LOST);
+  expect(beside.dropped).toEqual([]);
+  const other = await saved((server, at) => server.insertImage(at('Seed'), picture));
+  expect(other.xml).toContain(LOST);
+  expect(other.targets).toEqual([target === 'nothing' ? 'nothing' : 'styles.xml', 'media/image1.png']);
+  expect(other.dropped).toEqual([]);
+  const typed = await saved((server, at) => server.insertText(at('Inside'), 'x'));
+  expect(typed.xml).toContain(LOST.slice(LOST.indexOf('<w:drawing>'), LOST.indexOf('</w:drawing>')));
+  expect(typed.targets).toEqual([target === 'nothing' ? 'nothing' : 'styles.xml']);
+  expect(typed.dropped).toEqual([]);
+  const own = await saved((server, at) => server.insertImage(at('Inside'), picture));
+  expect(own.xml.match(/<w:drawing/g)).toHaveLength(2);
+  expect(own.targets).toEqual(target === 'nothing' ? ['media/image1.png', 'nothing'] : ['media/image1.png']);
+  expect(own.dropped.map(({ part, dropped }) => [part, dropped])).toEqual(target === 'nothing' ? [] : [['word/document.xml', ['w:drawing']]]);
+}, TIMEOUT);
+
 const plain = (xml = '') => xml.replace(/<[^>]*>/g, '').trim();
 /** The text of the note each reference of the file leads to, in the order of the text. */
 const notesOf = (bytes: Uint8Array) => {

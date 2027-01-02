@@ -416,6 +416,16 @@ describe('the numbering part a save adds, its content type and relationship', ()
     expect(parts['word/numbering.xml']).toBeDefined();
     return { types: text(parts['[Content_Types].xml']) ?? '', relationships: text(parts['word/_rels/document.xml.rels']) ?? '' };
   };
+  test('the relationship gets a number that the document does not name', () => {
+    const parts: Record<string, Uint8Array> = {
+      '[Content_Types].xml': toBytes(`<Types xmlns="${TYPES}"/>`),
+      '_rels/.rels': toBytes(ROOT_RELATIONSHIPS),
+      'word/_rels/document.xml.rels': toBytes(DOCUMENT_RELATIONSHIPS),
+      'word/document.xml': toBytes(`<w:document><a:blip r:embed="rId2"/><a:blip r:embed='rId3'/></w:document>`),
+    };
+    expect(writeListDefinitionParts(parts, [DEFINITION])).toBe(true);
+    expect(text(parts['word/_rels/document.xml.rels'])).toContain(`Id="rId4" Type="${R}/numbering"`);
+  });
   /** That `result` is `source` with exactly one `inserted` at `at`. */
   const insertedOnce = (source: string, result: string, at: number, inserted: RegExp) => {
     expect(result.slice(0, at)).toBe(source.slice(0, at));
