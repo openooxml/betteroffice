@@ -964,6 +964,111 @@ mod tests {
         assert_eq!(decoded.source.font_alternates(), original.font_alternates());
     }
 
+    fn draw_shared_page(mut properties: Value, headers: Value, settings: Value) -> Value {
+        let source: PackageBytes =
+            fixture::Package::new("<w:p><w:r><w:t>Visible</w:t></w:r></w:p>")
+                .bytes()
+                .into();
+        let writer = worker(&source, &seed::package_digest(&source), 7).unwrap();
+        let metadata = writer.encode_peer_metadata().unwrap();
+        let (json, blobs) = sections(&metadata).unwrap();
+        let mut wire: Value = serde_json::from_slice(json).unwrap();
+        wire["source"]["read"]["settings"] = settings;
+        let metadata = frame(&serde_json::to_vec(&wire).unwrap(), blobs).unwrap();
+        properties["pageNumbering"] = json!({"start": 7, "format": "upperRoman"});
+        let parts = json!({"body": {"finalSectionProperties": properties}, "headers": headers});
+        writer
+            .set_part_metadata(&crate::EditCtx::local("", ""), &parts.to_string(), &[])
+            .unwrap();
+        let state = writer.encode_state_as_update_v1();
+        let engine = crate::EngineSession::new(19);
+        let doc = engine.doc();
+        let prepared = doc
+            .prepare_peer_bootstrap(&state, &metadata, Some(source))
+            .unwrap();
+        doc.install_peer_bootstrap(prepared, 17).unwrap();
+        doc.apply_update_v1(&state).unwrap();
+
+        let stored: Value = serde_json::from_str(&doc.part_metadata_json()).unwrap();
+        assert_eq!(stored, parts);
+        let package = json!({
+            "document": stored["body"], "headerEntries": stored["headers"],
+            "settings": doc.source_metadata().unwrap().read().settings
+        });
+        let mut request = crate::layout_request::region_layout_request(&package, 20.0);
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let requirements = engine
+            .layout_font_requirements_json(&request.to_string())
+            .unwrap();
+        let requirements: Vec<Value> = serde_json::from_str(&requirements).unwrap();
+        request["measurement"] = crate::layout_request::measurement(&package);
+        for requirement in requirements {
+            let key = requirement["key"].as_str().unwrap();
+            request["measurement"]["fontChains"][key] = json!([font]);
+        }
+        let output = engine
+            .layout_document_with_regions_json(&request.to_string())
+            .unwrap();
+        let display: Value =
+            serde_json::from_str(&engine.build_display_list_json(&output).unwrap()).unwrap();
+        let page = &display["pages"][0];
+        let text: String = page["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|run| run["text"].as_str())
+            .collect();
+        assert!(text.contains("Visible"), "{page}");
+        assert_eq!(page["pageLabel"], "VII");
+        assert_eq!(doc.part_metadata_json(), writer.part_metadata_json());
+        display
+    }
+
+    #[test]
+    fn shared_page_survives_an_unreadable_watermark() {
+        let display = draw_shared_page(
+            json!({"watermark": {"kind": "other"},
+                "headerReferences": [{"type": "default", "rId": "h"}]}),
+            json!([["h", {"watermark": {"kind": "text", "text": "Draft"},
+                "watermarkBox": {"widthPt": 10}}]]),
+            json!({}),
+        );
+        assert!(display["pages"][0]["watermarkPrimitiveCount"].is_null());
+    }
+
+    #[test]
+    fn shared_page_survives_unreadable_page_borders() {
+        let display = draw_shared_page(
+            json!({"pageBorders": {"top": {"style": "single", "size": "wide"}}}),
+            json!([]),
+            json!({}),
+        );
+        assert!(display["pages"][0]["pageBorders"].is_null());
+    }
+
+    #[test]
+    fn shared_page_survives_an_unreadable_doc_grid() {
+        draw_shared_page(
+            json!({"docGrid": {"type": "lines", "linePitch": "old"}}),
+            json!([]),
+            json!({}),
+        );
+    }
+
+    #[test]
+    fn shared_page_survives_unreadable_compatibility_flags() {
+        draw_shared_page(
+            json!({}),
+            json!([]),
+            json!({"compatibilityFlags": {"adjustLineHeightInTable": "yes", "noLeading": 1}}),
+        );
+    }
+
     #[test]
     fn peer_metadata_preserves_present_table_grid_values() {
         let source = table_grid_source();

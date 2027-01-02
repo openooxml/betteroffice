@@ -86,7 +86,7 @@ use revision_paint::TrackedChangeAppearance;
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderEnv {
-    #[serde(deserialize_with = "docx_parse::json::by_message")]
+    #[serde(deserialize_with = "deserialize_compatibility_flags")]
     pub compatibility_flags: docx_parse::CompatibilityFlags,
     /// `w:tblCellMar` of the document's table styles that set one, by style
     /// id, for the sides a table and its cells leave unset.
@@ -254,6 +254,21 @@ pub(crate) fn parse_font_theme(value: Value) -> Result<docx_parse::Theme, serde_
     let mut theme = serde_json::to_value(theme)?;
     merge(&mut theme, value);
     docx_parse::json::read_model_tree(&theme)
+}
+
+fn deserialize_compatibility_flags<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<docx_parse::CompatibilityFlags, D::Error> {
+    let mut flags = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    if let Some(flags) = flags.as_object_mut() {
+        flags.retain(|name, value| match name.as_str() {
+            "compatibilityMode" => value
+                .as_u64()
+                .is_some_and(|mode| u8::try_from(mode).is_ok()),
+            _ => value.is_boolean(),
+        });
+    }
+    Ok(docx_parse::json::read_model_tree(&flags).unwrap_or_default())
 }
 
 fn deserialize_font_theme<'de, D>(deserializer: D) -> Result<Option<docx_parse::Theme>, D::Error>
@@ -7685,6 +7700,20 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_unreadable_compatibility_flag_leaves_the_others() {
+        let env: super::RenderEnv = serde_json::from_value(serde_json::json!({
+            "compatibilityFlags": {"compatibilityMode": 15, "noLeading": true, "adjustLineHeightInTable": null}
+        }))
+        .unwrap();
+        let read = docx_parse::CompatibilityFlags {
+            compatibility_mode: 15,
+            no_leading: true,
+            ..Default::default()
+        };
+        assert_eq!(env.compatibility_flags, read);
+    }
+
     #[test]
     fn a_color_outside_ascii_is_tinted_and_shaded_as_black() {
         for change in [super::apply_tint, super::apply_shade] {

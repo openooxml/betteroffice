@@ -605,25 +605,21 @@ pub(crate) fn metadata_mismatch(
 fn normalized_region_settings(
     value: Option<&serde_json::Value>,
     compare_flags: bool,
-) -> Option<serde_json::Value> {
+) -> (
+    docx_layout::regions::AuthoredRegionSettings,
+    Result<docx_parse::CompatibilityFlags, &serde_json::Value>,
+) {
     let mut settings = value
-        .cloned()
-        .and_then(|value| {
-            serde_json::from_value::<docx_layout::regions::AuthoredRegionSettings>(value).ok()
-        })
+        .and_then(|value| docx_layout::regions::AuthoredRegionSettings::deserialize(value).ok())
         .unwrap_or_default();
-    if !compare_flags {
-        settings.compatibility_flags = None;
-    } else if let Some(flags) = settings.compatibility_flags.as_ref().and_then(|value| {
-        docx_parse::json::read_model_tree::<docx_parse::CompatibilityFlags>(value).ok()
-    }) {
-        settings.compatibility_flags = if flags == docx_parse::CompatibilityFlags::default() {
-            None
-        } else {
-            serde_json::to_value(flags).ok()
-        };
-    }
-    serde_json::to_value(settings).ok()
+    settings.compatibility_flags = None;
+    let flags = value
+        .and_then(|settings| settings.get("compatibilityFlags"))
+        .filter(|flags| compare_flags && !flags.is_null())
+        .map(|flags| docx_parse::json::read_model_tree(flags).map_err(|_| flags))
+        .transpose()
+        .map(Option::unwrap_or_default);
+    (settings, flags)
 }
 
 /// Whether any story that contributes to layout carries a pending revision, which would make
@@ -1071,8 +1067,7 @@ fn export_page(page_index: usize, page: &Page) -> (ExportPage, Option<String>) {
     let numbering_format = page
         .page_numbering
         .as_ref()
-        .and_then(|numbering| numbering.get("format"))
-        .and_then(|format| format.as_str())
+        .and_then(|numbering| numbering.format.as_deref())
         .unwrap_or("decimal")
         .to_owned();
     let resolved =
