@@ -1153,9 +1153,10 @@ export async function saveYrsDocx(
   const document = base === beforeNotes ? projected
     : withoutUnusedFootnotes(projected, opened, modelReferences(projected.package.document.content));
   const footnotesAdded = (document.package.footnotes?.length ?? 0) > (opened.package.footnotes?.length ?? 0);
-  // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, which has them.
+  // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, whose sections
+  // name the new ones, and the model puts removed ones back into it.
   const now = options.commentBaseline ? sessionPartMetadata(session) : listed;
-  const changes = listed && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
+  const changes = listed ? headerFooterChanges(session, opened, listed) : null;
   // A header that came while the save waited has no part in the file.
   const named = now === listed || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
   const saved = await writeSessionSaveInternal(
@@ -1170,7 +1171,7 @@ export async function saveYrsDocx(
   );
   if (!named?.size && !changes) return saved;
   const file = Uint8Array.from(saved.bytes).buffer;
-  const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, changes?.lacking);
+  const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, options.commentDeletion ? null : changes?.lacking);
   if (corrected.missing) console.warn('Saved without an added header or footer whose part is missing');
   if (corrected.file === file) return saved;
   const digest = await fileDigest(corrected.file);

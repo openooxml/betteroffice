@@ -110,6 +110,23 @@ test('lost drawings, relationships and dangling references are reported', async 
   expect(media.lost).toContainEqual(expect.objectContaining({ kind: 'relationship', name: 'rIdImage target media/image1.png missing' }));
 });
 
+test('a header that is not in the file is a loss as long as the session holds its text, and none once somebody removed it', async () => {
+  const saved = await source(), name = 'word/header1.xml';
+  const bytes = await mutate(saved, async zip => {
+    zip.file(name, `<w:hdr xmlns:w="${W}"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>`);
+    await rewrite('[Content_Types].xml', xml => xml.replace('</Types>', `<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`))(zip);
+    await rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `<Relationship Id="rIdHeader" Type="${R}/header" Target="header1.xml"/></Relationships>`))(zip);
+    await rewrite('word/document.xml', xml => xml.replace('<w:sectPr>', '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>'))(zip);
+  });
+  const held = counts(undefined, {}, { [name]: part({ paragraphs: 1 }) }), missing = expect.objectContaining({ kind: 'part', name });
+  for (const [before, after] of [[held, held], [counts(), counts()]]) {
+    const report = await compareDocxStructure(bytes, saved, before, after);
+    expect(report.ok).toBe(false);
+    expect(report.lost).toContainEqual(missing);
+  }
+  expect(await compareDocxStructure(bytes, saved, held, counts())).toMatchObject({ ok: true, lost: [] });
+});
+
 test('protected elements lost without a structural edit are losses, after one they are listed for review', async () => {
   const bytes = await source();
   const saved = await mutate(bytes, rewrite('word/document.xml', xml => xml.replace('<w:bookmarkStart w:id="0" w:name="_Ref1"/>', '').replace('<w:bookmarkEnd w:id="0"/>', '')));
