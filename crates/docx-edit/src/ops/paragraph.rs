@@ -533,9 +533,10 @@ impl EditingDoc {
             orig_map.get(txn, "pageBreakBeforeRun"),
             Some(Out::Any(Any::Bool(true)))
         );
+        let part = format!("{original}~{fresh}");
         // The paragraph joined with this one is there again, as after an undo.
         let front = (parts && !opens && !ctx.is_suggesting())
-            .then(|| self.joined_front(txn, &original))
+            .then(|| self.parted_front(txn, &original, (&story, at.index, orig_index), &part))
             .flatten();
         let section = parts
             && (front.is_some()
@@ -547,7 +548,7 @@ impl EditingDoc {
                 ));
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
-            front.unwrap_or_else(|| format!("{original}~{fresh}"))
+            front.unwrap_or(part)
         } else {
             fresh
         };
@@ -784,6 +785,7 @@ impl EditingDoc {
                 adopt_pilcrow(
                     self,
                     &mut txn,
+                    (&story, pilcrow_index, false),
                     &survivor.map,
                     &donor_id,
                     &donor_props,
@@ -805,7 +807,16 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(self, &mut txn, &survivor.map, &donor_id, &donor_props, &[]);
+            let joint = (&story, pilcrow_index, false);
+            adopt_pilcrow(
+                self,
+                &mut txn,
+                joint,
+                &survivor.map,
+                &donor_id,
+                &donor_props,
+                &[],
+            );
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }

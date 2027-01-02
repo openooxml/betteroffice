@@ -590,7 +590,9 @@ pub(crate) fn plain_delete(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(doc, txn, &survivor, &donor_id, &donor_props, &[]);
+            let cut = pilcrows_in_range[0].0 > start;
+            let joint = (story, start, cut);
+            adopt_pilcrow(doc, txn, joint, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }

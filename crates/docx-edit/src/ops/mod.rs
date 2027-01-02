@@ -967,10 +967,12 @@ impl crate::EditingDoc {
 /// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a
 /// survivor that closes a section keeps both the section and its own identity, by which the save
 /// finds the section's end in the file, where
-/// [`SourceIndex::keeps_joined_ends`](crate::identity::SourceIndex::keeps_joined_ends).
+/// [`SourceIndex::keeps_joined_ends`](crate::identity::SourceIndex::keeps_joined_ends). The two met
+/// at `joint`, which also says whether the donor lost text with its mark.
 pub(crate) fn adopt_pilcrow(
     doc: &crate::EditingDoc,
     txn: &mut TransactionMut<'_>,
+    joint: (&TextRef, u32, bool),
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
@@ -993,7 +995,7 @@ pub(crate) fn adopt_pilcrow(
         survivor.remove(txn, &key);
     }
     if let Some(line) = crate::map_string(survivor, txn, PARA_ID).filter(|_| keeps) {
-        doc.mark_joined(&line, donor_para_id);
+        doc.mark_joined(txn, line, donor_para_id, joint);
     }
     if !keeps {
         survivor.insert(txn, PARA_ID, donor_para_id);

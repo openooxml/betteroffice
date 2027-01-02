@@ -936,6 +936,103 @@ for (const [what, tag] of [['a line break', '<w:br/>'], ['a picture', '<w:drawin
     } finally { session.destroy(); }
   }, 30_000);
 
+const placed = (session: YrsSession, line: number, offset: number) => ({ story: 'body', paraId: session.paragraphs('body')[line]!.paraId, offset });
+const joinFront = (session: YrsSession) => session.mergeParagraphs('body', '10000005');
+const deleteFront = (session: YrsSession) => session.deleteRange({ story: 'body', start: placed(session, 1, 0), end: placed(session, 2, 0) });
+const TAGGED = '<w:smartTag w:uri="urn:y" w:element="title">';
+const TITLE = `${TAGGED}${text('Title')}</w:smartTag>`;
+/** What happens in front before Enter is pressed behind the last line, and how often something is in the file then. */
+const GONE_IN_FRONT: Record<string, [front: string, last: string, act: (session: YrsSession) => void, held: string, often: 0 | 1]> = {
+  'an empty line in front went with Backspace': ['', text('Second') + INSERTED(SUGGESTED['an equation'][0]), joinFront, SUGGESTED['an equation'][1], 1],
+  'the line in front was deleted': [TITLE, text('Second'), deleteFront, TAGGED, 0],
+  'the line in front was joined and its words deleted': [TITLE, text('Second'), session => {
+    joinFront(session);
+    session.deleteRange({ story: 'body', start: placed(session, 1, 0), end: placed(session, 1, 5) });
+  }, TAGGED, 0],
+};
+const withLast = async (front: string, last: string) => {
+  const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+  opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last));
+  return opened.generateAsync({ type: 'uint8array' });
+};
+const bodyOf = async (session: YrsSession) => (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+for (const [name, [front, last, act, held, often]] of Object.entries(GONE_IN_FRONT))
+  test(`no line takes what another held when ${name}, and Enter goes behind the section's last line`, async () => {
+    const session = await alone();
+    try {
+      session.openDocx(await withLast(front, last), true);
+      act(session);
+      session.splitParagraph(placed(session, 1, 6));
+      const saved = await bodyOf(session);
+      expect(saved.split(held)).toHaveLength(often + 1);
+      expect(saved).toContain(UNKNOWN);
+    } finally { session.destroy(); }
+  }, 30_000);
+
+for (const one of [true, false])
+  (one ? test : shared)(`three lines joined at a section's end and parted again stand in the file once each, ${one ? 'alone' : 'with others'}`, async () => {
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await source(`<w:p w14:paraId="10000005">${text('One')}${INSERTED(SUGGESTED['an equation'][0])}</w:p>${line(6, 'Two')}`), true);
+      session.mergeParagraphs('body', '10000006');
+      session.mergeParagraphs('body', '10000005');
+      session.splitParagraph(placed(session, 1, session.paragraphs('body')[1]!.text.indexOf('Two')));
+      session.splitParagraph(placed(session, 2, 3));
+      const keys = session.paragraphs('body').map(({ paraId }) => paraId);
+      expect(new Set(keys).size).toBe(keys.length);
+      const saved = await bodyOf(session);
+      const written = saved.replaceAll(/<m:oMath[\s\S]*?<\/m:oMath>/g, '').split('</w:p>').slice(0, -1).map(line => line.replaceAll(/<[^>]*>/g, ''));
+      expect(written).toEqual(['First', 'One', 'Two', 'Second', 'Third', 'Fourth']);
+      for (const kept of [SUGGESTED['an equation'][1], UNKNOWN]) expect(saved.split(kept)).toHaveLength(2);
+      // With others the second Enter leaves the end of the section on both of its parts.
+      expect(saved.split(section(1300, 'rId7', 3))).toHaveLength(one ? 2 : 3);
+    } finally { session.destroy(); }
+  }, 30_000);
+
+const CONTROL = `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${text('held')}</w:sdtContent></w:sdt>`;
+for (const [name, held] of [['a content control', CONTROL], ['an equation', SUGGESTED['an equation'][0]]] as const) for (const [end, last] of [['a link', `${text('Second')}<w:hyperlink w:anchor="d">${text('there')}</w:hyperlink>`], ['nothing', '']] as const) for (const one of [true, false])
+  (one ? test : shared)(`every other line stays as it was when a line with ${name} goes that stands in front of a section's last line with ${end}, ${one ? 'alone' : 'with others'}`, async () => {
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await withLast(text('See ') + held, last), true);
+      deleteFront(session);
+      const saved = await bodyOf(session);
+      expect(saved).not.toContain('See ');
+      for (const kept of [UNKNOWN, section(1300, 'rId7', 3)]) expect(saved.split(kept)).toHaveLength(2);
+    } finally { session.destroy(); }
+  }, 30_000);
+
+for (const [what, first] of [['the join comes first', 'join'], ['their Enter comes first', 'enter']] as const)
+  shared(`no line stands twice when somebody parts the line in front while it is joined with a section's last line and parted again, ${what}`, async () => {
+    const file = await source(`<w:p w14:paraId="10000005">${text('See ')}${INSERTED(SUGGESTED['an equation'][0])}${text('Title')}</w:p>`);
+    const [session, other] = [await createYrsSession(), await createYrsSession()];
+    try {
+      session.openDocx(file, true);
+      const parts = other.openDocx(file, false), state = session.encodeState();
+      other.bootstrapPeerWithProvenance(state, session.encodePeerMetadata(), file, parts, session.encodeEditProvenanceForTransfer(state));
+      const both = () => { other.applyUpdate(session.encodeState()); session.applyUpdate(other.encodeState()); };
+      const theirs = () => other.splitParagraph(placed(other, 1, 2));
+      const ours = () => {
+        const met = session.paragraphSpans('body')[1]!.length;
+        session.mergeParagraphs('body', session.paragraphs('body')[1]!.paraId);
+        return () => session.splitParagraph(placed(session, 1, met));
+      };
+      if (first === 'join') { const again = ours(); theirs(); again(); } else { theirs(); ours()(); }
+      both();
+      both();
+      const shown = session.paragraphs('body');
+      expect(other.paragraphs('body')).toEqual(shown);
+      expect(new Set(shown.map(line => line.paraId)).size).toBe(shown.length);
+      for (const one of [session, other]) {
+        const saved = await (await JSZip.loadAsync((await saveYrsDocx(one)).bytes)).file('word/document.xml')!.async('string');
+        const written = saved.replaceAll(/<m:oMath[\s\S]*?<\/m:oMath>/g, '').split('</w:p>').slice(0, -1).map(line => line.replaceAll(/<[^>]*>/g, ''));
+        expect(written).toEqual(shown.map(line => line.text.replaceAll('\uFFFC', '')));
+        expect(saved.match(/w14:paraId="\w+"/g)).toHaveLength(new Set(saved.match(/w14:paraId="\w+"/g)).size);
+        expect(saved.split(SUGGESTED['an equation'][1])).toHaveLength(2);
+      }
+    } finally { session.destroy(); other.destroy(); }
+  }, 30_000);
+
 /** What goes from the file unless the line that holds it is written from its own source. */
 const HELD_IN_FRONT: Record<string, [line: string, kept: string]> = {
   ...Object.fromEntries(Object.entries(SUGGESTED).map(([name, [suggested, kept]]) => [`${name} somebody suggests`, [text('See') + INSERTED(suggested), kept]])),
@@ -950,8 +1047,6 @@ for (const after of ['', 'saved by somebody else', 'joined again', 'undone', 'un
   if (one && after.startsWith('saved')) continue;
   // Words of both lines in one are written by the document, whichever line held what.
   if (last && (place !== 1 || after === 'joined again' || after === 'undone')) continue;
-  // Enter at the head leaves the words in the line behind, which the document writes too.
-  if (place === 0 && !after.startsWith('undone') && after !== 'joined again' && !/suggests$|^a link$/.test(name)) continue;
   (one ? test : shared)(`${name} stays, and one section end, when a line joined with ${last ? 'a section\'s last line' : 'an empty last line of a section'} is parted with Enter ${where}${after && `, ${after}`}, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
     opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last && text(last)));
