@@ -27,6 +27,8 @@ pub mod catalog;
 mod embedded;
 mod face;
 #[cfg(feature = "manager")]
+mod json;
+#[cfg(feature = "manager")]
 mod manager;
 #[cfg(feature = "manager")]
 mod resolution;

@@ -257,8 +257,6 @@ dependencies = [
  "cc",
  "quick-xml",
  "ruzstd",
- "serde",
- "serde_json",
  "wuff",
 ]
 

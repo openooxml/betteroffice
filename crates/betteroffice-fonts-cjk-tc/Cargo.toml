@@ -9,8 +9,5 @@ publish = ["crates-io"]
 description = "Bundled cjk-tc font pack bytes for native font resolution"
 include = ["src/**", "build.rs", "assets/**", "LICENSE", "LICENSES/**"]
 
-[build-dependencies]
-serde_json = "1"
-
 [dev-dependencies]
 serde_json = "1"
