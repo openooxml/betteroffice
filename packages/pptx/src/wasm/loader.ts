@@ -1115,243 +1115,169 @@ function openPresentationInternal(
       return wasmCall(() => runCommand(doc, 'setParagraphBullet', { storyId, start, end, bullet }), true);
     },
     insertTableRow(slideId, shapeId, index, position, cells): TableReceipt {
-      return jsonWasmCall(() => doc.insertTableRowJson(JSON.stringify({ slideId, shapeId, index, position, cells })), true);
+      return wasmCall(() => runCommand(doc, 'insertTableRow', { slideId, shapeId, index, position, cells }), true);
     },
     checkTableEdit(method, slideId, shapeId, index, position, cells, width): void {
       const edit = { insertTableRow: 'insertRow', deleteTableRow: 'deleteRow', insertTableColumn: 'insertColumn', deleteTableColumn: 'deleteColumn' }[method];
       wasmCall(() => doc.checkTableEditJson(JSON.stringify({ edit, slideId, shapeId, index, position, cells, width })));
     },
     deleteTableRow(slideId, shapeId, index): TableReceipt {
-      return jsonWasmCall(() => doc.deleteTableRowJson(JSON.stringify({ slideId, shapeId, index })), true);
+      return wasmCall(() => runCommand(doc, 'deleteTableRow', { slideId, shapeId, index }), true);
     },
     insertTableColumn(slideId, shapeId, index, position, cells, width): TableReceipt {
-      return jsonWasmCall(() => doc.insertTableColumnJson(JSON.stringify({ slideId, shapeId, index, position, cells, width })), true);
+      return wasmCall(() => runCommand(doc, 'insertTableColumn', { slideId, shapeId, index, position, cells, width }), true);
     },
     deleteTableColumn(slideId, shapeId, index): TableReceipt {
-      return jsonWasmCall(() => doc.deleteTableColumnJson(JSON.stringify({ slideId, shapeId, index })), true);
+      return wasmCall(() => runCommand(doc, 'deleteTableColumn', { slideId, shapeId, index }), true);
     },
     insertSlide(index, layoutPartPath, options): SlideReceipt {
-      return jsonWasmCall(
-        () =>
-          doc.insertSlideJson(
-            JSON.stringify({
-              index,
-              layoutPartPath: layoutPartPath ?? null,
-              ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
-            })
-          ),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'insertSlide', {
+        index,
+        layoutPartPath: layoutPartPath ?? null,
+        ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
+      }), true);
     },
     setStoryParagraphs(storyId, paragraphs): StorySnapshot {
       return wasmCall(() => runCommand(doc, 'setStoryParagraphs', { storyId, paragraphs }), true);
     },
     duplicateSlide(slideId, toIndex): SlideReceipt {
-      return jsonWasmCall(() => doc.duplicateSlideJson(JSON.stringify({ slideId, toIndex })), true);
+      return wasmCall(() => runCommand(doc, 'duplicateSlide', { slideId, toIndex }), true);
     },
     insertSlideProfiled(index, layoutPartPath, options): Profiled<SlideReceipt> {
-      return jsonWasmCall(
-        () =>
-          doc.insertSlideProfiledJson(
-            JSON.stringify({
-              index,
-              layoutPartPath: layoutPartPath ?? null,
-              ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
-            })
-          ),
-        true
-      );
+      return wasmCall(() => runProfiledCommand(doc, 'insertSlide', {
+        index,
+        layoutPartPath: layoutPartPath ?? null,
+        ...(options?.instantiatePlaceholders ? { instantiatePlaceholders: true } : {}),
+      }), true);
     },
     deleteSlide(slideId): SlideReceipt {
-      return jsonWasmCall(() => doc.deleteSlideJson(JSON.stringify({ slideId })), true);
+      return wasmCall(() => runCommand(doc, 'deleteSlide', { slideId }), true);
     },
     moveSlide(slideId, toIndex): SlideReceipt {
-      return jsonWasmCall(
-        () => doc.moveSlideJson(JSON.stringify({ slideId, toIndex })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'moveSlide', { slideId, toIndex }), true);
     },
     setSlideLayout(slideId, layoutId, mapping = []): void {
       const targets = mapping.map(([shape, target]) => {
         if (!/^\d+$/u.test(target) || !Number.isSafeInteger(Number(target)) || Number(target) > 0xffffffff) throw new Error('Invalid layout placeholder ID');
-        return [shape, Number(target)];
+        return [shape, Number(target)] as [string, number];
       });
-      jsonWasmCall(() => doc.setSlideLayoutJson(JSON.stringify({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
+      wasmCall(() => runCommand(doc, 'setSlideLayout', { slideId, layoutPartPath: layoutId, mapping: targets }), true);
     },
     setSlideSize(width, height): SlideSizeReceipt {
-      return jsonWasmCall(() => doc.setSlideSizeJson(JSON.stringify({ width, height })), true);
+      return wasmCall(() => runCommand(doc, 'setSlideSize', { width, height }), true);
     },
     setSlideNotes(slideId, text): void {
-      jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
+      wasmCall(() => runCommand(doc, 'setSlideNotes', { slideId, text }), true);
     },
     setSlideHidden(slideId, hidden): SlideHiddenReceipt {
-      return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
+      return wasmCall(() => runCommand(doc, 'setSlideHidden', { slideId, hidden }), true);
     },
     setSlideTransition(slideIds, transition): SlideTransitionReceipt {
-      return jsonWasmCall(() => doc.setSlideTransitionJson(JSON.stringify({ slideIds, transition })), true);
+      return wasmCall(() => runCommand(doc, 'setSlideTransition', { slideIds, transition }), true);
     },
     addComment(slideId, comment): CommentReceipt {
-      return jsonWasmCall(
-        () =>
-          doc.addCommentJson(
-            JSON.stringify({
-              slideId,
-              author: comment.author,
-              initials: comment.initials ?? '',
-              text: comment.text,
-              created: comment.created,
-              xEmu: comment.xEmu ?? 0,
-              yEmu: comment.yEmu ?? 0,
-            })
-          ),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'addComment', {
+        slideId,
+        author: comment.author,
+        initials: comment.initials ?? '',
+        text: comment.text,
+        created: comment.created,
+        xEmu: comment.xEmu ?? 0,
+        yEmu: comment.yEmu ?? 0,
+      }), true);
     },
     replyToComment(commentId, reply): CommentReceipt {
-      return jsonWasmCall(
-        () =>
-          doc.replyToCommentJson(
-            JSON.stringify({
-              commentId,
-              author: reply.author,
-              initials: reply.initials ?? '',
-              text: reply.text,
-              created: reply.created,
-            })
-          ),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'replyToComment', {
+        commentId,
+        author: reply.author,
+        initials: reply.initials ?? '',
+        text: reply.text,
+        created: reply.created,
+      }), true);
     },
     setCommentPosition(commentId, position): CommentReceipt {
       if (!Number.isSafeInteger(position.xEmu) || !Number.isSafeInteger(position.yEmu)) {
         throw new Error('Comment coordinates must be safe integer EMU');
       }
-      return jsonWasmCall(
-        () => doc.setCommentPositionJson(JSON.stringify({ commentId, ...position })), true
-      );
+      return wasmCall(() => runCommand(doc, 'setCommentPosition', { commentId, ...position }), true);
     },
     setCommentStatus(commentId, resolved): CommentReceipt {
-      return jsonWasmCall(
-        () => doc.setCommentStatusJson(JSON.stringify({ commentId, resolved })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setCommentStatus', { commentId, resolved }), true);
     },
     removeComment(commentId): CommentReceipt {
-      return jsonWasmCall(() => doc.removeCommentJson(JSON.stringify({ commentId })), true);
+      return wasmCall(() => runCommand(doc, 'removeComment', { commentId }), true);
     },
     setCommentFlavor(flavor): CommentFlavor {
-      return jsonWasmCall(() => doc.setCommentFlavorJson(JSON.stringify({ flavor })), true);
+      return wasmCall(() => runCommand(doc, 'setCommentFlavor', { flavor }), true);
     },
     comments(): CommentSnapshot[] {
       return jsonWasmCall(() => doc.commentsJson());
     },
     addTextBox(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addTextBoxJson(JSON.stringify({ slideId, draft })), true);
+      return wasmCall(() => runCommand(doc, 'addTextBox', { slideId, draft }), true);
     },
     addTextBoxProfiled(slideId, draft): Profiled<ShapeReceipt> {
-      return jsonWasmCall(
-        () => doc.addTextBoxProfiledJson(JSON.stringify({ slideId, draft })),
-        true
-      );
+      return wasmCall(() => runProfiledCommand(doc, 'addTextBox', { slideId, draft }), true);
     },
     addShape(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
+      return wasmCall(() => runCommand(doc, 'addShape', { slideId, draft }), true);
     },
     addLine(slideId, draft): ShapeReceipt {
       if (draft.detour != null && !Number.isFinite(draft.detour)) {
         throw new Error('connector detour must be a finite number');
       }
-      return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
+      return wasmCall(() => runCommand(doc, 'addLine', { slideId, draft }), true);
     },
     addPicture(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
+      return wasmCall(() => runCommand(doc, 'addPicture', { slideId, ...draft }), true);
     },
     addTable(slideId, draft): ShapeReceipt {
-      return jsonWasmCall(() => doc.addTableJson(JSON.stringify({ slideId, draft })), true);
+      return wasmCall(() => runCommand(doc, 'addTable', { slideId, draft }), true);
     },
     setShapeFill(slideId, shapeId, color): ShapeFillReceipt {
-      return jsonWasmCall(
-        () => doc.setShapeFillJson(JSON.stringify({ slideId, shapeId, color })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setShapeFill', { slideId, shapeId, color }), true);
     },
     setShapeStroke(slideId, shapeId, stroke): ShapeStrokeReceipt {
-      return jsonWasmCall(
-        () => doc.setShapeStrokeJson(JSON.stringify({ slideId, shapeId, stroke })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setShapeStroke', { slideId, shapeId, stroke }), true);
     },
     setShapeAdjust(slideId, shapeId, adjustments): ShapeAdjustReceipt {
-      return jsonWasmCall(
-        () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setShapeAdjust', { slideId, shapeId, adjustments }), true);
     },
     groupShapes(slideId, shapeIds): ShapeReceipt {
-      return jsonWasmCall(() => doc.groupShapesJson(JSON.stringify({ slideId, shapeIds })), true);
+      return wasmCall(() => runCommand(doc, 'groupShapes', { slideId, shapeIds }), true);
     },
     ungroupShapes(slideId, shapeId): UngroupReceipt {
-      return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
+      return wasmCall(() => runCommand(doc, 'ungroupShapes', { slideId, shapeId }), true);
     },
     setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
-      return jsonWasmCall(
-        () => doc.setShapeRotationJson(JSON.stringify({ slideId, shapeId, degrees })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setShapeRotation', { slideId, shapeId, degrees }), true);
     },
     removeShape(slideId, shapeId): ShapeReceipt {
-      return jsonWasmCall(
-        () => doc.removeShapeJson(JSON.stringify({ slideId, shapeId })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'removeShape', { slideId, shapeId }), true);
     },
     bringShapeToFront(slideId, shapeId): ShapeZOrderReceipt {
-      return jsonWasmCall(
-        () => doc.bringShapeToFrontJson(JSON.stringify({ slideId, shapeId })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'bringShapeToFront', { slideId, shapeId }), true);
     },
     sendShapeToBack(slideId, shapeId): ShapeZOrderReceipt {
-      return jsonWasmCall(
-        () => doc.sendShapeToBackJson(JSON.stringify({ slideId, shapeId })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'sendShapeToBack', { slideId, shapeId }), true);
     },
     bringShapeForward(slideId, shapeId): ShapeZOrderReceipt {
-      return jsonWasmCall(
-        () => doc.bringShapeForwardJson(JSON.stringify({ slideId, shapeId })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'bringShapeForward', { slideId, shapeId }), true);
     },
     sendShapeBackward(slideId, shapeId): ShapeZOrderReceipt {
-      return jsonWasmCall(
-        () => doc.sendShapeBackwardJson(JSON.stringify({ slideId, shapeId })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'sendShapeBackward', { slideId, shapeId }), true);
     },
     moveShape(slideId, shapeId, x, y): TransformReceipt {
-      return jsonWasmCall(
-        () => doc.moveShapeJson(JSON.stringify({ slideId, shapeId, x, y })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'moveShape', { slideId, shapeId, x, y }), true);
     },
     moveShapeProfiled(slideId, shapeId, x, y): Profiled<TransformReceipt> {
-      return jsonWasmCall(
-        () => doc.moveShapeProfiledJson(JSON.stringify({ slideId, shapeId, x, y })),
-        true
-      );
+      return wasmCall(() => runProfiledCommand(doc, 'moveShape', { slideId, shapeId, x, y }), true);
     },
     resizeShape(slideId, shapeId, width, height): TransformReceipt {
-      return jsonWasmCall(
-        () => doc.resizeShapeJson(JSON.stringify({ slideId, shapeId, width, height })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'resizeShape', { slideId, shapeId, width, height }), true);
     },
     setShapeRect(slideId, shapeId, rect): TransformReceipt {
-      return jsonWasmCall(
-        () => doc.setShapeRectJson(JSON.stringify({ slideId, shapeId, rect })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setShapeRect', { slideId, shapeId, rect }), true);
     },
     canUndo(): boolean {
       return wasmCall(() => doc.canUndo());

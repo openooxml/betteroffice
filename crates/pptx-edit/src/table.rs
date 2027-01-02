@@ -45,7 +45,7 @@ pub enum TableColumnWidth {
     Copy,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableReceipt {
     pub slide_id: String,

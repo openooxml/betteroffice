@@ -362,10 +362,10 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         const slideId = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0].id;
-        const { shapeId } = JSON.parse(doc.addTextBoxJson(JSON.stringify({ slideId, draft: {
+        const { shapeId } = JSON.parse(runCommand(doc, 'addTextBox', { slideId, draft: {
           name: 'Coverage', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
           text: 'A👩‍💻हB', style: { fontFamily: 'Arial', fontSizePt: 18, color: '#000000' },
-        } }))) as { shapeId: string };
+        } })) as { shapeId: string };
         const fontId = renderer.registerFont('Arial', false, false, new Uint8Array(font));
         const layout = () => {
           const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
@@ -594,8 +594,8 @@ describe('pptx native engine parity', () => {
     const nativeDoc = native.PptxDocument.openCollaborative(bytes(), 7);
     try {
       expect(typeof expectThrownParity(
-        () => wasmDoc.setSlideNotesJson('{'),
-        () => nativeDoc.setSlideNotesJson('{'),
+        () => runCommand(wasmDoc, 'setSlideNotes', { slideId: 'missing', text: 'x' }),
+        () => runCommand(nativeDoc, 'setSlideNotes', { slideId: 'missing', text: 'x' }),
       )).toBe('string');
       const decode = expectThrownParity(
         () => wasmDoc.validateEditsJson('{'),
@@ -1002,10 +1002,10 @@ describe('host WOFF2 faces', () => {
     const renderer = new engine.PptxRenderer();
     try {
       const slideId = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0].id;
-      const { shapeId } = JSON.parse(doc.addTextBoxJson(JSON.stringify({ slideId, draft: {
+      const { shapeId } = JSON.parse(runCommand(doc, 'addTextBox', { slideId, draft: {
         name: 'Host face', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
         text: 'ABC CBA', style: { fontFamily: 'Synthetic Host', fontSizePt: 18, color: '#000000' },
-      } }))) as { shapeId: string };
+      } })) as { shapeId: string };
       const fontId = renderer[register]('Synthetic Host', false, false, font);
       const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
       const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)

@@ -349,7 +349,7 @@ pub struct CommentSnapshot {
     pub resolved: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentReceipt {
     pub comment_id: String,
@@ -358,7 +358,7 @@ pub struct CommentReceipt {
     pub resolved: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideReceipt {
     pub slide_id: String,
@@ -366,7 +366,7 @@ pub struct SlideReceipt {
     pub to_index: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeReceipt {
     pub slide_id: String,
@@ -374,7 +374,7 @@ pub struct ShapeReceipt {
     pub index: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeZOrderReceipt {
     pub slide_id: String,
@@ -384,7 +384,9 @@ pub struct ShapeZOrderReceipt {
 }
 
 /// The width and height every slide of a deck has, in EMU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(deny_unknown_fields)]
 pub struct SlideSize {
     pub width: i64,
@@ -400,14 +402,16 @@ impl SlideSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideSizeReceipt {
     pub before: SlideSize,
     pub after: SlideSize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformReceipt {
     pub slide_id: String,
@@ -673,7 +677,7 @@ pub struct ShapeStroke {
     pub tail_end: Option<LineEnd>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeFillReceipt {
     pub slide_id: String,
@@ -690,7 +694,7 @@ pub struct SlideBackgroundReceipt {
     pub after: Option<ShapeFill>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideHiddenReceipt {
     pub slide_id: String,
@@ -699,7 +703,7 @@ pub struct SlideHiddenReceipt {
     pub after: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideTransitionReceipt {
     /// The slides whose transition was different.
@@ -707,7 +711,7 @@ pub struct SlideTransitionReceipt {
     pub after: Option<SlideTransition>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
     pub slide_id: String,
@@ -716,7 +720,7 @@ pub struct ShapeStrokeReceipt {
     pub after: Option<ShapeStroke>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct UngroupReceipt {
     pub slide_id: String,
@@ -726,7 +730,7 @@ pub struct UngroupReceipt {
     pub shape_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeAdjustReceipt {
     pub slide_id: String,
@@ -735,7 +739,7 @@ pub struct ShapeAdjustReceipt {
     pub after: BTreeMap<String, f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeRotationReceipt {
     pub slide_id: String,
