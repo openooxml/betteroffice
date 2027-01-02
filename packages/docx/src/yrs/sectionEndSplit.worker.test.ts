@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT, type CommandArm } from './residentCommandTestSupport';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 
@@ -257,7 +258,7 @@ test('Enter beside a text box in the line that ends a section adds a line and ke
   }
 }, TIMEOUT);
 
-for (const [name, inner] of Object.entries({ ...HELD, 'a text box with a content control': box(13, line(6, HELD['a content control'])) })) test(`Enter in front of ${name} that ends a section adds a line where one person has the document open`, async () => {
+for (const [name, inner] of Object.entries({ ...HELD, 'a text box with a content control': box(13, line(6, HELD['a content control'])) })) test.skipIf(!readFieldsInChanges)(`Enter in front of ${name} that ends a section adds a line where one person has the document open`, async () => {
   const { sections, held } = await (async () => {
     const page = await openPage(inner);
     try {
