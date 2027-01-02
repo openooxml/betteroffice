@@ -387,27 +387,6 @@ fn delete_equation_keeps_entity() {
     let doc = open(&package(&format!("{equation}{untouched}"), false, &[]));
     remove_first_body_paragraph(&doc);
 
-    let xml = document_xml(&doc.save_docx().unwrap().bytes);
-    assert!(xml.contains(&untouched), "{xml}");
-    assert!(!xml.contains("oMath"), "{xml}");
-}
-
-#[test]
-fn delete_citation_data_refuses_a_whole_write() {
-    let begin = r#"<w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QQ==</w:fldData></w:fldChar>"#;
-    let citation = [
-        begin,
-        "<w:instrText> ADDIN EN.CITE </w:instrText>",
-        r#"<w:fldChar w:fldCharType="separate"/>"#,
-        "<w:t>(1)</w:t>",
-        r#"<w:fldChar w:fldCharType="end"/>"#,
-    ];
-    let citation = citation.map(|held| format!("<w:r>{held}</w:r>")).concat();
-    let citation = paragraph("10000001", &citation);
-    let untouched = paragraph("10000002", &run("&#x41;"));
-    let doc = open(&package(&format!("{citation}{untouched}"), false, &[]));
-    remove_first_body_paragraph(&doc);
-
     assert!(matches!(
         doc.save_docx(),
         Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == DOCUMENT

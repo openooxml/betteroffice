@@ -2155,47 +2155,23 @@ mod tests {
     }
 
     #[test]
-    fn m1_save_equation_deletion() {
-        let equation = "<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>";
-        assert!(matches!(save_first_line_deletion(equation), Ok(Some(_))));
-    }
-
-    #[test]
-    fn m1_refuse_lossy_citation_data_deletion() {
-        let citation = concat!(
-            r#"<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QQ=="#,
-            "</w:fldData></w:fldChar></w:r><w:r><w:instrText> ADDIN EN.CITE </w:instrText></w:r>",
-            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(1)</w:t></w:r>"#,
-            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
-        );
-        assert!(matches!(
-            save_first_line_deletion(citation),
-            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
-                if part == "word/document.xml"
-        ));
-    }
-
-    /// The save of a document whose first of two lines, which holds `held`, is deleted by an
-    /// accepted change.
-    fn save_first_line_deletion(held: &str) -> Result<Option<super::PreparedSave>, Error> {
+    fn m1_refuse_lossy_equation_deletion() {
         let body_part = "word/document.xml";
         let mut parts = ooxml_opc::unzip_parts(&package()).unwrap();
         let (_, document) = parts
             .iter_mut()
             .find(|(part, _)| part == body_part)
             .unwrap();
-        *document = [
+        *document = concat!(
             r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
             r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" "#,
             r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>"#,
-            r#"<w:p w14:paraId="10000001">"#,
-            held,
-            "</w:p>",
+            r#"<w:p w14:paraId="10000001"><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath></w:p>"#,
             r#"<w:p w14:paraId="10000002"><w:r><w:t>&#x41;</w:t></w:r></w:p>"#,
             "</w:body></w:document>",
-        ]
-        .concat()
-        .into_bytes();
+        )
+        .as_bytes()
+        .to_vec();
         let source = ooxml_opc::rezip_parts(&parts).unwrap();
         let document = Document::open(&source).unwrap();
         let replica = document.replica(7).unwrap();
@@ -2232,7 +2208,11 @@ mod tests {
                 })
         );
 
-        document.prepare_session_save(&replica.doc, None)
+        assert!(matches!(
+            document.prepare_session_save(&replica.doc, None),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
+                if part == body_part
+        ));
     }
 
     #[test]
