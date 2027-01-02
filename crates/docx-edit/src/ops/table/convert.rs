@@ -1,5 +1,6 @@
-//! Turning a table into the text of its cells.
+//! Turning a table into the text of its cells, and text into a table.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -10,27 +11,39 @@ use yrs::updates::decoder::Decode;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, TransactionMut};
 
 use super::{
-    CellAnchor, MergedComment, StoryChunk, StoryInsert, TR_DEL, TR_INS, TableData, TableLocator,
-    TableReceipt, anchors, insert_chunk, merged_comments, read_table, receipt, remove_story_exact,
-    story_chunk, to_any_array,
+    CellAnchor, MAX_FRAGMENT_CELLS, MAX_FRAGMENT_ROWS, MergedComment, MergedCommentRange,
+    StoryChunk, StoryInsert, TR_DEL, TR_INS, TableData, TableLocator, TableReceipt, anchors,
+    create_cell_story, fresh_table_slot, insert_chunk, insert_table_embed, merged_comments,
+    read_table, receipt, remove_story_exact, story_chunk, story_ids, to_any_array,
 };
-use crate::format::{PROTECTED_ATTRS, STRUCTURAL_ATTRS};
+use crate::bridge::value_number;
+use crate::format::{PROTECTED_ATTRS, RPR_CHANGE, STRUCTURAL_ATTRS};
 use crate::identity::IdAllocator;
-use crate::list_definitions::numbered_level;
+use crate::list_definitions::{self, numbered_level};
+use crate::list_marker::ListState;
 use crate::op::{OpError, OpResult};
-use crate::ops::{After, bookmarks::BOOKMARKS, remove_units, snapshot_range, utf16_len};
+use crate::ops::{
+    After,
+    bookmarks::BOOKMARKS,
+    paragraph::{direct_indent, inherited_indents},
+    past_leading_blocks, remove_units, snapshot_range, utf16_len,
+};
+use crate::seed::StyleResolver;
 use crate::segments::is_block_embed;
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::structured::source::TableLayout;
 use crate::{
-    EditCtx, EditingDoc, KIND_KEY, PARA_ID, PILCROW_KIND, PPR_CHANGE, PPR_DEL, PPR_INS,
-    ParagraphIdOrigin, RAW_INLINES, insertion_attrs, is_identity_key, map_string, out_len,
+    DEL, EditCtx, EditingDoc, INS, KIND_KEY, PARA_ID, PILCROW_KIND, PPR_CHANGE, PPR_DEL, PPR_INS,
+    ParagraphIdOrigin, RAW_INLINES, STORIES, insertion_attrs, is_identity_key, map_string, out_len,
     story_ref,
 };
 
 /// The blocks that a conversion put this table or paragraph in place of, so that saving knows where
 /// a bookmark around them belongs.
-const REPLACED_BLOCKS: &str = "replacedBlocks";
+pub(crate) const REPLACED_BLOCKS: &str = "replacedBlocks";
+
+/// The most columns a table can have, as in Word.
+const MAX_COLUMNS: usize = 63;
 
 /// What stands between two cells in text: a paragraph mark, or one character.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,6 +149,19 @@ impl Paragraph {
         content.sum::<u32>() + 1
     }
 
+    fn has_pending_mark(&self) -> bool {
+        [PPR_INS, PPR_DEL, PPR_CHANGE]
+            .iter()
+            .any(|key| entry(&self.mark.chunk, key).is_some())
+    }
+
+    /// Whether the mark ends a section, which no paragraph of a cell can.
+    fn ends_section(&self) -> bool {
+        ["sectPr", "_sectionProperties", "sectionBreakType"]
+            .iter()
+            .any(|key| entry(&self.mark.chunk, key).is_some())
+    }
+
     /// Appends `next` after `separator`. The mark of `next` goes, so what only it holds is refused.
     fn join(&mut self, separator: char, next: Self) -> OpResult<()> {
         if next.content.first().is_some_and(is_block) {
@@ -144,10 +170,7 @@ impl Paragraph {
         if is_list_item(&next.mark.chunk) {
             return Err(refused("list-item"));
         }
-        if [PPR_INS, PPR_DEL, PPR_CHANGE]
-            .iter()
-            .any(|key| entry(&next.mark.chunk, key).is_some())
-        {
+        if next.has_pending_mark() {
             return Err(refused("pending-revisions"));
         }
         let text = |piece: &&Piece| matches!(piece.chunk.insert, StoryInsert::Text(_));
@@ -181,6 +204,130 @@ impl Paragraph {
         }
         self.content.extend(next.content);
         Ok(())
+    }
+
+    /// One paragraph for each stretch between separators; a list numbers only the first. A
+    /// separator in deleted text or in the result of a field is text. One with a pending change of
+    /// its own is refused, as the change would go with it.
+    fn split(self, separator: char, lists: &Lists<'_>) -> OpResult<Vec<Self>> {
+        let blank = || Self {
+            content: Vec::new(),
+            mark: Piece {
+                chunk: self.mark.chunk.clone(),
+                from: None,
+            },
+            bookmarks: Vec::new(),
+        };
+        let listed = is_list_item(&self.mark.chunk);
+        let mut parts = vec![blank()];
+        // Where each part starts in this paragraph.
+        let mut starts = vec![0];
+        let mut at = 0;
+        for piece in self.content {
+            let has = |key: &str| !matches!(piece.chunk.attrs.get(key), None | Some(Any::Null));
+            let whole = has(DEL) || has("fieldResult");
+            let pending = has(INS) || has(RPR_CHANGE);
+            let StoryInsert::Text(text) = &piece.chunk.insert else {
+                at += 1;
+                parts.last_mut().expect("one part").content.push(piece);
+                continue;
+            };
+            let mut within = 0;
+            let mut rest = Some(text.as_str());
+            while let Some(text) = rest {
+                let cut = text.split_once(separator).filter(|_| !whole);
+                let (text, after) = cut.map_or((text, None), |(text, after)| (text, Some(after)));
+                if !text.is_empty() {
+                    parts.last_mut().expect("one part").content.push(Piece {
+                        chunk: StoryChunk {
+                            insert: StoryInsert::Text(text.to_owned()),
+                            attrs: piece.chunk.attrs.clone(),
+                        },
+                        from: piece.from.clone().map(|from| Origin {
+                            at: from.at + within,
+                            ..from
+                        }),
+                    });
+                    within += utf16_len(text);
+                }
+                if after.is_some() {
+                    if pending {
+                        return Err(refused("pending-revisions"));
+                    }
+                    within += separator.len_utf16() as u32;
+                    let mut part = blank();
+                    if listed {
+                        lists.leave(&mut part.mark.chunk);
+                    }
+                    parts.push(part);
+                    starts.push(at + within);
+                }
+                rest = after;
+            }
+            at += within;
+        }
+        for mut entry in self.bookmarks {
+            let offset = bookmark_offset(&entry);
+            let part = starts.partition_point(|start| *start <= offset.unwrap_or(0)) - 1;
+            if let Some(offset) = offset {
+                entry.insert("offset".to_owned(), Any::from(offset - starts[part]));
+            }
+            parts[part].bookmarks.push(entry);
+        }
+        parts.last_mut().expect("one part").mark.from = self.mark.from;
+        Ok(parts)
+    }
+}
+
+/// What takes a paragraph off its list: the styles and the lists of the document.
+struct Lists<'a> {
+    styles: Option<Cow<'a, StyleResolver>>,
+    state: ListState,
+}
+
+impl Lists<'_> {
+    /// Takes a paragraph mark off its list, along with the indents that the list level gave it.
+    fn leave(&self, mark: &mut StoryChunk) {
+        let StoryInsert::Embed(entries) = &mut mark.insert else {
+            return;
+        };
+        let mut values: BTreeMap<String, Any> = std::mem::take(entries).into_iter().collect();
+        let (left, first) = self.state.level_indent(&values);
+        let original = values.get("_originalFormatting");
+        let from_level = |key: &str, indent: Option<f64>| {
+            indent.is_some()
+                && value_number(values.get(key)) == indent
+                && !direct_indent(original, key)
+        };
+        let left = from_level("indentLeft", left);
+        let first = from_level("indentFirstLine", first.map(|(first, _)| first));
+        let style = match values.get("pStyle") {
+            Some(Any::String(style)) => Some(style.clone()),
+            _ => None,
+        };
+        let styles = self.styles.as_deref();
+        let by_style =
+            styles.is_some_and(|styles| styles.paragraph_style_numbers(style.as_deref()));
+        list_definitions::leave_list(&mut values, by_style);
+        if let Some(styles) = styles.filter(|_| left || first) {
+            let numbering =
+                (values.get("numPr")).and_then(|value| serde_json::to_value(value).ok());
+            for (key, value) in inherited_indents(styles, style.as_deref(), numbering.as_ref()) {
+                let ours = match key {
+                    "indentLeft" => left,
+                    "indentFirstLine" | "hangingIndent" => first,
+                    _ => false,
+                };
+                if !ours {
+                    continue;
+                }
+                match value {
+                    Some(value) => values.insert(key.to_owned(), value),
+                    None => values.remove(key),
+                };
+            }
+        }
+        entries.extend(values);
     }
 }
 
@@ -241,62 +388,20 @@ impl Unrolling {
     fn cell<T: ReadTxn>(&mut self, txn: &T, story_id: &str) -> OpResult<Vec<Paragraph>> {
         self.emptied.push(story_id.to_owned());
         let story = story_ref(txn, story_id)?;
-        let source: Arc<str> = Arc::from(story_id);
-        let mut paragraphs = Vec::new();
-        let mut content = Vec::new();
-        let mut at = 0;
-        for diff in story.diff(txn, YChange::identity) {
-            let from = Origin {
-                story: source.clone(),
-                at,
-            };
-            at += out_len(&diff.insert);
-            if self.nested
-                && let Out::YMap(map) = &diff.insert
-                && map_string(map, txn, KIND_KEY).as_deref() == Some("table")
-            {
-                // A block before the table belongs to the paragraph after it.
-                if !content.is_empty() {
-                    return Err(refused("unsupported-content"));
-                }
-                if self.depth == MAX_NESTING_CEILING {
-                    return Err(refused("unsupported-content"));
-                }
-                self.depth += 1;
-                paragraphs.extend(self.table(txn, map)?);
-                self.depth -= 1;
-                continue;
+        let mut paragraphs = read_paragraphs(txn, story_id, &story, (0, u32::MAX), |table| {
+            if !self.nested {
+                return Ok(None);
             }
-            let chunk = story_chunk(diff, txn).map_err(|_| refused("unsupported-content"))?;
-            // The field goes on in paragraphs it names by their ids, which are about to change.
-            if matches!(entry(&chunk, "fieldSpanBlocks"), Some(Any::Array(ids)) if !ids.is_empty())
-            {
+            if self.depth == MAX_NESTING_CEILING {
                 return Err(refused("unsupported-content"));
             }
-            let ends = embed_kind(&chunk) == Some(PILCROW_KIND);
-            let mut piece = Piece {
-                chunk,
-                from: Some(from),
-            };
-            if ends {
-                // In the body, a section that a cell cannot start would start.
-                if (["sectPr", "_sectionProperties", "sectionBreakType"].iter())
-                    .any(|key| entry(&piece.chunk, key).is_some())
-                {
-                    return Err(refused("unsupported-content"));
-                }
-                let bookmarks = take_bookmarks(&mut piece.chunk);
-                paragraphs.push(Paragraph {
-                    content: std::mem::take(&mut content),
-                    mark: piece,
-                    bookmarks,
-                });
-            } else {
-                content.push(piece);
-            }
-        }
-        // Only a paragraph carries content, so a block that ends the cell has nowhere to go.
-        if !content.is_empty() {
+            self.depth += 1;
+            let paragraphs = self.table(txn, table)?;
+            self.depth -= 1;
+            Ok(Some(paragraphs))
+        })?;
+        // In the body, a section that a cell cannot start would start.
+        if paragraphs.iter().any(Paragraph::ends_section) {
             return Err(refused("unsupported-content"));
         }
         if paragraphs.is_empty() {
@@ -304,6 +409,69 @@ impl Unrolling {
         }
         Ok(paragraphs)
     }
+}
+
+/// The paragraphs of `[start, end)`. `unroll` turns a table into paragraphs, or leaves it whole.
+fn read_paragraphs<T: ReadTxn>(
+    txn: &T,
+    story_id: &str,
+    story: &TextRef,
+    (start, end): (u32, u32),
+    mut unroll: impl FnMut(&MapRef) -> OpResult<Option<Vec<Paragraph>>>,
+) -> OpResult<Vec<Paragraph>> {
+    let source: Arc<str> = Arc::from(story_id);
+    let mut paragraphs = Vec::new();
+    let mut content = Vec::new();
+    let mut next = 0;
+    for diff in story.diff(txn, YChange::identity) {
+        let at = next;
+        next += out_len(&diff.insert);
+        if at < start {
+            continue;
+        }
+        if at >= end {
+            break;
+        }
+        if let Out::YMap(map) = &diff.insert
+            && map_string(map, txn, KIND_KEY).as_deref() == Some("table")
+            && let Some(unrolled) = unroll(map)?
+        {
+            // A block before the table belongs to the paragraph after it.
+            if !content.is_empty() {
+                return Err(refused("unsupported-content"));
+            }
+            paragraphs.extend(unrolled);
+            continue;
+        }
+        let chunk = story_chunk(diff, txn).map_err(|_| refused("unsupported-content"))?;
+        // The field goes on in paragraphs it names by their ids, which are about to change.
+        if matches!(entry(&chunk, "fieldSpanBlocks"), Some(Any::Array(ids)) if !ids.is_empty()) {
+            return Err(refused("unsupported-content"));
+        }
+        let ends = embed_kind(&chunk) == Some(PILCROW_KIND);
+        let mut piece = Piece {
+            chunk,
+            from: Some(Origin {
+                story: source.clone(),
+                at,
+            }),
+        };
+        if ends {
+            let bookmarks = take_bookmarks(&mut piece.chunk);
+            paragraphs.push(Paragraph {
+                content: std::mem::take(&mut content),
+                mark: piece,
+                bookmarks,
+            });
+        } else {
+            content.push(piece);
+        }
+    }
+    // Only a paragraph carries content, so a block that ends the range has nowhere to go.
+    if !content.is_empty() {
+        return Err(refused("unsupported-content"));
+    }
+    Ok(paragraphs)
 }
 
 /// Whether a tracked change of the table, its rows or its cells is pending.
@@ -331,6 +499,15 @@ fn replaced_blocks<T: ReadTxn>(txn: &T, block: &MapRef) -> Vec<Any> {
     }
 }
 
+/// The ids of the blocks that `block` stands in place of.
+fn replaced_ids<T: ReadTxn>(txn: &T, block: &MapRef) -> impl Iterator<Item = String> + use<T> {
+    let blocks = replaced_blocks(txn, block).into_iter();
+    blocks.filter_map(|block| match block {
+        Any::String(block) => Some(block.to_string()),
+        _ => None,
+    })
+}
+
 /// Takes the bookmarks off a paragraph mark, and its identity, which the new paragraph gets anew.
 fn take_bookmarks(mark: &mut StoryChunk) -> Vec<HashMap<String, Any>> {
     let mut bookmarks = Vec::new();
@@ -350,8 +527,9 @@ fn take_bookmarks(mark: &mut StoryChunk) -> Vec<HashMap<String, Any>> {
     bookmarks
 }
 
-/// Whether a kept raw mark stands in one of `stories`; moving the text would strand it.
-fn holds_raw_marks<T: ReadTxn>(txn: &T, stories: &HashSet<&str>) -> bool {
+/// Whether a kept raw mark stands where `moves`, given its story and offset, says that text goes
+/// elsewhere, which would strand it. The offset of a mark that does not decode is unknown.
+fn holds_raw_marks<T: ReadTxn>(txn: &T, moves: impl Fn(&str, Option<u32>) -> bool) -> bool {
     let Some(marks) = txn.get_map(RAW_INLINES) else {
         return false;
     };
@@ -359,60 +537,63 @@ fn holds_raw_marks<T: ReadTxn>(txn: &T, stories: &HashSet<&str>) -> bool {
         let Out::Any(Any::Map(mark)) = value else {
             return false;
         };
-        let placed = match mark.get("at") {
-            Some(Any::Buffer(at)) => StickyIndex::decode_v1(at)
-                .ok()
-                .is_none_or(|at| sticky_offset(&at, txn).is_some()),
-            _ => true,
+        let Some(Any::String(story)) = mark.get("story") else {
+            return false;
         };
-        placed
-            && matches!(mark.get("story"), Some(Any::String(id)) if stories.contains(id.as_ref()))
+        let at = match mark.get("at") {
+            Some(Any::Buffer(at)) => StickyIndex::decode_v1(at).ok(),
+            _ => None,
+        };
+        match at.map(|at| sticky_offset(&at, txn)) {
+            Some(None) => false,
+            at => moves(story, at.flatten().map(|at| at.index)),
+        }
     })
 }
 
-/// Whether a field of `story` goes on over the table whose first cell is `cell`.
-fn field_spans_table<T: ReadTxn>(txn: &T, story: &TextRef, cell: &str) -> bool {
-    let Some((table, _)) = cell.rsplit_once(":r") else {
-        return false;
-    };
-    let table = Any::from(table);
+/// Whether a field of `story` goes on over one of the paragraphs and tables `blocks`.
+fn field_spans<T: ReadTxn>(txn: &T, story: &TextRef, blocks: &HashSet<String>) -> bool {
     story.diff(txn, YChange::identity).iter().any(|diff| {
         matches!(&diff.insert, Out::YMap(map)
-            if matches!(map.get(txn, "fieldSpanBlocks"), Some(Out::Any(Any::Array(ids))) if ids.contains(&table)))
+            if matches!(map.get(txn, "fieldSpanBlocks"), Some(Out::Any(Any::Array(ids)))
+                if ids.iter().any(|id| matches!(id, Any::String(id) if blocks.contains(id.as_ref())))))
     })
 }
 
-/// Units `span` of one story that the conversion puts at `at` of the table's story.
+/// Units `span` of one story that the conversion puts in story `to` at `at`.
 struct StoryMove {
     span: (u32, u32),
+    to: Arc<str>,
     at: u32,
 }
 
-/// Where the content of each cell story went, in the order it had there.
+/// Where the content of each story went.
 type Moves = HashMap<Arc<str>, Vec<StoryMove>>;
 
-/// Anchors `comments`, read with offsets into their own stories, where their text went, or at
-/// `at` when their story held none.
+/// Anchors `comments`, read with offsets into their own stories, where their text went.
+/// Those of a story that held none go to `at` of `story`.
 fn move_comments(
     txn: &mut TransactionMut<'_>,
-    story: &TextRef,
-    story_id: &str,
-    at: u32,
+    (story, at): (&str, u32),
     comments: Vec<MergedComment>,
-    moves: &Moves,
+    mut moves: Moves,
 ) {
+    for steps in moves.values_mut() {
+        steps.sort_unstable_by_key(|step| step.span.0);
+    }
     let mut ids = BTreeSet::new();
     for mut comment in comments {
         for range in &comment.ranges {
-            let (start, end) = match moves.get(range.story.as_str()) {
+            let (id, start, end) = match moves.get(range.story.as_str()) {
                 Some(steps) => moved_range(steps, (range.start, range.end)),
-                None => (at, at),
+                None => (story, at, at),
             };
-            let start = sticky_index(story, txn, start, range.start_assoc)
+            let story = story_ref(txn, id).expect("moved text lies in a live story");
+            let start = sticky_index(&story, txn, start, range.start_assoc)
                 .expect("moved comment start lies in moved text");
-            let end = sticky_index(story, txn, end, range.end_assoc)
+            let end = sticky_index(&story, txn, end, range.end_assoc)
                 .expect("moved comment end lies in moved text");
-            comment.anchors[range.index] = crate::anchor_value(story_id, &start, &end);
+            comment.anchors[range.index] = crate::anchor_value(id, &start, &end);
         }
         let anchors = to_any_array(comment.anchors);
         comment.comment.insert(txn, "anchors", anchors);
@@ -423,20 +604,64 @@ fn move_comments(
     }
 }
 
-/// Where `[from, to)` ended up, or the nearest moved text when its own went nowhere.
-fn moved_range(steps: &[StoryMove], (from, to): (u32, u32)) -> (u32, u32) {
+/// Where `[from, to)` ended up, or the nearest moved text when its own went nowhere. A range
+/// whose text went to several stories stays in the first of them, as one that opening reads.
+fn moved_range(steps: &[StoryMove], (from, to): (u32, u32)) -> (&str, u32, u32) {
     let first = steps.partition_point(|step| step.span.1 <= from);
-    let covered = steps[first..].iter().take_while(|step| step.span.0 < to);
-    let ranges = covered.map(|step| {
-        let place = |at: u32| step.at + at.clamp(step.span.0, step.span.1) - step.span.0;
-        (place(from), place(to))
-    });
-    let joined = ranges.reduce(|(low, high), (start, end)| (low.min(start), high.max(end)));
-    joined.unwrap_or_else(|| {
-        let near = &steps[first.min(steps.len() - 1)];
-        let at = near.at + from.clamp(near.span.0, near.span.1) - near.span.0;
-        (at, at)
-    })
+    let near = &steps[first.min(steps.len() - 1)];
+    let place =
+        |step: &StoryMove, at: u32| step.at + at.clamp(step.span.0, step.span.1) - step.span.0;
+    let covered = (steps[first..].iter())
+        .take_while(|step| step.span.0 < to)
+        .filter(|step| step.to == near.to);
+    let ranges = covered.map(|step| (place(step, from), place(step, to)));
+    let (start, end) = ranges
+        .reduce(|(low, high), (start, end)| (low.min(start), high.max(end)))
+        .unwrap_or_else(|| (place(near, from), place(near, from)));
+    (&near.to, start, end)
+}
+
+/// What a story holds in and beside the text that becomes a table.
+#[derive(Default)]
+struct Surroundings {
+    /// The ids of the paragraphs in the text.
+    paragraphs: HashSet<String>,
+    /// Those ids, and the blocks that the paragraphs stand in place of.
+    replaced: BTreeSet<String>,
+    /// How many tables stand before it.
+    ordinal: u32,
+    table_before: bool,
+    table_after: bool,
+}
+
+impl Surroundings {
+    fn read<T: ReadTxn>(txn: &T, story: &TextRef, (start, end): (u32, u32)) -> Self {
+        let mut found = Self::default();
+        let mut at = 0;
+        for diff in story.diff(txn, YChange::identity) {
+            if at > end {
+                break;
+            }
+            if let Out::YMap(map) = &diff.insert {
+                match map_string(map, txn, KIND_KEY).as_deref() {
+                    Some("table") if at < start => {
+                        found.ordinal += 1;
+                        found.table_before = at + 1 == start;
+                    }
+                    Some("table") => found.table_after = at == end,
+                    Some(PILCROW_KIND) if (start..end).contains(&at) => {
+                        let id = map_string(map, txn, PARA_ID);
+                        found.replaced.extend(id.clone());
+                        found.replaced.extend(replaced_ids(txn, map));
+                        found.paragraphs.extend(id);
+                    }
+                    _ => {}
+                }
+            }
+            at += out_len(&diff.insert);
+        }
+        found
+    }
 }
 
 impl EditingDoc {
@@ -472,17 +697,18 @@ impl EditingDoc {
         if self.source_table(inside, |table| table.revisions) {
             return Err(refused("pending-revisions"));
         }
-        if holds_raw_marks(&txn, &stories)
+        let table_id = emptied.first().and_then(|cell| cell.rsplit_once(":r"));
+        let table_id = table_id.map(|(table, _)| table.to_owned());
+        if holds_raw_marks(&txn, |story, _| stories.contains(story))
             || self.source_holds_more(inside)
-            || (emptied.first()).is_some_and(|cell| field_spans_table(&txn, &parent, cell))
+            || field_spans(&txn, &parent, &table_id.iter().cloned().collect())
         {
             return Err(refused("unsupported-content"));
         }
         let offsets = emptied.iter().map(|story| (story.clone(), 0)).collect();
         let comments = merged_comments(&txn, &offsets)?;
         let mut replaced = replaced_blocks(&txn, &table);
-        let id = emptied.first().and_then(|cell| cell.rsplit_once(":r"));
-        replaced.extend(id.map(|(table, _)| Any::from(table)));
+        replaced.extend(table_id.map(Any::from));
         let replaced = to_any_array(replaced);
         // The ends say where the whole text stands.
         let last = paragraphs.len().saturating_sub(1);
@@ -495,11 +721,14 @@ impl EditingDoc {
         }
 
         let len = parent.len(&txn);
-        let (new_para_ids, moves) = self.place(&mut txn, &parent, offset, paragraphs);
+        let mut ids = IdAllocator::new(self, &txn);
+        let mut moves = Moves::new();
+        let to = (locator.story.as_str(), offset);
+        let new_para_ids = self.place(&mut txn, &mut ids, to, paragraphs, &mut moves);
         let at = offset + parent.len(&txn) - len;
         let around = snapshot_range(&parent, &txn, at.saturating_sub(1), at + 2);
         remove_units(&mut txn, &parent, at, 1, &around, After::Changed);
-        move_comments(&mut txn, &parent, &locator.story, offset, comments, &moves);
+        move_comments(&mut txn, to, comments, moves);
         let mut deleted = Vec::new();
         for story in &emptied {
             remove_story_exact(&mut txn, story, &mut deleted);
@@ -535,25 +764,228 @@ impl EditingDoc {
         })
     }
 
-    /// Writes `paragraphs` at `at` of `story` under new ids, which it returns with where the
-    /// units went. The last goes in first, so that yrs never walks over text already written.
+    /// Replaces the paragraphs whose marks stand at `first..=last` with a table: a row for each,
+    /// a cell for each stretch between separators, or with the paragraph mark as separator, a
+    /// cell for each paragraph. `columns` fixes the column count, longer rows going on in the
+    /// next; without it the longest row sets it. Refuses, before any write, content that a cell
+    /// could not keep. Always a plain local edit.
+    pub(crate) fn text_to_table(
+        &self,
+        story_id: &str,
+        (first, last): (u32, u32),
+        separator: Separator,
+        columns: Option<usize>,
+    ) -> OpResult<TableReceipt> {
+        self.refuse_cell_write(story_id)?;
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
+        let mut txn = self.transact_for(&EditCtx::local("", ""));
+        if crate::policy::content_locked_around(self, &txn, story_id) {
+            return Err(OpError::LockedSdt);
+        }
+        let story = story_ref(&txn, story_id)?;
+        let (start, end) = (past_leading_blocks(&story, &txn, first), last + 1);
+        let around = Surroundings::read(&txn, &story, (start, end));
+        let paragraphs = read_paragraphs(&txn, story_id, &story, (start, end), |_| {
+            Err(refused("table-in-selection"))
+        })?;
+        if paragraphs.iter().any(Paragraph::has_pending_mark) {
+            return Err(refused("pending-revisions"));
+        }
+        if paragraphs.is_empty()
+            || (paragraphs.iter())
+                .any(|paragraph| paragraph.ends_section() || paragraph.content.iter().any(is_block))
+            || holds_raw_marks(&txn, |story, at| {
+                story == story_id && at.is_none_or(|at| (start..=last).contains(&at))
+            })
+            || field_spans(&txn, &story, &around.paragraphs)
+        {
+            return Err(refused("unsupported-content"));
+        }
+        self.refuse_raw_between(&txn, (story_id, &story), (start, last))?;
+        let (lines, widest) = match separator {
+            Separator::Paragraph => (vec![paragraphs], 1),
+            Separator::Character(separator) => {
+                let source = self.source_metadata();
+                let source = source.as_deref();
+                let lists = Lists {
+                    styles: source.map(|source| source.story_styles(story_id)),
+                    state: list_definitions::effective_list_state(source, &txn),
+                };
+                let lines = (paragraphs.into_iter())
+                    .map(|line| line.split(separator, &lists))
+                    .collect::<OpResult<Vec<Vec<Paragraph>>>>()?;
+                let widest = lines.iter().map(Vec::len).max().unwrap_or(1);
+                (lines, widest)
+            }
+        };
+        let columns = columns.unwrap_or(widest);
+        if !(1..=MAX_COLUMNS).contains(&columns) {
+            return Err(refused("table-too-large"));
+        }
+        let rows: usize = lines.iter().map(|line| line.len().div_ceil(columns)).sum();
+        if rows > MAX_FRAGMENT_ROWS || rows * columns > MAX_FRAGMENT_CELLS {
+            return Err(refused("table-too-large"));
+        }
+        let len = story.len(&txn);
+        let mut comments = merged_comments(&txn, &HashMap::from([(story_id.to_owned(), 0)]))?;
+        comments.retain_mut(|comment| {
+            let touched = |range: &MergedCommentRange| range.start <= end && range.end >= start;
+            comment.ranges.retain(touched);
+            !comment.ranges.is_empty()
+        });
+
+        let mut used = story_ids(&txn);
+        let slot = fresh_table_slot(&used, story_id, around.ordinal as usize);
+        let base = format!("{story_id}:t{slot}");
+        let data = self.blank_table(&mut used, &base, (rows, columns), None)?;
+        let mut ids = IdAllocator::new(self, &txn);
+        let mut new_para_ids = Vec::new();
+        // A paragraph keeps the new table apart from a table beside it, and closes the story.
+        let blank_after = around.table_after || end == len;
+        let source: Arc<str> = Arc::from(story_id);
+        let mut unmoved = Moves::new();
+        if blank_after {
+            let blank = vec![Paragraph::blank()];
+            new_para_ids.extend(self.place(
+                &mut txn,
+                &mut ids,
+                (story_id, end),
+                blank,
+                &mut unmoved,
+            ));
+        }
+        let mut at = start;
+        if around.table_before {
+            let blank = vec![Paragraph::blank()];
+            new_para_ids.extend(self.place(
+                &mut txn,
+                &mut ids,
+                (story_id, at),
+                blank,
+                &mut unmoved,
+            ));
+            at += 1;
+        }
+        let mut moves = Moves::new();
+        let mut table_rows = data.rows.iter();
+        for line in lines {
+            let mut line = line.into_iter().peekable();
+            while line.peek().is_some() {
+                let row = table_rows.next().expect("a row for each stretch of cells");
+                for cell in &row.cells {
+                    let Some(paragraph) = line.next() else {
+                        let id = create_cell_story(self, &mut txn, &mut ids, &cell.story)?;
+                        new_para_ids.push(id);
+                        continue;
+                    };
+                    let stories = txn
+                        .get_map(STORIES)
+                        .expect("stories root is declared by EditingDoc::new");
+                    crate::insert_story(&mut txn, &stories, cell.story.as_str());
+                    let to = (cell.story.as_str(), 0);
+                    let placed = self.place(&mut txn, &mut ids, to, vec![paragraph], &mut moves);
+                    new_para_ids.extend(placed);
+                }
+            }
+        }
+        let table = insert_table_embed(&mut txn, &story, at, &data);
+        let replaced = around.replaced.into_iter().map(Any::from).collect();
+        table.insert(&mut txn, REPLACED_BLOCKS, to_any_array(replaced));
+        let left = at + 1;
+        let chunks = snapshot_range(&story, &txn, at, left + end - start + 1);
+        remove_units(&mut txn, &story, left, end - start, &chunks, After::Changed);
+        // Comments reaching past the converted text keep that part.
+        let kept = [((0, start), 0), ((end, len), left + u32::from(blank_after))];
+        let kept = kept.into_iter().filter(|((from, to), _)| from < to);
+        moves
+            .entry(source.clone())
+            .or_default()
+            .extend(kept.map(|(span, at)| StoryMove {
+                span,
+                to: source.clone(),
+                at,
+            }));
+        move_comments(&mut txn, (story_id, at), comments, moves);
+        let created = data.rows.iter().flat_map(|row| &row.cells);
+        receipt(
+            TableLocator::new(story_id, around.ordinal),
+            Some(&data),
+            created.map(|cell| cell.story.clone()).collect(),
+            Vec::new(),
+            new_para_ids,
+        )
+    }
+
+    /// Refuses raw XML of the file, such as where a bookmark starts or ends, between the paragraphs
+    /// at `first..=last`: a save could only put it beside their table. It stands before the next
+    /// block of the file that is still there.
+    fn refuse_raw_between<T: ReadTxn>(
+        &self,
+        txn: &T,
+        (story_id, story): (&str, &TextRef),
+        (first, last): (u32, u32),
+    ) -> OpResult<()> {
+        let Some(source) = self.source_metadata() else {
+            return Ok(());
+        };
+        let provenance = &source.read().provenance;
+        let order = provenance.block_order.get(story_id);
+        let (Some(order), Some(raw)) = (order, provenance.raw_blocks.get(story_id)) else {
+            return Ok(());
+        };
+        let mut places = HashMap::new();
+        let mut at = 0;
+        for diff in story.diff(txn, YChange::identity) {
+            if let Out::YMap(map) = &diff.insert {
+                let id = map_string(map, txn, PARA_ID);
+                for id in id.into_iter().chain(replaced_ids(txn, map)) {
+                    places.entry(id).or_insert(at);
+                }
+            }
+            at += out_len(&diff.insert);
+        }
+        // Blocks stand at their marks, so what comes before the first paragraph's is not between.
+        let inside =
+            |at: u32| places.values().any(|&mark| first <= mark && mark < at) && at <= last;
+        let mut raw = raw.iter().rev();
+        let mut next = None;
+        for block in order.iter().rev() {
+            if let Some(id) = block {
+                next = places.get(id).copied().or(next);
+                continue;
+            }
+            let name = raw.next().map_or("", String::as_str);
+            if next.is_some_and(inside) {
+                return Err(refused(match name {
+                    "w:bookmarkStart" | "w:bookmarkEnd" => "bookmark-in-selection",
+                    _ => "unsupported-content",
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `paragraphs` at `at` of `story` under new ids, which it returns, and notes where
+    /// the units went. The last goes in first, so that yrs never walks over text already written.
     fn place(
         &self,
         txn: &mut TransactionMut<'_>,
-        story: &TextRef,
-        at: u32,
+        ids: &mut IdAllocator,
+        (story_id, at): (&str, u32),
         paragraphs: Vec<Paragraph>,
-    ) -> (Vec<String>, Moves) {
-        let mut ids = IdAllocator::new(self, txn);
+        moves: &mut Moves,
+    ) -> Vec<String> {
+        let story = &story_ref(txn, story_id).expect("text goes to a live story");
+        let to: Arc<str> = Arc::from(story_id);
         let new_ids: Vec<String> = (paragraphs.iter())
             .map(|_| ids.session_key(self, txn))
             .collect();
         let mut end = at + paragraphs.iter().map(Paragraph::len).sum::<u32>();
-        let mut moves = Moves::new();
         let mut note = |from: Option<Origin>, at: u32, len: u32| {
             if let Some(from) = from {
                 moves.entry(from.story).or_default().push(StoryMove {
                     span: (from.at, from.at + len),
+                    to: to.clone(),
                     at,
                 });
             }
@@ -585,10 +1017,7 @@ impl EditingDoc {
             note(paragraph.mark.from, start + written, 1);
             end = start;
         }
-        for steps in moves.values_mut() {
-            steps.sort_unstable_by_key(|step| step.span.0);
-        }
-        (new_ids, moves)
+        new_ids
     }
 }
 
@@ -965,5 +1394,226 @@ mod tests {
         assert_eq!(text(&doc, "body"), "[a¶|b¶]End¶");
         assert!(history.redo());
         assert_eq!(text(&doc, "body"), "a;b¶End¶");
+    }
+
+    /// Converts the body paragraphs `first..=last`.
+    fn to_table(
+        doc: &EditingDoc,
+        (first, last): (usize, usize),
+        separator: &str,
+        columns: Option<usize>,
+    ) -> OpResult<TableReceipt> {
+        let index = doc.paragraph_index("body").unwrap();
+        let ids = doc.paragraphs("body").unwrap();
+        let start = index.para_span(&ids[first].para_id).unwrap().0;
+        let end = index.para_span(&ids[last].para_id).unwrap().1;
+        let separator = Separator::parse(separator).unwrap();
+        doc.text_to_table("body", (start, end), separator, columns)
+    }
+
+    #[test]
+    fn paragraphs_become_rows_and_uneven_ones_get_empty_cells() {
+        let body = p("Before") + &p("a;b;c") + &p("d") + &p("After");
+        for (range, separator, columns, expected) in [
+            ((1, 2), ";", None, "Before¶[a¶|b¶|c¶/d¶|¶|¶]After¶"),
+            ((1, 2), ";", Some(2), "Before¶[a¶|b¶/c¶|¶/d¶|¶]After¶"),
+            ((0, 2), "paragraph", None, "[Before¶/a;b;c¶/d¶]After¶"),
+            ((0, 2), "paragraph", Some(2), "[Before¶|a;b;c¶/d¶|¶]After¶"),
+        ] {
+            let doc = doc(&body);
+            let mut history = doc.undo_manager();
+            let before = text(&doc, "body");
+            let receipt = to_table(&doc, range, separator, columns).unwrap();
+            assert_eq!(text(&doc, "body"), expected);
+            assert_eq!(receipt.table, TableLocator::new("body", 0));
+            assert!(history.undo());
+            assert_eq!(text(&doc, "body"), before);
+            assert!(history.redo());
+            assert_eq!(text(&doc, "body"), expected);
+        }
+    }
+
+    #[test]
+    fn a_paragraph_keeps_the_new_table_from_the_end_and_from_its_neighbours() {
+        let table = tbl(&[tc("", &p("x")) + &tc("", &p("y"))]);
+        let last = doc(&(table.clone() + &p("a;b")));
+        to_table(&last, (0, 0), ";", None).unwrap();
+        assert_eq!(text(&last, "body"), "[x¶|y¶]¶[a¶|b¶]¶");
+        let between = doc(&(table.clone() + &p("a;b") + &table + &p("End")));
+        to_table(&between, (0, 0), ";", None).unwrap();
+        assert_eq!(text(&between, "body"), "[x¶|y¶]¶[a¶|b¶]¶[x¶|y¶]End¶");
+    }
+
+    #[test]
+    fn formatting_bookmarks_and_comments_go_to_their_cells() {
+        let body = concat!(
+            r#"<w:p><w:r><w:t>name;</w:t></w:r><w:bookmarkStart w:id="1" w:name="total"/>"#,
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t>12</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#
+        );
+        let doc = doc(&(body.to_owned() + &p("After")));
+        let comment = |start, end| {
+            let range = [StoryRange::new("body", start, end)];
+            doc.add_comment(&range, "Ada", "2026-10-21", Any::from("note"))
+                .unwrap()
+        };
+        let [inside, past, beside] = [comment(2, 7), comment(6, 10), comment(9, 11)];
+        let anchors = |comment: &str| -> Vec<(String, u32, u32)> {
+            let anchors = doc.resolve_comment(comment).unwrap().into_iter();
+            anchors
+                .map(|anchor| (anchor.story, anchor.start, anchor.end))
+                .collect()
+        };
+        let receipt = to_table(&doc, (0, 0), ";", None).unwrap();
+        let [name, total] = receipt.created_story_ids.as_slice() else {
+            panic!("two cells");
+        };
+        let (name, total, body) = (name.clone(), total.clone(), "body".to_owned());
+        assert_eq!(anchors(&inside), [(name.clone(), 2, 4)]);
+        assert_eq!(anchors(&past), [(total.clone(), 1, 3)]);
+        assert_eq!(anchors(&beside), [(body, 2, 4)]);
+
+        let marks = |story: &str| {
+            let segments = doc.story_segments(story).unwrap().into_iter();
+            let mut marks = segments.filter_map(|segment| match segment.content {
+                SegmentContent::Pilcrow(properties) => properties.values.get("bookmarks").cloned(),
+                _ => None,
+            });
+            marks.next().map(|marks| {
+                let marks = serde_json::to_value(marks).unwrap();
+                [0, 1].map(|at| marks[at]["offset"].as_u64())
+            })
+        };
+        assert_eq!(
+            [marks(&name), marks(&total)],
+            [None, Some([Some(0), Some(2)])]
+        );
+        let cell = doc.story_segments(&total).unwrap();
+        assert_eq!(cell[0].attributes.get("bold"), Some(&Any::Bool(true)));
+    }
+
+    #[test]
+    fn content_a_cell_cannot_keep_is_refused_before_any_change() {
+        let table = tbl(&[tc("", &p("a")) + &tc("", &p("b"))]);
+        let section = r#"<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>s</w:t></w:r></w:p>"#;
+        let field = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>one</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>two</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        );
+        let body = p("a") + &table + &p("b") + section + &block_control("in") + &p("c") + field;
+        let doc = doc(&(body + &p("End")));
+        for (range, columns, reason) in [
+            ((0, 1), None, "table-in-selection"),
+            ((2, 2), None, "unsupported-content"),
+            ((2, 3), None, "unsupported-content"),
+            ((4, 4), None, "unsupported-content"),
+            ((5, 5), None, "unsupported-content"),
+            ((0, 0), Some(64), "table-too-large"),
+        ] {
+            let before = doc.encode_state_as_update_v1();
+            let error = to_table(&doc, range, ";", columns).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("table conversion refused: {reason}"),
+                "{range:?}"
+            );
+            assert!(
+                doc.encode_state_as_update_v1() == before,
+                "a refused conversion wrote to the document"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bookmark_that_starts_or_ends_between_the_paragraphs_is_refused() {
+        let start = r#"<w:bookmarkStart w:id="4" w:name="b"/>"#;
+        let end = r#"<w:bookmarkEnd w:id="4"/>"#;
+        let foreign = r#"<x:note xmlns:x="urn:x"/>"#;
+        let [a, b, c] = ["a;b", "c;d", "End"].map(p);
+        let inline = p("a;b").replace("<w:r>", &format!("{start}<w:r>"));
+        let bookmark = Some("bookmark-in-selection");
+        for (body, range, reason) in [
+            (format!("{start}{a}{end}{b}{c}"), (0, 1), bookmark),
+            (format!("{a}{start}{b}{end}{c}"), (0, 1), bookmark),
+            (format!("{inline}{end}{b}{c}"), (0, 1), bookmark),
+            (
+                format!("{a}{foreign}{b}{c}"),
+                (0, 1),
+                Some("unsupported-content"),
+            ),
+            (format!("{start}{a}{end}{b}{c}"), (0, 0), None),
+            (format!("{a}{start}{b}{end}{c}"), (1, 1), None),
+            (format!("{start}{a}{b}{end}{c}"), (0, 1), None),
+        ] {
+            let doc = doc(&body);
+            let before = doc.encode_state_as_update_v1();
+            let refused = to_table(&doc, range, ";", None).err();
+            let expected = reason.map(|reason| format!("table conversion refused: {reason}"));
+            assert_eq!(refused.map(|error| error.to_string()), expected, "{body}");
+            assert_eq!(
+                doc.encode_state_as_update_v1() == before,
+                reason.is_some(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_separator_with_a_pending_change_is_refused() {
+        let by = r#"w:id="43" w:author="Ada" w:date="2026-07-14T10:00:00Z""#;
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let inserted = |text: &str| format!("<w:ins {by}>{}</w:ins>", run(text));
+        let reformatted = format!(
+            "<w:r><w:rPr><w:b/><w:rPrChange {by}><w:rPr/></w:rPrChange></w:rPr><w:t>;</w:t></w:r>"
+        );
+        for separator in [inserted(";"), reformatted] {
+            let text = run("a") + &separator + &run("b");
+            let doc = doc(&(format!("<w:p>{text}</w:p>") + &p("End")));
+            let before = doc.encode_state_as_update_v1();
+            let error = to_table(&doc, (0, 0), ";", None).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "table conversion refused: pending-revisions"
+            );
+            assert!(doc.encode_state_as_update_v1() == before);
+            to_table(&doc, (0, 0), "tab", None).unwrap();
+        }
+        let doc = doc(&(format!("<w:p>{}{}</w:p>", inserted("a"), run(";b")) + &p("End")));
+        to_table(&doc, (0, 0), ";", None).unwrap();
+        assert_eq!(text(&doc, "body"), "[a¶|b¶]End¶");
+    }
+
+    #[test]
+    fn a_field_stays_whole_in_one_cell() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let field = mark("begin")
+            + r#"<w:r><w:instrText xml:space="preserve"> REF Area \h </w:instrText></w:r>"#
+            + &mark("separate")
+            + &format!(
+                r#"<w:hyperlink w:anchor="Area">{}</w:hyperlink>"#,
+                run("x;y")
+            )
+            + &mark("end");
+        let body = format!("<w:p>{}{field}{}</w:p>", run("a;"), run(";b"));
+        let doc = doc(&(body + &p("End")));
+        let receipt = to_table(&doc, (0, 0), ";", None).unwrap();
+        let cells = receipt.created_story_ids.iter();
+        let cells: Vec<String> = cells.map(|cell| text(&doc, cell)).collect();
+        assert_eq!(cells.len(), 3);
+        assert!(cells[1].starts_with("x;y"), "{cells:?}");
+    }
+
+    #[test]
+    fn text_with_a_pending_paragraph_mark_is_refused() {
+        let doc = doc(&(p("ab") + &p("End")));
+        let ctx = EditCtx::local("Ada", "2026-07-14T10:00:00Z").suggesting();
+        doc.split_paragraph(&ctx, crate::Position::new("body", 1), None)
+            .unwrap();
+        let error = to_table(&doc, (0, 1), ";", None).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "table conversion refused: pending-revisions"
+        );
     }
 }

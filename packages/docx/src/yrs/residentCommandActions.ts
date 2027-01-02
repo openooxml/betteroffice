@@ -12,7 +12,7 @@ import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 import { stateVectorClock } from '../collaboration/protocol';
-import type { YrsFormatReceipt, YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
+import type { YrsFormatReceipt, YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment, YrsTableReceipt } from './index';
 import {
   commandSelectionRange, endEmptied, keptRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
   stickyPositionKey,
@@ -214,6 +214,8 @@ const place = (value: unknown) => object(value) && string(value.story) && string
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
 const positive = (value: unknown) => number(value) && (value as number) > 0 && Number.isFinite((value as number) * 2);
 const MIN_ROW_TWIPS = 15;
+/** What stands between two cells in text: a paragraph mark, a tab or one character. */
+const cellSeparator = (value: unknown) => typeof value === 'string' && /^(?:paragraph|tab|[^\p{Cc}\p{Cs}\uFFFE\uFFFF])$/u.test(value);
 const oneOf = (...values: string[]) => (value: unknown) => typeof value === 'string' && values.includes(value);
 
 function validDelta(value: unknown): value is YrsInlineFormatDelta {
@@ -410,7 +412,7 @@ const DOCX_COMMAND_POLICIES = {
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
   autoFitTable: { keys: [] },
-  convertTableToText: { keys: ['separator', 'nestedTables'] },
+  convertTableToText: { keys: ['separator', 'nestedTables'] }, convertTextToTable: { keys: ['separator', 'columns'] },
   mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
   setTableBorders: { keys: ['borders'] }, setTableHeaderRows: { keys: ['count'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
@@ -463,7 +465,7 @@ function validCommandIntent(
   const policy = commandPolicy(command.kind);
   if (policy?.session === 'collaboration' && !environment?.collaboration) return refuse('unsupported-command');
   if (command.kind === 'moveEmbed' && environment?.collaboration) return refuse('unsupported-command');
-  if (command.kind === 'convertTableToText' && environment?.collaboration) return refuse('unsupported-collaboration');
+  if ((command.kind === 'convertTableToText' || command.kind === 'convertTextToTable') && environment?.collaboration) return refuse('unsupported-collaboration');
   if (['setContentControlValue', 'addRepeatingItem', 'removeRepeatingItem'].includes(command.kind)) {
     const keys = command.kind === 'setContentControlValue' ? ['handle', 'value', 'expectVersion'] : ['handle', 'expectVersion'];
     return Object.keys(payload).every(key => keys.includes(key)) && string(payload.handle) && string(payload.expectVersion) &&
@@ -611,8 +613,12 @@ function validCommandIntent(
       if (!oneOf('left', 'right')(payload.side)) return refuse('invalid-payload');
       break;
     case 'convertTableToText':
-      if (!string(payload.separator) || !(['paragraph', 'tab'].includes(payload.separator) || /^[^\p{Cc}\p{Cs}\uFFFE\uFFFF]$/u.test(payload.separator)) ||
+      if (!cellSeparator(payload.separator) ||
         (payload.nestedTables !== undefined && !boolean(payload.nestedTables))) return refuse('invalid-payload');
+      break;
+    case 'convertTextToTable':
+      if (!cellSeparator(payload.separator)) return refuse('invalid-payload');
+      if (payload.columns !== undefined && !(Number.isInteger(payload.columns) && Number(payload.columns) >= 1 && Number(payload.columns) <= 63)) return refuse('invalid-table-size');
       break;
     case 'splitTableCell':
       if (![payload.rows, payload.columns].every(entry => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 1 && entry <= 1000) || Number(payload.rows) * Number(payload.columns) > 10_000) return refuse('invalid-table-size');
@@ -1237,6 +1243,11 @@ export function preflightDocxCommand(
     if (splits && !kept && !(joined && suggested) && splitMovesSectionEnd(segments, from, end.offset, suggested,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
+  if (command.kind === 'convertTextToTable') {
+    if (command.payload.suggesting !== undefined) return refuse('unsupported-suggesting');
+    if (collapsed(resolved.range)) return refuse('text-selection-required');
+    if (!holdsWholeParagraphs(engine, resolved.range)) return refuse('partial-paragraph');
+  }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
   let cellRanges = (paragraphs || INLINE_FORMATTING.has(command.kind) ||
@@ -1422,6 +1433,22 @@ function pastLeadingBlocks(engine: DocxWorkerCommandEngine, at: YrsLoc): YrsLoc 
   return { ...at, offset: Math.min(spans[index]!.length, Math.max(leading, at.offset)) };
 }
 
+/** Whether `range` leaves out nothing its paragraphs show. One that ends where a paragraph starts holds nothing of that paragraph. */
+function holdsWholeParagraphs(engine: DocxWorkerCommandEngine, { story, start, end }: YrsStoryRange): boolean {
+  const spans = engine.geometryReader.paragraphSpans(story);
+  const [first, last] = [start, end].map(({ paraId }) => spans.findIndex((span) => span.paraId === paraId)) as [number, number];
+  if (first < 0 || last < 0) return false;
+  if (start.offset > leadingBlockCount(engine.paragraphSegments(story, [first])[0] ?? [])) return false;
+  if ((end.offset === 0 && last > first) || end.offset >= spans[last]!.length) return true;
+  let at = 0;
+  return (engine.paragraphSegments(story, [last])[0] ?? []).every((segment) => {
+    at += segment.kind === 'text' ? segment.text.length : 1;
+    // A field whose result is text of the paragraph shows nothing itself.
+    return at <= end.offset || segment.kind === 'pilcrow' ||
+      (segment.kind === 'embed' && segment.embedKind === 'field' && segment.payload.resultProjection !== undefined);
+  });
+}
+
 /** `held` comes after an update of other peers: whether the selection covered something before it. */
 export function repairCommandSelection(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, held?: boolean): boolean {
   const cells = readCellSelection(engine);
@@ -1497,7 +1524,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
   }
 }
 
-const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertEquation', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
+const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertEquation', 'insertShape', 'setShape', 'moveEmbed', 'insertTable', 'convertTextToTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak', 'ensurePart', 'removePart']);
 
 /** `own` with the change that turns `before` into `after`, so that the other stops of `own` stay. */
@@ -1942,6 +1969,13 @@ function applyPreparedDocxCommand(
     ((command.kind === 'deleteBackward' || command.kind === 'deleteForward') && prepared.cellRanges !== undefined);
   if (discrete || ownStep) engine.addUndoBoundary();
   const caret = (at: YrsLoc) => publish({ anchor: at, focus: at }, true);
+  const caretInFirstCell = ({ table, createdStoryIds: [story] }: YrsTableReceipt) => {
+    const paragraph = story ? engine.paragraphs(story)[0] : undefined;
+    if (!story || !paragraph) throw new Error('Table receipt lacks cell');
+    const cell = { ...table, row: 0, column: 0 };
+    engine.setCellSelection({ anchor: cell, head: cell });
+    caret({ story, paraId: paragraph.paraId, offset: 0 });
+  };
   let replacePasteRefused: 'nothing-to-undo' | 'paste-changed' | null = null, pastedBy: string | undefined;
   let pastedOver: YrsStoryRange | null = null;
   let receipts: YrsFormatReceipt[] = [];
@@ -2105,13 +2139,7 @@ function applyPreparedDocxCommand(
         if (!receipt.range) throw new Error('Image receipt lacks range');
         caret({ story: receipt.range.story, ...receipt.range.end });
       } else if (command.kind === 'insertTable') {
-        const receipt = engine.insertTable(at, command.payload.rows, command.payload.columns, command.payload.suggesting);
-        const story = receipt.createdStoryIds[0];
-        const paragraph = story ? engine.paragraphs(story)[0] : undefined;
-        if (!story || !paragraph) throw new Error('Table receipt lacks cell');
-        const cell = { ...receipt.table, row: 0, column: 0 };
-        engine.setCellSelection({ anchor: cell, head: cell });
-        caret({ story, paraId: paragraph.paraId, offset: 0 });
+        caretInFirstCell(engine.insertTable(at, command.payload.rows, command.payload.columns, command.payload.suggesting));
       } else {
         if (command.kind === 'insertPageBreak') {
           const target = engine.insertPageBreak(at);
@@ -2122,6 +2150,19 @@ function applyPreparedDocxCommand(
           caret(engine.splitSection(at, properties, command.payload.type));
         }
       }
+      break;
+    }
+    case 'convertTextToTable': {
+      const { start, end, story } = range;
+      const spans = engine.geometryReader.paragraphSpans(story);
+      const at = spans.findIndex((span) => span.paraId === end.paraId);
+      // A selection that ends where a paragraph starts holds nothing of that paragraph.
+      const last = spans[end.offset === 0 && end.paraId !== start.paraId ? at - 1 : at];
+      if (!last) throw new Error('Selection lacks its last paragraph');
+      const { separator, columns } = command.payload;
+      const receipt = engine.textToTable(story, start.paraId, last.paraId, separator, columns);
+      state.storedMarks = null;
+      caretInFirstCell(receipt);
       break;
     }
     case 'autoFitTable':

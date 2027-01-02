@@ -199,6 +199,8 @@ export interface DocxCommandArgs {
    */
   insertEquation: { omml: string };
   insertTable: { rows: number; columns: number };
+  /** `null` opens the dialog. The separator is `paragraph`, `tab` or one character. */
+  convertTextToTable: { separator: string; columns?: number } | null;
   insertPageBreak: null;
   /** Adds an empty footnote after the selection and puts the caret in it. */
   insertFootnote: null;
@@ -291,6 +293,7 @@ export interface DocxCommandValues {
   setShape: null;
   insertEquation: null;
   insertTable: null;
+  convertTextToTable: null;
   insertPageBreak: null;
   insertFootnote: null;
   deleteFootnote: null;

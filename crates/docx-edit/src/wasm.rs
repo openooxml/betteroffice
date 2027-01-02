@@ -1763,6 +1763,24 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Replaces the paragraphs of `story` from `first_para_id` to `last_para_id` with a table: a
+    /// row for each, a cell for each stretch between separators, or with the separator
+    /// `paragraph`, a cell for each paragraph. Without `columns` (1 to 63) the longest row sets
+    /// their count. Always a plain local edit. Throws a `TableConversionRefusedError` with a
+    /// `reason`, before any write, when cells could not keep something the text holds.
+    pub fn text_to_table(
+        &self,
+        story: &str,
+        first_para_id: &str,
+        last_para_id: &str,
+        separator: &str,
+        columns: Option<u32>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .text_to_table(story, first_para_id, last_para_id, separator, columns)
+            .map_err(JsValue::from)
+    }
+
     /// Merges the rectangle the [`TableRange`] `range_json` covers into its
     /// top-left cell, whose story survives; the other cells' stories are
     /// deleted. Always a plain local edit. Errors when the range covers fewer

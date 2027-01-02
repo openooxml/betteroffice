@@ -98,6 +98,7 @@ const COMMAND_ICONS: Partial<Record<DocxCommandId, string>> = {
   insertLink: 'link',
   insertImage: 'image',
   insertTable: 'grid_on',
+  convertTextToTable: 'table',
   insertPageBreak: 'page_break',
   insertSectionBreakNextPage: 'horizontal_rule',
   insertSectionBreakContinuous: 'border_horizontal',

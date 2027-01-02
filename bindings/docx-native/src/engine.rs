@@ -4472,6 +4472,22 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "text_to_table")]
+    pub fn text_to_table(
+        &self,
+        env: Env,
+        story: String,
+        first_para_id: String,
+        last_para_id: String,
+        separator: String,
+        columns: Option<u32>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .text_to_table(&story, &first_para_id, &last_para_id, &separator, columns)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "toggle_mark")]
     pub fn toggle_mark(
         &self,

@@ -32,7 +32,7 @@ use crate::{
 
 mod convert;
 
-pub(crate) use convert::Separator;
+pub(crate) use convert::{REPLACED_BLOCKS, Separator};
 
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
@@ -1380,6 +1380,23 @@ fn covering<'a>(anchors: &'a [CellAnchor], row: usize, column: usize) -> Option<
             && anchor.column <= column
             && column < anchor.column + anchor.colspan
     })
+}
+
+fn insert_table_embed(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    at: u32,
+    data: &TableData,
+) -> MapRef {
+    let table = story.insert_embed_with_attributes(
+        txn,
+        at,
+        MapPrelim::default(),
+        insertion_attrs(None, None),
+    );
+    table.insert(txn, KIND_KEY, "table");
+    write_table(txn, &table, data);
+    table
 }
 
 fn table_at<T: ReadTxn>(txn: &T, locator: &TableLocator) -> OpResult<(TextRef, MapRef, u32)> {
@@ -2785,6 +2802,62 @@ impl EditingDoc {
         ))
     }
 
+    /// A table of equal columns with the borders, and where the file has it the style, of Table
+    /// Grid. Its cells name fresh stories the caller creates; `revision` tracks every row as
+    /// inserted.
+    fn blank_table(
+        &self,
+        used: &mut HashSet<String>,
+        base: &str,
+        (rows, columns): (usize, usize),
+        revision: Option<&Any>,
+    ) -> OpResult<TableData> {
+        let source = self.source_metadata();
+        // A copy in a document without the style, or a peer without the file, has only the borders
+        // of the cells. Row and column edits keep those in place, so a style that draws its edges
+        // differently is not taken.
+        let style = source.as_deref().and_then(|source| {
+            let id = source.table_style_named("Table Grid")?;
+            Some((source.uniform_table_edge(&id)?, id))
+        });
+        let (edge, style) = match style {
+            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
+            None => (default_edge(), None),
+        };
+        let sides = ["top", "bottom", "left", "right"];
+        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
+        let table_rows = (0..rows).map(|row| RowData {
+            tr_pr: revision
+                .map(|revision| (TR_INS.to_owned(), revision.clone()))
+                .into_iter()
+                .collect(),
+            cells: (0..columns)
+                .map(|column| CellData {
+                    tc_pr: HashMap::from([
+                        ("rowspan".to_owned(), Any::Number(1.0)),
+                        ("colspan".to_owned(), Any::Number(1.0)),
+                        ("borders".to_owned(), borders.clone()),
+                    ]),
+                    story: fresh_cell_story(used, base, row, column, self.client_id()),
+                })
+                .collect(),
+        });
+        let rows = table_rows.collect();
+        let width = (9360.0 / columns as f64).floor().max(1.0);
+        let mut tbl_pr = HashMap::from([
+            ("width".to_owned(), Any::Number(9360.0)),
+            ("widthType".to_owned(), Any::from("dxa")),
+        ]);
+        if let Some(style) = style {
+            tbl_pr.insert("styleId".to_owned(), Any::from(style));
+        }
+        Ok(TableData {
+            tbl_pr,
+            grid: vec![Any::Number(width); columns],
+            rows,
+        })
+    }
+
     /// Inserts a rectangular structural table at a story position. Each cell
     /// receives an independent one-paragraph story. In suggesting mode every
     /// row carries the same `trIns` revision, so one resolve action accepts or
@@ -2844,67 +2917,15 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let source = self.source_metadata();
-        // A copy in a document without the style, or a peer without the file, has only the borders
-        // of the cells. Row and column edits keep those in place, so a style that draws its edges
-        // differently is not taken.
-        let style = source.as_deref().and_then(|source| {
-            let id = source.table_style_named("Table Grid")?;
-            Some((source.uniform_table_edge(&id)?, id))
-        });
-        let (edge, style) = match style {
-            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
-            None => (default_edge(), None),
-        };
-        let sides = ["top", "bottom", "left", "right"];
-        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
-        let mut table_rows = Vec::with_capacity(rows as usize);
-        for row in 0..rows as usize {
-            let mut cells = Vec::with_capacity(columns as usize);
-            for column in 0..columns as usize {
-                let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
-                let tc_pr = HashMap::from([
-                    ("rowspan".to_owned(), Any::Number(1.0)),
-                    ("colspan".to_owned(), Any::Number(1.0)),
-                    ("borders".to_owned(), borders.clone()),
-                ]);
-                cells.push(CellData {
-                    tc_pr,
-                    story: story_id.clone(),
-                });
-                created_story_ids.push(story_id);
-                new_para_ids.push(para_id);
-            }
-            let mut tr_pr = HashMap::new();
-            if let Some(revision) = revision.as_ref() {
-                tr_pr.insert(TR_INS.to_owned(), revision.clone());
-            }
-            table_rows.push(RowData { tr_pr, cells });
+        let size = (rows as usize, columns as usize);
+        let data = self.blank_table(&mut used, &base, size, revision.as_ref())?;
+        for cell in data.rows.iter().flat_map(|row| &row.cells) {
+            new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, &cell.story)?);
+            created_story_ids.push(cell.story.clone());
         }
-        let width = (9360.0 / columns as f64).floor().max(1.0);
-        let mut tbl_pr = HashMap::from([
-            ("width".to_owned(), Any::Number(9360.0)),
-            ("widthType".to_owned(), Any::from("dxa")),
-        ]);
-        if let Some(style) = style {
-            tbl_pr.insert("styleId".to_owned(), Any::from(style));
-        }
-        let data = TableData {
-            tbl_pr,
-            grid: vec![Any::Number(width); columns as usize],
-            rows: table_rows,
-        };
         let ends = SuggestionEnds::at(&story, &txn, at.index, None);
-        let table = story.insert_embed_with_attributes(
-            &mut txn,
-            at.index,
-            MapPrelim::default(),
-            insertion_attrs(None, None),
-        );
+        insert_table_embed(&mut txn, &story, at.index, &data);
         ends.write(&mut txn, &story, at.index + 1);
-        table.insert(&mut txn, KIND_KEY, "table");
-        write_table(&mut txn, &table, &data);
         let mut receipt = receipt(
             locator,
             Some(&data),
@@ -6978,7 +6999,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 20] = [
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 21] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
@@ -6994,6 +7015,10 @@ mod tests {
         ("delete_table", |doc, ctx, held| doc.delete_table(ctx, held)),
         ("table_to_text", |doc, _, held| {
             doc.table_to_text(held, Separator::Paragraph, true)
+        }),
+        ("text_to_table", |doc, _, held| {
+            // The paragraph after the table.
+            doc.text_to_table(&held.story, (1, 1), Separator::Paragraph, None)
         }),
         ("merge_cells", |doc, ctx, held| {
             let second = CellLoc::new(held.story.clone(), held.table_index, 0, 1);

@@ -12,7 +12,7 @@ afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 /** The dialog as the editor shows it, with the commands it runs and what they answer. */
-function open() {
+function open(name = 'Convert Table to Text') {
   const state = { status: 'ready', view: { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1, workerSelection: null } };
   const results: (DocxCommandResult | Promise<DocxCommandResult>)[] = [];
   const execute = mock(async (_id: string, _args: unknown) => results.shift() ?? ({ ok: true, status: 'executed' } as const));
@@ -22,12 +22,13 @@ function open() {
   } as unknown as WorkerShellController;
   let show!: () => void;
   function Host() {
-    const { element, openTableToText } = useWorkerPropertyDialogs(controller, {});
-    useEffect(() => { show = openTableToText; openTableToText(); }, [openTableToText]);
+    const { element, openTableToText, openTextToTable } = useWorkerPropertyDialogs(controller, {});
+    show = name === 'Convert Table to Text' ? openTableToText : openTextToTable;
+    useEffect(() => { show(); }, []);
     return element;
   }
   const view = render(<Host />);
-  const dialog = () => view.queryByRole('dialog', { name: 'Convert Table to Text' });
+  const dialog = () => view.queryByRole('dialog', { name });
   const form = within(dialog()!);
   return { form, execute, focus, dialog,
     change: (label: string, value: string) => fireEvent.change(form.getByLabelText(label), { target: { value } }),
@@ -105,4 +106,40 @@ test('a dialog closed while its conversion runs leaves the next one open', async
   await act(async () => running.resolve({ ok: true, status: 'executed' }));
   expect(dialog()).not.toBeNull();
   expect(focus).toHaveBeenCalledTimes(1);
+});
+
+test('text to table counts the columns from the text or takes their number', async () => {
+  const { form, change, apply, execute, answer } = open('Convert Text to Table');
+  expect(form.getByLabelText('Number of columns').getAttribute('placeholder')).toBe('Automatic');
+  for (const wrong of ['0', '64', '2.5']) {
+    change('Number of columns', wrong);
+    await apply();
+    const input = form.getByLabelText('Number of columns');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe('Enter a whole number from 1 to 63.');
+  }
+  expect(execute).not.toHaveBeenCalled();
+  change('Separator', ';');
+  change('Number of columns', '3');
+  expect(form.getByLabelText('Number of columns').getAttribute('aria-describedby')).toBeNull();
+  expect(form.queryByText('Enter a whole number from 1 to 63.')).toBeNull();
+  for (const [message, text] of [
+    ['table-in-selection', 'The selected text already contains a table.'],
+    ['bookmark-in-selection', 'A bookmark starts or ends between the selected paragraphs. Convert the paragraphs before and after that place separately.'],
+    ['table-too-large', 'The table would be too large. Choose another separator or fewer columns.'],
+    ['unsupported-content', "The selection contains something that can't be converted, such as a section break."],
+    ['pending-revisions', 'The selected text has tracked changes. Accept or reject them first.'],
+    ['text-selection-required', 'Select the text to convert first.'],
+    ['partial-paragraph', 'Select whole paragraphs to convert.'],
+    ['locked-target', 'This part of the document is locked.'],
+    ['unsupported-collaboration', "This change can't be made while others can edit the document."],
+  ]) {
+    answer({ ok: false, failure: { code: 'command-failed', message: message! } });
+    await apply();
+    expect(form.getByRole('alert').textContent).toBe(text!);
+  }
+  expect(await apply()).toEqual({ separator: ';', columns: 3 });
+  expect(execute.mock.calls[0]![0]).toBe('convertTextToTable at selection');
+  cleanup();
+  expect(await open('Convert Text to Table').apply()).toEqual({ separator: 'tab' });
 });

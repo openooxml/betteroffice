@@ -114,6 +114,7 @@ export function InsertMenu({
   const hiddenToolbarUnits = useContext(ToolbarHiddenUnitsContext);
   const image = useCommandMenuItem('insertImage', 'image');
   const insertTable = useDocxCommand('insertTable');
+  const textToTable = useCommandMenuItem('convertTextToTable', 'table');
   const pageBreak = useCommandMenuItem('insertPageBreak', 'page_break');
   const nextPage = useCommandMenuItem('insertSectionBreakNextPage', 'horizontal_rule');
   const continuous = useCommandMenuItem('insertSectionBreakContinuous', 'border_horizontal');
@@ -133,6 +134,7 @@ export function InsertMenu({
         entries: [
           ...(shown('insertImage') ? [entry('insertImage')] : []),
           entry('insertTable'),
+          ...(shown('convertTextToTable') ? [entry('convertTextToTable')] : []),
           { kind: 'separator', id: 'insertMenu-separator' },
           { kind: 'submenu', id: 'insertMenu-break', label: breakLabel, entries: BREAKS.map(entry) },
           ...(['insertTOC', 'watermark'] as const).filter(shown).map(entry),
@@ -164,6 +166,7 @@ export function InsertMenu({
   const items: MenuEntry[] = [
     ...visible(image),
     tableEntry,
+    ...visible(textToTable),
     { type: 'separator' },
     {
       icon: 'page_break',

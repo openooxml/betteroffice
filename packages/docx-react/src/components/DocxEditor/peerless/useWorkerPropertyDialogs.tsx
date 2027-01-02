@@ -13,7 +13,7 @@ import { ParagraphSpacingDialog, type ParagraphSpacingData } from '../../dialogs
 import type { DocxDeferredCommand, DocxPendingCommand } from '../../../commands/createDocxCommandStore';
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
-import { TableToTextDialog } from '../../dialogs/TableConversionDialogs';
+import { TableToTextDialog, TextToTableDialog } from '../../dialogs/TableConversionDialogs';
 import { TableSortDialog } from '../../dialogs/TableSortDialog';
 import type { TableSort } from '../../../commands/tableSort';
 import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
@@ -101,8 +101,13 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
   };
   const [tableToText, setTableToText] = useState<DocxPendingCommand<'tableAction'> | null>(null);
   const openTableToText = useCallback(() => setTableToText(controller.commands.prepare('tableAction', 'selection')), [controller]);
+  const [textToTable, setTextToTable] = useState<DocxPendingCommand<'convertTextToTable'> | null>(null);
+  const openTextToTable = () => {
+    setTextToTable(controller.commands.prepare('convertTextToTable', 'selection'));
+    return { ok: true, status: 'opened' } as const;
+  };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
-  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setTableToText(null); setParagraphSpacing(null);
+  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setTableToText(null); setTextToTable(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
     [closeLink, state.view?.identity.session, state.view?.identity.incarnation, state.view?.identity.epoch]);
   const openParagraphSpacing = () => {
@@ -250,7 +255,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     removeLinkAtCaret: () => changeLinkAtCaret(null), openNotes, openImage, openImagePosition: () => openImage(true), imagePropertiesAvailable: object?.value?.kind === 'object',
     imageState, applyImageWrap, applyImageTransform,
     pageLayout: { currentProps: page.currentProps, readCurrent: page.readCurrent, onApply: page.handlePageSetupApply },
-    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort, openTableToText,
+    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort, openTableToText, openTextToTable,
     element: <>
       {page.showPageSetup && <PageSetupDialog isOpen onClose={page.close} currentProps={page.currentProps}
         unit={props.rulerUnit} onApply={page.handlePageSetupApply} />}
@@ -267,6 +272,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort} onApply={applyTableSort} />}
       {tableToText && <TableToTextDialog onClose={() => { setTableToText(null); controller.ref.focus(); }}
         onApply={(conversion) => tableToText.execute({ type: 'convertToText', ...conversion })} />}
+      {textToTable && <TextToTableDialog onClose={() => { setTextToTable(null); controller.ref.focus(); }}
+        onApply={(conversion) => textToTable.execute(conversion)} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

@@ -188,6 +188,15 @@ describe('InsertMenu', () => {
     ]);
   });
 
+  test('offers to turn selected text into a table where the editor can', async () => {
+    const { harness, trigger } = mount('menubar', { tableActions: new Set(['convertToText']) });
+    const menu = open(trigger);
+    expect(items(menu).map((item) => item.label).slice(0, 3)).toEqual(['Image', 'Table', 'Convert text to table...']);
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Convert text to table...' }));
+    await act(async () => {});
+    expect(harness.calls.map(({ id, args }) => [id, args])).toEqual([['convertTextToTable', null]]);
+  });
+
   test('inserts a table from the grid in a custom rail', async () => {
     const { harness, trigger } = mount('rail');
     const grid = openSubmenu(open(trigger), 'Table');

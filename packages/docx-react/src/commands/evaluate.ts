@@ -373,6 +373,10 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
         const spacing = value[key];
         return spacing === undefined || (finite(spacing) && spacing >= 0 && spacing <= 31680);
       });
+    case 'convertTextToTable':
+      return value === null || (isRecord(value) && cellSeparator(value.separator) &&
+        (value.columns === undefined || (Number.isInteger(value.columns) &&
+          (value.columns as number) >= 1 && (value.columns as number) <= MAX_TABLE_COLUMNS)));
     case 'insertTable':
       return (
         isRecord(value) &&
@@ -410,6 +414,11 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
 /** Whether `id` runs without arguments, so a shortcut can trigger it directly. */
 export function acceptsNullArgs(id: DocxCommandId): boolean {
   return validArgs(id, null);
+}
+
+/** Whether `value` names what stands between two cells in text. */
+function cellSeparator(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:paragraph|tab|[^\p{Cc}\p{Cs}\uFFFE\uFFFF])$/u.test(value);
 }
 
 function validTableAction(value: unknown): boolean {
@@ -468,8 +477,7 @@ function validTableAction(value: unknown): boolean {
       return finite(value.width) && value.width > 0;
     case 'convertToText':
       return (
-        typeof value.separator === 'string' &&
-        /^(?:paragraph|tab|[^\p{Cc}\p{Cs}\uFFFE\uFFFF])$/u.test(value.separator) &&
+        cellSeparator(value.separator) &&
         [undefined, true, false].includes(value.nestedTables as boolean | undefined)
       );
     case 'applyTableStyle':
@@ -695,6 +703,12 @@ function evaluate<K extends DocxCommandId>(
           (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
           suggestingGate(env),
       };
+    case 'convertTextToTable': {
+      const gate = bodyGate(env) ?? (env.tableActions ? suggestingGate(env) : 'unsupported-command') ??
+        (env.shared ? 'collaboration-unsupported' : null);
+      if (gate) return { gate };
+      return context?.hasSelection ? { gate: null } : { gate: 'selection-required', reasonKey: 'commands.reasons.textSelectionRequired' };
+    }
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':

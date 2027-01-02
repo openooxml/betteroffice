@@ -1634,6 +1634,14 @@ export class EditSession {
     table_to_text(table_json: string, separator: string, nested_tables: boolean): string;
     take_base_latin_miss(): boolean;
     /**
+     * Replaces the paragraphs of `story` from `first_para_id` to `last_para_id` with a table: a
+     * row for each, a cell for each stretch between separators, or with the separator
+     * `paragraph`, a cell for each paragraph. Without `columns` (1 to 63) the longest row sets
+     * their count. Always a plain local edit. Throws a `TableConversionRefusedError` with a
+     * `reason`, before any write, when cells could not keep something the text holds.
+     */
+    text_to_table(story: string, first_para_id: string, last_para_id: string, separator: string, columns?: number | null): string;
+    /**
      * Applies one run mark over `[start, end)`. `mark_json`:
      * `{"type":"bold"|"italic"|"underline"|"strike"|"superscript"|"subscript"} |
      * {"type":"fontFamily"|"color","value":string} |
@@ -2333,6 +2341,7 @@ export interface InitOutput {
     readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_table_to_text: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
+    readonly editsession_text_to_table: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_track_undo: (a: number) => void;
     readonly editsession_unavailable_tables_from: (a: number, b: number, c: number) => [number, number, number, number];

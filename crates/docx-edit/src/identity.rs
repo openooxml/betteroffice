@@ -2978,6 +2978,8 @@ struct Pilcrow {
     allocated: Option<String>,
     source: Option<String>,
     synthetic: bool,
+    /// It stands in the place of other blocks, whose bookmarks are its own now.
+    replaces: bool,
     /// The paragraph holds text or inline content, not only block embeds.
     content: bool,
 }
@@ -2990,6 +2992,7 @@ impl Pilcrow {
             allocated: valid(map_string(&map, txn, OOXML_PARA_ID)),
             source: valid(map_string(&map, txn, SOURCE_PARA_ID)),
             synthetic: map_string(&map, txn, PARA_ORIGIN).as_deref() == Some(SYNTHETIC),
+            replaces: map.contains_key(txn, crate::ops::table::REPLACED_BLOCKS),
             content: false,
             map,
         }
@@ -3112,6 +3115,7 @@ struct HookedPilcrow {
     allocated: Option<String>,
     source: Option<String>,
     synthetic: bool,
+    replaces: bool,
     content: bool,
 }
 
@@ -3124,6 +3128,7 @@ impl HookedPilcrow {
             allocated: pilcrow.allocated,
             source: pilcrow.source,
             synthetic: pilcrow.synthetic,
+            replaces: pilcrow.replaces,
             content: pilcrow.content,
         }
     }
@@ -3136,6 +3141,7 @@ impl HookedPilcrow {
             allocated: self.allocated,
             source: self.source,
             synthetic: self.synthetic,
+            replaces: self.replaces,
             content: self.content,
         })
     }
@@ -8526,6 +8532,7 @@ fn spliced_part_with<'a>(
         .filter_map(|unit| unit.key.as_deref())
         .collect();
     let synthetic = |key: &str| by_key.get(key).is_some_and(|pilcrow| pilcrow.synthetic);
+    let replaces = |key: &str| by_key.get(key).is_some_and(|pilcrow| pilcrow.replaces);
     let mut paragraphs = Vec::new();
     let mut changed = Vec::new();
     let mut section_only = Vec::new();
@@ -8665,7 +8672,8 @@ fn spliced_part_with<'a>(
                     anchor = Some(ordinal);
                     continue;
                 }
-                if source.view_of(key).is_some() {
+                // A splice leaves the bookmarks around a removed line where they stood.
+                if source.view_of(key).is_some() || replaces(key) {
                     return None;
                 }
                 // The first part of a paragraph that closes a section, split since. It and the new

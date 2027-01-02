@@ -49,6 +49,23 @@ test('worker table insertion submits dimensions through the shared tail', async 
   expect(flush).not.toHaveBeenCalled();
 });
 
+test('text to table opens its dialog without arguments and submits the separator with them', async () => {
+  const { controller, submit, read } = toolbarFixture();
+  const { store } = controller.commands;
+  const perform = mock(async () => ({ ok: true, status: 'opened' }) as const);
+  controller.update({ read: read as never, focus() {}, zoom: 1, perform } as never);
+  expect(await store.execute('convertTextToTable', null)).toMatchObject({ ok: true, status: 'opened' });
+  expect(perform).toHaveBeenCalledTimes(1);
+  expect(submit).not.toHaveBeenCalled();
+  for (const conversion of [{ separator: 'tab' }, { separator: ';', columns: 3 }]) {
+    expect(await store.execute('convertTextToTable', conversion)).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'convertTextToTable', payload: conversion });
+  }
+  for (const conversion of [{ separator: '' }, { separator: ';;' }, { separator: ';', columns: 0 }, { separator: ';', columns: 64 }]) {
+    expect(store.getState('convertTextToTable', conversion)).toMatchObject({ disabledReason: { code: 'invalid-arguments' } });
+  }
+});
+
 test('worker insertion gates include nested body stories and reject note stories', () => {
   const { controller, viewStore, selection } = toolbarFixture();
   for (const story of ['body:t0:r0c0', 'fn:1']) {

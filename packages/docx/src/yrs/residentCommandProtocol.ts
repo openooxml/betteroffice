@@ -466,6 +466,11 @@ export interface DocxCommandPayloads {
    * between them. `nestedTables` also unrolls the tables inside cells, which a separator character always does.
    */
   convertTableToText: DocxSelectionIntent & { separator: string; nestedTables?: boolean };
+  /**
+   * Replaces the selected paragraphs with a table: a row for each, a cell for each stretch between separators
+   * (`tab` or one character), or with `paragraph`, a cell for each paragraph. Without `columns` the longest row sets their count.
+   */
+  convertTextToTable: DocxSelectionIntent & { separator: string; columns?: number };
   mergeTableCells: DocxSelectionIntent;
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };

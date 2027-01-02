@@ -306,6 +306,7 @@ export declare class EditSession {
   style_cant_split(tableJson: string, firstRow: number, lastRow: number): string
   table_payload(story: string, tableIndex: number): string | undefined
   table_to_text(tableJson: string, separator: string, nestedTables: boolean): string
+  text_to_table(story: string, firstParaId: string, lastParaId: string, separator: string, columns?: number | undefined | null): string
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
   undo_capture_mode(): string

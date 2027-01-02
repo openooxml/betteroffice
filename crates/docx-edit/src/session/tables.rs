@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::args::{edit_ctx, loc_index, parse_any_object, writable_story};
+use super::args::{edit_ctx, find_para_span, loc_index, parse_any_object, writable_story};
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::{
     CellLoc, EditCtx, EditingDoc, LaidOutTable, Position, RowFormat, TableLocator, TableRange,
@@ -19,6 +19,12 @@ fn laid_out_json<T: serde::Serialize>(
     serde_json::to_string(&known)
         .map(Some)
         .map_err(EngineError::message)
+}
+
+fn parse_separator(separator: &str) -> EngineResult<crate::ops::table::Separator> {
+    crate::ops::table::Separator::parse(separator).ok_or_else(|| {
+        EngineError::message("the separator must be `paragraph`, `tab` or one character")
+    })
 }
 
 impl EditSessionCore {
@@ -149,13 +155,28 @@ impl EditSessionCore {
         nested_tables: bool,
     ) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
-        let separator = crate::ops::table::Separator::parse(separator).ok_or_else(|| {
-            EngineError::message("the separator must be `paragraph`, `tab` or one character")
-        })?;
+        let separator = parse_separator(separator)?;
         let receipt = self
             .engine
             .doc()
             .table_to_text(&table, separator, nested_tables)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn text_to_table(
+        &self,
+        story: &str,
+        first_para_id: &str,
+        last_para_id: &str,
+        separator: &str,
+        columns: Option<u32>,
+    ) -> EngineResult<String> {
+        let separator = parse_separator(separator)?;
+        let doc = self.engine.doc();
+        let first = find_para_span(doc, story, first_para_id)?.start;
+        let last = find_para_span(doc, story, last_para_id)?.pilcrow;
+        let columns = columns.map(|columns| columns as usize);
+        let receipt = doc.text_to_table(story, (first, last), separator, columns)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
