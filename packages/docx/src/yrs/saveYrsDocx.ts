@@ -1,3 +1,4 @@
+import { sha256 } from '../../../../shared/sha256';
 import { DocxSectionError, sectionPropertiesEqual } from './sections';
 import { preloadOpcWasm, rezipContainer, unzipContainer } from '../docx/wasm';
 /** Session save that reports where each saved paragraph can be found after reopening. */
@@ -719,7 +720,7 @@ async function sectionSavePlan(
   if (legacy) return ordinary('Cannot safely compose section patches with legacy section properties');
   if (edits.length === 0) return undefined;
   if (!(bytes instanceof Uint8Array)) return ordinary('Section source part is unavailable');
-  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
+  const digest = await sha256(Uint8Array.from(bytes).buffer);
   const knownParts = new Set([part, ...capture.identities.paragraphs.flatMap(identity => identity.source ? [identity.source.partUri.replace(/^\//, '')] : []), ...plannedSplices.map(part => part.part)]);
   const onlySections = capture.identities.paragraphs.every(identity => !identity.session || identity.source !== null || identity.origin === 'synthetic') && sectionSaveMetadata(source) === sectionSaveMetadata(output) && capture.plan.assignments.length === 0 && capture.plan.patchedParts.every(part => part.paraIds.length === 0) && [...knownParts].every(path => {
     if (capture.plan.patchedParts.some(part => part.part === path)) return true;
@@ -730,7 +731,7 @@ async function sectionSavePlan(
     const paragraph = sourcePositions.get(edit);
     return paragraph === undefined ? edit : { paragraph, donor: edit.donor, properties: edit.properties };
   }) : edits;
-  return { plan: { onlySections, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''), edits: placed }, lossy: lossy(), strict: structural && !contiguous && edits.some(edit => edit.paragraph !== null) };
+  return { plan: { onlySections, sha256: digest, edits: placed }, lossy: lossy(), strict: structural && !contiguous && edits.some(edit => edit.paragraph !== null) };
 }
 
 interface SectionBeside { opened: SectionProperties | undefined; now: SectionProperties | undefined }
@@ -901,7 +902,7 @@ export async function writeSessionSaveInternal(
     ];
     let touched: TouchedParts = [];
     if (own || (sectionEdits && openedBuffer)) touched = inSource;
-    else if (files.size && files.has((await fileDigest(originalBuffer)) ?? '')) {
+    else if (files.size && files.has(await fileDigest(originalBuffer))) {
       await preloadOpcWasm();
       touched = touchedInWritten(inSource, originalBuffer, capture.identities, openedBuffer);
     }
@@ -1263,7 +1264,6 @@ export async function saveYrsDocx(
   const corrected = correctedHeadersFooters(file, named ?? new Set(), changes?.removed, options.commentDeletion ? null : changes?.lacking);
   if (corrected.missing) console.warn('Saved without an added header or footer whose part is missing');
   if (corrected.file === file) return saved;
-  const digest = await fileDigest(corrected.file);
-  if (digest) writtenFiles(session).add(digest);
+  writtenFiles(session).add(await fileDigest(corrected.file));
   return { ...saved, bytes: new Uint8Array(corrected.file) };
 }

@@ -1,3 +1,4 @@
+import { randomId } from '../../../../../../shared/randomId';
 import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
 import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
 import { en } from '@betteroffice/docx-i18n/en';
@@ -1695,7 +1696,7 @@ export function createPeerlessShellController(initial: Options) {
           (session.story === 'body' || session.story.startsWith('body:')))?.session;
         const intent: ProposalIntent = { kind: 'propose', payload: {
           expectVersion: identities.version,
-          proposals: [{ id: crypto.randomUUID(), paragraph: { kind: 'session', sessionId: identities.value.sessionId,
+          proposals: [{ id: randomId(), paragraph: { kind: 'session', sessionId: identities.value.sessionId,
             story: paragraph?.story ?? 'body', paraId: captured.paraId },
           suggest: { author: captured.author, date: new Date().toISOString() },
           ...(captured.search ? { op: 'replaceText', search: captured.search, replaceWith: captured.replaceWith }

@@ -8,6 +8,7 @@
  * @public
  */
 
+import { sha256 } from '../../../../shared/sha256';
 import type { HeaderFooter } from '../types/content';
 import type { Document } from '../types/document';
 import { xmlText } from '../utils/xmlText';
@@ -98,9 +99,8 @@ async function repackModel(
   let matches = false;
   if (sourceCopy) {
     await Promise.all([preloadOpcWasm(), preloadParseWasm()]);
-    const digest = await crypto.subtle.digest('SHA-256', sourceCopy);
     determinism = {
-      seed: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+      seed: await sha256(sourceCopy),
       now: new Date().toISOString(),
     };
     matches = modelMatchesSource(doc, sourceCopy, determinism);

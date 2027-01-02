@@ -73,8 +73,10 @@ export function useHyperlinkActions({
     window.open(href, '_blank', 'noopener,noreferrer');
   }, []);
 
-  const handleHyperlinkPopupCopy = useCallback((href: string) => {
-    navigator.clipboard.writeText(href).catch(() => {
+  const handleHyperlinkPopupCopy = useCallback(async (href: string) => {
+    try {
+      await navigator.clipboard.writeText(href);
+    } catch {
       // Fallback for browsers without async clipboard (older Safari, embedded webviews)
       const textarea = document.createElement('textarea');
       textarea.value = href;
@@ -84,7 +86,7 @@ export function useHyperlinkActions({
       textarea.select();
       document.execCommand('copy');
       document.body.removeChild(textarea);
-    });
+    }
   }, []);
 
   const handleHyperlinkPopupEdit = useCallback(

@@ -18,6 +18,7 @@ import {
   type RecentFile,
 } from "./bridge";
 import { t } from "./i18n";
+import { randomId } from "../../../shared/randomId";
 import { SessionRevision } from "./session";
 import type { EditorApi, PreparedFile, Room } from "./Editor";
 
@@ -218,7 +219,7 @@ export function App() {
           format
         );
         if (request !== sequence.current) return;
-        const next = { key: crypto.randomUUID(), file, prepared, revision: new SessionRevision(), api: null };
+        const next = { key: randomId(), file, prepared, revision: new SessionRevision(), api: null };
         if (workerDocx) {
           const loading = { session: next, request, previous, checkpoint };
           pendingRef.current = loading;
@@ -353,7 +354,7 @@ export function App() {
       } else {
         const url = URL.createObjectURL(file);
         try {
-          await open({ id: crypto.randomUUID(), name: file.name, url });
+          await open({ id: randomId(), name: file.name, url });
         } finally {
           URL.revokeObjectURL(url);
         }

@@ -1,3 +1,4 @@
+import { randomId } from '../../../shared/randomId';
 import { engines } from '#agents-engines';
 import type { BlockContent } from '@betteroffice/docx/types/document';
 import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxMarkdownOptions, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
@@ -313,9 +314,9 @@ export class DocxAgentDocument {
   private readonly cursors = new Map<string, { epoch: number; signature: string; paragraph: number; offset: number }>();
   private readonly unsubscribe: () => void;
   private readonly unsubscribeProposals: () => void;
-  private readonly prefix = crypto.randomUUID().slice(0, 8);
+  private readonly prefix = randomId().slice(0, 8);
   /** For the ids that are stored in the document, which others may hold too. */
-  private readonly proposalPrefix = crypto.randomUUID();
+  private readonly proposalPrefix = randomId();
   private nextRef = 1;
   private nextProposal = 1;
   private nextCursor = 1;

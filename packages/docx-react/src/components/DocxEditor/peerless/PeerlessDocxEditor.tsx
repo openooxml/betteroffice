@@ -1,3 +1,4 @@
+import { randomId } from '../../../../../../shared/randomId';
 import { DocxSourceWorkerClient as ResidentEngineWorkerClient, takePreloadedDocxSourceWorker as takePreloadedResidentEngineWorker } from '@betteroffice/docx/worker';
 import { useWorkerHeaderFooterEditing } from '../hooks/useHeaderFooterEditing';
 import { InlineHeaderFooterEditor } from '../../InlineHeaderFooterEditor';
@@ -156,7 +157,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const parsedDocument = documentBuffer ? null : replaced ? replacement.parsed : props.document;
   const hasSource = !!(documentBuffer || parsedDocument);
   const workerCollaboration = useWorkerCollaboration(props.collaboration, documentBuffer ?? parsedDocument);
-  const sourceKey = useMemo(() => crypto.randomUUID(), [documentBuffer, parsedDocument]);
+  const sourceKey = useMemo(() => randomId(), [documentBuffer, parsedDocument]);
   const openedSource = useRef(sourceKey);
   const loadRequest = useRef<{ input: DocxInput | ParsedDocument; resolve(): void; reject(error: Error): void } | null>(null);
   const load = useCallback((input: DocxInput | null, parsed: ParsedDocument | null) => {
@@ -656,7 +657,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     }
     releaseResident.current?.();
     const client = (resume ? null : takePreloadedResidentEngineWorker()) ?? new ResidentEngineWorkerClient();
-    if (!resume) openedAs.current = { generation: crypto.randomUUID() };
+    if (!resume) openedAs.current = { generation: randomId() };
     const collaboration = workerCollaboration.begin(client);
     worker.current = client;
     const stopFonts = client.onFontEnvironment(event => {
@@ -856,7 +857,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       // Pictures still decoding follow the first frame, so they never hold the document back.
       const hostImages = svgImages.take();
       const initial = await client.commandInit({
-        session: resume?.session ?? crypto.randomUUID(), incarnation: resume?.incarnation ?? 1, epoch: resume?.epoch ?? 1,
+        session: resume?.session ?? randomId(), incarnation: resume?.incarnation ?? 1, epoch: resume?.epoch ?? 1,
         ...(resume ? { version: resume.checkpoint?.version ?? 0, throughSeq: resume.checkpoint?.throughSeq ?? 0,
           refusedSeqs: resume.refusedSeqs, replayAppliedSeqs: resume.replayAppliedSeqs, replayNoopSeqs: resume.replayNoopSeqs,
           lostVersion: resume.lostVersion,

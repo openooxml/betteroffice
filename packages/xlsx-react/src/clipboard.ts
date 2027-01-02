@@ -1,3 +1,4 @@
+import { randomId } from '../../../shared/randomId';
 import { fromTsv, toTsv } from '@betteroffice/xlsx';
 import { pasteInput } from '../../../shared/office-session/xlsxClipboard';
 import type { CellInputEdit, CellPoint, CellRange, XlsxEditStep, XlsxRangeTarget } from '@betteroffice/xlsx';
@@ -194,7 +195,7 @@ export class CellClipboard {
 }
 
 export function newClipboardMarker(): string {
-  return `betteroffice-${crypto.randomUUID()}`;
+  return `betteroffice-${randomId()}`;
 }
 
 export function clipboardMarker(token: Pick<Token, 'marker'>, text = ''): Blob {
@@ -245,9 +246,15 @@ export async function readCellPaste(data: Pick<DataTransfer, 'types' | 'getData'
   return { text, html };
 }
 
+/** The async clipboard, refused like a denied one where the page has none, as without a secure context. */
+export function asyncClipboard(): Clipboard {
+  if (!navigator.clipboard) throw new DOMException('Clipboard unavailable', 'NotAllowedError');
+  return navigator.clipboard;
+}
+
 /** What the clipboard holds: cells as text, or a picture when there is no text beside it. */
 export async function readCellClipboard(): Promise<{ text: string; html?: string | null; picture?: Blob }> {
-  const reading = navigator.clipboard.readText().then(validateClipboardText);
+  const reading = asyncClipboard().readText().then(validateClipboardText);
   void reading.catch(() => {});
   if (typeof navigator.clipboard.read !== 'function') return { text: await reading };
   let blob: Blob | null = null;

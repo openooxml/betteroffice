@@ -89,3 +89,9 @@ test('without Web Crypto a prepared copy opens by hashing it', async () => {
   prepared[10] ^= 1;
   expect((await opened(prepared)).package).toBe((await opened(prepared.slice())).package);
 });
+
+test('without SubtleCrypto an edit saves the same file', async () => {
+  const expected = await opened(DOCX);
+  Object.defineProperty(globalThis, 'crypto', { value: { getRandomValues: crypto.getRandomValues.bind(crypto) }, configurable: true });
+  expect(await opened(DOCX)).toEqual(expected);
+});

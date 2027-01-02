@@ -1,3 +1,4 @@
+import { sha256 } from '../../../../shared/sha256';
 import { engineProgress } from '../utils/engineProgress';
 import type { BlockContent, Document, Hyperlink, Image, Run } from '../types/document';
 import { visitTrackedControlContent, visitWrittenRuns } from '../utils/trackedControlContent';
@@ -28,11 +29,6 @@ function withStatedEvenPages({ document, settings }: Document['package']): Docum
   };
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 export async function writeDocumentWithRustOrdinals(
   document: Document,
   originalBuffer: ArrayBuffer,
@@ -58,7 +54,7 @@ export async function writeDocumentWithRustOrdinals(
   const fixed =
     determinism ??
     ({
-      seed: await sha256Hex(new Uint8Array(originalBuffer)),
+      seed: await sha256(originalBuffer),
       now: new Date().toISOString(),
     } satisfies RustSaveDeterminism);
   validateDeterminism(fixed);
