@@ -108,19 +108,18 @@ if (out) {
   mock.module('../../packages/docx/src/docx/sessionRevisionIds', () => ({
     isSessionRevisionInfo,
     markRevisionInfo,
-    withSessionRevisionIds<T>(tree: object, write: () => T): T {
-      if (!('determinism' in tree)) return withSessionRevisionIds(tree, write);
+    withSessionRevisionIds<T>(tree: object, write: () => T, kept?: () => string[]): T {
+      if (!('determinism' in tree)) return withSessionRevisionIds(tree, write, kept);
       const { sites, reservations, used, max, outOfRange, skippedViews } = inspect(tree);
-      if (!sites.length) return withSessionRevisionIds(tree, write);
+      if (!sites.length) return withSessionRevisionIds(tree, write, kept);
 
       const request = JSON.stringify(tree);
-      const wire = withSessionRevisionIds(tree, write);
-      if (typeof wire !== 'string') throw new Error('S13 revision ID recording requires a JSON wire');
-      const parsed: unknown = JSON.parse(wire);
-      const hasOrdinals =
-        Array.isArray(parsed) && parsed.length === 2 &&
-        parsed[0] !== null && typeof parsed[0] === 'object' && !Array.isArray(parsed[0]);
-      const assigned: unknown = hasOrdinals ? parsed[0] : parsed;
+      let wire = '';
+      const written = withSessionRevisionIds(tree, () => {
+        wire = JSON.stringify(tree);
+        return write();
+      }, kept);
+      const assigned: unknown = JSON.parse(wire);
       const assignedSites = sites.map(({ path, placeholder }) => {
         const site = pointer(path);
         let id = assigned;
@@ -139,12 +138,12 @@ if (out) {
       writeFileSync(
         join(out, `${current?.name ?? 'save'}-${token}.json`),
         JSON.stringify({
-          document, request, session, wire: hasOrdinals ? JSON.stringify(assigned) : wire,
+          document, request, session, wire,
           sites: assignedSites, reservations, used, max, outOfRange, skippedViews,
         })
       );
       if (current) current.count += 1;
-      return wire;
+      return written;
     },
   }));
 }

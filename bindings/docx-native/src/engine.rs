@@ -5041,6 +5041,18 @@ pub fn write_docx_s13_wasm_with_warnings(
         .and_then(|bytes| byte_result(env, bytes))
 }
 
+#[napi(catch_unwind, js_name = "write_docx_s13_message")]
+pub fn write_docx_s13_message(
+    env: Env,
+    message: Uint8Array,
+    original_docx: Uint8Array,
+) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
+    docx_engine::write_docx_s13_message(&message, &original_docx)
+        .map_err(|error| map_error(env, error))
+        .and_then(|bytes| byte_result(env, bytes))
+}
+
 #[napi(catch_unwind, js_name = "decodeTiffPng")]
 pub fn decode_tiff_png(env: Env, data: Uint8Array) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);

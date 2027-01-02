@@ -1504,8 +1504,7 @@ impl SourceMetadata {
             .into_iter()
             .map(|(id, style)| {
                 let p_pr = field(Some(style), "pPr")
-                    .cloned()
-                    .map(serde_json::from_value)
+                    .map(docx_parse::json::read_model_tree)
                     .transpose()
                     .ok()?;
                 Some((
@@ -9561,7 +9560,7 @@ fn resolve_seed_font_names(value: &mut Value, theme: &docx_parse::Theme) {
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `None` when
 /// `field_json` is not a complex field.
 pub fn field_run_digest(field_json: &str) -> Option<String> {
-    let complex: docx_parse::ComplexField = serde_json::from_str(field_json).ok()?;
+    let complex: docx_parse::ComplexField = docx_parse::json::read_model(field_json).ok()?;
     Some(docx_parse::field_run_digest(&complex))
 }
 
@@ -9572,7 +9571,7 @@ fn kept_run_digest(value: &Value) -> Option<String> {
     {
         return None;
     }
-    let complex: docx_parse::ComplexField = serde_json::from_value(value.clone()).ok()?;
+    let complex: docx_parse::ComplexField = docx_parse::json::read_model_tree(value).ok()?;
     Some(docx_parse::field_run_digest(&complex))
 }
 

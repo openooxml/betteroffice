@@ -4,7 +4,6 @@ use docx_parse::formatting::TextFormatting;
 use docx_parse::inline::{Hyperlink, InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::theme::{Theme, resolve_theme_font_ref};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::paragraph::{good, same_option, set};
@@ -58,7 +57,7 @@ const BOOLEAN_MARKS: &[&str] = &[
 type Properties = Map<String, Value>;
 pub(super) type SourceRun<'a> = (String, Option<&'a TextFormatting>);
 
-#[derive(Deserialize)]
+#[derive(hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct OriginalBoundary {
     text: String,

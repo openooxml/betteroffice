@@ -29,6 +29,7 @@ type ParseExports = Pick<
   | 'serialize_docx_s12'
   | 'write_docx_s13_wasm'
   | 'write_docx_s13_wasm_with_warnings'
+  | 'write_docx_s13_message'
 >;
 
 function parserGlue(): ParseExports {
@@ -84,11 +85,27 @@ export function writeDocxS13Wire(requestJson: string, originalDocx: Uint8Array):
   return parserGlue().write_docx_s13_wasm(requestJson, originalDocx);
 }
 
+/** Whether the engine reads messages: a native one of another version may know only JSON. */
+export function takesSaveMessages(): boolean {
+  return typeof parserGlue().write_docx_s13_message === 'function';
+}
+
+/** Saves a request as `writeSaveMessage` writes it. */
+export function writeDocxS13MessageWire(
+  message: Uint8Array,
+  originalDocx: Uint8Array
+): { bytes: Uint8Array; warnings: string[] } {
+  return unframedSave(parserGlue().write_docx_s13_message(message, originalDocx));
+}
+
 export function writeDocxS13WithWarningsWire(
   requestJson: string,
   originalDocx: Uint8Array
 ): { bytes: Uint8Array; warnings: string[] } {
-  const framed = parserGlue().write_docx_s13_wasm_with_warnings(requestJson, originalDocx);
+  return unframedSave(parserGlue().write_docx_s13_wasm_with_warnings(requestJson, originalDocx));
+}
+
+function unframedSave(framed: Uint8Array): { bytes: Uint8Array; warnings: string[] } {
   if (framed.byteLength < 8) throw new Error('Rust save response is truncated');
   const warningsLength = Number(
     new DataView(framed.buffer, framed.byteOffset, framed.byteLength).getBigUint64(0, true)

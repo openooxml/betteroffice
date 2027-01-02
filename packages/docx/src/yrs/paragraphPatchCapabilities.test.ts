@@ -96,7 +96,7 @@ for (const version of [undefined, null, 0, 2]) {
     const preloadParser = spyOn(parseWasm, 'preloadParseWasm').mockResolvedValue(undefined);
     const preloadOpc = spyOn(opcWasm, 'preloadOpcWasm').mockResolvedValue(undefined);
     const capability = spyOn(parseWasm, 'paragraphPatchWriterVersionWire').mockReturnValue(version);
-    const writer = spyOn(parseWasm, 'writeDocxS13WithWarningsWire');
+    const writer = spyOn(parseWasm, 'writeDocxS13MessageWire');
     try {
       await expect(writeDocumentWithRust(
         {} as Document,

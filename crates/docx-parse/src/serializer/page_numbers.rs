@@ -8,20 +8,25 @@ use super::splice::paragraph_span;
 use super::xml_writer::escape_xml;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
+crate::json::pairs! { NumbersList of NumbersPair (u32, Vec<S13PageNumber>) }
+
 /// The paragraphs of a source part in which an update of page numbers is all that changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13PageNumbers {
     pub part: String,
     /// Lowercase hex SHA-256 of the source part the ordinals address.
     pub sha256: String,
     /// The page references of each paragraph by its ordinal, in ascending order.
+    #[hyperfly(via = "NumbersList")]
     pub paragraphs: Vec<(u32, Vec<S13PageNumber>)>,
 }
 
 /// A page reference: its field code, whether it is locked, the text it shows in the source and the
 /// text it is to show.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13PageNumber {
     pub code: String,

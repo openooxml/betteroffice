@@ -116,7 +116,7 @@ it('warms the resident writer with a separate edited document and preserves the 
   const history = toBytes(JSON.stringify({ undo: opened.raw.can_undo(), redo: opened.raw.can_redo() }));
   const materialize = spyOn(opened.raw, 'materialize_docx');
   const recordIds = spyOn(opened.raw, 'record_saved_paragraph_ids');
-  const writer = spyOn(parseWasm, 'writeDocxS13WithWarningsWire');
+  const writer = spyOn(parseWasm, 'writeDocxS13MessageWire');
   const create = spyOn(editWasm, 'createEditSession');
   const heapLimit = spyOn(editWasm, 'setEditWasmHeapLimit');
   const mutations = spyOn(opened.session, 'insertText');
@@ -127,7 +127,7 @@ it('warms the resident writer with a separate edited document and preserves the 
     expect(create).toHaveBeenCalledTimes(1);
     expect(heapLimit).not.toHaveBeenCalled();
     expect(writer).toHaveBeenCalledTimes(1);
-    expect(writer.mock.calls[0]![0]).toContain('warm');
+    expect(new TextDecoder().decode(writer.mock.calls[0]![0])).toContain('warm');
     expect(opened.raw.encode_state()).toEqual(state);
     expect(opened.raw.encode_state_vector()).toEqual(vector);
     expect(toBytes(opened.raw.paragraph_identities())).toEqual(identities);
@@ -152,7 +152,7 @@ it('warms the resident writer with a separate edited document and preserves the 
 it('disposes the synthetic session when a save warmup phase is cancelled', async () => {
   const original = editWasm.createEditSession;
   const create = spyOn(editWasm, 'createEditSession');
-  const writer = spyOn(parseWasm, 'writeDocxS13WithWarningsWire');
+  const writer = spyOn(parseWasm, 'writeDocxS13MessageWire');
   let restoreFree: (() => void) | undefined;
   let frees = 0;
   let phases = 0;

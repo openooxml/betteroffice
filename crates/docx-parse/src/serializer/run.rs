@@ -936,12 +936,11 @@ pub fn serialize_shape_content(
                 .start_element("wps:txbx")
                 .start_element("w:txbxContent");
             for value in &text_body.content {
-                let block: BlockContent =
-                    serde::Deserialize::deserialize(value).map_err(|error| {
-                        ParseError::Canonical(format!(
-                            "shape text body contains an invalid block: {error}"
-                        ))
-                    })?;
+                let block: BlockContent = crate::json::read_model_tree(value).map_err(|error| {
+                    ParseError::Canonical(format!(
+                        "shape text body contains an invalid block: {error}"
+                    ))
+                })?;
                 let block = super::sdt::serialize_block_content(&block, context)?;
                 append_generated(&mut graphic, &block);
             }

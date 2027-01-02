@@ -694,7 +694,7 @@ pub(crate) mod numbering {
         deserializer: D,
     ) -> Result<Arc<docx_parse::NumberingMap>, D::Error> {
         Ok(Arc::new(docx_parse::NumberingMap {
-            definitions: Deserialize::deserialize(deserializer)?,
+            definitions: docx_parse::json::by_message(deserializer)?,
         }))
     }
 }

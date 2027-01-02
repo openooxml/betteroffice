@@ -27,6 +27,7 @@ test-support = []
 metafile = ["dep:ooxml-metafile"]
 
 [dependencies]
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive", "indexmap", "serde_json"] }
 base64 = "0.22"
 docx-layout = { workspace = true, optional = true }
 ooxml-opc.workspace = true

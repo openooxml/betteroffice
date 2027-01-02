@@ -76,7 +76,7 @@ impl EditingDoc {
                     .as_object_mut()
                     .unwrap()
                     .extend(section.authored.as_object().unwrap().clone());
-                serde_json::from_value(value).map_err(|error| error.to_string())
+                docx_parse::json::read_model_tree(&value).map_err(|error| error.to_string())
             })
             .collect::<Result<_, _>>()?;
         docx_parse::section::apply_section_inheritance(&mut resolved);

@@ -81,7 +81,9 @@ const COMMENTS_IDS_CONTENT_TYPE: &str =
 const COMMENTS_EXTENSIBLE_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+crate::json::pairs! { StoryList of StoryPair (String, HeaderFooter) }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SaveOptions {
     #[serde(default = "default_true")]
@@ -99,7 +101,7 @@ impl Default for S13SaveOptions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SelectiveSave {
     #[serde(default)]
@@ -112,7 +114,7 @@ pub struct S13SelectiveSave {
 }
 
 /// Main-document body paragraphs to replace, guarded by the digest of the part they address.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraphs {
     /// Lowercase hex SHA-256 of the source main document part.
@@ -123,21 +125,23 @@ pub struct S13SourceParagraphs {
 /// A `w:p` at `path` (element-child ordinals from the part's root element) whose content is
 /// written from the model paragraph at body block `block`, which must be the story block at that
 /// path. The source start tag and `w:pPr` are kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SourceParagraph {
     pub path: Vec<u32>,
     pub block: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SaveRequest {
     pub determinism: SerializerDeterminism,
     pub document: DocumentBody,
     #[serde(default)]
+    #[hyperfly(via = "StoryList")]
     pub header_entries: Vec<(String, HeaderFooter)>,
     #[serde(default)]
+    #[hyperfly(via = "StoryList")]
     pub footer_entries: Vec<(String, HeaderFooter)>,
     #[serde(default)]
     pub footnotes: Vec<Note>,
@@ -148,6 +152,7 @@ pub struct S13SaveRequest {
     #[serde(default)]
     pub endnote_separators: Vec<Note>,
     #[serde(default)]
+    #[hyperfly(via = "crate::relationships::RelationshipList")]
     pub relationship_entries: Vec<(String, Relationship)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub numbering: Option<NumberingDefinitions>,
@@ -159,23 +164,39 @@ pub struct S13SaveRequest {
     pub paragraph_ids: Option<S13ParagraphIds>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
-struct BodySourceOrdinals {
+pub(super) struct BodySourceOrdinals {
     part: String,
     package_sha256: String,
     ordinals: Vec<Option<u32>>,
 }
 
 /// What a save is written from; the editor sends the parts behind the request only where it has them.
-#[derive(Deserialize)]
-struct SaveWire(
-    S13SaveRequest,
-    #[serde(default)] Option<BodySourceOrdinals>,
+pub(super) struct SaveWire(
+    pub(super) S13SaveRequest,
+    pub(super) Option<BodySourceOrdinals>,
     /// How the document was opened; see [`crate::xml::read_fields_in_changes`].
-    #[serde(default)]
-    bool,
+    pub(super) bool,
 );
+
+impl SaveWire {
+    fn read(wire: &serde_json::Value) -> serde_json::Result<Self> {
+        let wire = wire.as_array().filter(|wire| wire.len() <= 3);
+        let Some((request, rest)) = wire.and_then(|wire| wire.split_first()) else {
+            return Err(serde::de::Error::custom(
+                "a save is a request, ordinals and a flag",
+            ));
+        };
+        let ordinals = rest.first().filter(|ordinals| !ordinals.is_null());
+        let fields = rest.get(1).map(crate::json::read_model_tree).transpose()?;
+        Ok(Self(
+            crate::json::read_model_tree(request)?,
+            ordinals.map(crate::json::read_model_tree).transpose()?,
+            fields.unwrap_or_default(),
+        ))
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -328,18 +349,40 @@ pub(crate) fn write_json_with_report(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<(Vec<u8>, S13SaveReport), String> {
+    write_with_report(original_docx, 0, |depth| {
+        if request_json.trim_start().starts_with('[') {
+            crate::json::reparse_scanned_model(request_json, depth).and_then(|wire| {
+                SaveWire::read(&wire).map_err(|error| ParseError::Canonical(error.to_string()))
+            })
+        } else {
+            crate::json::reparse_scanned_typed(request_json, depth)
+                .map(|request| SaveWire(request, None, false))
+        }
+    })
+}
+
+/// [`write_json_with_report`] for a request that came as a message.
+pub(crate) fn write_message_with_report(
+    message: &[u8],
+    original_docx: &[u8],
+) -> Result<(Vec<u8>, S13SaveReport), String> {
+    write_with_report(original_docx, crate::nesting::MAX_NESTING_DEPTH, |depth| {
+        super::save_message::read(message, depth)
+    })
+}
+
+/// `model_depth` is how deep the model may nest where the original does not.
+fn write_with_report(
+    original_docx: &[u8],
+    model_depth: usize,
+    read: impl FnOnce(usize) -> Result<SaveWire, ParseError>,
+) -> Result<(Vec<u8>, S13SaveReport), String> {
     let original_parts = ooxml_opc::unzip_parts(original_docx)
         .map_err(|error| ParseError::Container(error).to_string())?;
     let limits = save_limits();
     let depth = crate::nesting::scan_package(&original_parts, true);
-    crate::nesting::with_nesting_stack(depth, || {
-        let SaveWire(request, ordinals, fields) = if request_json.trim_start().starts_with('[') {
-            crate::json::reparse_scanned_model(request_json, depth)
-        } else {
-            crate::json::reparse_scanned_model(request_json, depth)
-                .map(|request| SaveWire(request, None, false))
-        }
-        .map_err(|error| match error {
+    crate::nesting::with_nesting_stack(depth.max(model_depth), || {
+        let SaveWire(request, ordinals, fields) = read(depth).map_err(|error| match error {
             ParseError::Canonical(message) => message,
             error => error.to_string(),
         })?;
@@ -5620,7 +5663,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                     }
                     if let Some(text_body) = shape.text_body.as_ref() {
                         for value in &text_body.content {
-                            let block: BlockContent = BlockContent::deserialize(value).ok()?;
+                            let block: BlockContent = crate::json::read_model_tree(value).ok()?;
                             self.story(std::slice::from_ref(&block))?;
                         }
                     }

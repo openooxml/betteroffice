@@ -48,9 +48,19 @@ type Override<T> = Option<Option<T>>;
 fn deserialize_override<'de, D, T>(deserializer: D) -> Result<Override<T>, D::Error>
 where
     D: Deserializer<'de>,
-    T: Deserialize<'de>,
+    T: hyperfly_core::typed::Typed,
 {
-    Option::<T>::deserialize(deserializer).map(Some)
+    docx_parse::json::by_message(deserializer).map(Some)
+}
+
+/// [`deserialize_override`] for a list of pairs, by way of its form in a message.
+fn override_pairs<'de, D, T, P>(deserializer: D) -> Result<Override<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    P: hyperfly_core::typed::Typed + Into<T>,
+{
+    docx_parse::json::by_message::<D, Option<P>>(deserializer)
+        .map(|pairs| Some(pairs.map(Into::into)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -64,15 +74,17 @@ pub struct ProjectionHostMetadata {
     pub settings: Override<docx_parse::settings::DocumentSettings>,
     #[serde(deserialize_with = "deserialize_override")]
     pub font_table: Override<docx_parse::fonts::FontTable>,
-    #[serde(deserialize_with = "deserialize_override")]
+    #[serde(
+        deserialize_with = "override_pairs::<_, _, docx_parse::relationships::RelationshipList>"
+    )]
     pub relationships: Override<Vec<(String, docx_parse::relationships::Relationship)>>,
     #[serde(deserialize_with = "deserialize_override")]
     pub warnings: Override<Vec<String>>,
     #[serde(deserialize_with = "deserialize_override")]
     pub comments: Override<Vec<docx_parse::comments::Comment>>,
-    #[serde(deserialize_with = "deserialize_override")]
+    #[serde(deserialize_with = "override_pairs::<_, _, docx_parse::serializer::s13::StoryList>")]
     pub headers: Override<Vec<(String, docx_parse::header_footer::HeaderFooter)>>,
-    #[serde(deserialize_with = "deserialize_override")]
+    #[serde(deserialize_with = "override_pairs::<_, _, docx_parse::serializer::s13::StoryList>")]
     pub footers: Override<Vec<(String, docx_parse::header_footer::HeaderFooter)>>,
     #[serde(deserialize_with = "deserialize_override")]
     pub footnotes: Override<Vec<docx_parse::notes::Note>>,
@@ -784,15 +796,15 @@ fn json_value<T: Serialize>(value: &T) -> Result<Value, ProjectionError> {
     Ok(serde_json::to_value(value)?)
 }
 
-fn decode<T: serde::de::DeserializeOwned>(
+fn decode<T: hyperfly_core::typed::Typed>(
     value: Option<&Value>,
 ) -> Result<Option<T>, ProjectionError> {
     value
-        .map(|value| T::deserialize(value).map_err(ProjectionError::from))
+        .map(|value| docx_parse::json::read_model_tree(value).map_err(ProjectionError::from))
         .transpose()
 }
 
-fn materialize<T: Clone + Serialize + serde::de::DeserializeOwned>(
+fn materialize<T: Clone + Serialize + hyperfly_core::typed::Typed>(
     value: &T,
     table: &docx_parse::media::MediaTable,
 ) -> Result<T, ProjectionError> {
@@ -829,7 +841,7 @@ fn materialize<T: Clone + Serialize + serde::de::DeserializeOwned>(
         }
     }
     if changed {
-        Ok(serde_json::from_value(wire)?)
+        Ok(docx_parse::json::read_model_tree(&wire)?)
     } else {
         Ok(value.clone())
     }

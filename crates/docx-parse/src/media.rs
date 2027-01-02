@@ -462,7 +462,7 @@ fn is_media_path(path: &str) -> bool {
     path.to_ascii_lowercase().starts_with("word/media/")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaFile {
     pub path: String,
@@ -473,7 +473,9 @@ pub struct MediaFile {
     pub data_url: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedImageData {
     #[serde(skip_serializing_if = "Option::is_none")]

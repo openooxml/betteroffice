@@ -9,6 +9,7 @@ import initPreflight, { font_preflight as wasmFontPreflight } from '../../packag
 import * as wasmYrs from '../../packages/docx/src/yrs';
 import * as nativeYrs from '@betteroffice/docx-native/yrs';
 import { readTableFragment, type ClipboardTableReader } from '../../packages/docx/src/yrs/clipboardFragment';
+import { type SaveRequest, writeSaveMessage } from '../../packages/docx/src/docx/saveMessage';
 import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelection';
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
@@ -626,6 +627,10 @@ function saveRequest(engine: DocxEngine): string {
     document: { content, finalSectionProperties },
     options: { updateModifiedDate: false },
   });
+}
+
+function saveMessage(engine: DocxEngine): Uint8Array {
+  return writeSaveMessage(JSON.parse(saveRequest(engine)) as SaveRequest)!;
 }
 
 const DETERMINISM = { seed: '0'.repeat(64), now: '2000-01-01T00:00:00.000Z' };
@@ -1697,6 +1702,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.story_paragraph_ids', call: ({ session: s }) => s.story_paragraph_ids('body') },
   { method: 'write_docx_s13_wasm', call: ({ engine }) => new ZipReturn(engine.write_docx_s13_wasm(saveRequest(engine), fixture)) },
   { method: 'write_docx_s13_wasm_with_warnings', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_wasm_with_warnings(saveRequest(engine), fixture)) },
+  { method: 'write_docx_s13_message', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_message(saveMessage(engine), fixture)) },
   { method: 'parse_docx_s9', call: ({ engine }) => engine.parse_docx_s9(fixture, '') },
   { method: 'export_docx_structured_json', call: ({ engine }) => engine.export_docx_structured_json(fixture, EXPORT) },
   { method: 'export_docx_markdown_json', call: ({ engine }) => engine.export_docx_markdown_json(fixture, EXPORT) },
