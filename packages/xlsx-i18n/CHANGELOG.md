@@ -1,5 +1,17 @@
 # @betteroffice/xlsx-i18n
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- 6f0cdf3: **Breaking:** `LocaleStrings` gains required keys. All packages: four under `connection`. DOCX: `errors.browserTooOld`, `commands.insertFootnote`, `commands.deleteFootnote`, `commands.reasons.lockedContent`, `editor.leaveDocument`. XLSX: `commands.reasons.editUnsupportedCellPicture`, and under `editor` `browserTooOld`, `recoveryDescription`, `downloadRecovery`, `recoveryIncomplete`, `recoveryFailed`, `slowSave`. PPTX: `editor.browserTooOld`.
+- 295cfb6: **Breaking:** `LocaleStrings` gains `editor.joinError` and `editor.joinErrorDescription`, both required.
+- 3179e63: **Breaking:** `LocaleStrings` gains `toolbar.insertImage`, `toolbar.removeImage`, `a11y.picture`, eight `a11y.pictureResize…` keys and `imageUnsupported` and `imageSelectionRequired` in `commands.reasons`, all required.
+- eda1ecc: **Breaking:** `LocaleStrings` gains the required key `structureProtected` under `commands.reasons`.
+- cb80cc2: `XlsxEditor` offers the recovered workbook for download with a button, as `PptxEditor` does. Text in an open cell is part of it, also with `recoverySave()`.
+- cb80cc2: `XlsxEditor` says when a save takes longer than usual.
+
 ## 0.8.1
 
 ### Patch Changes

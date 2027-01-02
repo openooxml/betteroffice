@@ -1,5 +1,20 @@
 # @betteroffice/vsdx
 
+## 0.4.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- 30a55ea: The browser engines now use SIMD instructions. The editors need Safari 16.4, Chrome or Edge 101, Firefox 125 or newer, and in an older browser they say so.
+
+### Patch Changes
+
+- 4f1f613: Each package brings the licence notice of Hyperfly, a library its engine is built with.
+- 1926fdb: VSDX diagrams now shape their text with harfrust, the maintained Rust port of HarfBuzz.
+- Updated dependencies [d4cd98a]
+- Updated dependencies [4ccbf86]
+  - @betteroffice/fonts@0.7.0
+
 ## 0.3.3
 
 ### Patch Changes

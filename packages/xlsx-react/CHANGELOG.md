@@ -1,5 +1,141 @@
 # @betteroffice/xlsx-react
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- ee8af4a: In the default DOCX, XLSX and PPTX editors, `onError` tells an app when the engine could not be loaded in the worker: the error has the `reason` `engine-load-failed`.
+- 30a55ea: The browser engines now use SIMD instructions. The editors need Safari 16.4, Chrome or Edge 101, Firefox 125 or newer, and in an older browser they say so.
+- 1f39e6f: PDFs of presentations and workbooks and PNGs of sheets include photos of 48 megapixels and more; PNGs and PDFs of documents and PNGs of slides include progressive 48-megapixel photos. Sheet PNGs report pictures left out: `onDiagnostic`, `skipped_images`. **Breaking:** Rust's workbook `RenderedPng` gains a field.
+- 2d80a0c: All three React editors take a `File`, `Blob`, `ArrayBuffer`, `Uint8Array` or `null` as `file`, and `onError` says in `info.recoverable` whether the editor keeps working. In Word, `documentBuffer` and `documentName` are deprecated: use `file` and `fileName`.
+- 2d80a0c: The three React editors share more of one API: `ref` and `onReady` with a cleanup function, `collaboration.presence`, `flushPendingInput()`, `version()`, `clearSelection()`, `readPositionAtPoint()`, `proposeChanges()` and `readProposals()` work the same way in Word, Excel and PowerPoint. `PptxEditor` also gets `renderPng()`, `mediaBytes()` and the types `PptxProposalRequest` and `PptxProposalResult`.
+- 402deef: **New:** Add, change and remove data validation with `addDataValidation` and `removeDataValidation`: lists, number, date, time and text length limits, custom formulas and messages. `dataValidations` and `readDataValidations` list a sheet's rules.
+- bb12cd0: **New:** The async `XlsxEditor` accepts `formulaLocale` to type and show formulas in another language, starting with Dutch (`nl`); files keep English. `localizeFormula` and `delocalizeFormula` (Rust, Python: `localize_formula`, `delocalize_formula`) translate formulas. **Breaking:** Rust's `FormatConventions` gains `formula_locale`.
+- 3179e63: `XlsxEditor` inserts PNG and JPEG images: with the new `insertImage` command, its toolbar button and Ctrl/Cmd+V. Images on a sheet can be selected, moved, resized and, with `removeImage`, removed again, each with undo. Large photos are scaled down to fit.
+- cb80cc2: `XlsxEditor` offers the recovered workbook for download with a button, as `PptxEditor` does. Text in an open cell is part of it, also with `recoverySave()`.
+- cb80cc2: `XlsxEditor` says when a save takes longer than usual.
+- f0f3c58: Rows inserted into a table take the formulas of its columns when the rows around them hold the same one.
+
+### Patch Changes
+
+- a3414dd: Line, scatter, radar and area charts of a workbook show an empty cell the way the file says: as a gap, joined over, or as zero; a line passes over `#N/A`. **Breaking:** Rust's `ChartSpace`, `ChartSeries`, `PlotChart` and `PlotSeries` gain fields.
+- aebc61e: Sheets with many large photos show every one, each decoded as large as it is drawn. `paintDisplayList` passes that size to `resolveImage` as an optional second argument.
+- 3edf15b: Find and replace in a workbook finds a Greek word in capitals and in small letters also where it ends in sigma.
+- 4cb7e36: `OR`, `AND` and `XOR` check every value of a list, as in `OR(A1={"x","y"})` and `OR(ISNUMBER(SEARCH({"north","south"},A1)))`; `INDEX` picks from a list inside any call. `SEARCH`, `LOWER`, `PROPER`, `TEXTBEFORE`, `TEXTAFTER` and `TEXTSPLIT` treat a Greek sigma as Excel does.
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- 2ef153a: `DocxEditor`, `XlsxEditor` and `PptxEditor` keep the open document, with everything typed into it, while a React `Suspense` boundary around them shows its fallback. Autosave goes on meanwhile.
+- 741ce58: The names of the font button, the number format button and the proposals button now contain what each of them shows: the selected font, `123` and the number of proposals.
+- e0f7bab: **New:** Copy and paste inside a workbook keeps formats and merged cells. The new `applyEdits` step `copyRange` copies a range, also to another sheet; `expect.sourceInputs` states what its source must still show. **Breaking:** `expect.cells` is optional, and Rust's `StepGuard` gains `source_inputs`.
+- 0f21817: `COUNTIF`, `SUMIF`, the `...IFS` and the database functions read Dutch conditions such as `">0,5"`, `"WAAR"` and `">31-7-2023"` in workbooks saved by a Dutch Excel, and with `formulaLocale="nl"`.
+- cca9d0c: A workbook opens when a font in `fonts` is damaged or cannot be fetched, or when `fontLoading="preload"` cannot load a pack: `onError` reports it with `recoverable: true`, and the text draws in the other fonts.
+- 4114e61: Letters with an accent and Japanese, Chinese and Korean text can be typed straight onto a selected cell. With a screen reader the arrow keys move the cell after a click.
+- 6237d09: The in-page editor, which browsers without `OffscreenCanvas` also get, reads `fontSource`, `fontLoading`, `fonts` and the `configureFonts` defaults like the default editor. Bold or italic text in a font from `fonts` asks no font service.
+- 295cfb6: When a workbook opens but the changes of the others can't be loaded, the editor says that the file is fine and what to do.
+- 78b2fed: A formula whose range begins or ends in a name of its own `LET` or `LAMBDA`, such as `=LET(last,B2,SUM(A1:last))`, is read when it is typed.
+- b25fd0a: Text boxes linked to a cell and pictures of a range follow their cells when rows and columns are inserted or deleted and when a sheet is renamed. A link whose cells are deleted becomes `#REF!`.
+- 703a3d0: A JPEG photo inserted through the engine stands upright in the sheet and in the saved file, as the camera noted it. A width or height given for it is that of the upright photo. A lying box given for a standing photo is exchanged.
+- 2a3c42e: After undo, or when a workbook is recovered, cells show the pictures they had, and the saved file holds the pictures the screen shows. Undo also brings back formatting inside a cell's text.
+- 030525c: In a workbook that is not shared, a cell that holds a picture keeps it in the saved file when the cell is formatted.
+- 2a3c42e: A cut, a move by program and a sort of the agents leave cells with a picture where they are and say so. `CellEdit.isPicture` tells which cells hold one.
+- f7407ee: `printDisplayList` now includes conditional fills, font colours, bold and italic by default, except on sheets set to print in black and white or draft mode.
+- eda1ecc: A workbook whose structure is locked keeps its sheets: adding, deleting, moving and renaming them is refused with a message, for people and for programs. An agent's `applyEdits` batch can write through the lock with `protectedSheets: "allow"`.
+- 3d058f0: The first download of the XLSX editor is smaller: code that only an open workbook needs now loads with the rest of the editor.
+- a22cb9d: Cells that begin with Hebrew or Arabic stand at the right and read from right to left, on the sheet and in PNG and PDF, and a cell's reading order is followed. The display list names what a cell sets itself: `readingOrder`, `explicitAlign`.
+- 413fd7b: Pictures that are mirrored or turned by 90, 180 or 270 degrees can be resized in a sheet.
+- 914fe48: Rows and columns can be inserted and deleted above a picture or shape set to "Don't move or size with cells". It stays on its cells, as a chart with that setting does.
+- ca47de2: Rows and columns can be inserted and deleted on a sheet with form controls such as check boxes, buttons, drop-downs, lists and scroll bars. The controls move with their cells, and their linked cells and lists follow.
+- dcabfa7: A conditional format or a data validation on several areas reads its formula from the top left corner around all of them, in whatever order the file lists the areas.
+- d810ce1: Cells with Hebrew or Arabic text show the bold, colored and resized words in it, on the screen, in PNG and in PDF. A text run of the display list carries the level of its writing direction in `bidiLevel`.
+- e50eaba: Tables follow rows and columns inserted or deleted around them, and rows changed inside them. An edit that would add or remove a table column, its header or its last row is refused with a message.
+- 625c4c3: Pictures that were turned or mirrored in Excel are drawn that way, in the editor and in PNG and PDF exports. In Rust, `PictureContent::Image` and `DrawCmd::Image` have a `turn`.
+- Updated dependencies [1c01768]
+- Updated dependencies [a3414dd]
+- Updated dependencies [3bfc577]
+- Updated dependencies [c296ebc]
+- Updated dependencies [d4cd98a]
+- Updated dependencies [5935d44]
+- Updated dependencies [30a55ea]
+- Updated dependencies [aebc61e]
+- Updated dependencies [1669ff7]
+- Updated dependencies [3edf15b]
+- Updated dependencies [4f1f613]
+- Updated dependencies [1f39e6f]
+- Updated dependencies [4cb7e36]
+- Updated dependencies [6f0cdf3]
+- Updated dependencies [833a9fd]
+- Updated dependencies [2c104d2]
+- Updated dependencies [4ccbf86]
+- Updated dependencies [aa9a613]
+- Updated dependencies [7313eed]
+- Updated dependencies [888eff1]
+- Updated dependencies [5062bbb]
+- Updated dependencies [df92864]
+- Updated dependencies [fc05ac2]
+- Updated dependencies [7bf0145]
+- Updated dependencies [e0f7bab]
+- Updated dependencies [1c0f1c3]
+- Updated dependencies [0f21817]
+- Updated dependencies [402deef]
+- Updated dependencies [875cda3]
+- Updated dependencies [888eff1]
+- Updated dependencies [833a9fd]
+- Updated dependencies [f5c9292]
+- Updated dependencies [bb12cd0]
+- Updated dependencies [0f324ec]
+- Updated dependencies [1c0f1c3]
+- Updated dependencies [295cfb6]
+- Updated dependencies [295cfb6]
+- Updated dependencies [888eff1]
+- Updated dependencies [78b2fed]
+- Updated dependencies [b25fd0a]
+- Updated dependencies [5520a20]
+- Updated dependencies [295cfb6]
+- Updated dependencies [3179e63]
+- Updated dependencies [158dad4]
+- Updated dependencies [e50eaba]
+- Updated dependencies [cea1f7f]
+- Updated dependencies [39363ef]
+- Updated dependencies [1c0f1c3]
+- Updated dependencies [b0cc1c1]
+- Updated dependencies [47d0c73]
+- Updated dependencies [491563e]
+- Updated dependencies [02d9f6c]
+- Updated dependencies [d2a6ee7]
+- Updated dependencies [e9de1cc]
+- Updated dependencies [49a4f74]
+- Updated dependencies [703a3d0]
+- Updated dependencies [2a3c42e]
+- Updated dependencies [030525c]
+- Updated dependencies [e8aaf2d]
+- Updated dependencies [2a3c42e]
+- Updated dependencies [f7407ee]
+- Updated dependencies [eda1ecc]
+- Updated dependencies [eda1ecc]
+- Updated dependencies [a22cb9d]
+- Updated dependencies [cb80cc2]
+- Updated dependencies [413fd7b]
+- Updated dependencies [914fe48]
+- Updated dependencies [ca47de2]
+- Updated dependencies [dcabfa7]
+- Updated dependencies [15e96b9]
+- Updated dependencies [c178184]
+- Updated dependencies [cb80cc2]
+- Updated dependencies [d810ce1]
+- Updated dependencies [f0f3c58]
+- Updated dependencies [e50eaba]
+- Updated dependencies [625c4c3]
+- Updated dependencies [ceb1978]
+- Updated dependencies [58dddbc]
+- Updated dependencies [402e049]
+- Updated dependencies [1c0f1c3]
+- Updated dependencies [1c0f1c3]
+- Updated dependencies [c251ebc]
+- Updated dependencies [39363ef]
+  - @betteroffice/xlsx@0.9.0
+  - @betteroffice/xlsx-i18n@0.9.0
+  - @betteroffice/fonts@0.7.0
+
 ## 0.8.1
 
 ### Patch Changes

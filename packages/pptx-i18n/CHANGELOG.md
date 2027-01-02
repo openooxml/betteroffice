@@ -1,5 +1,17 @@
 # @betteroffice/pptx-i18n
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- 6f0cdf3: **Breaking:** `LocaleStrings` gains required keys. All packages: four under `connection`. DOCX: `errors.browserTooOld`, `commands.insertFootnote`, `commands.deleteFootnote`, `commands.reasons.lockedContent`, `editor.leaveDocument`. XLSX: `commands.reasons.editUnsupportedCellPicture`, and under `editor` `browserTooOld`, `recoveryDescription`, `downloadRecovery`, `recoveryIncomplete`, `recoveryFailed`, `slowSave`. PPTX: `editor.browserTooOld`.
+- 431c8be: **Breaking:** `LocaleStrings` gains two required keys under `proposals`: `slideHidden` and `slideShown`, the names the review panel gives a proposal that hides a slide or shows it again.
+- 89aa89b: When the latest changes to a PowerPoint presentation cannot be recovered, the editor offers the last whole file and says from what time it is. **Breaking:** `LocaleStrings` gains the required key `worker.recoveryOlder`.
+- 6f0cdf3: `PptxEditor` says when the recovered presentation could not be downloaded and when the last changes may be missing from it. **Breaking:** `LocaleStrings` gains two required keys under `worker`.
+- ad9feda: **Breaking:** `LocaleStrings` gains the required key `transitionChanged` under `proposals`, the name the review panel gives a proposal that changes the transition of a slide.
+- ad9feda: **New:** `setSlideTransition` and Python `set_slide_transition` set or remove the cut, fade, push, wipe or split transition of one or more slides, with its duration and advance timing. Edit batches and proposals accept it too. It works outside shared sessions.
+
 ## 0.8.1
 
 ### Patch Changes

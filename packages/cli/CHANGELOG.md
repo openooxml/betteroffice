@@ -1,5 +1,37 @@
 # @betteroffice/cli
 
+## 0.2.2
+
+### Patch Changes
+
+- 0ce845f: Saving a Word document keeps a plain text box that was not edited as the file had it, with the copy for older apps, also beside comments, footnotes, suggestions or nested tables. A repeated text box gets its own drawing number.
+- 1afd085: A tracked equation from Word is in the list of changes, and accepting or rejecting it decides it.
+- 158dad4: Markdown exports of a workbook show a line break inside a cell as `<br>`, like those of Word and PowerPoint, instead of a space, except at the end of a cell.
+- Updated dependencies [a821a26]
+- Updated dependencies [ef96210]
+- Updated dependencies [06a2c0a]
+- Updated dependencies [a2fe4a4]
+- Updated dependencies [d9fd3e1]
+- Updated dependencies [d3a0a60]
+- Updated dependencies [0ce845f]
+- Updated dependencies [dd85edc]
+- Updated dependencies [0d28c39]
+- Updated dependencies [511cd1b]
+- Updated dependencies [1481092]
+- Updated dependencies [431c8be]
+- Updated dependencies [7e97b08]
+- Updated dependencies [1f49caa]
+- Updated dependencies [ad9feda]
+- Updated dependencies [e9d55b3]
+- Updated dependencies [aa9a613]
+- Updated dependencies [b25fd0a]
+- Updated dependencies [2a3c42e]
+- Updated dependencies [a22cb9d]
+- Updated dependencies [914fe48]
+- Updated dependencies [ca47de2]
+- Updated dependencies [d810ce1]
+  - @betteroffice/agents@0.7.0
+
 ## 0.2.1
 
 ### Patch Changes

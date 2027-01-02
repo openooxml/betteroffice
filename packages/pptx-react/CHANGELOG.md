@@ -1,5 +1,113 @@
 # @betteroffice/pptx-react
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- ee8af4a: In the default DOCX, XLSX and PPTX editors, `onError` tells an app when the engine could not be loaded in the worker: the error has the `reason` `engine-load-failed`.
+- 30a55ea: The browser engines now use SIMD instructions. The editors need Safari 16.4, Chrome or Edge 101, Firefox 125 or newer, and in an older browser they say so.
+- 1481092: **New:** `groupShapes` and `ungroupShapes` (Python `group_shapes` and `ungroup_shapes`) group shapes on a PowerPoint slide and take a group apart again, without moving anything. Edit batches and proposals accept both, in decks that are not shared.
+- 431c8be: **New:** `setSlideHidden` and Python `set_slide_hidden` leave a slide out of the slide show or put it back in, outside shared sessions. Batches and proposals accept it; an agent's review says `hidden` or `shown`. The slide show passes over hidden slides.
+- 7e97b08: **New:** `addTable` and Python `add_table` insert a table on a PowerPoint slide from a `TableDraft` with rows, columns, position, size and optional cell texts, in the deck's default table style. Edit batches and proposals accept it too. It works outside shared sessions.
+- 1f49caa: **New:** `setParagraphBullet` and Python `set_paragraph_bullet` number or bullet paragraphs in a presentation, or remove their marker. A list can start at any number.
+- 89aa89b: When the latest changes to a PowerPoint presentation cannot be recovered, the editor offers the last whole file and says from what time it is. **Breaking:** `LocaleStrings` gains the required key `worker.recoveryOlder`.
+- 6f0cdf3: `PptxEditor` says when the recovered presentation could not be downloaded and when the last changes may be missing from it. **Breaking:** `LocaleStrings` gains two required keys under `worker`.
+- 10172f9: **New:** `setSlideSize` and Python `set_slide_size` change the width and height of every slide, such as 4:3 or A4. Edit batches accept it too, with the new target `deck`. Shapes keep their position and size. It works outside shared sessions.
+- ad9feda: **New:** `setSlideTransition` and Python `set_slide_transition` set or remove the cut, fade, push, wipe or split transition of one or more slides, with its duration and advance timing. Edit batches and proposals accept it too. It works outside shared sessions.
+- 2d80a0c: All three React editors take a `File`, `Blob`, `ArrayBuffer`, `Uint8Array` or `null` as `file`, and `onError` says in `info.recoverable` whether the editor keeps working. In Word, `documentBuffer` and `documentName` are deprecated: use `file` and `fileName`.
+- 2d80a0c: The three React editors share more of one API: `ref` and `onReady` with a cleanup function, `collaboration.presence`, `flushPendingInput()`, `version()`, `clearSelection()`, `readPositionAtPoint()`, `proposeChanges()` and `readProposals()` work the same way in Word, Excel and PowerPoint. `PptxEditor` also gets `renderPng()`, `mediaBytes()` and the types `PptxProposalRequest` and `PptxProposalResult`.
+
+### Patch Changes
+
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- 741ce58: The font button says which font is selected, and slides and shapes in a proposal review say how they changed. The editor stage describes itself as read-only instead of setting `aria-readonly`, which its role does not allow.
+- 6e2b8ce: Tab and Shift+Tab into a table cell select all of its text when a slide number in it is shown with more digits than the file holds.
+- 10c7360: Typing in a long presentation is faster while an app listens with `onChange`: the worker sends only the slides that changed.
+- 4df2c1c: When several people edit a presentation, the changes of a colleague arrive faster, most of all in decks with many pictures.
+- 18a44c2: A click on a bullet or number in slide text with columns puts the cursor into its own line, no longer into the column beside it.
+- 7b522eb: A text size given to a line break inside a paragraph is kept in the saved PowerPoint file, so the line below it stays in its place.
+- d212010: A saved presentation keeps the links in front of the caret when a line is split with Enter.
+- f185fbd: A bullet or list number takes the characters its own font lacks from a font that has them, in PNG and PDF exports of slides and in the editor.
+- 8f93d9a: Slides with Arabic, Hebrew, Thai and other text with marks are drawn as in PowerPoint in PDF and PNG exports. In lines that mix writing directions, the editor places words, numbers, brackets and spaces as PowerPoint does.
+- 788d2d4: A PowerPoint presentation is recovered in seconds after the editor stopped, also after long typing: its changes are applied in one step.
+- c0cd118: Selecting, moving and resizing a shape or picture is faster in long presentations.
+- 47d771d: The WebAssembly of the PowerPoint editor is smaller.
+- 0c9f8c6: A paste that would give a text on a slide more than 20,000 paragraphs is refused, and the editing session goes on.
+- 2ef153a: `DocxEditor`, `XlsxEditor` and `PptxEditor` keep the open document, with everything typed into it, while a React `Suspense` boundary around them shows its fallback. Autosave goes on meanwhile.
+- Updated dependencies [1c01768]
+- Updated dependencies [3bfc577]
+- Updated dependencies [c296ebc]
+- Updated dependencies [d4cd98a]
+- Updated dependencies [ee8af4a]
+- Updated dependencies [30a55ea]
+- Updated dependencies [4f1f613]
+- Updated dependencies [6f0cdf3]
+- Updated dependencies [2c104d2]
+- Updated dependencies [c958606]
+- Updated dependencies [7cf4a38]
+- Updated dependencies [a669330]
+- Updated dependencies [1ce3fe7]
+- Updated dependencies [6e2b8ce]
+- Updated dependencies [10c7360]
+- Updated dependencies [91b033f]
+- Updated dependencies [4df2c1c]
+- Updated dependencies [18a44c2]
+- Updated dependencies [b6228a2]
+- Updated dependencies [109eae9]
+- Updated dependencies [278e866]
+- Updated dependencies [14182fe]
+- Updated dependencies [7d7c8d1]
+- Updated dependencies [83facca]
+- Updated dependencies [e55a63f]
+- Updated dependencies [1481092]
+- Updated dependencies [431c8be]
+- Updated dependencies [431c8be]
+- Updated dependencies [5a22296]
+- Updated dependencies [7e97b08]
+- Updated dependencies [51c6d8d]
+- Updated dependencies [278e866]
+- Updated dependencies [0eaa415]
+- Updated dependencies [7b522eb]
+- Updated dependencies [416b201]
+- Updated dependencies [d212010]
+- Updated dependencies [e237806]
+- Updated dependencies [f185fbd]
+- Updated dependencies [8e438f2]
+- Updated dependencies [6f9321f]
+- Updated dependencies [8e438f2]
+- Updated dependencies [1f49caa]
+- Updated dependencies [278e866]
+- Updated dependencies [8f93d9a]
+- Updated dependencies [89aa89b]
+- Updated dependencies [788d2d4]
+- Updated dependencies [6f0cdf3]
+- Updated dependencies [f85cb8f]
+- Updated dependencies [c0cd118]
+- Updated dependencies [c1a4744]
+- Updated dependencies [c958606]
+- Updated dependencies [41d1f4d]
+- Updated dependencies [c958606]
+- Updated dependencies [acad3cc]
+- Updated dependencies [10172f9]
+- Updated dependencies [ad9feda]
+- Updated dependencies [ad9feda]
+- Updated dependencies [4230c18]
+- Updated dependencies [47d771d]
+- Updated dependencies [18313ed]
+- Updated dependencies [cb2008c]
+- Updated dependencies [0c9f8c6]
+- Updated dependencies [d1f7df7]
+- Updated dependencies [1117e5c]
+- Updated dependencies [278e866]
+- Updated dependencies [8f694ba]
+- Updated dependencies [f5ad084]
+- Updated dependencies [ee85d75]
+- Updated dependencies [4ccbf86]
+  - @betteroffice/pptx@0.9.0
+  - @betteroffice/pptx-i18n@0.9.0
+  - @betteroffice/fonts@0.7.0
+
 ## 0.8.1
 
 ### Patch Changes
