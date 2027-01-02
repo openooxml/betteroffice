@@ -676,6 +676,7 @@
     "selectTable": "Zaznacz całą tabelę",
     "mergeCells": "Scal komórki",
     "splitCell": "Podziel komórki",
+    "splitTable": "Podziel tabelę",
     "sort": {
       "ascending": "Sortuj rosnąco",
       "descending": "Sortuj malejąco",
@@ -922,6 +923,10 @@
       "tableRequired": "Najpierw umieść kursor w tabeli.",
       "multipleCellsRequired": "Zaznacz więcej niż jedną komórkę.",
       "cannotSplitCell": "Tej komórki nie można podzielić.",
+      "cannotSplitTable": "Ta tabela należy do pola i nie można jej podzielić.",
+      "splitTableShared": "Nie można podzielić tabeli, gdy dokument mogą edytować inne osoby.",
+      "splitTableFloating": "Nie można podzielić tabeli, którą opływa tekst.",
+      "splitTableHidden": "Nie można podzielić tej tabeli: scalone komórki zawierają ukrytą treść, która by przepadła.",
       "lastRow": "Tabela musi mieć co najmniej jeden wiersz.",
       "lastColumn": "Tabela musi mieć co najmniej jedną kolumnę.",
       "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",

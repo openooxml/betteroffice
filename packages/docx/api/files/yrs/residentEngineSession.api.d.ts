@@ -33,6 +33,7 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     tableHasHeaderRow(table: YrsTableLoc): boolean;
     /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
     tableRowsSharingRanges(table: YrsTableLoc): number[];
+    tableHidesContent(table: YrsTableLoc): boolean;
     /** Puts the rows of a table in `order`, their current indexes in the new order. */
     reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;
     /**
@@ -66,6 +67,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
     fittedColumnWidths(table: YrsTableLoc): number[] | null;
     fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
+    /** Splits a table above `row` in one transaction. Internal: a concurrent edit could repeat or lose rows, so collaboration never reaches it. */
+    splitTable(table: YrsTableLoc, row: number): YrsTableReceipt;
     splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
     /**
      * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.

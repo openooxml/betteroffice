@@ -752,6 +752,7 @@ describe('overflow coverage', () => {
       'Insert column right',
       'Merge cells',
       'Split cell',
+      'Split table',
       'Select row',
       'Select column',
       'Select entire table',

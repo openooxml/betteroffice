@@ -600,6 +600,9 @@ impl StoryParser<'_, '_> {
             property_changes: parse_table_property_changes(properties, formatting.as_ref()),
             formatting,
             column_widths: parse_table_grid(element.child("w", "tblGrid")),
+            grid_change: (element.child("w", "tblGrid"))
+                .and_then(|grid| grid.child("w", "tblGridChange"))
+                .and_then(|change| kept_properties(change, "w:tblGridChange")),
             rows: Vec::new(),
             trailing_bookmarks: None,
         };
@@ -628,11 +631,10 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
-        if let Some(margins) = crate::table::parse_cell_margins(
-            element
-                .child("w", "tblPrEx")
-                .and_then(|pr| pr.child("w", "tblCellMar")),
-        ) {
+        let exceptions = element.child("w", "tblPrEx");
+        if let Some(margins) =
+            crate::table::parse_cell_margins(exceptions.and_then(|pr| pr.child("w", "tblCellMar")))
+        {
             formatting.get_or_insert_with(Default::default).cell_margins = Some(margins);
         }
         if let Some(formatting) = formatting
@@ -654,6 +656,12 @@ impl StoryParser<'_, '_> {
                     })
                     .collect()
             }),
+            property_exceptions: exceptions
+                .filter(|pr| {
+                    pr.child_elements()
+                        .any(|child| !child.matches_name("w", "tblCellMar"))
+                })
+                .and_then(|pr| kept_properties(pr, "w:tblPrEx")),
             property_changes,
             structural_change: parse_table_row_structural_change(properties),
             structural_deletion: properties
@@ -686,7 +694,7 @@ impl StoryParser<'_, '_> {
         depth: usize,
         context: StoryContext,
     ) -> Result<TableCell, ParseError> {
-        let properties = element.child("w", "tcPr");
+        let properties = element.child_by_full_name("w:tcPr");
         let formatting = parse_document_table_cell_properties(properties);
         let cell_depth = depth.saturating_add(1);
         self.budget.check_nesting_depth(cell_depth, self.part)?;
@@ -1289,6 +1297,17 @@ pub(crate) fn bookmark_source(element: &XmlElement) -> String {
         .unwrap_or_else(|| element.to_raw_inline_xml())
 }
 
+/// The source XML of table properties the model does not read, as the element `name`. It declares
+/// the prefixes that not every story part does.
+fn kept_properties(element: &XmlElement, name: &str) -> Option<String> {
+    let xml = element.to_raw_inline_xml();
+    let known = element.name == name
+        && crate::serializer::splice::required_prefixes(&xml)?
+            .into_iter()
+            .all(crate::serializer::parts::is_story_root_prefix);
+    known.then_some(xml)
+}
+
 fn take_bookmarks(pending: &mut Vec<String>) -> Option<Vec<String>> {
     (!pending.is_empty()).then(|| std::mem::take(pending))
 }
@@ -1643,6 +1662,127 @@ mod tests {
         .parse_blocks(document.root().unwrap(), 0, false)
         .unwrap();
         (blocks, smart_art.warnings)
+    }
+
+    #[test]
+    fn kept_table_properties_take_the_w_prefix_and_declare_the_others() {
+        let w = crate::namespaces::W;
+        let table = |root: &str| {
+            let blocks = parse(&format!(
+                r#"<q:body xmlns:q="{w}" xmlns:x="urn:x"{root}><q:tbl><q:tblGrid><q:gridCol q:w="1"/><q:tblGridChange q:id="9"><q:tblGrid/></q:tblGridChange></q:tblGrid><q:tr><q:tblPrEx><q:tblPrExChange q:id="4" x:at="1"><q:tblPrEx/></q:tblPrExChange></q:tblPrEx><q:tc><q:p/></q:tc></q:tr></q:tbl></q:body>"#
+            ));
+            let BlockContent::Table(table) = &blocks[0] else {
+                panic!("{blocks:?}");
+            };
+            (
+                table.grid_change.clone(),
+                table.rows[0].property_exceptions.clone(),
+            )
+        };
+        let kept = (
+            Some(r#"<w:tblGridChange w:id="9"><w:tblGrid/></w:tblGridChange>"#.to_owned()),
+            Some(r#"<w:tblPrEx xmlns:x="urn:x"><w:tblPrExChange w:id="4" x:at="1"><w:tblPrEx/></w:tblPrExChange></w:tblPrEx>"#.to_owned()),
+        );
+        assert_eq!(table(""), kept);
+        assert_eq!(table(&format!(r#" xmlns:w="{w}""#)), kept);
+    }
+
+    fn written_table(body: &str) -> String {
+        use crate::serializer::{SerializerContext, SerializerDeterminism, serialize_table};
+        let blocks = parse(body);
+        let BlockContent::Table(table) = &blocks[0] else {
+            panic!("{blocks:?}");
+        };
+        let mut context = SerializerContext::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: "2000-01-01T00:00:00.000Z".to_owned(),
+        })
+        .unwrap();
+        serialize_table(table, &mut context).unwrap()
+    }
+
+    #[test]
+    fn table_properties_write_one_cell_width_under_any_word_prefix() {
+        let w = crate::namespaces::W;
+        for prefix in ["w", "q"] {
+            let table = r#"<q:tbl><q:tblPr><q:tblW q:w="4000" q:type="dxa"/></q:tblPr>
+                <q:tblGrid><q:gridCol q:w="4000"/></q:tblGrid><q:tr><q:tc>
+                <q:tcPr><q:tcW q:w="2000" q:type="dxa"/></q:tcPr>
+                <q:p/></q:tc></q:tr></q:tbl>"#
+                .replace("q:", &format!("{prefix}:"));
+            let xml = written_table(&format!(
+                r#"<w:body xmlns:w="{w}" xmlns:q="{w}">{table}</w:body>"#
+            ));
+            assert_eq!(xml.matches("<w:tcPr>").count(), 1, "{xml}");
+            assert!(!xml.contains("<q:tcPr"));
+            assert!(xml.contains(r#"<w:tcW w:w="2000" w:type="dxa"/>"#), "{xml}");
+            assert!(xml.contains(r#"<w:gridCol w:w="4000"/>"#), "{xml}");
+            assert!(
+                xml.contains(r#"<w:tblW w:w="4000" w:type="dxa"/>"#),
+                "{xml}"
+            );
+        }
+    }
+
+    #[test]
+    fn table_properties_ignore_a_foreign_cell_property_name_when_reading_the_width() {
+        let w = crate::namespaces::W;
+        let xml = written_table(&format!(
+            r#"<w:body xmlns:w="{w}" xmlns:q="{w}"><w:tbl><w:tr><w:tc>
+                 <x:tcPr xmlns:x="urn:custom" x:keep="yes"/>
+                 <q:tcPr><q:tcW q:w="1700" q:type="dxa"/></q:tcPr>
+                 <w:p/></w:tc></w:tr></w:tbl></w:body>"#
+        ));
+        assert!(xml.contains(r#"<w:tcW w:w="1700" w:type="dxa"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<x:tcPr xmlns:x="urn:custom" x:keep="yes"/>"#),
+            "{xml}"
+        );
+        assert!(!xml.contains("<q:tcPr"));
+    }
+
+    #[test]
+    fn table_properties_keep_local_extension_bindings_separate_from_word() {
+        let w = crate::namespaces::W;
+        let mc = crate::xml::namespaces::MC;
+        let utc = "http://schemas.microsoft.com/office/word/2023/wordml/word16du";
+        let xml = written_table(&format!(
+            r#"<w:body xmlns:w="{w}" xmlns:q="{w}" xmlns:mc="{mc}" xmlns:wx0="urn:x">
+            <w:tbl><w:tblGrid><w:gridCol w:w="2000"/>
+              <q:tblGridChange q:id="9" xmlns:w="{utc}" mc:Ignorable="w">
+                <q:tblGrid><q:gridCol q:w="1500"/></q:tblGrid>
+              </q:tblGridChange></w:tblGrid>
+              <w:tr><q:tblPrEx xmlns:w="{utc}" mc:Ignorable="w">
+                <q:shd q:fill="11CC99"/>
+                <q:tblPrExChange q:id="4" w:dateUtc="2026-03-01T10:00:00Z" wx0:custom="1">
+                  <q:tblPrEx xmlns:w="{w}"><w:jc w:val="center"/></q:tblPrEx>
+                </q:tblPrExChange>
+              </q:tblPrEx><w:tc><w:p/></w:tc></w:tr></w:tbl></w:body>"#
+        ));
+        assert!(xml.contains(r#"<w:tblGridChange w:id="9""#), "{xml}");
+        assert!(xml.contains(r#"<w:gridCol w:w="1500"/>"#), "{xml}");
+        assert!(xml.contains(r#"<w:shd w:fill="11CC99"/>"#), "{xml}");
+        assert!(xml.contains(r#"<w:tblPrExChange w:id="4""#), "{xml}");
+        assert!(xml.contains(r#"<w:jc w:val="center"/>"#), "{xml}");
+        let limits = ParseLimits::default();
+        let mut budget = ParseBudget::new(&limits);
+        let document = parse_xml(xml.as_bytes(), "word/document.xml", &mut budget).unwrap();
+        let table = document.root().unwrap();
+        let change = table.find_deep("w", "tblGridChange").unwrap();
+        let row = table.find_deep("w", "tblPrEx").unwrap();
+        for element in [change, row] {
+            let alias = element.attribute(Some("mc"), "Ignorable").unwrap();
+            assert_ne!(alias, "w");
+            assert_ne!(alias, "wx0");
+            assert_eq!(element.attribute(Some("xmlns"), alias), Some(utc));
+        }
+        let alias = row.attribute(Some("mc"), "Ignorable").unwrap();
+        let info = row.child("w", "tblPrExChange").unwrap();
+        assert_eq!(
+            info.attribute(Some(alias), "dateUtc"),
+            Some("2026-03-01T10:00:00Z")
+        );
+        assert_eq!(info.attribute(Some("wx0"), "custom"), Some("1"));
     }
 
     fn text_box_chain_story(levels: usize, leaf: &str) -> String {

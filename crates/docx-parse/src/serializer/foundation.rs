@@ -289,6 +289,7 @@ mod tests {
     fn row(cells: Vec<TableCell>) -> TableRow {
         TableRow {
             extra_attributes: None,
+            property_exceptions: None,
             node_type: "tableRow".to_owned(),
             formatting: None,
             property_changes: None,

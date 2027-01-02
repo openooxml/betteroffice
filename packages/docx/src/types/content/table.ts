@@ -40,6 +40,8 @@ export interface TableCell {
 export interface TableRow {
   type: 'tableRow';
   extraAttributes?: { name: string; value: string }[];
+  /** The `w:tblPrEx` of the row as source XML, where it sets more than cell margins */
+  propertyExceptions?: string;
   /** Row formatting */
   formatting?: TableRowFormatting;
   /** Row-level tracked property changes (w:trPrChange) */
@@ -73,6 +75,8 @@ export interface Table {
   propertyChanges?: TablePropertyChange[];
   /** Column widths in twips */
   columnWidths?: number[];
+  /** The tracked change of the grid (`w:tblGridChange`), as source XML */
+  gridChange?: string;
   /** Table rows */
   rows: TableRow[];
   /** Bookmark boundaries after the last row, as source XML */

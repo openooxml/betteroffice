@@ -10,6 +10,7 @@ import type {
   DocxTableSortPatch,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
+  TableSplitRefusal,
 } from './residentCommandProtocol';
 import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTableSelection';
 import { isLockedContentRefusal } from './lockedControls';
@@ -19,7 +20,7 @@ export type TableCommandKind =
   | 'autoFitTable'
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
-  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
+  | 'mergeTableCells' | 'splitTableCell' | 'splitTable' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
   | 'setTableHeaderRows';
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
@@ -45,7 +46,7 @@ export interface DocxTableCommandTarget {
 
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
-  deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  deleteTable: true, mergeTableCells: true, splitTableCell: true, splitTable: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
   autoFitTable: true,
   setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
@@ -211,6 +212,11 @@ export function preflightTableCommand(
     const payload = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
     if (payload && !isUnavailableTablePayload(payload) && command.payload.count > payload.rows.length) return { reason: 'invalid-table-size' };
   }
+  if (command.kind === 'splitTable') {
+    const payload = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
+    const reason = payload && tableSplitRefusal(engine, resolved.table, payload);
+    if (reason) return { reason };
+  }
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
@@ -287,6 +293,20 @@ function sortedOrder(
   const order = rows.map((_, row) => row < first || row > last ? row : first + moved[row - first]!);
   return order.every((from, to) => from === to) || !engine.tableRowsSharingRanges(table).some((row) => order[row] !== row)
     ? order : 'range-across-rows';
+}
+
+/**
+ * Halves of a floating table would overlap, a field owns the table in its result, and saving the halves
+ * would lose what a merged cell, also one of a table inside, hides in the cells below its first row.
+ */
+export function tableSplitRefusal(
+  engine: DocxWorkerCommandEngine,
+  table: YrsTableLoc,
+  payload: TablePayload & { blockId?: unknown }
+): TableSplitRefusal | null {
+  if (payload.blockId !== undefined) return 'field-result-table';
+  if (payload.tblPr?.floating) return 'floating-table';
+  return !isUnavailableTablePayload(payload) && engine.tableHidesContent(table) ? 'hidden-content' : null;
 }
 
 /** @internal The last row a cell of `range` starts in. Word gives no height to the rows below it and leaves their page breaks alone. */
@@ -466,6 +486,12 @@ export function applyTableCommand(
     case 'autoFitTable':
       if (target.fittedColumns?.length) engine.fitTableColumns(target.table, target.fittedColumns);
       break;
+    case 'splitTable': {
+      const { anchor, head } = target.range;
+      const receipt = engine.splitTable(target.table, Math.min(anchor.row, head.row));
+      place({ story: target.table.story, paraId: receipt.newParaIds[0]!, offset: 0 });
+      break;
+    }
     case 'setTableCellShading':
       engine.setCellShading(target.range, command.payload.color);
       break;

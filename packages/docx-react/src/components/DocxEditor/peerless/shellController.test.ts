@@ -905,7 +905,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   expect(controller.environment().supportedCommands?.has('tableAction')).toBe(true);
   expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
-    'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
+    'mergeCells', 'splitCell', 'splitTable', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
     'cellTextDirection', 'sortTable', 'openTableSort']));
@@ -948,7 +948,7 @@ test('table structure actions submit the worker table commands without a selecti
   const { controller, submit } = tableFixture();
   expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
-    'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
+    'mergeCells', 'splitCell', 'splitTable', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
     'cellTextDirection', 'sortTable', 'openTableSort']));
@@ -1026,6 +1026,24 @@ test('diagonal border actions draw a missing line and remove a drawn one', async
       { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : none } } },
     ]);
   }
+});
+
+test('splitting a table submits the row at the selection or says why it cannot', async () => {
+  const { controller, submit, read } = tableFixture();
+  expect(await controller.commands.store.execute('tableAction', 'splitTable')).toMatchObject({ ok: true, status: 'executed' });
+  expect(submit.mock.calls as unknown[]).toEqual([[{ kind: 'splitTable', payload: {} }, { fence: true }]]);
+  const refused = (store: typeof controller.commands.store, message: string, code = 'cannot-split-table') =>
+    expect(store.getState('tableAction', 'splitTable')).toMatchObject({ enabled: false, disabledReason: { code, message } });
+  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' } as never);
+  refused(controller.commands.store, "This change can't be recorded as a suggestion.", 'suggesting-unsupported');
+  controller.update({ read: read as never, focus() {}, zoom: 1, collaboration: {} } as never);
+  refused(controller.commands.store, "Tables can't be split while others can edit the document.");
+  for (const [splitTableRefusal, message] of [
+    ['floating-table', "A table with text wrapped around it can't be split."],
+    ['field-result-table', "This table belongs to a field and can't be split."],
+    ['hidden-content', "This table can't be split: its merged cells hold hidden content that would be lost."],
+  ] as const) refused(tableFixture({ splitTableRefusal }).controller.commands.store, message);
+  expect(submit).toHaveBeenCalledTimes(1);
 });
 
 test('table border actions submit hybrid presets and pen state', async () => {

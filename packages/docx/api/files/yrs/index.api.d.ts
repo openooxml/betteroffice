@@ -582,6 +582,8 @@ export interface YrsCommentInfo {
     parentId: string | null;
     /** The body as it was given to {@link YrsSession.addComment} or `setComment`. */
     body: unknown;
+    /** An edit gave the comment other ranges than the ones it had. */
+    placed?: true;
 }
 /**
  * Target of {@link YrsSession.acceptChange} / {@link YrsSession.rejectChange}:

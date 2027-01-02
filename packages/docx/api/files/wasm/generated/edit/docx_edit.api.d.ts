@@ -1536,6 +1536,12 @@ export class EditSession {
      */
     split_paragraph(story: string, para_id: string, offset: number, author_name?: string | null, author_date?: string | null): string;
     /**
+     * Moves the rows from `row` on of the table `table_json` ([`TableLocator`]) names into a
+     * second table, an empty paragraph after the first. Row 0 only gets the paragraph, above
+     * the table. Always a plain local edit, and only for a document no one else edits.
+     */
+    split_table(table_json: string, row: number): string;
+    /**
      * Starts queueing committed transactions for
      * [`EditSession::drain_update_event`] instead of pushing them through a
      * callback. Idempotent while observation is running.
@@ -1613,6 +1619,11 @@ export class EditSession {
      * header, by its own look or else that of its style.
      */
     table_has_header_row(table_json: string): boolean;
+    /**
+     * Whether a merged cell of the table `table_json` ([`TableLocator`]) names hides content of
+     * the opened file in the cells below its first row, so splitting the table would lose it.
+     */
+    table_hides_content(table_json: string): boolean;
     /**
      * The `payload` of the story's `table_index`-th table embed, as
      * `story_segments` gives it, or `None` when the story has no such
@@ -2308,6 +2319,7 @@ export interface InitOutput {
     readonly editsession_shown_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly editsession_split_table: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_start_update_event_observation: (a: number) => [number, number];
     readonly editsession_stories_changed_since: (a: number, b: number) => [number, number];
     readonly editsession_story_checksum: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2321,6 +2333,7 @@ export interface InitOutput {
     readonly editsession_style_languages_json: (a: number) => [number, number];
     readonly editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
+    readonly editsession_table_hides_content: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;

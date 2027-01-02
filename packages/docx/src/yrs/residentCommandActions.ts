@@ -410,7 +410,7 @@ const DOCX_COMMAND_POLICIES = {
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
   autoFitTable: { keys: [] },
-  mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
+  mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, splitTable: { keys: [] }, setTableCellShading: { keys: ['color'] },
   setTableBorders: { keys: ['borders'] }, setTableHeaderRows: { keys: ['count'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
   moveObject: { keys: ['handle', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
@@ -462,6 +462,7 @@ function validCommandIntent(
   const policy = commandPolicy(command.kind);
   if (policy?.session === 'collaboration' && !environment?.collaboration) return refuse('unsupported-command');
   if (command.kind === 'moveEmbed' && environment?.collaboration) return refuse('unsupported-command');
+  if (command.kind === 'splitTable' && environment?.collaboration) return refuse('unsupported-collaboration');
   if (['setContentControlValue', 'addRepeatingItem', 'removeRepeatingItem'].includes(command.kind)) {
     const keys = command.kind === 'setContentControlValue' ? ['handle', 'value', 'expectVersion'] : ['handle', 'expectVersion'];
     return Object.keys(payload).every(key => keys.includes(key)) && string(payload.handle) && string(payload.expectVersion) &&
@@ -2120,7 +2121,7 @@ function applyPreparedDocxCommand(
     }
     case 'autoFitTable':
     case 'insertTableRow': case 'insertTableColumn': case 'deleteTableRow': case 'deleteTableColumn':
-    case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties':
+    case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'splitTable': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties':
     case 'setTableHeaderRows': {
       if (!prepared.table) throw new Error('Prepared command lacks table target');
       const focus = selection.focus;

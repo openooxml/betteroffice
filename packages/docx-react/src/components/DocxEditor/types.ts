@@ -58,6 +58,8 @@ export interface TableContextInfo {
   canSplitCell?: boolean;
   headerRows?: number;
   selectedRows?: { first: number; last: number };
+  /** Why the table cannot be split in two; `shared` for a document edited with others. */
+  splitTableRefusal?: 'shared' | 'floating-table' | 'field-result-table' | 'hidden-content';
   rowSpan?: number;
   columnSpan?: number;
   tableIndent?: number;

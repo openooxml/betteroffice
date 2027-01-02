@@ -676,6 +676,7 @@
     "selectTable": "Vælg hele tabellen",
     "mergeCells": "Flet celler",
     "splitCell": "Opdel celle",
+    "splitTable": "Opdel tabel",
     "sort": {
       "ascending": "Sortér stigende",
       "descending": "Sortér faldende",
@@ -922,6 +923,10 @@
       "tableRequired": "Placér først markøren i en tabel.",
       "multipleCellsRequired": "Vælg mere end én celle.",
       "cannotSplitCell": "Denne celle kan ikke opdeles.",
+      "cannotSplitTable": "Denne tabel hører til et felt og kan ikke opdeles.",
+      "splitTableShared": "Tabeller kan ikke opdeles, mens andre kan redigere dokumentet.",
+      "splitTableFloating": "En tabel med tekstombrydning kan ikke opdeles.",
+      "splitTableHidden": "Denne tabel kan ikke opdeles: De flettede celler indeholder skjult indhold, som ville gå tabt.",
       "lastRow": "En tabel skal have mindst én række.",
       "lastColumn": "En tabel skal have mindst én kolonne.",
       "mergedCells": "Tabellen har flettede celler. Opdel dem først.",

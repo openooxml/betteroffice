@@ -181,6 +181,9 @@ pub(crate) struct CellLayout {
     pub story: Option<String>,
     /// The source cell holds text or drawings.
     pub content: bool,
+    /// A vertical merge hides the cell, which holds more than empty paragraphs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -200,6 +203,20 @@ pub(crate) struct TableLayout {
 }
 
 impl TableLayout {
+    /// Whether a vertical merge starting in a cell story that `merged` accepts hides content in
+    /// the cells it continues over.
+    pub(crate) fn hides_content(&self, merged: impl Fn(&str) -> bool) -> bool {
+        let mut open: HashMap<u32, &str> = HashMap::new();
+        for cell in self.rows.iter().flat_map(|row| &row.cells) {
+            if let Some(story) = &cell.story {
+                open.insert(cell.column, story);
+            } else if cell.hides && open.get(&cell.column).is_some_and(|story| merged(story)) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn validate_peer_row_count(rows: usize) -> Result<(), String> {
         u32::try_from(rows).map_err(|_| "too many table rows".to_owned())?;
         Ok(())

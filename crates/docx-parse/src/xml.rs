@@ -1932,10 +1932,16 @@ fn retain_replayed_namespace_aliases(
     {
         return retain_bookmark_bindings(element, ancestors, part, budget);
     }
-    if element.matches_name("w", "ffData") {
-        normalize_form_field_data(element, ancestors);
-    }
-    let form_data = element.name == "w:ffData";
+    let table_properties = is_kept_table_property(element, ancestors.last());
+    let alias = if table_properties
+        || is_aliased_table_property(element, ancestors)
+        || element.matches_name("w", "ffData")
+    {
+        normalize_kept_names(element, ancestors)
+    } else {
+        None
+    };
+    let kept = element.name == "w:ffData" || table_properties;
     let row = element.name == "w:tr" && !element.attributes.is_empty();
     let smart_art =
         element.local_name() == "drawing" && crate::smart_art::is_smart_art_drawing(element);
@@ -1954,7 +1960,7 @@ fn retain_replayed_namespace_aliases(
         && !bookmarked_drawing
         && !text_box_drawing
         && !matches!(element.local_name(), "pict" | "object")
-        && !form_data
+        && !kept
     {
         return Ok(());
     }
@@ -1964,7 +1970,7 @@ fn retain_replayed_namespace_aliases(
             if name == "xmlns" || name.starts_with("xmlns:") {
                 let prefix = name.strip_prefix("xmlns:").unwrap_or("");
                 if canonical_namespace(prefix) == Some(value.as_str())
-                    || (form_data && prefix == "w" && is_wordprocessing(Some(value.as_str())))
+                    || (kept && prefix == "w" && is_wordprocessing(Some(value.as_str())))
                 {
                     bindings.shift_remove(name.as_str());
                 } else {
@@ -2006,7 +2012,7 @@ fn retain_replayed_namespace_aliases(
             {
                 used_prefixes.insert(prefix.to_owned());
             }
-            if form_data
+            if kept
                 && !name.starts_with("xmlns")
                 && let Some(prefix) = value_prefix(value)
             {
@@ -2025,7 +2031,13 @@ fn retain_replayed_namespace_aliases(
         .iter()
         .map(|(key, value)| key.len() + value.len())
         .sum();
+    let alias = alias.map(|prefix| format!("xmlns:{prefix}"));
     for (name, value) in bindings {
+        let name = if name == "xmlns:w" {
+            alias.as_deref().unwrap_or(name)
+        } else {
+            name
+        };
         let prefix = name.strip_prefix("xmlns:").unwrap_or("");
         if !used_prefixes.contains(prefix) || element.attributes.contains_key(name) {
             continue;
@@ -2083,8 +2095,52 @@ fn declares_foreign_w(element: &XmlElement) -> bool {
         || element.child_elements().any(declares_foreign_w)
 }
 
-/// Rewrites a kept `w:ffData` to the `w` prefix and drops its own WordprocessingML declarations.
-fn normalize_form_field_data(element: &mut XmlElement, ancestors: &[XmlElement]) {
+/// Whether `element` is a table property that a table keeps as source XML.
+fn is_kept_table_property(element: &XmlElement, parent: Option<&XmlElement>) -> bool {
+    parent.is_some_and(|parent| {
+        (element.matches_name("w", "tblPrEx") && parent.matches_name("w", "tr"))
+            || (element.matches_name("w", "tblGridChange") && parent.matches_name("w", "tblGrid"))
+    })
+}
+
+fn is_aliased_table_property(element: &XmlElement, ancestors: &[XmlElement]) -> bool {
+    if element.namespace_prefix() == Some("w") {
+        return false;
+    }
+    match (
+        element.local_name(),
+        ancestors.last().map(XmlElement::local_name),
+    ) {
+        ("tcPr", Some("tc")) | ("trPr", Some("tr")) | ("tblPr", Some("tbl")) => true,
+        ("gridCol", Some("tblGrid")) => ancestors
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|table| table.local_name() == "tbl"),
+        _ => false,
+    }
+}
+
+/// A prefix that cannot shadow a binding inherited by or declared inside a kept fragment.
+fn free_table_prefix(element: &XmlElement, scope: &[(&str, &str)]) -> String {
+    let mut used: std::collections::HashSet<_> = scope.iter().map(|(prefix, _)| *prefix).collect();
+    let mut pending = vec![element];
+    while let Some(node) = pending.pop() {
+        used.extend(
+            node.attributes
+                .keys()
+                .filter_map(|name| name.strip_prefix("xmlns:")),
+        );
+        pending.extend(node.child_elements());
+    }
+    (0..)
+        .map(|index| format!("wx{index}"))
+        .find(|prefix| !used.contains(prefix.as_str()))
+        .unwrap()
+}
+
+/// Rewrites WordprocessingML names to `w`, returning the alias for any displaced binding.
+fn normalize_kept_names(element: &mut XmlElement, ancestors: &[XmlElement]) -> Option<String> {
     let scope: Vec<(&str, &str)> = ancestors
         .iter()
         .flat_map(|ancestor| ancestor.attributes.iter())
@@ -2095,19 +2151,24 @@ fn normalize_form_field_data(element: &mut XmlElement, ancestors: &[XmlElement])
         .copied()
         .chain(element.attributes.iter().filter_map(namespace_declaration))
         .collect();
-    if !is_wordprocessing(resolve(&scope, "w"))
-        || !is_wordprocessing(resolve(&own, element.namespace_prefix().unwrap_or("")))
-        || declares_foreign_w(element)
-    {
-        return;
+    if !is_wordprocessing(resolve(&own, element.namespace_prefix().unwrap_or(""))) {
+        return None;
     }
+    let bound = resolve(&scope, "w");
+    let conflict =
+        bound.is_some_and(|uri| !is_wordprocessing(Some(uri))) || declares_foreign_w(element);
+    if element.local_name() == "ffData" && (bound.is_none() || conflict) {
+        return None;
+    }
+    let alias = conflict.then(|| free_table_prefix(element, &scope));
     let mut scope: Vec<(String, String)> = scope
         .into_iter()
         .map(|(prefix, namespace)| (prefix.to_owned(), namespace.to_owned()))
         .collect();
     let mut kept = std::collections::HashSet::new();
     collect_value_prefixes(element, &mut kept);
-    rename_wordprocessing_names(element, &mut scope, &kept);
+    rename_wordprocessing_names(element, &mut scope, &kept, alias.as_deref());
+    alias
 }
 
 /// The prefix an attribute value names a QName with, as `xsi:type="q:CT_FFData"` does.
@@ -2143,10 +2204,21 @@ fn bound_to_wordprocessing(scope: &[(String, String)], prefix: &str) -> bool {
     )
 }
 
+fn remap_prefix(value: &str, alias: &str) -> String {
+    if value == "w" {
+        alias.to_owned()
+    } else if let Some(local) = value.strip_prefix("w:") {
+        format!("{alias}:{local}")
+    } else {
+        value.to_owned()
+    }
+}
+
 fn rename_wordprocessing_names(
     element: &mut XmlElement,
     scope: &mut Vec<(String, String)>,
     kept: &std::collections::HashSet<String>,
+    alias: Option<&str>,
 ) {
     let declared = scope.len();
     scope.extend(
@@ -2157,8 +2229,13 @@ fn rename_wordprocessing_names(
             .map(|(prefix, namespace)| (prefix.to_owned(), namespace.to_owned())),
     );
     let current: &[(String, String)] = scope;
+    let displaced = alias.filter(|_| !bound_to_wordprocessing(current, "w"));
     if bound_to_wordprocessing(current, element.namespace_prefix().unwrap_or("")) {
         element.name = format!("w:{}", element.local_name());
+    } else if let Some(alias) = displaced
+        && element.namespace_prefix() == Some("w")
+    {
+        element.name = remap_prefix(&element.name, alias);
     }
     element.attributes = std::mem::take(&mut element.attributes)
         .into_iter()
@@ -2168,7 +2245,24 @@ fn rename_wordprocessing_names(
             }
             None => true,
         })
-        .map(|(name, value)| {
+        .map(|(name, mut value)| {
+            if let Some(alias) = displaced {
+                if name == "xmlns:w" {
+                    return (format!("xmlns:{alias}"), value);
+                }
+                if lists_prefixes(local_name(&name)) {
+                    value = value
+                        .split_whitespace()
+                        .map(|token| remap_prefix(token, alias))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                } else if name.ends_with(":type") && value.starts_with("w:") {
+                    value = remap_prefix(&value, alias);
+                }
+                if name.starts_with("w:") {
+                    return (remap_prefix(&name, alias), value);
+                }
+            }
             let renamed = name
                 .split_once(':')
                 .filter(|(prefix, _)| {
@@ -2180,7 +2274,7 @@ fn rename_wordprocessing_names(
         .collect();
     for child in &mut element.children {
         if let XmlNode::Element(child) = child {
-            rename_wordprocessing_names(child, scope, kept);
+            rename_wordprocessing_names(child, scope, kept, alias);
         }
     }
     scope.truncate(declared);

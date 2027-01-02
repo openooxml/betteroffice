@@ -676,6 +676,7 @@
     "selectTable": "表全体を選択",
     "mergeCells": "セルを結合する",
     "splitCell": "セルの分割",
+    "splitTable": "表の分割",
     "sort": {
       "ascending": "昇順に並べ替え",
       "descending": "降順に並べ替え",
@@ -922,6 +923,10 @@
       "tableRequired": "表の中にカーソルを先に置いてください。",
       "multipleCellsRequired": "複数のセルを選択してください。",
       "cannotSplitCell": "このセルは分割できません。",
+      "cannotSplitTable": "この表はフィールドの一部のため、分割できません。",
+      "splitTableShared": "他のユーザーが文書を編集できる間は、表を分割できません。",
+      "splitTableFloating": "文字列の折り返しが設定された表は分割できません。",
+      "splitTableHidden": "この表は分割できません。結合されたセルに、失われてしまう非表示の内容が含まれています。",
       "lastRow": "表には少なくとも 1 行必要です。",
       "lastColumn": "表には少なくとも 1 列必要です。",
       "mergedCells": "表に結合されたセルがあります。先に分割してください。",

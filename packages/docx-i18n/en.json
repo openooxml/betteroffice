@@ -676,6 +676,7 @@
     "selectTable": "Select entire table",
     "mergeCells": "Merge cells",
     "splitCell": "Split cell",
+    "splitTable": "Split table",
     "sort": {
       "ascending": "Sort ascending",
       "descending": "Sort descending",
@@ -922,6 +923,10 @@
       "tableRequired": "Place the cursor in a table first.",
       "multipleCellsRequired": "Select more than one cell.",
       "cannotSplitCell": "This cell can't be split.",
+      "cannotSplitTable": "This table belongs to a field and can't be split.",
+      "splitTableShared": "Tables can't be split while others can edit the document.",
+      "splitTableFloating": "A table with text wrapped around it can't be split.",
+      "splitTableHidden": "This table can't be split: its merged cells hold hidden content that would be lost.",
       "lastRow": "A table needs at least one row.",
       "lastColumn": "A table needs at least one column.",
       "mergedCells": "The table has merged cells. Split them first.",

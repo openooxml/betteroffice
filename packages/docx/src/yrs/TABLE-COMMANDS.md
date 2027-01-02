@@ -65,6 +65,7 @@ are refused until then.
 | autoFitTable | table-op | fitTableColumns Tables.ts (fittedColumnWidths in preflight is read-only) | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | mergeTableCells | table-op | mergeCells Tables.ts:250 | no | as insertTableRow; liveAnchors rejects an incomplete payload | selection: resolveCommandSelection, readCommandSelection |
 | splitTableCell | table-op | splitCell Tables.ts:257 (liveAnchor :256 is read-only) | no | as insertTableRow; liveAnchors rejects an incomplete payload | selection: resolveCommandSelection, readCommandSelection |
+| splitTable | table-op | splitTable residentCommandTables.ts (tablePayload and tableHidesContent in preflight are read-only) | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableCellShading | table-op | setCellShading Tables.ts:262 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableBorders | table-op | setCellBorders Tables.ts:265 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableProperties | table-op | setTableProperties, setColumnWidths, setRowFormats, setCellTextFormat, or reorderTableRows for a sort (applyTableCommand); preflight reads equalRowHeights and shownColumnWidths, and a sort the cells | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |

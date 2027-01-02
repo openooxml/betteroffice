@@ -1063,6 +1063,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['deleteTable', {}],
     ['mergeTableCells', {}],
     ['splitTableCell', { rows: 1, columns: 2 }],
+    ['splitTable', {}],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
     ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
@@ -2061,7 +2062,7 @@ test('a_new_column_width_keeps_the_tracked_change_of_the_grid', async () => {
 /** Every table command, each with payloads it takes on a table of two rows and columns. */
 const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unknown>[]> = {
   insertTableRow: [{ side: 'below' }], insertTableColumn: [{ side: 'right' }], deleteTableRow: [{}], deleteTableColumn: [{}], deleteTable: [{}],
-  mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
+  mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], splitTable: [{}], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
   setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
     { op: 'format', patch: { table: { justification: 'center' }, cells: { noWrap: true } } },

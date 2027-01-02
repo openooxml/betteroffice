@@ -156,6 +156,8 @@ export function useTableDialogs({
           return apply({ type: 'tableMergeCells' });
         case 'splitCell':
           return openSplitCellDialog() ? 'opened' : false;
+        case 'splitTable':
+          return false;
         case 'selectTable':
           return apply({ type: 'tableSelect', target: 'table' });
         case 'selectRow':

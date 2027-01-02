@@ -676,6 +676,7 @@
     "selectTable": "표 전체 선택",
     "mergeCells": "셀 병합",
     "splitCell": "셀 분할",
+    "splitTable": "표 나누기",
     "sort": {
       "ascending": "오름차순 정렬",
       "descending": "내림차순 정렬",
@@ -922,6 +923,10 @@
       "tableRequired": "먼저 표 안에 커서를 두세요.",
       "multipleCellsRequired": "셀을 두 개 이상 선택하세요.",
       "cannotSplitCell": "이 셀은 분할할 수 없습니다.",
+      "cannotSplitTable": "이 표는 필드에 속해 있어 나눌 수 없습니다.",
+      "splitTableShared": "다른 사용자가 문서를 편집할 수 있는 동안에는 표를 나눌 수 없습니다.",
+      "splitTableFloating": "텍스트 줄 바꿈이 적용된 표는 나눌 수 없습니다.",
+      "splitTableHidden": "이 표는 나눌 수 없습니다. 병합된 셀에 숨겨진 내용이 있어 손실됩니다.",
       "lastRow": "표에는 행이 하나 이상 필요합니다.",
       "lastColumn": "표에는 열이 하나 이상 필요합니다.",
       "mergedCells": "표에 병합된 셀이 있습니다. 먼저 분할하세요.",

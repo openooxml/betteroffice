@@ -4290,6 +4290,12 @@ fn splice_story_part_inner(
     let row_plan = rows_alone && (!options.sections || short);
     let lost = if row_plan && !short {
         super::permissions::outside(source, &spans)?
+    } else if short && removed.iter().any(|ordinal| !restructured.holds(*ordinal)) {
+        // A passage for some columns that ends beside a line may take in what was joined to that line.
+        let mut beside = super::permissions::beside_lines(source)?;
+        let columns = super::permissions::for_columns(source)?;
+        beside.retain(|id| columns.contains(id));
+        beside
     } else {
         BTreeSet::new()
     };

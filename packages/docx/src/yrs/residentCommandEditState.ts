@@ -4,6 +4,7 @@ import { lastStartingRow, wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell, selectedCellRanges } from './residentCommandTableSelection';
+import { tableSplitRefusal } from './residentCommandTables';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type { CellMargins } from '../types/formatting';
 import type {
@@ -181,6 +182,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   }
   const ownNoWrap = (properties?._originalFormatting as { noWrap?: unknown } | null | undefined)?.noWrap;
   const verticalAlign = properties?.verticalAlign;
+  const splitTableRefusal = tableSplitRefusal(engine, { story: focused.story, tableIndex: focused.tableIndex }, payload);
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -192,6 +194,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     headerRow: engine.tableHasHeaderRow({ story: focused.story, tableIndex: focused.tableIndex }),
     ...(headerRows ? { headerRows } : {}),
     selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
+    ...(splitTableRefusal ? { splitTableRefusal } : {}),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,

@@ -44,6 +44,22 @@ const unshaded = (source: string) => source.replace(/<w:shd[^>]*>/, '');
 const lower = (xml: string) => cells(xml).filter((source) => source.includes('<w:vMerge/>'));
 
 describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
+  test('retain hidden text, its bookmark and empty formatted paragraphs when the table is rewritten', async () => {
+    const marked = paragraph(3, 'hidden').replace('<w:r>', '<w:bookmarkStart w:id="14" w:name="Area"/><w:r>')
+      .replace('</w:r>', '</w:r><w:bookmarkEnd w:id="14"/>');
+    const empty = paragraph(5, '', '<w:pPr><w:spacing w:before="471"/></w:pPr><w:r><w:t></w:t></w:r>') + paragraph(6);
+    const input = docx('', [
+      row(upper(''), cell(paragraph(2, 'a'))),
+      row(cell(marked, '<w:vMerge/>'), cell(paragraph(4, 'b'))),
+      row(cell(empty, '<w:vMerge/>'), cell(paragraph(7, 'c'))),
+    ]);
+    const xml = documentXml(await save(path, input, drag));
+    const [text, formatted] = lower(xml);
+    expect(text).toMatch(/<w:bookmarkStart [^>]*w:id="14"[^>]*>.*>hidden<.*<w:bookmarkEnd [^>]*w:id="14"/);
+    expect(formatted).toContain('w:before="471"');
+    expect(formatted!.match(/<w:p[ >]/g)).toHaveLength(2);
+  });
+
   test('stay as they were in the file when a column gets a new width', async () => {
     const xml = documentXml(await save(path, docx(), drag));
     expect(lower(xml)).toEqual(cells(LOWER + LAST));

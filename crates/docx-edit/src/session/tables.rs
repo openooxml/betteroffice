@@ -252,6 +252,14 @@ impl EditSessionCore {
             .map_err(EngineError::message)
     }
 
+    pub fn table_hides_content(&self, table_json: &str) -> EngineResult<bool> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_hides_content(&table)
+            .map_err(EngineError::message)
+    }
+
     pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let receipt = self
@@ -378,6 +386,16 @@ impl EditSessionCore {
             .engine
             .doc()
             .fit_table_columns(&EditCtx::local("", ""), &table, widths)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn split_table(&self, table_json: &str, row: u32) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .split_table(&EditCtx::local("", ""), &table, row)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

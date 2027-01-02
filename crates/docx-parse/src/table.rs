@@ -26,6 +26,9 @@ pub struct Table {
     pub property_changes: Option<Vec<TablePropertyChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<Vec<f64>>,
+    /// The tracked change of the grid (`w:tblGridChange`), as source XML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_change: Option<String>,
     pub rows: Vec<TableRow>,
     /// Bookmark boundaries after the last row, as source XML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +46,7 @@ impl Table {
             formatting: None,
             property_changes: None,
             column_widths: None,
+            grid_change: None,
             rows: Vec::new(),
             trailing_bookmarks: None,
         }
@@ -56,6 +60,9 @@ pub struct TableRow {
     pub node_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_attributes: Option<Vec<RawAttribute>>,
+    /// The row's `w:tblPrEx` as source XML, where it sets more than cell margins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_exceptions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatting: Option<TableRowFormatting>,
     #[serde(skip_serializing_if = "Option::is_none")]

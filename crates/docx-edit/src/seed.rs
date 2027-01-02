@@ -322,9 +322,19 @@ struct ProjectedCell<'a> {
     content: Cow<'a, [Value]>,
 }
 
+/// A cell that a vertical merge covers, in the grid column where it starts.
+struct CoveredCell<'a> {
+    column: usize,
+    paragraph_formatting: Option<Value>,
+    run_formatting: Option<Value>,
+    content: &'a [Value],
+}
+
 struct ProjectedRow<'a> {
     attrs: JsonObject,
     cells: Vec<ProjectedCell<'a>>,
+    /// Those with a format or more than one paragraph.
+    covered: Vec<CoveredCell<'a>>,
 }
 
 struct ProjectedTable<'a> {
@@ -410,6 +420,10 @@ struct SourceStructure {
     /// story. Never shared: the borders in the document stay those of the first row.
     #[serde(skip)]
     merged_lines: HashMap<String, MergedLine>,
+    /// The properties of the paragraphs in cells that a vertical merge covers, by table, row and
+    /// grid column, where they have a format or are more than one.
+    #[serde(skip)]
+    covered_paragraphs: HashMap<(String, u32, u32), Vec<JsonObject>>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
     /// Whether the file was read here, so that the styles above are all there are.
@@ -1060,6 +1074,25 @@ impl SourceMetadata {
         bidi: bool,
     ) -> [Option<f64>; 4] {
         self.styles.table_cell_margins(style_id, bidi)
+    }
+
+    /// The properties of each paragraph of the cell at `row` and grid `column` of `table`, which a
+    /// vertical merge covers.
+    pub(crate) fn covered_paragraphs(
+        &self,
+        table: &str,
+        row: u32,
+        column: u32,
+    ) -> Result<Vec<Vec<(String, Any)>>, String> {
+        let at = (table.to_owned(), row, column);
+        (self
+            .structure
+            .covered_paragraphs
+            .get(&at)
+            .into_iter()
+            .flatten())
+        .map(|paragraph| payload(paragraph.clone()))
+        .collect()
     }
 
     /// The bottom side the merged cell `story` was opened with, if its last row gives it another.
@@ -7657,6 +7690,7 @@ fn project_row<'a>(
     let cells_source = array(field(Some(row), "cells"));
     let mut column = 0usize;
     let mut cells = Vec::new();
+    let mut covered = Vec::new();
     for cell in cells_source {
         let colspan =
             number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize;
@@ -7665,6 +7699,27 @@ fn project_row<'a>(
         let grid_width = synthesized_cell_width(&widths, total_width, start_column, colspan);
         column += colspan;
         if span.is_some_and(|(_, skip)| *skip) {
+            let content = array(field(Some(cell), "content"));
+            let formatted = |block| field(Some(block), "formatting").is_some();
+            if content.len() > 1 || content.iter().any(formatted) {
+                let formatting = |property| {
+                    table_cell_style_formatting(
+                        table,
+                        style_context.style,
+                        row_index,
+                        start_column,
+                        column,
+                        style_context.column_count,
+                        property,
+                    )
+                };
+                covered.push(CoveredCell {
+                    column: start_column.saturating_add(grid_before),
+                    paragraph_formatting: formatting("pPr"),
+                    run_formatting: formatting("rPr"),
+                    content,
+                });
+            }
             continue;
         }
         let outer = cell_outer_edges(rows.len(), row_index, start_column, column, total_columns);
@@ -7803,6 +7858,7 @@ fn project_row<'a>(
     ProjectedRow {
         attrs: structural_attrs(attrs, &[]),
         cells,
+        covered,
     }
 }
 
@@ -8326,6 +8382,31 @@ fn has_content(value: &Value) -> bool {
     }
 }
 
+/// Whether the blocks of a cell are more than paragraphs without text: also references, bookmarks,
+/// comment ranges, tracked changes and raw XML.
+fn holds_more_than_blanks(blocks: Option<&Value>) -> bool {
+    let has = |value: &Value, key: &str| {
+        field(Some(value), key).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::Array(values) => !values.is_empty(),
+            _ => true,
+        })
+    };
+    array(blocks).iter().any(|block| {
+        string(block.get("type")) != Some("paragraph")
+            || ["propertyChanges", "pPrIns", "pPrDel"]
+                .iter()
+                .any(|key| has(block, key))
+            || array(block.get("content")).iter().any(|item| {
+                string(item.get("type")) != Some("run")
+                    || array(item.get("content")).iter().any(|part| {
+                        string(part.get("type")) != Some("text")
+                            || string(part.get("text")) != Some("")
+                    })
+            })
+    })
+}
+
 /// Where each source cell of `table` sits on its grid, with the cell story seeding made for it.
 fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayout {
     let sources = source_cells(table);
@@ -8356,6 +8437,7 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
                         .map(|projected| {
                             table_cell_story_id(story_id, table_index, row_index, projected)
                         });
+                    let content = field(Some(cell), "content");
                     let layout = CellLayout {
                         column,
                         span,
@@ -8364,8 +8446,9 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
                             Some("continue") => SourceMerge::Continue,
                             _ => SourceMerge::None,
                         },
+                        hides: story.is_none() && holds_more_than_blanks(content),
                         story,
-                        content: has_content(field(Some(cell), "content").unwrap_or(&Value::Null)),
+                        content: has_content(content.unwrap_or(&Value::Null)),
                     };
                     column = column.saturating_add(span);
                     layout
@@ -8864,6 +8947,25 @@ fn visit_story(
                 let previous_run_state = context.styles.set_table_run_formatting(None);
                 let sources = source_cells(block);
                 for (row_index, row) in rows.into_iter().enumerate() {
+                    for cell in row.covered {
+                        let styles = &mut context.styles;
+                        styles.set_table_paragraph_formatting(cell.paragraph_formatting);
+                        styles.set_table_run_formatting(cell.run_formatting);
+                        let paragraphs = (cell.content.iter())
+                            .map(|paragraph| {
+                                para_attrs_to_ppr(paragraph_attrs(
+                                    paragraph,
+                                    styles,
+                                    &[],
+                                    &[],
+                                    None,
+                                ))
+                            })
+                            .collect();
+                        let table = format!("{story_id}:t{current_table}");
+                        let at = (table, row_index as u32, cell.column as u32);
+                        context.source.covered_paragraphs.insert(at, paragraphs);
+                    }
                     for (cell_index, cell) in row.cells.into_iter().enumerate() {
                         if let (Some(line), Some(shape)) = (cell.last_line, shape) {
                             let line = MergedLine { shape, ..line };
