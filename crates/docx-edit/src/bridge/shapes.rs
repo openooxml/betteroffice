@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use docx_layout::display_list::ShapePathCommand;
+use docx_layout::drawing::{DrawingEffect, ShapeFill, ShapeStroke, ShapeTransform};
 use docx_layout::label_mark::mark_label;
 use docx_layout::types::{
     AxisPosition, BlockId, BoxEdges, FieldRun, ImageRunPosition, LineBreakRun, ParagraphAttrs,
@@ -9,6 +11,8 @@ use docx_layout::types::{
 };
 use docx_parse::{drawingml::resolve_color_value_to_hex, scalars::ColorValue};
 use ooxml_drawingml::ColorTransform;
+use ooxml_drawingml::GeometryPathCommand as Command;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{RenderEnv, RevisionPreview};
@@ -139,17 +143,6 @@ pub(super) fn inline_native_shape(shape: &ShapeBlock) -> bool {
 }
 
 fn shape_bbox_finite(shape: &ShapeBlock) -> bool {
-    for value in &shape.geometry_path {
-        if let Some(object) = value.as_object() {
-            for (_, number) in object {
-                if let Some(number) = number.as_f64()
-                    && !number.is_finite()
-                {
-                    return false;
-                }
-            }
-        }
-    }
     for child in &shape.children {
         if let Some(x) = child.x
             && !x.is_finite()
@@ -200,15 +193,13 @@ fn lower_shape(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "rect".to_owned());
     let geometry_path = array(shape, "geometryPath")
+        .map(|path| path.iter().filter_map(read_drawing).collect::<Vec<_>>())
         .filter(|path| !path.is_empty())
-        .cloned()
-        .or_else(|| shared_preset_geometry(&shape_type, shape))
-        .or_else(|| preset_geometry(&shape_type))
         .or_else(|| {
-            object(shape, "position")
-                .is_some()
-                .then(|| preset_geometry("rect"))
-                .flatten()
+            let path = shared_preset_geometry(&shape_type, shape)
+                .or_else(|| preset_geometry(&shape_type))
+                .or_else(|| object(shape, "position").and_then(|_| preset_geometry("rect")))?;
+            generated_path(path, serde_json::Number::from_f64)
         })?;
     let size = object(shape, "size");
     let width = size
@@ -238,8 +229,8 @@ fn lower_shape(
     let fill = shape_fill(shape, env);
     let background = fill
         .as_ref()
-        .filter(|fill| fill["type"] == "solid")
-        .and_then(|fill| fill["color"].as_str());
+        .filter(|fill| fill.kind.as_deref() == Some("solid"))
+        .and_then(|fill| fill.color.as_deref());
     let inner_text = shape_inner_text(shape, &block_id, &mut nested_sequences, env, background);
     let mut seen = HashSet::new();
     nested_sequences.retain(|name| seen.insert(name.clone()));
@@ -251,8 +242,8 @@ fn lower_shape(
         id: BlockId::Str(block_id),
         shape_type,
         geometry_path,
-        fill,
-        stroke: shape_stroke(shape, env),
+        fill: fill.map(Box::new),
+        stroke: shape_stroke(shape, env).map(Box::new),
         transform: shape_transform(shape),
         width,
         height,
@@ -266,11 +257,11 @@ fn lower_shape(
         nested_sequences,
         inner_measures: None,
         children,
-        scene: field(shape, "scene").cloned(),
+        scene: field(shape, "scene").and_then(read_drawing),
         effects: shape_effects(shape, env),
         text_body_properties: field(shape, "textBodyProperties")
             .or_else(|| field(shape, "textBody"))
-            .map(text_body_in_pixels),
+            .and_then(|value| read_drawing(&text_body_in_pixels(value))),
         wrap_distances: field(shape, "wrap").map(|wrap| BoxEdges {
             top: field(wrap, "distT")
                 .and_then(Value::as_f64)
@@ -316,15 +307,11 @@ fn shape_position(shape: &Value) -> Option<ImageRunPosition> {
             relative_to: string(value, "relativeTo"),
         })
     };
-    let simple_pos = field(position, "simplePos").map(|point| {
-        let mut point = point.clone();
-        for axis in ["x", "y"] {
-            if let Some(value) = point.get(axis).and_then(Value::as_f64) {
-                point[axis] = json!(emu_to_pixels(value));
-            }
-        }
-        point
-    });
+    let simple_pos =
+        object(position, "simplePos").map(|point| docx_layout::drawing::SimplePosition {
+            x: number_in(point, "x").map(emu_to_pixels),
+            y: number_in(point, "y").map(emu_to_pixels),
+        });
     Some(ImageRunPosition {
         horizontal: axis("horizontal"),
         vertical: axis("vertical"),
@@ -335,6 +322,17 @@ fn shape_position(shape: &Value) -> Option<ImageRunPosition> {
             .map(|height| height.max(0.0) as u64),
         behind_doc: field(position, "behindDoc").and_then(Value::as_bool),
     })
+}
+
+fn layout_number(value: &Value) -> Option<docx_layout::types::LayoutNumber> {
+    docx_layout::types::LayoutNumber::deserialize(value).ok()
+}
+
+fn read_drawing<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
+    if !value.is_object() {
+        return None;
+    }
+    T::deserialize(value).ok()
 }
 
 /// The text body with its insets in page pixels; the model keeps them in EMU
@@ -351,130 +349,90 @@ fn text_body_in_pixels(properties: &Value) -> Value {
     properties
 }
 
-fn shape_fill(shape: &Value, env: &RenderEnv) -> Option<Value> {
-    if let Some(paint) = object(shape, "fillPaint")
-        && let Some(kind) = string_in(paint, "kind")
+fn shape_fill(shape: &Value, env: &RenderEnv) -> Option<ShapeFill> {
+    if let Some(paint) = field(shape, "fillPaint")
+        && let Some(kind) = paint.get("kind").and_then(Value::as_str)
     {
-        match kind.as_str() {
+        let color = |key| resolve_shape_paint(field(paint, key), env);
+        match kind {
             "pattern" => {
-                let mut fill = Map::new();
-                fill.insert("type".to_owned(), Value::String("pattern".to_owned()));
-                insert_color(
-                    &mut fill,
-                    "color",
-                    paint
-                        .get("foregroundColor")
-                        .filter(|value| !value.is_null())
-                        .or_else(|| paint.get("color")),
-                    env,
-                );
-                insert_clone(&mut fill, "patternPreset", paint.get("patternPreset"));
-                insert_color(
-                    &mut fill,
-                    "foregroundColor",
-                    paint.get("foregroundColor"),
-                    env,
-                );
-                insert_color(
-                    &mut fill,
-                    "backgroundColor",
-                    paint.get("backgroundColor"),
-                    env,
-                );
-                return Some(Value::Object(fill));
+                return Some(ShapeFill {
+                    kind: Some(kind.into()),
+                    color: resolve_shape_paint(
+                        field(paint, "foregroundColor").or_else(|| field(paint, "color")),
+                        env,
+                    ),
+                    pattern_preset: string(paint, "patternPreset"),
+                    foreground_color: color("foregroundColor"),
+                    background_color: color("backgroundColor"),
+                    ..ShapeFill::default()
+                });
             }
             "picture" => {
-                let mut fill = Map::new();
-                fill.insert("type".to_owned(), Value::String("picture".to_owned()));
-                insert_color(&mut fill, "color", paint.get("color"), env);
-                if let Some(picture) = paint.get("picture") {
-                    insert_clone(
-                        &mut fill,
-                        "pictureRelId",
-                        object_value(picture).and_then(|value| value.get("rId")),
-                    );
-                    if let Some(src) = object_value(picture)
-                        .and_then(|value| value.get("src"))
-                        .and_then(Value::as_str)
-                        .filter(|value| {
-                            value.starts_with("data:")
-                                || value.starts_with("blob:")
-                                || docx_parse::media::media_token_index(value).is_some()
-                        })
-                    {
-                        fill.insert(
-                            "pictureSrc".to_owned(),
-                            Value::String(
-                                env.media.token_of(src).unwrap_or_else(|| src.to_owned()),
-                            ),
-                        );
-                    }
-                }
-                for (source, target) in [
-                    ("srcRect", "pictureSrcRect"),
-                    ("fillMode", "pictureFillMode"),
-                    ("tile", "pictureTile"),
-                    ("stretchRect", "pictureStretchRect"),
-                    ("pictureOpacity", "pictureOpacity"),
-                ] {
-                    insert_clone(&mut fill, target, paint.get(source));
-                }
-                return Some(Value::Object(fill));
+                let picture = field(paint, "picture");
+                let src = picture
+                    .and_then(|picture| picture.get("src")?.as_str())
+                    .filter(|value| {
+                        value.starts_with("data:")
+                            || value.starts_with("blob:")
+                            || docx_parse::media::media_token_index(value).is_some()
+                    });
+                return Some(ShapeFill {
+                    kind: Some(kind.into()),
+                    color: color("color"),
+                    picture_rel_id: picture.and_then(|picture| string(picture, "rId")),
+                    picture_src: src
+                        .map(|src| env.media.token_of(src).unwrap_or_else(|| src.to_owned())),
+                    picture_src_rect: field(paint, "srcRect").and_then(read_drawing),
+                    picture_fill_mode: string(paint, "fillMode"),
+                    picture_tile: field(paint, "tile").and_then(read_drawing),
+                    picture_stretch_rect: field(paint, "stretchRect").and_then(read_drawing),
+                    picture_opacity: field(paint, "pictureOpacity").and_then(layout_number),
+                    ..ShapeFill::default()
+                });
             }
             "theme" => {
-                let mut fill = Map::new();
-                fill.insert("type".to_owned(), Value::String("solid".to_owned()));
-                insert_color(&mut fill, "color", paint.get("color"), env);
-                insert_clone(&mut fill, "themeRefIndex", paint.get("themeRefIndex"));
-                return Some(Value::Object(fill));
+                return Some(ShapeFill {
+                    kind: Some("solid".into()),
+                    color: color("color"),
+                    theme_ref_index: field(paint, "themeRefIndex").and_then(layout_number),
+                    ..ShapeFill::default()
+                });
             }
             _ => {}
         }
     }
-
-    let fill = object(shape, "fill")?;
-    let fill_type = string_in(fill, "type")?;
-    let mut output = Map::new();
-    output.insert("type".to_owned(), Value::String(fill_type.clone()));
-    if fill_type == "none" {
-        return Some(Value::Object(output));
+    let fill = field(shape, "fill")?;
+    let kind = string(fill, "type")?;
+    let mut output = ShapeFill::default();
+    if kind != "none" {
+        output.color = resolve_shape_paint(field(fill, "color"), env);
     }
-    insert_color(&mut output, "color", fill.get("color"), env);
-    if fill_type == "gradient"
-        && let Some(gradient) = fill.get("gradient").and_then(object_value)
+    if kind == "gradient"
+        && let Some(gradient) = field(fill, "gradient")
     {
-        insert_clone(&mut output, "gradientType", gradient.get("type"));
-        insert_clone(&mut output, "gradientAngle", gradient.get("angle"));
-        if let Some(stops) = gradient.get("stops").and_then(Value::as_array) {
-            output.insert(
-                "gradientStops".to_owned(),
-                Value::Array(
-                    stops
-                        .iter()
-                        .map(|stop| {
-                            let mut output = Map::new();
-                            if let Some(stop) = object_value(stop) {
-                                insert_clone(&mut output, "position", stop.get("position"));
-                                output.insert(
-                                    "color".to_owned(),
-                                    resolve_shape_paint(stop.get("color"), env)
-                                        .map(Value::String)
-                                        .unwrap_or_else(|| Value::String("#000000".to_owned())),
-                                );
-                            }
-                            Value::Object(output)
-                        })
-                        .collect(),
-                ),
-            );
-        }
+        output.gradient_type = string(gradient, "type");
+        output.gradient_angle = field(gradient, "angle").and_then(layout_number);
+        output.gradient_stops = array(gradient, "stops").map(|stops| {
+            stops
+                .iter()
+                .filter_map(|stop| {
+                    let mut out: docx_layout::drawing::PaintStop = read_drawing(stop)?;
+                    out.color = Some(Some(
+                        resolve_shape_paint(stop.get("color"), env)
+                            .unwrap_or_else(|| "#000000".into()),
+                    ));
+                    Some(out)
+                })
+                .collect()
+        });
     }
-    Some(Value::Object(output))
+    output.kind = Some(kind);
+    Some(output)
 }
 
-fn shape_stroke(shape: &Value, env: &RenderEnv) -> Option<Value> {
+fn shape_stroke(shape: &Value, env: &RenderEnv) -> Option<ShapeStroke> {
     let outline = object(shape, "outline")?;
-    let mut stroke = Map::new();
     let style_color = || {
         let paint = object(shape, "strokePaint")?;
         let fill = paint.get("fill")?;
@@ -482,37 +440,35 @@ fn shape_stroke(shape: &Value, env: &RenderEnv) -> Option<Value> {
             && number_in(paint, "themeRefIndex") != Some(0.0))
         .then(|| fill.get("color"))?
     };
-    insert_color(
-        &mut stroke,
-        "color",
+    let end = |key: &str| {
         outline
-            .get("color")
-            .filter(|value| !value.is_null())
-            .or_else(style_color),
-        env,
-    );
-    if let Some(width) = number_in(outline, "width") {
-        stroke.insert("width".to_owned(), Value::from(emu_to_pixels(width)));
-    }
-    insert_clone(&mut stroke, "dash", outline.get("style"));
-    for key in ["headEnd", "tailEnd"] {
-        if let Some(end) = outline
             .get(key)
             .filter(|end| string(end, "type").is_some_and(|kind| kind != "none"))
-        {
-            stroke.insert(key.to_owned(), end.clone());
-        }
-    }
-    Some(Value::Object(stroke))
+            .and_then(read_drawing)
+    };
+    Some(ShapeStroke {
+        color: resolve_shape_paint(
+            outline
+                .get("color")
+                .filter(|v| !v.is_null())
+                .or_else(style_color),
+            env,
+        ),
+        width: number_in(outline, "width").map(emu_to_pixels),
+        dash: string_in(outline, "style"),
+        head_end: end("headEnd"),
+        tail_end: end("tailEnd"),
+        ..ShapeStroke::default()
+    })
 }
 
 /// Effects with their lengths in page pixels and their colour resolved, as the painters read them.
-fn shape_effects(shape: &Value, env: &RenderEnv) -> Option<Vec<Value>> {
+fn shape_effects(shape: &Value, env: &RenderEnv) -> Option<Vec<DrawingEffect>> {
     let effects = array(shape, "effects")?;
     Some(
         effects
             .iter()
-            .map(|effect| {
+            .filter_map(|effect| {
                 let mut effect = effect.clone();
                 if let Some(map) = effect.as_object_mut() {
                     for key in ["blurRadius", "distance", "size"] {
@@ -527,23 +483,21 @@ fn shape_effects(shape: &Value, env: &RenderEnv) -> Option<Vec<Value>> {
                         };
                     }
                 }
-                effect
+                read_drawing(&effect)
             })
             .collect(),
     )
 }
 
-fn shape_transform(shape: &Value) -> Option<Value> {
+fn shape_transform(shape: &Value) -> Option<ShapeTransform> {
     let transform = object(shape, "transform")?;
-    let mut output = Map::new();
-    insert_clone(&mut output, "rotation", transform.get("rotation"));
-    if bool_in(transform, "flipH") == Some(true) {
-        output.insert("flipH".to_owned(), Value::Bool(true));
-    }
-    if bool_in(transform, "flipV") == Some(true) {
-        output.insert("flipV".to_owned(), Value::Bool(true));
-    }
-    (!output.is_empty()).then_some(Value::Object(output))
+    let result = ShapeTransform {
+        rotation: transform.get("rotation").and_then(layout_number),
+        flip_h: bool_in(transform, "flipH").filter(|flip| *flip),
+        flip_v: bool_in(transform, "flipV").filter(|flip| *flip),
+        rotation_bounds: None,
+    };
+    (result != ShapeTransform::default()).then_some(result)
 }
 
 fn shape_inner_text(
@@ -1171,17 +1125,6 @@ fn resolve_shape_paint(value: Option<&Value>, env: &RenderEnv) -> Option<String>
     Some(format!("{color}{:02X}", (alpha * 255.0).round() as u8))
 }
 
-fn insert_color(
-    output: &mut Map<String, Value>,
-    key: &str,
-    value: Option<&Value>,
-    env: &RenderEnv,
-) {
-    if let Some(color) = resolve_shape_paint(value, env) {
-        output.insert(key.to_owned(), Value::String(color));
-    }
-}
-
 fn insert_clone(output: &mut Map<String, Value>, key: &str, value: Option<&Value>) {
     if let Some(value) = value.filter(|value| !value.is_null()) {
         output.insert(key.to_owned(), value.clone());
@@ -1246,33 +1189,23 @@ fn constrain_to_page(width: f64, height: f64, env: &RenderEnv) -> (f64, f64) {
     ((width * (limit / height)).round(), limit)
 }
 
-fn command(command_type: &str, points: &[(&str, f64)]) -> Value {
-    let mut output = Map::new();
-    output.insert("type".to_owned(), Value::String(command_type.to_owned()));
-    for (key, value) in points {
-        output.insert((*key).to_owned(), Value::from(*value));
-    }
-    Value::Object(output)
-}
-
-fn close() -> Value {
-    json!({"type": "close"})
-}
-
-fn polygon(points: &[(f64, f64)]) -> Vec<Value> {
+fn polygon(points: &[(f64, f64)]) -> Vec<Command> {
     let Some((first, rest)) = points.split_first() else {
         return Vec::new();
     };
-    let mut output = vec![command("move", &[("x", first.0), ("y", first.1)])];
-    output.extend(
-        rest.iter()
-            .map(|point| command("line", &[("x", point.0), ("y", point.1)])),
-    );
-    output.push(close());
+    let mut output = vec![Command::Move {
+        x: first.0,
+        y: first.1,
+    }];
+    output.extend(rest.iter().map(|point| Command::Line {
+        x: point.0,
+        y: point.1,
+    }));
+    output.push(Command::Close);
     output
 }
 
-fn regular_polygon(sides: usize) -> Vec<Value> {
+fn regular_polygon(sides: usize) -> Vec<Command> {
     let points: Vec<_> = (0..sides)
         .map(|index| {
             let angle = -PI / 2.0 + index as f64 * PI * 2.0 / sides as f64;
@@ -1282,7 +1215,7 @@ fn regular_polygon(sides: usize) -> Vec<Value> {
     polygon(&points)
 }
 
-fn star(points: usize) -> Vec<Value> {
+fn star(points: usize) -> Vec<Command> {
     let vertices: Vec<_> = (0..points * 2)
         .map(|index| {
             let angle = -PI / 2.0 + index as f64 * PI / points as f64;
@@ -1296,7 +1229,7 @@ fn star(points: usize) -> Vec<Value> {
     polygon(&vertices)
 }
 
-fn arrow(direction: &str) -> Vec<Value> {
+fn arrow(direction: &str) -> Vec<Command> {
     let mut right = polygon(&[
         (0.0, 0.25),
         (0.5, 0.25),
@@ -1307,51 +1240,88 @@ fn arrow(direction: &str) -> Vec<Value> {
         (0.0, 0.75),
     ]);
     for command in &mut right {
-        let Some(command) = command.as_object_mut() else {
+        let (Command::Move { x, y } | Command::Line { x, y }) = command else {
             continue;
         };
-        if !matches!(
-            command.get("type").and_then(Value::as_str),
-            Some("move" | "line")
-        ) {
-            continue;
-        }
-        let x = command.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-        let y = command.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y) = match direction {
-            "left" => (1.0 - x, y),
-            "up" => (y, 1.0 - x),
-            "down" => (y, x),
-            _ => (x, y),
+        (*x, *y) = match direction {
+            "left" => (1.0 - *x, *y),
+            "up" => (*y, 1.0 - *x),
+            "down" => (*y, *x),
+            _ => (*x, *y),
         };
-        command.insert("x".to_owned(), Value::from(x));
-        command.insert("y".to_owned(), Value::from(y));
     }
     right
 }
 
-fn curved_connector(segments: usize) -> Vec<Value> {
-    let mut output = vec![command("move", &[("x", 0.0), ("y", 0.0)])];
+fn curved_connector(segments: usize) -> Vec<Command> {
+    let mut output = vec![Command::Move { x: 0.0, y: 0.0 }];
     for index in 0..segments - 1 {
         let start = index as f64 / (segments - 1) as f64;
         let end = (index + 1) as f64 / (segments - 1) as f64;
         let middle = start + (end - start) * 0.5;
-        output.push(command(
-            "cubic",
-            &[
-                ("cp1x", middle),
-                ("cp1y", start),
-                ("cp2x", middle),
-                ("cp2y", end),
-                ("x", end),
-                ("y", end),
-            ],
-        ));
+        output.push(Command::Cubic {
+            cp1x: middle,
+            cp1y: start,
+            cp2x: middle,
+            cp2y: end,
+            x: end,
+            y: end,
+        });
     }
     output
 }
 
-fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
+pub(super) fn legacy_preset(shape_type: &str) -> Option<Vec<ShapePathCommand>> {
+    generated_path(preset_geometry(shape_type)?, |n| match n {
+        0.0 => Some(0.into()),
+        1.0 => Some(1.into()),
+        _ => serde_json::Number::from_f64(n),
+    })
+}
+
+fn generated_path(
+    path: Vec<Command>,
+    number: fn(f64) -> Option<serde_json::Number>,
+) -> Option<Vec<ShapePathCommand>> {
+    path.into_iter()
+        .map(|command| {
+            Some(match command {
+                Command::Move { x, y } => ShapePathCommand::Move {
+                    x: number(x)?,
+                    y: number(y)?,
+                },
+                Command::Line { x, y } => ShapePathCommand::Line {
+                    x: number(x)?,
+                    y: number(y)?,
+                },
+                Command::Quad { cpx, cpy, x, y } => ShapePathCommand::Quad {
+                    cpx: number(cpx)?,
+                    cpy: number(cpy)?,
+                    x: number(x)?,
+                    y: number(y)?,
+                },
+                Command::Cubic {
+                    cp1x,
+                    cp1y,
+                    cp2x,
+                    cp2y,
+                    x,
+                    y,
+                } => ShapePathCommand::Cubic {
+                    cp1x: number(cp1x)?,
+                    cp1y: number(cp1y)?,
+                    cp2x: number(cp2x)?,
+                    cp2y: number(cp2y)?,
+                    x: number(x)?,
+                    y: number(y)?,
+                },
+                Command::Close => ShapePathCommand::Close,
+            })
+        })
+        .collect()
+}
+
+fn preset_geometry(shape_type: &str) -> Option<Vec<Command>> {
     Some(match shape_type {
         "rect"
         | "flowChartProcess"
@@ -1367,84 +1337,86 @@ fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
         "roundRect" | "flowChartTerminator" => {
             let radius = 1.0 / 6.0;
             vec![
-                command("move", &[("x", radius), ("y", 0.0)]),
-                command("line", &[("x", 1.0 - radius), ("y", 0.0)]),
-                command(
-                    "quad",
-                    &[("cpx", 1.0), ("cpy", 0.0), ("x", 1.0), ("y", radius)],
-                ),
-                command("line", &[("x", 1.0), ("y", 1.0 - radius)]),
-                command(
-                    "quad",
-                    &[("cpx", 1.0), ("cpy", 1.0), ("x", 1.0 - radius), ("y", 1.0)],
-                ),
-                command("line", &[("x", radius), ("y", 1.0)]),
-                command(
-                    "quad",
-                    &[("cpx", 0.0), ("cpy", 1.0), ("x", 0.0), ("y", 1.0 - radius)],
-                ),
-                command("line", &[("x", 0.0), ("y", radius)]),
-                command(
-                    "quad",
-                    &[("cpx", 0.0), ("cpy", 0.0), ("x", radius), ("y", 0.0)],
-                ),
-                close(),
+                Command::Move { x: radius, y: 0.0 },
+                Command::Line {
+                    x: 1.0 - radius,
+                    y: 0.0,
+                },
+                Command::Quad {
+                    cpx: 1.0,
+                    cpy: 0.0,
+                    x: 1.0,
+                    y: radius,
+                },
+                Command::Line {
+                    x: 1.0,
+                    y: 1.0 - radius,
+                },
+                Command::Quad {
+                    cpx: 1.0,
+                    cpy: 1.0,
+                    x: 1.0 - radius,
+                    y: 1.0,
+                },
+                Command::Line { x: radius, y: 1.0 },
+                Command::Quad {
+                    cpx: 0.0,
+                    cpy: 1.0,
+                    x: 0.0,
+                    y: 1.0 - radius,
+                },
+                Command::Line { x: 0.0, y: radius },
+                Command::Quad {
+                    cpx: 0.0,
+                    cpy: 0.0,
+                    x: radius,
+                    y: 0.0,
+                },
+                Command::Close,
             ]
         }
         "ellipse" | "flowChartConnector" => {
             let kappa = 0.552_284_749_830_793_6 / 2.0;
             vec![
-                command("move", &[("x", 1.0), ("y", 0.5)]),
-                command(
-                    "cubic",
-                    &[
-                        ("cp1x", 1.0),
-                        ("cp1y", 0.5 + kappa),
-                        ("cp2x", 0.5 + kappa),
-                        ("cp2y", 1.0),
-                        ("x", 0.5),
-                        ("y", 1.0),
-                    ],
-                ),
-                command(
-                    "cubic",
-                    &[
-                        ("cp1x", 0.5 - kappa),
-                        ("cp1y", 1.0),
-                        ("cp2x", 0.0),
-                        ("cp2y", 0.5 + kappa),
-                        ("x", 0.0),
-                        ("y", 0.5),
-                    ],
-                ),
-                command(
-                    "cubic",
-                    &[
-                        ("cp1x", 0.0),
-                        ("cp1y", 0.5 - kappa),
-                        ("cp2x", 0.5 - kappa),
-                        ("cp2y", 0.0),
-                        ("x", 0.5),
-                        ("y", 0.0),
-                    ],
-                ),
-                command(
-                    "cubic",
-                    &[
-                        ("cp1x", 0.5 + kappa),
-                        ("cp1y", 0.0),
-                        ("cp2x", 1.0),
-                        ("cp2y", 0.5 - kappa),
-                        ("x", 1.0),
-                        ("y", 0.5),
-                    ],
-                ),
-                close(),
+                Command::Move { x: 1.0, y: 0.5 },
+                Command::Cubic {
+                    cp1x: 1.0,
+                    cp1y: 0.5 + kappa,
+                    cp2x: 0.5 + kappa,
+                    cp2y: 1.0,
+                    x: 0.5,
+                    y: 1.0,
+                },
+                Command::Cubic {
+                    cp1x: 0.5 - kappa,
+                    cp1y: 1.0,
+                    cp2x: 0.0,
+                    cp2y: 0.5 + kappa,
+                    x: 0.0,
+                    y: 0.5,
+                },
+                Command::Cubic {
+                    cp1x: 0.0,
+                    cp1y: 0.5 - kappa,
+                    cp2x: 0.5 - kappa,
+                    cp2y: 0.0,
+                    x: 0.5,
+                    y: 0.0,
+                },
+                Command::Cubic {
+                    cp1x: 0.5 + kappa,
+                    cp1y: 0.0,
+                    cp2x: 1.0,
+                    cp2y: 0.5 - kappa,
+                    x: 1.0,
+                    y: 0.5,
+                },
+                Command::Close,
             ]
         }
         "line" | "straightConnector1" => vec![
-            command("move", &[("x", 0.0), ("y", 0.0)]),
-            command("line", &[("x", 1.0), ("y", 1.0)]),
+            Command::Move { x: 0.0, y: 0.0 },
+            Command::Line { x: 1.0, y: 1.0 },
         ],
         "triangle" | "isosTriangle" => polygon(&[(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]),
         "rtTriangle" => polygon(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
@@ -1515,7 +1487,7 @@ fn preset_geometry(shape_type: &str) -> Option<Vec<Value>> {
     })
 }
 
-fn shared_preset_geometry(shape_type: &str, shape: &Value) -> Option<Vec<Value>> {
+fn shared_preset_geometry(shape_type: &str, shape: &Value) -> Option<Vec<Command>> {
     let size = object(shape, "size");
     let width = size
         .and_then(|value| number_in(value, "width"))
@@ -1528,16 +1500,7 @@ fn shared_preset_geometry(shape_type: &str, shape: &Value) -> Option<Vec<Value>>
     } else {
         1.0
     };
-    let path = docx_parse::drawingml::preset_outline(shape_type, &HashMap::new(), aspect)?;
-    path.into_iter()
-        .map(|p| {
-            serde_json::to_string(&p)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .ok_or(())
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
+    docx_parse::drawingml::preset_outline(shape_type, &HashMap::new(), aspect)
         .filter(|path| !path.is_empty())
 }
 
@@ -1731,8 +1694,8 @@ mod tests {
                     _ => None,
                 })
                 .map(|shape| {
-                    let fill = shape.fill.unwrap()["color"].as_str().unwrap().to_owned();
-                    let stroke = shape.stroke.unwrap()["color"].as_str().unwrap().to_owned();
+                    let fill = shape.fill.unwrap().color.unwrap();
+                    let stroke = shape.stroke.unwrap().color.unwrap();
                     (fill, stroke)
                 })
                 .collect::<Vec<_>>()
@@ -1937,8 +1900,8 @@ mod tests {
                 "direction": 90.0, "color": translucent("000000", 0.35)}]
         });
         let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
-        assert_eq!(block.fill.unwrap()["color"], "#44546A80");
-        let stroke = block.stroke.unwrap();
+        assert_eq!(json!(block.fill.unwrap())["color"], "#44546A80");
+        let stroke = json!(block.stroke.unwrap());
         assert_eq!(stroke["color"], "#FFFFFF");
         assert_eq!(stroke.get("headEnd"), None);
         assert_eq!(
@@ -1946,7 +1909,7 @@ mod tests {
             json!({"type": "triangle", "width": "sm"})
         );
         assert_eq!(
-            block.effects.unwrap()[0],
+            json!(block.effects.unwrap()[0]),
             json!({"kind": "outerShadow", "blurRadius": 4.0, "distance": 2.0,
                 "direction": 90.0, "color": "#00000059"})
         );
@@ -1954,7 +1917,7 @@ mod tests {
         let manual = json!({"shapeType": "flowChartManualOperation"});
         let block = lower_shape_json(&manual, 1, &RenderEnv::default()).unwrap();
         assert_eq!(
-            block.geometry_path[2],
+            json!(block.geometry_path[2]),
             json!({"type": "line", "x": 0.8, "y": 1.0})
         );
     }
@@ -2034,7 +1997,8 @@ mod tests {
         });
         let block = lower_shape_json(&shape, 7, &RenderEnv::default()).unwrap();
         let position = block.position.unwrap();
-        assert_eq!(position.simple_pos, Some(json!({"x": 100.0, "y": -10.0})));
+        let point = position.simple_pos.unwrap();
+        assert_eq!((point.x, point.y), (Some(100.0), Some(-10.0)));
         assert_eq!(position.horizontal.unwrap().align.as_deref(), Some("right"));
         assert_eq!(position.vertical.unwrap().pos_offset, Some(20.0));
         assert_eq!(block.relative_height, Some(251658240));
@@ -2090,10 +2054,10 @@ mod tests {
             Some("justify")
         );
         assert_eq!(block.inner_text.as_ref().unwrap()[0].runs.len(), 2);
-        assert_eq!(block.fill.as_ref().unwrap()["pictureRelId"], "rId5");
-        assert_eq!(block.stroke.as_ref().unwrap()["color"], "#ED7D31");
-        assert_eq!(block.transform.as_ref().unwrap()["flipH"], true);
-        assert_eq!(block.scene.as_ref().unwrap()["version"], 1);
+        assert_eq!(json!(block.fill.as_ref().unwrap())["pictureRelId"], "rId5");
+        assert_eq!(json!(block.stroke.as_ref().unwrap())["color"], "#ED7D31");
+        assert_eq!(json!(block.transform.as_ref().unwrap())["flipH"], true);
+        assert_eq!(json!(block.scene.as_ref().unwrap())["version"], 1);
         assert_eq!(block.pm_start, Some(7.0));
     }
 
@@ -2119,7 +2083,7 @@ mod tests {
         assert_eq!(run.fmt.font_size, Some(24.0));
         assert_eq!(run.fmt.color.as_deref(), Some("#FF0000"));
         assert!(
-            (block.text_body_properties.unwrap()["margins"]["left"]
+            (json!(block.text_body_properties.unwrap())["margins"]["left"]
                 .as_f64()
                 .unwrap()
                 - 9.6)
@@ -2154,7 +2118,7 @@ mod tests {
         });
 
         let block = lower_shape_json(&shape, 3, &RenderEnv::default()).unwrap();
-        let margins = &block.text_body_properties.unwrap()["margins"];
+        let margins = &json!(block.text_body_properties.unwrap())["margins"];
 
         assert_eq!(margins["left"], json!(emu_to_pixels(91440.0)));
         assert_eq!(margins["top"], json!(emu_to_pixels(45720.0)));
@@ -2258,10 +2222,59 @@ mod tests {
         let block = lower_shape_json(&shape, 530, &RenderEnv::default()).unwrap();
         assert_eq!(block.geometry_path.len(), 13);
         assert_eq!(
-            block.geometry_path[0],
+            json!(block.geometry_path[0]),
             json!({"type": "move", "x": 0.0, "y": 0.25})
         );
-        assert_eq!(block.geometry_path[12], json!({"type": "close"}));
+        assert_eq!(json!(block.geometry_path[12]), json!({"type": "close"}));
+    }
+
+    #[test]
+    fn authored_path_keeps_coordinate_kinds_and_curve_key_order() {
+        let path = json!([
+            {"type":"move","x":0,"y":1.0},
+            {"type":"line","x":0.162289812,"y":-0.0},
+            {"type":"quad","cpx":0,"cpy":1.0,"x":1,"y":0.5},
+            {"type":"cubic","cp1x":0,"cp1y":0.125,"cp2x":1,"cp2y":1,"x":0,"y":1},
+            {"type":"close"}
+        ]);
+        let shape = json!({"shapeType":"chevron","geometryPath":path});
+        let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
+        let text = serde_json::to_string(&block).unwrap();
+        assert!(
+            text.contains(&format!(r#""geometryPath":{path}"#)),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn authored_fill_and_rotation_keep_layout_numbers() {
+        let shape = json!({
+            "shapeType":"rect","transform":{"rotation":90},
+            "fill":{"type":"gradient","gradient":{"type":"linear","angle":0,"stops":[]}},
+            "children":[{"shapeType":"rect","fillPaint":{"kind":"picture","pictureOpacity":1}}]
+        });
+        let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
+        let text = serde_json::to_string(&block).unwrap();
+        assert!(text.contains(r#""transform":{"rotation":90}"#));
+        assert!(text.contains(r#""fill":{"gradientAngle":0,"gradientStops":[],"gradientType":"linear","type":"gradient"}"#));
+        assert!(text.contains(r#""fill":{"pictureOpacity":1,"type":"picture"}"#));
+    }
+
+    #[test]
+    fn group_theme_indices_keep_layout_numbers() {
+        let shape = json!({
+            "shapeType": "rect",
+            "children": [
+                {"shapeType":"rect","fillPaint":{"kind":"theme","themeRefIndex":1.0}},
+                {"shapeType":"rect","fillPaint":{"kind":"theme","themeRefIndex":1}},
+                {"shapeType":"rect","fillPaint":{"kind":"theme","themeRefIndex":9007199254740993_u64}}
+            ]
+        });
+        let block = lower_shape_json(&shape, 1, &RenderEnv::default()).unwrap();
+        let text = serde_json::to_string(&block).unwrap();
+        for index in ["1.0", "1", "9007199254740993"] {
+            assert!(text.contains(&format!(r#""themeRefIndex":{index},"type":"solid""#)));
+        }
     }
 
     #[test]
@@ -2276,7 +2289,7 @@ mod tests {
             "geometryPath": authored
         });
         let block = lower_shape_json(&shape, 531, &RenderEnv::default()).unwrap();
-        assert_eq!(block.geometry_path, authored);
+        assert_eq!(json!(block.geometry_path), json!(authored));
     }
 
     #[test]
@@ -2500,7 +2513,7 @@ mod tests {
         assert!((pic_child.y.unwrap_or(-1.0) - 10.0).abs() < 1e-6);
         assert!((pic_child.width - 60.0).abs() < 1e-6);
         assert!((pic_child.height - 30.0).abs() < 1e-6);
-        let fill = pic_child.fill.as_ref().expect("picture fill");
+        let fill = json!(pic_child.fill.as_ref().expect("picture fill"));
         assert_eq!(fill["type"], "picture");
         assert_eq!(fill["pictureSrc"], "media:0");
         assert_eq!(fill["pictureRelId"], "rIdPic");
@@ -2511,7 +2524,10 @@ mod tests {
         assert!((shape_child.y.unwrap_or(-1.0) - 20.0).abs() < 1e-6);
         assert!((shape_child.width - 40.0).abs() < 1e-6);
         assert!((shape_child.height - 20.0).abs() < 1e-6);
-        assert_eq!(shape_child.fill.as_ref().unwrap()["color"], "#336699");
+        assert_eq!(
+            json!(shape_child.fill.as_ref().unwrap())["color"],
+            "#336699"
+        );
     }
 
     #[test]
@@ -2533,7 +2549,7 @@ mod tests {
         assert!((pic.y.unwrap_or(-1.0) - 20.0).abs() < 1e-6);
         assert!((pic.width - 40.0).abs() < 1e-6);
         assert!((pic.height - 20.0).abs() < 1e-6);
-        assert_eq!(pic.fill.as_ref().unwrap()["pictureSrc"], "media:1");
+        assert_eq!(json!(pic.fill.as_ref().unwrap())["pictureSrc"], "media:1");
     }
 
     #[test]
@@ -2550,14 +2566,14 @@ mod tests {
         assert!((pic.width - 80.0).abs() < 1e-6);
         assert!((pic.height - 40.0).abs() < 1e-6);
 
-        let fill = pic.fill.as_ref().expect("fill");
+        let fill = json!(pic.fill.as_ref().expect("fill"));
         assert_eq!(fill["type"], "picture");
         assert_eq!(fill["pictureSrc"], "media:2");
         assert_eq!(
             fill["pictureSrcRect"],
             json!({"left": 0.1, "top": 0.2, "right": 0.15, "bottom": 0.25})
         );
-        let transform = pic.transform.as_ref().unwrap();
+        let transform = json!(pic.transform.as_ref().unwrap());
         assert!((transform["rotation"].as_f64().unwrap() + 90.0).abs() < 1e-6);
         assert!(transform.get("flipH").is_none());
         assert!(transform.get("flipV").is_none());
@@ -2573,12 +2589,12 @@ mod tests {
         let block = lower_shape_json(&shape, 703, &RenderEnv::default()).unwrap();
         assert_eq!(block.children.len(), 2);
         let missing_pic = &block.children[0];
-        let fill = missing_pic.fill.as_ref().expect("fill");
+        let fill = json!(missing_pic.fill.as_ref().expect("fill"));
         assert_eq!(fill["type"], "picture");
         assert_eq!(fill["pictureRelId"], "rIdMissing");
         assert!(fill.get("pictureSrc").is_none());
 
         let sibling = &block.children[1];
-        assert_eq!(sibling.fill.as_ref().unwrap()["color"], "#AA0000");
+        assert_eq!(json!(sibling.fill.as_ref().unwrap())["color"], "#AA0000");
     }
 }

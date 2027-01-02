@@ -20,6 +20,8 @@ pub mod page_whole;
 mod picture;
 #[cfg(feature = "png")]
 pub mod png_encode;
+#[doc(hidden)]
+pub mod scene;
 mod shape;
 mod style;
 pub mod symbol_font;

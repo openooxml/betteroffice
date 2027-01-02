@@ -302,6 +302,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn drawing_attributes_reach_hit_testing() {
+        use crate::display_list::DocAttrs;
+        use serde_json::json;
+
+        let input = json!({
+            "drawingScene":{"root":{"children":[{"children":[{"shape":{"shapeType":"bentConnector3"}}]}]}},
+            "fillPaint":{"kind":"picture","pictureSrc":"media:1","pictureSrcRect":{"top":null,"left":0.1}},
+            "strokePaint":{"color":"red","customDash":[2.0,1.0],"headEnd":{"type":"arrow","width":null}}
+        });
+        let attrs: DocAttrs = serde_json::from_value(input.clone()).unwrap();
+        let sent = resend(&attrs);
+        assert_eq!(json!(sent.drawing_scene), input["drawingScene"]);
+        assert_eq!(json!(sent.fill_paint), input["fillPaint"]);
+        assert_eq!(json!(sent.stroke_paint), input["strokePaint"]);
+    }
+
+    #[test]
     fn modern_text_fill_reaches_hit_testing() {
         use crate::display_list::DocAttrs;
         use serde_json::json;

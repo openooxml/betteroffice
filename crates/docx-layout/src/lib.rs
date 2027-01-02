@@ -95,6 +95,8 @@ pub mod break_policy;
 pub mod cell_layout;
 pub mod column_balancing;
 pub mod display_list;
+#[doc(hidden)]
+pub mod drawing;
 pub mod endnote_flow;
 pub mod floating_objects;
 pub mod footnotes;

@@ -1,7 +1,5 @@
 //! The effects a PNG engine leaves off a page, read from its display list.
 
-use serde_json::Value;
-
 use crate::display_list::{
     DisplayPage, ImagePrimitive, ModernEffects, Primitive, ShapePrimitive, TextRunPrimitive,
 };
@@ -685,7 +683,7 @@ fn extra_effects(shape: &ShapePrimitive, drawn: &[&str]) -> bool {
     let effects = &shape.attrs.effects;
     let first = effects
         .iter()
-        .any(|effect| listed(drawn, effect_kind(effect)));
+        .any(|effect| listed(drawn, effect.kind().unwrap_or_default()));
     effects.len() > usize::from(first)
 }
 
@@ -710,14 +708,7 @@ fn undrawn_effects(image: &ImagePrimitive, drawn: &[&str]) -> bool {
     let effects = &image.attrs.effects;
     effects
         .iter()
-        .any(|effect| !listed(drawn, effect_kind(effect)))
-}
-
-fn effect_kind(effect: &Value) -> &str {
-    effect
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+        .any(|effect| !listed(drawn, effect.kind().unwrap_or_default()))
 }
 
 fn listed(list: &[&str], value: &str) -> bool {
@@ -798,14 +789,16 @@ fn image_source(image: &ImagePrimitive) -> &str {
 
 fn shape_source(shape: &ShapePrimitive) -> Option<&str> {
     let paint = shape.attrs.fill_paint.as_deref()?;
-    if paint.get("kind").and_then(Value::as_str) != Some("picture") {
+    if paint.kind.as_deref() != Some("picture") {
         return None;
     }
-    let source = match paint.get("pictureSrc") {
-        None | Some(Value::Null) => paint.get("pictureRelId"),
-        source => source,
-    };
-    Some(source.and_then(Value::as_str).unwrap_or_default())
+    Some(
+        paint
+            .picture_src
+            .as_deref()
+            .or(paint.picture_rel_id.as_deref())
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

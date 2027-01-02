@@ -26709,7 +26709,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                 };
                 assert_eq!(run.fmt.font_family.as_deref(), Some("Shape Font"));
                 assert_eq!(
-                    shape.text_body_properties.as_ref().unwrap()["margins"]["left"],
+                    json!(shape.text_body_properties.as_ref().unwrap())["margins"]["left"],
                     json!(inset / 9525.0),
                 );
             };

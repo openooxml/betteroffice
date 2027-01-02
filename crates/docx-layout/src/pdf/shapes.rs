@@ -1,14 +1,14 @@
+use crate::drawing::{FillPaint, LineEnd, PictureRect, ShapeStroke};
 use ooxml_pdf::{
     GradientStop, LineCap, LineJoin, LinearGradient, Op, Paint, Path, PathSeg, Point,
     RadialGradient,
 };
-use serde_json::Value;
 
 use super::PdfWarningKind;
 use super::adapter::{Painter, Scope};
 use super::geometry::{
-    BoxPx, PT, clip, dash_array, ellipse, fill, number, paint, point, property, quad, rgba,
-    shape_dash, stroke, transform, transformed_bounds, visual,
+    BoxPx, PT, clip, ellipse, fill, finite, number, optional, paint, point, quad, rgba, shape_dash,
+    stroke, transform, transformed_bounds, visual,
 };
 use super::pictures::cropped_rect;
 use super::{PdfAdapterError as Error, Result};
@@ -31,7 +31,7 @@ impl Painter<'_, '_> {
             .attrs
             .fill_paint
             .as_deref()
-            .filter(|value| value.get("kind").and_then(Value::as_str) == Some("picture"));
+            .filter(|value| value.kind.as_deref() == Some("picture"));
         if shape.geometry_path.is_empty() && picture.is_some() {
             return Ok(None);
         }
@@ -71,33 +71,25 @@ impl Painter<'_, '_> {
 
     fn shape_picture(
         &mut self,
-        value: &Value,
+        value: &FillPaint,
         path: &Path,
         bounds: BoxPx,
         scope: Scope<'_>,
         opacity: f32,
     ) -> Result<()> {
         let reference = value
-            .get("pictureSrc")
-            .or_else(|| value.get("pictureRelId"))
-            .and_then(Value::as_str)
+            .picture_src
+            .as_deref()
+            .or(value.picture_rel_id.as_deref())
             .unwrap_or_default();
         let Some(image) = self.picture(reference, scope)? else {
             return self.placeholder(path.clone(), None, true, opacity);
         };
-        if value.get("pictureFillMode").and_then(Value::as_str) == Some("tile") {
+        if value.picture_fill_mode.as_deref() == Some("tile") {
             self.warn(PdfWarningKind::EffectDropped);
         }
-        let stretch = |key| {
-            picture_fraction(value, "pictureStretchRect", key).map(|value| value.clamp(-10.0, 10.0))
-        };
-        let crop = |key| picture_fraction(value, "pictureSrcRect", key);
-        let (left, top, right, bottom) = (
-            stretch("left")?,
-            stretch("top")?,
-            stretch("right")?,
-            stretch("bottom")?,
-        );
+        let [left, top, right, bottom] = picture_sides(value.picture_stretch_rect.as_ref())?
+            .map(|value| value.clamp(-10.0, 10.0));
         let (w, h) = (
             bounds.w * (1.0 - left - right),
             bounds.h * (1.0 - top - bottom),
@@ -106,10 +98,7 @@ impl Painter<'_, '_> {
             return Ok(());
         }
         let frame = BoxPx::new(bounds.x + left * bounds.w, bounds.y + top * bounds.h, w, h)?;
-        if let Some(rect) = cropped_rect(
-            frame,
-            [crop("left")?, crop("top")?, crop("right")?, crop("bottom")?],
-        )? {
+        if let Some(rect) = cropped_rect(frame, picture_sides(value.picture_src_rect.as_ref())?)? {
             self.charge_paths(1)?;
             self.ops.push(Op::PushState);
             self.ops.push(clip(path.clone()));
@@ -118,7 +107,7 @@ impl Painter<'_, '_> {
                 image: image.id,
                 rect: rect.rect(),
                 opacity: opacity
-                    * picture_property(value.get("pictureOpacity"), 1.0)?.clamp(0.0, 1.0),
+                    * finite(value.picture_opacity.unwrap_or(1.0) as f32)?.clamp(0.0, 1.0),
                 alt: None,
             });
             self.ops.push(Op::PopState);
@@ -134,49 +123,58 @@ impl Painter<'_, '_> {
         opacity: f32,
     ) -> Result<()> {
         let simple = shape.stroke.as_ref();
-        let empty = Value::Null;
+        let empty = ShapeStroke::default();
         let style = shape.attrs.stroke_paint.as_deref().unwrap_or(&empty);
-        let field = |key| style.get(key).and_then(Value::as_str);
-        let width = property(
-            style,
-            "width",
-            simple
+        let width = match style.width {
+            Some(width) => finite(width as f32)?,
+            None => simple
                 .map(|stroke| number(&stroke.width))
                 .transpose()?
                 .unwrap_or(1.0),
-        )?;
+        };
         if width < 0.0 {
             return Err(Error::Render("negative PDF shape stroke width".into()));
         }
         if width == 0.0 {
             return Ok(());
         }
-        if field("compound").is_some_and(|kind| kind != "single")
-            || field("alignment").is_some_and(|kind| kind != "center")
+        if style
+            .compound
+            .as_deref()
+            .is_some_and(|kind| kind != "single")
+            || style
+                .alignment
+                .as_deref()
+                .is_some_and(|kind| kind != "center")
         {
             self.warn(PdfWarningKind::EffectDropped);
         }
         let paint = paint(
-            field("color")
+            style
+                .color
+                .as_deref()
                 .or_else(|| simple.map(|stroke| stroke.color.as_str()))
                 .unwrap_or("#000000"),
             opacity,
         )?;
-        let dash = if let Some(custom) = style.get("customDash") {
+        let dash = if let Some(custom) = &style.custom_dash {
             Some(
-                dash_array(custom)?
-                    .into_iter()
-                    .map(|value| value.max(0.0) * width)
-                    .collect(),
+                custom
+                    .iter()
+                    .map(|v| finite(*v as f32).map(|v| v.max(0.0) * width))
+                    .collect::<Result<Vec<_>>>()?,
             )
         } else {
             shape_dash(
-                field("dash").or_else(|| simple.and_then(|stroke| stroke.dash.as_deref())),
+                style
+                    .dash
+                    .as_deref()
+                    .or_else(|| simple.and_then(|stroke| stroke.dash.as_deref())),
                 width,
             )?
         };
         let mut stroke = stroke(width, dash)?;
-        stroke.cap = match field("cap") {
+        stroke.cap = match style.cap.as_deref() {
             None | Some("flat") => LineCap::Butt,
             Some("round") => LineCap::Round,
             Some("square") => LineCap::Square,
@@ -184,7 +182,7 @@ impl Painter<'_, '_> {
                 return Err(Error::Render(format!("unsupported PDF stroke cap {other}")));
             }
         };
-        stroke.join = match field("join") {
+        stroke.join = match style.join.as_deref() {
             None | Some("miter") => LineJoin::Miter,
             Some("round") => LineJoin::Round,
             Some("bevel") => LineJoin::Bevel,
@@ -194,7 +192,7 @@ impl Painter<'_, '_> {
                 )));
             }
         };
-        stroke.miter_limit = property(style, "miterLimit", 4.0)?.max(1.0);
+        stroke.miter_limit = finite(style.miter_limit.unwrap_or(4.0) as f32)?.max(1.0);
         self.ops.push(Op::StrokePath {
             path,
             stroke: stroke.clone(),
@@ -202,8 +200,11 @@ impl Painter<'_, '_> {
         });
         stroke.dash = None;
         if let Some([start, next, previous, end]) = endpoints {
-            for (key, tip, toward) in [("headEnd", start, next), ("tailEnd", end, previous)] {
-                if let Some(value) = style.get(key)
+            for (end, tip, toward) in [
+                (&style.head_end, start, next),
+                (&style.tail_end, end, previous),
+            ] {
+                if let Some(value) = end
                     && let Some((path, open)) = arrow(value, tip, toward, width)?
                 {
                     self.charge_paths(1)?;
@@ -223,12 +224,14 @@ impl Painter<'_, '_> {
     }
 }
 
-fn picture_fraction(value: &Value, object: &str, key: &str) -> Result<f32> {
-    picture_property(value.get(object).and_then(|object| object.get(key)), 0.0)
-}
-
-fn picture_property(value: Option<&Value>, default: f32) -> Result<f32> {
-    value.and_then(Value::as_number).map_or(Ok(default), number)
+fn picture_sides(rect: Option<&PictureRect>) -> Result<[f32; 4]> {
+    let [l, t, r, b] = rect.map(PictureRect::sides).unwrap_or_default();
+    Ok([
+        optional(l, 0.0)?,
+        optional(t, 0.0)?,
+        optional(r, 0.0)?,
+        optional(b, 0.0)?,
+    ])
 }
 
 fn shape_path(commands: &[ShapePathCommand]) -> Result<(Path, Option<[Point; 4]>)> {
@@ -300,19 +303,23 @@ fn shape_path(commands: &[ShapePathCommand]) -> Result<(Path, Option<[Point; 4]>
     Ok((Path(path), endpoints))
 }
 
-fn arrow(value: &Value, tip: Point, toward: Point, width: f32) -> Result<Option<(Path, bool)>> {
-    let kind = value.get("type").and_then(Value::as_str).unwrap_or("none");
+fn arrow(value: &LineEnd, tip: Point, toward: Point, width: f32) -> Result<Option<(Path, bool)>> {
+    let kind = value
+        .end_type
+        .as_ref()
+        .and_then(Option::as_deref)
+        .unwrap_or("none");
     if kind == "none" {
         return Ok(None);
     }
-    let factor = |key| match value.get(key).and_then(Value::as_str) {
+    let factor = |v: &Option<Option<String>>| match v.as_ref().and_then(Option::as_deref) {
         Some("sm") => 0.75,
         Some("lg") => 1.5,
         _ => 1.0,
     };
     let (sin, cos) = (toward.y - tip.y).atan2(toward.x - tip.x).sin_cos();
-    let length = width * PT * 4.0 * factor("length");
-    let half = width * PT * 2.0 * factor("width");
+    let length = width * PT * 4.0 * factor(&value.length);
+    let half = width * PT * 2.0 * factor(&value.width);
     if kind == "oval" {
         return Ok(Some((
             ellipse(BoxPx::new(
@@ -337,13 +344,10 @@ fn arrow(value: &Value, tip: Point, toward: Point, width: f32) -> Result<Option<
 }
 
 fn shape_fill(shape: &ShapePrimitive, bounds: BoxPx, opacity: f32) -> Result<Option<Paint>> {
-    let empty = Value::Null;
+    let empty = FillPaint::default();
     let value = shape.attrs.fill_paint.as_deref().unwrap_or(&empty);
-    let color = value
-        .get("color")
-        .and_then(Value::as_str)
-        .or(shape.fill.as_deref());
-    match value.get("kind").and_then(Value::as_str).unwrap_or("solid") {
+    let color = value.color.as_deref().or(shape.fill.as_deref());
+    match value.kind.as_deref().unwrap_or("solid") {
         "none" => Ok(None),
         "solid" | "theme" => color.map(|color| paint(color, opacity)).transpose(),
         "gradient" => gradient(value, bounds, color.unwrap_or("#000000"), opacity).map(Some),
@@ -351,20 +355,18 @@ fn shape_fill(shape: &ShapePrimitive, bounds: BoxPx, opacity: f32) -> Result<Opt
     }
 }
 
-fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Result<Paint> {
+fn gradient(value: &FillPaint, bounds: BoxPx, fallback: &str, opacity: f32) -> Result<Paint> {
     let mut stops = Vec::new();
-    if let Some(array) = value.get("stops") {
-        let array = array
-            .as_array()
-            .ok_or_else(|| Error::Render("invalid PDF gradient stops".into()))?;
+    if let Some(array) = &value.stops {
         for stop in array {
-            let mut offset = property(stop, "position", 0.0)?;
+            let mut offset = optional(stop.position.as_ref().and_then(Option::as_ref), 0.0)?;
             if offset > 1.0 {
                 offset /= 100_000.0;
             }
             let color = stop
-                .get("color")
-                .and_then(Value::as_str)
+                .color
+                .as_ref()
+                .and_then(Option::as_deref)
                 .unwrap_or(fallback);
             stops.push(GradientStop {
                 offset: offset.clamp(0.0, 1.0),
@@ -385,13 +387,11 @@ fn gradient(value: &Value, bounds: BoxPx, fallback: &str, opacity: f32) -> Resul
     stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
     let (x, y) = (bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0);
     const MIN_GRADIENT_LENGTH_PX: f32 = 1.0 / 4096.0;
-    match value
-        .get("gradientType")
-        .and_then(Value::as_str)
-        .unwrap_or("linear")
-    {
+    match value.gradient_type.as_deref().unwrap_or("linear") {
         "linear" => {
-            let (dy, dx) = property(value, "angle", 0.0)?.to_radians().sin_cos();
+            let (dy, dx) = finite(value.angle.unwrap_or(0.0) as f32)?
+                .to_radians()
+                .sin_cos();
             let reach = dx.abs() * bounds.w / 2.0 + dy.abs() * bounds.h / 2.0;
             let start = (x - dx * reach, y - dy * reach);
             let end = (x + dx * reach, y + dy * reach);

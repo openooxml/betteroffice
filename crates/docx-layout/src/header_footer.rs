@@ -781,18 +781,12 @@ pub fn header_footer_float_bands(
             LayoutBlock::Paragraph(paragraph) => {
                 for run in &paragraph.runs {
                     if let Run::Image(image) = run {
-                        let bound = |axis: &str| {
-                            image
-                                .rotation_bounds
-                                .as_ref()
-                                .and_then(|bounds| bounds.get(axis))
-                                .and_then(serde_json::Value::as_f64)
-                        };
+                        let bounds = image.rotation_bounds.as_ref();
                         add(
                             image.position.as_ref(),
                             Size {
-                                w: bound("width").unwrap_or(image.width),
-                                h: bound("height").unwrap_or(image.height),
+                                w: bounds.and_then(|b| b.width).unwrap_or(image.width),
+                                h: bounds.and_then(|b| b.height).unwrap_or(image.height),
                             },
                             image.wrap_type.as_deref(),
                             false,

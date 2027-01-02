@@ -450,8 +450,12 @@ pub struct ImageRunPosition {
     pub vertical: Option<AxisPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_simple_pos: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub simple_pos: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub simple_pos: Option<crate::drawing::SimplePosition>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -509,8 +513,13 @@ pub struct ImageRun {
     pub flip_h: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_v: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation_bounds: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::bounds",
+        serialize_with = "crate::drawing::write_bounds"
+    )]
+    pub rotation_bounds: Option<ooxml_drawingml::ImageRotationBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,11 +528,24 @@ pub struct ImageRun {
     pub layout_in_cell: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_change_aspect: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_extent: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::extent",
+        serialize_with = "crate::drawing::write_extent"
+    )]
+    pub effect_extent: Option<ooxml_drawingml::ImagePadding>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::optional_items"
+    )]
+    pub effects: Option<Vec<crate::drawing::DrawingEffect>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::outline"
+    )]
     pub outline: Option<CellBorderSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorative: Option<bool>,
@@ -1287,8 +1309,13 @@ pub struct ImageBlock {
     pub flip_h: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_v: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation_bounds: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::bounds",
+        serialize_with = "crate::drawing::write_bounds"
+    )]
+    pub rotation_bounds: Option<ooxml_drawingml::ImageRotationBounds>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<ImageAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1297,11 +1324,24 @@ pub struct ImageBlock {
     pub hlink_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorative: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::crop",
+        serialize_with = "crate::drawing::write_crop"
+    )]
+    pub crop: Option<ooxml_drawingml::ImageCrop>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::optional_items"
+    )]
+    pub effects: Option<Vec<crate::drawing::DrawingEffect>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::outline"
+    )]
     pub outline: Option<CellBorderSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
@@ -1309,7 +1349,6 @@ pub struct ImageBlock {
     pub pm_end: Option<f64>,
 }
 
-/// Complex DrawingML payloads remain opaque to pagination.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBlock {
@@ -1319,13 +1358,30 @@ pub struct ShapeBlock {
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
     pub shape_type: String,
-    pub geometry_path: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stroke: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transform: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "crate::drawing::items",
+        serialize_with = "crate::drawing::block_path"
+    )]
+    pub geometry_path: Vec<crate::display_list::ShapePathCommand>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub fill: Option<Box<crate::drawing::ShapeFill>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub stroke: Option<Box<crate::drawing::ShapeStroke>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub transform: Option<crate::drawing::ShapeTransform>,
     pub width: f64,
     pub height: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1339,12 +1395,24 @@ pub struct ShapeBlock {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inner_measures: Option<Vec<ParagraphExtent>>,
     pub children: Vec<ShapeBlock>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scene: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text_body_properties: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub scene: Option<Box<ooxml_drawingml::scene::DrawingScene>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::drawing::optional_items"
+    )]
+    pub effects: Option<Vec<crate::drawing::DrawingEffect>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::display_list::optional_object"
+    )]
+    pub text_body_properties: Option<Box<ooxml_drawingml::scene::TextBodyProperties>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_distances: Option<BoxEdges>,
     #[serde(skip_serializing_if = "Option::is_none")]

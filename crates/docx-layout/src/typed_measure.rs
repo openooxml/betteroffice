@@ -139,7 +139,7 @@ fn block_in(paragraph: &ParagraphBlock, content_width: f64) -> Option<BlockIn> {
             .runs
             .iter()
             .map(|run| {
-                let mut mapped = run_in(run)?;
+                let mut mapped = run_in(run);
                 if let Some(rule) = attrs.and_then(|attrs| {
                     attrs
                         .horizontal_rules
@@ -150,9 +150,9 @@ fn block_in(paragraph: &ParagraphBlock, content_width: f64) -> Option<BlockIn> {
                     mapped.fallback = Some("\u{200b}".to_owned());
                     mapped.width = finite(rule.advance_width(rule_width));
                 }
-                Some(mapped)
+                mapped
             })
-            .collect::<Option<Vec<_>>>()?,
+            .collect(),
         attrs: match paragraph.attrs.as_ref() {
             None => None,
             Some(attrs) => Some(attrs_in(attrs)?),
@@ -252,28 +252,28 @@ fn tab_stop_in(stop: &TabStop) -> Option<TabStopIn> {
     })
 }
 
-fn run_in(run: &Run) -> Option<RunIn> {
+fn run_in(run: &Run) -> RunIn {
     match run {
         Run::Text(text) => {
             let mut out = formatted_run("text", &text.fmt);
             out.text = Some(text.text.clone());
-            Some(out)
+            out
         }
-        Run::Tab(tab) => Some(formatted_run("tab", &tab.fmt)),
-        Run::LineBreak(_) => Some(bare_run("lineBreak")),
+        Run::Tab(tab) => formatted_run("tab", &tab.fmt),
+        Run::LineBreak(_) => bare_run("lineBreak"),
         Run::Field(field) => {
             let mut out = formatted_run("field", &field.fmt);
             out.fallback = field.fallback.clone();
-            Some(out)
+            out
         }
         Run::Image(image) => image_run(image),
         Run::Reserved(reserved) => {
             let mut out = bare_run("image");
             out.width = finite(reserved.width);
             out.height = finite(reserved.height);
-            Some(out)
+            out
         }
-        Run::Unsupported => Some(bare_run("unsupported")),
+        Run::Unsupported => bare_run("unsupported"),
     }
 }
 
@@ -357,27 +357,24 @@ fn bare_run(kind: &str) -> RunIn {
     }
 }
 
-fn image_run(image: &ImageRun) -> Option<RunIn> {
+fn image_run(image: &ImageRun) -> RunIn {
     let mut out = bare_run("image");
     out.width = finite(image.width);
     out.height = finite(image.height);
-    out.rotation_bounds = rotation_bounds_in(image.rotation_bounds.as_ref())?;
+    out.rotation_bounds = image
+        .rotation_bounds
+        .as_ref()
+        .map(|bounds| RotationBoundsIn {
+            width: bounds.width.and_then(finite),
+            height: bounds.height.and_then(finite),
+        });
     out.dist_top = image.dist_top.and_then(finite);
     out.dist_bottom = image.dist_bottom.and_then(finite);
     out.wrap_type = image.wrap_type.clone();
     out.display_mode = image.display_mode.clone();
     out.position = image.position.as_ref().map(|_| serde::de::IgnoredAny);
     out.baseline_depth = image.baseline_depth.and_then(finite);
-    Some(out)
-}
-
-/// Defers to the same derived `Deserialize` the envelope parse used, so
-/// object, positional-sequence and rejected forms all behave as before.
-fn rotation_bounds_in(bounds: Option<&Value>) -> Option<Option<RotationBoundsIn>> {
-    match bounds {
-        None => Some(None),
-        Some(value) => Option::<RotationBoundsIn>::deserialize(value).ok(),
-    }
+    out
 }
 
 const WIDENED_SLOTS: usize = 4096;
@@ -837,7 +834,7 @@ mod parity_tests {
                     },
                     "textless {kind}, rtl {rtl}"
                 );
-                block.runs.push(run_in(&text_run("Latin")).unwrap());
+                block.runs.push(run_in(&text_run("Latin")));
                 assert_eq!(
                     crate::docx_space_shrink_limit(&compat, &block),
                     0.0,
@@ -1374,11 +1371,8 @@ mod parity_tests {
         assert!(measure_paragraph(&null, 200.0, &fixture.config, Default::default()).is_some());
     }
 
-    /// Values the old envelope's serde pass rejected — a non-object bounds
-    /// value, or an object with a non-number dimension — must fall back on
-    /// both paths; the typed conversion may not quietly drop them and measure.
     #[test]
-    fn malformed_rotation_bounds_fall_back_on_both_paths() {
+    fn malformed_rotation_bounds_keep_readable_dimensions() {
         let fixture = fixture();
         for bounds in [
             json!(1),
@@ -1391,19 +1385,11 @@ mod parity_tests {
             json!([1, "x"]),
             json!([1, 2, 3]),
         ] {
-            let block = paragraph(vec![img_run(bounds.clone())], None);
-            let legacy = crate::measure_paragraph_json_resident(&legacy_envelope(
-                &block,
-                200.0,
-                &fixture.config,
-                None,
-                0.0,
-            ))
-            .ok()
-            .and_then(|out| serde_json::from_str::<ParagraphExtent>(&out).ok());
-            let typed = measure_paragraph(&block, 200.0, &fixture.config, Default::default());
-            assert!(legacy.is_none(), "{bounds}: legacy must fall back");
-            assert!(typed.is_none(), "{bounds}: typed must fall back");
+            let block = paragraph(vec![img_run(bounds)], None);
+            assert_parity("partial bounds", &block, 200.0, &fixture.config, None, 0.0);
+            assert!(
+                measure_paragraph(&block, 200.0, &fixture.config, Default::default()).is_some()
+            );
         }
     }
 

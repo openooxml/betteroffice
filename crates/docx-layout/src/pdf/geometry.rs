@@ -1,7 +1,7 @@
 use ooxml_pdf::{
     Affine, Color, Dash, FillRule, LineCap, LineJoin, Op, Paint, Path, PathSeg, Point, Rect, Stroke,
 };
-use serde_json::{Number, Value};
+use serde_json::Number;
 
 use super::{PdfAdapterError as Error, Result};
 
@@ -24,16 +24,6 @@ pub(super) fn optional(value: Option<&Number>, default: f32) -> Result<f32> {
         .map(number)
         .transpose()
         .map(|value| value.unwrap_or(default))
-}
-
-pub(super) fn property(object: &Value, key: &str, default: f32) -> Result<f32> {
-    match object.get(key) {
-        Some(Value::Number(value)) => number(value),
-        Some(_) => Err(Error::Render(format!(
-            "invalid numeric PDF paint property {key}"
-        ))),
-        None => Ok(default),
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -193,20 +183,6 @@ pub(super) fn stroke(width: f32, dash: Option<Vec<f32>>) -> Result<Stroke> {
         miter_limit: 4.0,
         dash,
     })
-}
-
-pub(super) fn dash_array(value: &Value) -> Result<Vec<f32>> {
-    value
-        .as_array()
-        .ok_or_else(|| Error::Render("invalid PDF dash array".into()))?
-        .iter()
-        .map(|value| {
-            value
-                .as_number()
-                .ok_or_else(|| Error::Render("invalid PDF dash length".into()))
-                .and_then(number)
-        })
-        .collect()
 }
 
 pub(super) fn shape_dash(name: Option<&str>, width: f32) -> Result<Option<Vec<f32>>> {

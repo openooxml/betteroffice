@@ -4,6 +4,7 @@ const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
     r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
     r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+    r#"xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" "#,
     r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#,
 );
 
@@ -15,11 +16,14 @@ pub(crate) fn depths() -> impl Iterator<Item = usize> {
         .chain((MAX_NESTING_DEPTH > 64).then_some(MAX_NESTING_DEPTH))
 }
 
+/// Besides [`SHAPES`], `group` is a drawing group with one text box around nested tables.
 pub(crate) fn package(shape: &str, depth: usize) -> Vec<u8> {
     let mut body = "<w:p><w:r><w:t>Hello</w:t></w:r></w:p>".to_owned();
     for level in (0..depth).rev() {
         let wrapper = if shape == "mix" {
             SHAPES[level % 3]
+        } else if shape == "group" && level > 0 {
+            "tbl"
         } else {
             shape
         };
@@ -49,6 +53,22 @@ pub(crate) fn package(shape: &str, depth: usize) -> Vec<u8> {
                     "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
                 ),
                 level + 1,
+                body,
+            ),
+            "group" => format!(
+                concat!(
+                    r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/>"#,
+                    r#"<wp:docPr id="1" name="Group"/><a:graphic><a:graphicData "#,
+                    r#"uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">"#,
+                    "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>",
+                    r#"<a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/>"#,
+                    r#"<a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/>"#,
+                    r#"</a:xfrm></wpg:grpSpPr><wps:wsp><wps:cNvPr id="2" name="Text Box"/>"#,
+                    r#"<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>"#,
+                    r#"</a:xfrm><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>"#,
+                    "{}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></wpg:wgp>",
+                    "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+                ),
                 body,
             ),
             _ => unreachable!(),

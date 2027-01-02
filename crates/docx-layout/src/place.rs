@@ -2074,17 +2074,6 @@ fn image_wraps_body(image: &crate::types::ImageRun) -> bool {
         && wraps_body(wrap)
 }
 
-fn rotation_bounds(bounds: Option<&serde_json::Value>) -> (Option<f64>, Option<f64>) {
-    let Some(bounds) = bounds else {
-        return (None, None);
-    };
-    if bounds.is_array() {
-        (bounds[0].as_f64(), bounds[1].as_f64())
-    } else {
-        (bounds["width"].as_f64(), bounds["height"].as_f64())
-    }
-}
-
 fn rotated_band_height(width: f64, height: f64, rotation: f64, bound: Option<f64>) -> f64 {
     bound.unwrap_or_else(|| {
         if rotation % 360.0 == 0.0 {
@@ -2099,7 +2088,7 @@ fn shape_stroke_width(shape: &ShapeBlock) -> f64 {
     shape
         .stroke
         .as_ref()
-        .and_then(|stroke| stroke["width"].as_f64())
+        .and_then(|stroke| stroke.width)
         .unwrap_or_default()
 }
 
@@ -2149,8 +2138,13 @@ fn fragment_wrap_band(
                 band_height = rotated_band_height(
                     width,
                     height,
-                    transform["rotation"].as_f64().unwrap_or_default(),
-                    rotation_bounds(transform.get("rotationBounds")).1,
+                    transform
+                        .rotation
+                        .map_or(0.0, crate::types::LayoutNumber::as_f64),
+                    transform
+                        .rotation_bounds
+                        .as_ref()
+                        .and_then(|bounds| bounds.height),
                 );
             }
             (shape.position.as_ref(), shape.wrap_type.as_deref())
@@ -2177,7 +2171,7 @@ fn fragment_wrap_band(
                 image.rotation_deg.unwrap_or_else(|| {
                     crate::display_list::rotation_degrees(image.transform.as_deref())
                 }),
-                rotation_bounds(image.rotation_bounds.as_ref()).1,
+                image.rotation_bounds.as_ref().and_then(|b| b.height),
             );
             (anchor.position.as_ref(), anchor.wrap_type.as_deref())
         }
@@ -2262,7 +2256,9 @@ fn paragraph_wrap_bands(
             content_width: page.size.w - margins.left - margins.right,
             content_height: page.size.h - margins.top - margins.bottom,
         };
-        let (bound_width, bound_height) = rotation_bounds(image.rotation_bounds.as_ref());
+        let bounds = image.rotation_bounds.as_ref();
+        let bound_width = bounds.and_then(|b| b.width);
+        let bound_height = bounds.and_then(|b| b.height);
         let height = bound_height.unwrap_or(image.height);
         let (_, y) = crate::display_list::resolve_anchored_position(
             image.position.as_ref(),

@@ -8,7 +8,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::cell_layout::{nested_table_float_offset, nested_table_horizontal_offset};
-use crate::display_list::{ShapeStrokeIn, WatermarkIn, shape_text_insets};
+use crate::display_list::{WatermarkIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
@@ -2414,8 +2414,16 @@ fn measure_block_with_context(
             measure_table(table, content_width, config).map(BlockExtent::Table)
         }
         LayoutBlock::Image(image) => Ok(BlockExtent::Image(ImageExtent {
-            width: rotation_bound(&image.rotation_bounds, "width").unwrap_or(image.width),
-            height: rotation_bound(&image.rotation_bounds, "height").unwrap_or(image.height),
+            width: image
+                .rotation_bounds
+                .as_ref()
+                .and_then(|b| b.width)
+                .unwrap_or(image.width),
+            height: image
+                .rotation_bounds
+                .as_ref()
+                .and_then(|b| b.height)
+                .unwrap_or(image.height),
         })),
         LayoutBlock::Shape(shape) => {
             measure_shape(shape, config, context.in_table_cell).map(BlockExtent::Shape)
@@ -2465,10 +2473,6 @@ fn measure_block_with_context(
         LayoutBlock::ColumnBreak(_) => Ok(BlockExtent::ColumnBreak),
         LayoutBlock::Unsupported => Ok(BlockExtent::Unsupported),
     }
-}
-
-fn rotation_bound(bounds: &Option<Value>, field: &str) -> Option<f64> {
-    bounds.as_ref()?.get(field)?.as_f64()
 }
 
 pub(crate) fn measure_paragraph(
@@ -3041,7 +3045,10 @@ pub(crate) fn synthetic_inline_image_width(image: &crate::types::ImageRun) -> f6
     if floating {
         return 0.0;
     }
-    rotation_bound(&image.rotation_bounds, "width")
+    image
+        .rotation_bounds
+        .as_ref()
+        .and_then(|b| b.width)
         .unwrap_or(image.width)
         .max(0.0)
 }
@@ -4053,26 +4060,16 @@ fn measure_shape(
     config: &MeasurementConfig,
     in_table_cell: bool,
 ) -> Result<ShapeExtent, String> {
-    let properties = shape.text_body_properties.as_ref();
-    let stroke = shape
-        .stroke
-        .as_ref()
-        .and_then(|stroke| ShapeStrokeIn::deserialize(stroke).ok());
-    let [left, right, top, bottom] = shape_text_insets(properties, stroke.as_ref());
-    let vertical = properties
-        .and_then(|properties| properties.get("vertical"))
-        .and_then(Value::as_str);
+    let properties = shape.text_body_properties.as_deref();
+    let [left, right, top, bottom] = shape_text_insets(properties, shape.stroke.as_deref());
+    let vertical = properties.and_then(|p| p.direction());
     let inner_width = if matches!(vertical, Some("vertical" | "vertical270")) {
         shape.height - top - bottom
     } else {
         shape.width - left - right
     }
     .max(1.0);
-    let inner_width = if properties
-        .and_then(|properties| properties.get("wrap"))
-        .and_then(Value::as_str)
-        == Some("none")
-    {
+    let inner_width = if properties.and_then(|p| p.wrap.as_ref()?.as_deref()) == Some("none") {
         1_000_000.0
     } else {
         inner_width
@@ -4367,7 +4364,11 @@ fn cell_widths(
             LayoutBlock::Image(image) if image.anchor.is_none() => (image.width, image.width),
             LayoutBlock::Shape(shape) if !anchored_shape(shape) => (shape.width, shape.width),
             LayoutBlock::Image(image) => estimate(Some(
-                rotation_bound(&image.rotation_bounds, "width").unwrap_or(image.width),
+                image
+                    .rotation_bounds
+                    .as_ref()
+                    .and_then(|b| b.width)
+                    .unwrap_or(image.width),
             ))?,
             LayoutBlock::Shape(shape) => estimate(Some(shape.width))?,
             LayoutBlock::Chart(chart) => (chart.width, chart.width),
@@ -4401,7 +4402,11 @@ fn paragraph_minimum(
     let mut widest = 0.0_f64;
     text.runs.retain(|run| match run {
         crate::types::Run::Image(image) if floating_image_run(image) => {
-            let width = rotation_bound(&image.rotation_bounds, "width").unwrap_or(image.width);
+            let width = image
+                .rotation_bounds
+                .as_ref()
+                .and_then(|b| b.width)
+                .unwrap_or(image.width);
             widest = widest.max(width.min(room));
             false
         }
@@ -5808,9 +5813,13 @@ fn table_cell_block_height(block: &LayoutBlock, measure: &BlockExtent) -> f64 {
     let image_height = non_empty
         .iter()
         .filter_map(|run| match run {
-            Run::Image(image) => {
-                Some(rotation_bound(&image.rotation_bounds, "height").unwrap_or(image.height))
-            }
+            Run::Image(image) => Some(
+                image
+                    .rotation_bounds
+                    .as_ref()
+                    .and_then(|b| b.height)
+                    .unwrap_or(image.height),
+            ),
             Run::Reserved(reserved) => Some(reserved.height),
             _ => None,
         })
