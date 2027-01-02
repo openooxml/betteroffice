@@ -162,7 +162,7 @@ const PATHS: EditorPath[] = [
 ];
 
 describe.each(PATHS)('$name', (path) => {
-  it('writes the field characters and the footnote reference of a rebuilt field result bare', async () => {
+  it('writes the field characters of a rebuilt field result bare and its footnote reference with its style', async () => {
     const saved = firstParagraph(await path.open(fixture(FIELD_PARAGRAPH), typeIntoLink));
     expect(plainText(saved)).toBe('Head LiXnk tail!');
     expect({
@@ -174,45 +174,45 @@ describe.each(PATHS)('$name', (path) => {
       begin: '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
       separate: '<w:r><w:fldChar w:fldCharType="separate"/></w:r>',
       end: '<w:r><w:fldChar w:fldCharType="end"/></w:r>',
-      reference: BARE_REFERENCE,
+      reference: STYLED_REFERENCE,
     });
   });
 
   for (const row of DEFAULT_STYLE_ROWS) {
-    it(`writes a default character style that sets ${row.sets} with its reset on a rewritten text run and none on a bare footnote reference`, async () => {
+    it(`writes a default character style that sets ${row.sets} with its reset on a rewritten text run and on a footnote reference`, async () => {
       const saved = firstParagraph(await path.open(fixture(around(BARE_REFERENCE), row.quiet), typeIntoHead));
       expect({
         text: enclosingRun(saved, '<w:t xml:space="preserve">HeXad </w:t>'),
         reference: referenceRun(saved),
       }).toEqual({
         text: `<w:r><w:rPr><w:rStyle w:val="Quiet"/>${row.reset}</w:rPr><w:t xml:space="preserve">HeXad </w:t></w:r>`,
-        reference: BARE_REFERENCE,
+        reference: `<w:r><w:rPr><w:rStyle w:val="Quiet"/>${row.reset}</w:rPr><w:footnoteReference w:id="1"/></w:r>`,
       });
     });
   }
 
-  it('writes an untracked styled footnote reference bare when a tracked change in its paragraph makes a rewrite', async () => {
+  it('writes an untracked footnote reference with its style when a tracked change in its paragraph makes a rewrite', async () => {
     const saved = firstParagraph(await path.open(fixture(around(STYLED_REFERENCE)), typeIntoHead));
     expect(plainText(saved)).toBe('HeXad  tail!');
-    expect(referenceRun(saved)).toBe(BARE_REFERENCE);
+    expect(referenceRun(saved)).toBe(STYLED_REFERENCE);
   });
 
-  it('writes an untracked styled footnote reference on a plain save as its source run, or bare where the paragraph is rewritten', async () => {
+  it('writes an untracked styled footnote reference on a plain save as its source run', async () => {
     const saved = firstParagraph(await path.open(fixture(around(STYLED_REFERENCE, '')), () => {}));
-    expect(referenceRun(saved)).toBe(path.keepsSourceBytes ? STYLED_REFERENCE : BARE_REFERENCE);
+    expect(referenceRun(saved)).toBe(STYLED_REFERENCE);
   });
 
-  it('writes a footnote reference whose own run has a language bare when its paragraph is rewritten', async () => {
-    const saved = firstParagraph(await path.open(fixture(around(ownRun('<w:lang w:val="fr-FR"/>'))), typeIntoHead));
-    expect(plainText(saved)).toBe('HeXad  tail!');
-    expect(referenceRun(saved)).toBe(BARE_REFERENCE);
-  });
-
-  it('writes a footnote reference whose own run has a font hint, bCs, iCs and a language bare when its paragraph is rewritten', async () => {
-    const own = ownRun('<w:rFonts w:hint="eastAsia"/><w:bCs/><w:iCs/><w:lang w:val="fr-FR"/>');
+  for (const [name, properties] of [
+    ['nothing of its own', ''],
+    ['a language', '<w:lang w:val="fr-FR"/>'],
+    ['a font hint, bCs, iCs and a language', '<w:rFonts w:hint="eastAsia"/><w:bCs/><w:iCs/><w:lang w:val="fr-FR"/>'],
+    ['its raised position set on it alone', '<w:vertAlign w:val="superscript"/>'],
+    ['a style, bold and a colour', '<w:rStyle w:val="FootnoteReference"/><w:b/><w:color w:val="FF0000"/>'],
+  ] as const) it(`writes a footnote reference whose own run has ${name} as it was when its paragraph is rewritten`, async () => {
+    const own = properties ? ownRun(properties) : BARE_REFERENCE;
     const saved = firstParagraph(await path.open(fixture(around(own)), typeIntoHead));
     expect(plainText(saved)).toBe('HeXad  tail!');
-    expect(referenceRun(saved)).toBe(BARE_REFERENCE);
+    expect(referenceRun(saved)).toBe(own);
   });
 });
 

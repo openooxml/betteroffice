@@ -11,14 +11,6 @@ export function isAddedFootnote(story: string, opened: Document): boolean {
 
 const footnoteId = (story: string) => Number(story.slice('fn:'.length));
 
-/** On a footnote that `withAddedFootnotes` found added. Neither the shared document nor a file holds it. */
-const ADDED = Symbol('added footnote');
-
-/** The ids of the footnotes in `document` that were added since its file was opened. @internal */
-export function addedFootnoteIds(document: Document): ReadonlySet<number> {
-  return new Set((document.package.footnotes ?? []).flatMap((note) => (ADDED in note ? [note.id] : [])));
-}
-
 /**
  * `document` with exactly the footnotes added since `opened` whose text is one of `stories`. The shared
  * document keeps its list of notes as one value, which loses a note when two people add one at the same moment.
@@ -37,8 +29,7 @@ export function withAddedFootnotes(document: Document, opened: Document, stories
     relationships.set(id, { id, type: RELATIONSHIP_TYPE, target: 'footnotes.xml' });
   }
   return { ...document, package: { ...document.package, relationships,
-    footnotes: [...kept, ...missing.map((id) => ({ type: 'footnote' as const, id, noteType: 'normal' as const, content: [] }))]
-      .map((note) => (own.has(note.id) ? note : { ...note, [ADDED]: true })) } };
+    footnotes: [...kept, ...missing.map((id) => ({ type: 'footnote' as const, id, noteType: 'normal' as const, content: [] }))] } };
 }
 
 /** `document` without the footnotes added since `opened` that its text no longer refers to. @internal */
