@@ -270,9 +270,30 @@ impl EditSessionCore {
         let start = loc_index(doc, story, start_para, start_offset)?;
         let end = loc_index(doc, story, end_para, end_offset)?;
         let parts = doc.open_parts(crate::StoryRange::new(story, start, end));
-        let txn = doc.yrs_doc().transact();
+        Ok(Value::from(self.parts_json(&parts)?).to_string())
+    }
+
+    /// `{"parts":[{"story","start","end"}],"locked"}`: the open text that a range covers, the
+    /// range itself and then every cell and content control in it, and whether it covers locked
+    /// text too.
+    #[doc(hidden)]
+    pub fn paragraph_parts_json(
+        &self,
+        story: &str,
+        (start_para, start_offset): (&str, u32),
+        (end_para, end_offset): (&str, u32),
+    ) -> EngineResult<String> {
+        let doc = self.engine.doc();
+        let start = loc_index(doc, story, start_para, start_offset)?;
+        let end = loc_index(doc, story, end_para, end_offset)?;
+        let (parts, locked) = doc.paragraph_parts(crate::StoryRange::new(story, start, end));
+        Ok(json!({ "parts": self.parts_json(&parts)?, "locked": locked }).to_string())
+    }
+
+    fn parts_json(&self, parts: &[crate::StoryRange]) -> EngineResult<Vec<Value>> {
+        let txn = self.engine.doc().yrs_doc().transact();
         let mut ranges = Vec::new();
-        for part in &parts {
+        for part in parts {
             let text = crate::story_ref(&txn, &part.story)?;
             let at = crate::op::loc_range_in_txn(&part.story, &text, &txn, part.start, part.end)?;
             ranges.push(json!({
@@ -281,7 +302,7 @@ impl EditSessionCore {
                 "end": { "paraId": at.end.para, "offset": at.end.offset },
             }));
         }
-        Ok(Value::from(ranges).to_string())
+        Ok(ranges)
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted

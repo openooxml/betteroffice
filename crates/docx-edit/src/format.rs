@@ -1207,6 +1207,28 @@ fn hold_open_text<T: ReadTxn>(txn: &T, mut stories: Vec<(String, bool)>) -> bool
     false
 }
 
+/// The stories of the cells and controls that `range` covers, and those in them, in document order,
+/// each with whether it is locked when `locked` says it of the range's own.
+pub(crate) fn stories_in<T: ReadTxn>(
+    txn: &T,
+    range: &StoryRange,
+    locked: bool,
+) -> Vec<(String, bool)> {
+    let Some(text) = crate::story_text(txn, &range.story) else {
+        return Vec::new();
+    };
+    let diffs = text.diff(txn, YChange::identity);
+    let chunks = story_chunks(diffs, txn, range.start..range.end, false);
+    let mut stories = Vec::new();
+    for (story, locked) in block_children_in(&chunks, txn, locked) {
+        let len = crate::story_text(txn, &story).map_or(0, |text| text.len(txn));
+        let whole = StoryRange::new(story.clone(), 0, len);
+        stories.push((story, locked));
+        stories.extend(stories_in(txn, &whole, locked));
+    }
+    stories
+}
+
 /// The open parts of a range of `story`, in order: the range, or the open stories in a locked one.
 fn open_parts_of<T: ReadTxn>(txn: &T, range: StoryRange, locked: bool) -> Vec<StoryRange> {
     if !locked {
@@ -2217,6 +2239,23 @@ impl EditingDoc {
             ..Receipt::default()
         };
         Ok((receipt, keeper.kept))
+    }
+
+    /// The open text that `range` covers, in itself and then in every cell and control, and whether
+    /// it covers locked text too.
+    pub(crate) fn paragraph_parts(&self, range: StoryRange) -> (Vec<StoryRange>, bool) {
+        let around = self.contents_locked(&range.story);
+        let txn = self.yrs_doc().transact();
+        let mut covered = stories_in(&txn, &range, around);
+        let locked = around || covered.iter().any(|(_, locked)| *locked);
+        covered.retain(|(_, locked)| !locked);
+        let whole = covered.into_iter().filter_map(|(story, _)| {
+            let text = crate::story_text(&txn, &story)?;
+            let (end, _) = crate::pilcrows(&text, &txn).pop()?;
+            Some(StoryRange::new(story, 0, end))
+        });
+        let own = (!around).then_some(range);
+        (own.into_iter().chain(whole).collect(), locked)
     }
 
     /// The parts of `range` that no content control locks: the range itself, or where one locks it

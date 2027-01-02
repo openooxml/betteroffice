@@ -142,6 +142,7 @@ export declare class EditSession {
   has_pending_update(): boolean
   has_story(story: string): boolean
   content_locked(story: string): boolean
+  paragraph_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   open_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   header_footer_aliases_json(): string
   headings_json(story: string): string

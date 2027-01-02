@@ -62,6 +62,8 @@ export * from './storyPlainText';
 export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
+export { planResidentListChanges } from './residentCommandLists';
+export { planTabStopRemoval } from './tabStops';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
 export { isLockedContentRefusal } from './lockedControls';
 export { selectedShape, shapeRefusal } from './shapeDraft';
@@ -1244,9 +1246,9 @@ export interface YrsSession extends CollaborationReplica {
     setHyperlink(range: YrsStoryRange, hyperlink: YrsHyperlinkAttrs | null, suggesting?: YrsAuthor): void;
     /** Clears direct formatting while retaining hyperlinks and tracked-change stamps. */
     clearFormatting(range: YrsStoryRange, suggesting?: YrsAuthor): YrsFormatReceipt;
-    /** Applies a paragraph style id to every paragraph intersecting the range. */
+    /** Applies a paragraph style id to every paragraph intersecting the range, in its table cells and content controls too. */
     applyParagraphStyle(range: YrsStoryRange, styleId: string, suggesting?: YrsAuthor): void;
-    /** Applies tri-state paragraph properties to every paragraph intersecting the range. */
+    /** Applies tri-state paragraph properties to every paragraph intersecting the range, in its table cells and content controls too. */
     setParagraphAttrs(range: YrsStoryRange, attrs: YrsParagraphAttrs, suggesting?: YrsAuthor): void;
     /** Inserts one inline image embed, optionally as a tracked insertion. */
     insertImage(at: YrsLoc, image: Readonly<Record<string, unknown>>, suggesting?: YrsAuthor): YrsReplaceReceipt;
@@ -1347,6 +1349,15 @@ export interface YrsSession extends CollaborationReplica {
      * @internal
      */
     openParts(range: YrsStoryRange): YrsStoryRange[];
+    /**
+     * The open text that `range` covers, in itself and then in every table cell and content control, and whether it covers
+     * locked text too.
+     * @internal
+     */
+    paragraphParts(range: YrsStoryRange): {
+        parts: YrsStoryRange[];
+        locked: boolean;
+    };
     /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
     storyLength(story: string): number;
     /** Returns the story's canonical-stream checksum. */
