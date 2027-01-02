@@ -64,7 +64,8 @@ for (const full of [false, true]) {
       version: () => 'v1',
     } as unknown as YrsSession;
     const document = { package: { document: { content: [] } } } as unknown as Document;
-    const buffer = new ArrayBuffer(0);
+    await preloadOpcWasm();
+    const buffer = bodySource('').buffer as ArrayBuffer;
     const writer = spyOn(rustWriter, 'writeDocumentWithRustOrdinals').mockResolvedValue({
       buffer,
       determinism: { seed: 'seed', now: '2026-10-21T00:00:00Z' },

@@ -13,7 +13,8 @@ use super::paragraph::is_safe_attribute_name;
 use super::s10::SerializerDeterminism;
 use super::xml_writer::escape_xml;
 
-/// The most kept paragraphs one save describes; its count covers them all.
+/// The most kept paragraphs one save describes, besides the first of each part. Its count covers
+/// them all.
 const KEPT_PARAGRAPH_LIMIT: usize = 200;
 
 /// A paragraph a save wrote as its source bytes because writing it would have dropped structure.
@@ -414,9 +415,10 @@ impl SerializerContext {
         *self.kept_unchanged.entry(part.to_owned()).or_default() += 1;
     }
 
-    /// Whether another kept paragraph's details fit in the save's report.
-    pub(crate) fn wants_kept_paragraph(&self) -> bool {
+    /// Whether the details of another kept paragraph of `part` go in the save's report.
+    pub(crate) fn wants_kept_paragraph(&self, part: &str) -> bool {
         self.kept_paragraphs.len() < KEPT_PARAGRAPH_LIMIT
+            || !self.kept_paragraphs.iter().any(|kept| kept.part == part)
     }
 
     /// Reports a story part written with fewer structural elements than its source.

@@ -92,10 +92,15 @@ export async function writeDocumentWithRustOrdinals(
   engineProgress();
   assertSafeSaveTree(request, 'save');
   engineProgress();
+  const kept = (): string[] => {
+    const parts = unzipContainer(new Uint8Array(originalBuffer));
+    return (paragraphIds?.patchedParts ?? []).map(({ part }) => partText(parts[part]) ?? '');
+  };
   const wire = withSessionRevisionIds(request, () =>
     JSON.stringify(
       fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
-    )
+    ),
+    skipMutations === 'check' ? kept : undefined
   );
   engineProgress();
   if (yieldSave) await yieldSave();

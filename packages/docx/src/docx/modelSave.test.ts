@@ -1,12 +1,14 @@
-import { beforeAll, expect, setSystemTime, test } from 'bun:test';
+import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
+import * as wasm from './wasm';
 import { preloadOpcWasm, unzipContainer } from './wasm';
 import { parseDocx } from './parser';
 import { createEmptyDocx, repackDocx, repackDocxWithWarnings } from './rezip';
 import { rezipPartsToArrayBuffer, toBytes } from './rezip/parts';
 import {
   modelPartsRewrittenWarning,
+  partOf,
   permissionRangesDroppedWarning,
   readModelSaveDirectory,
 } from './modelSave';
@@ -25,6 +27,16 @@ const WITHOUT_STAMP = { updateModifiedDate: false };
 const parse = (bytes: Uint8Array) => parseDocx(bytes, { preloadFonts: false });
 
 beforeAll(() => preloadOpcWasm());
+
+test('a part the file does not hold is told from its directory, without the rest of the file', () => {
+  const file = rezipPartsToArrayBuffer(new Map([['word/header1.xml', toBytes('<w:hdr/>')]]));
+  expect(new TextDecoder().decode(partOf(file, 'word/header1.xml'))).toBe('<w:hdr/>');
+  const unzip = spyOn(wasm, 'unzipContainer');
+  try {
+    expect(partOf(file, 'word/_rels/header1.xml.rels')).toBeUndefined();
+    expect(unzip).not.toHaveBeenCalled();
+  } finally { unzip.mockRestore(); }
+});
 
 const fixturePaths = [
   ...[

@@ -205,6 +205,8 @@ function hostComments(host: Document): Comment[] {
 }
 
 class MainArm {
+  /** The worker is given a document that names every part, so its saves start from the opened file. */
+  private readonly record = { full: false, complete: true };
   readonly dirtyStories = new Set<string>();
   private compatibilityBase: Document | null = null;
 
@@ -239,7 +241,7 @@ class MainArm {
 
   async save(): Promise<Uint8Array> {
     const projected = this.project();
-    const bytes = await saveEditorDocument(this.session, projected, hostComments(this.host));
+    const bytes = await saveEditorDocument(this.session, projected, hostComments(this.host), this.record);
     projected.originalBuffer = bytes;
     return new Uint8Array(bytes);
   }

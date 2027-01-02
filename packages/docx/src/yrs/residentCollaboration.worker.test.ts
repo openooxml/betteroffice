@@ -1220,8 +1220,7 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_is_gone_fr
       { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     const read = await savedParts(server);
-    // Settings of the last section that held nothing but the reference go with it.
-    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual(twice ? [false] : [false, false]);
+    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual([false, false]);
     expect(read('word/header1.xml')).toBe('');
     expect(read('word/_rels/document.xml.rels')).not.toContain('rIdH1');
     expect(read('[Content_Types].xml')).not.toContain('header1.xml');

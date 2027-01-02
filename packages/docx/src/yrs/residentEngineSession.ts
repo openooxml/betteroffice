@@ -550,6 +550,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
+  const partsOf = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
+  /** The headers and footers the sections of a document name. Page setup of the last section alone leaves `sections: null` in the metadata. */
+  const listedParts = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(partsOf);
   const savedNotes = new Set<string>();
   let footnotes: { opened: ArrayBuffer | undefined; ids: number[]; ownMarks: number[] } | null = null;
   /**
@@ -558,24 +561,22 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
    * Later saves start from what `save` wrote.
    */
   const withHeadersFootersAndNotes = async (record: ResidentSaveRecord, save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
-    // Page setup of the last section alone leaves `sections: null` in the metadata.
-    const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
     const partIds = ({ headers, footers }: HeadersFooters) => [...headers?.keys() ?? [], ...footers?.keys() ?? []];
-    const opened = partBase && new Set([...listed(fileBody!), ...partIds(partBase.package)]);
+    const opened = partBase && new Set([...listedParts(fileBody!), ...partIds(partBase.package)]);
     const metadata = session.part_metadata_json(), stored = JSON.parse(metadata) as ResidentPartMetadata;
     const current = partBase && (stored.body ? withPartMetadata(partBase, stored).package : partBase.package);
     const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
     // Reading all paragraphs is dear in a long document, and only a new header of a section that a paragraph closes needs their order.
     const shownBody = added.size ? partDocument().package.document : undefined, shown = shownBody?.sections ?? [];
-    const early = !endsInBreak && shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && named(properties).some(id => added.has(id)));
+    const early = !endsInBreak && shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && partsOf(properties).some(id => added.has(id)));
     const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
-    const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.slice(0, -1).map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
+    const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.slice(0, -1).map(({ closingParagraphId, authored }) => [closingParagraphId, partsOf(authored)]));
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const written = await save();
     let read: ReturnType<typeof mainDocument> | undefined;
     const main = () => read ??= mainDocument(written);
-    const saved = record.base ? (await import('./noteSave')).withoutUnreferencedNotes(written, record.base, partBase ?? null, savedNotes, main) : written;
+    const whole = (await import('./moveMarks')).withMoveEnds(written, main(), () => partBase?.originalBuffer ? mainDocument(partBase.originalBuffer).xml : '');
+    const saved = record.base ? (await import('./noteSave')).withoutUnreferencedNotes(whole, record.base, partBase ?? null, savedNotes, main) : whole;
     if (!partBase || !opened || !current) return saved;
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
@@ -593,7 +594,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const missing = missingHeadersFooters(saved, opened, main());
     // One that the opened file names without its part stays unless a section names it now. Reading all paragraphs for that is dear in a long document.
     const source = missing.size ? partBase.originalBuffer : undefined, broken = source ? missingHeadersFooters(source, opened) : new Set<string>();
-    const now = broken.size ? new Set([...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)]) : broken;
+    const now = broken.size ? new Set([...readSections().flatMap(({ authored }) => partsOf(authored)), ...listedParts(partDocument().package.document)]) : broken;
     for (const id of broken) if (!now.has(id)) missing.delete(id);
     return missing.size || removed.size || kept.size || lacking ? withoutMissingHeadersFooters(saved, missing, removed, lacking, kept) : saved;
   };
@@ -688,8 +689,29 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let cellSelectionCache: { version: string; json: string } | null = null;
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
+  const sharesPartList = () => partsTouched || footnotesAdded || session.part_metadata_json() !== '{}';
+  /** Whether every header, footer and note whose text is there is listed: of two changes at the same time one list stays. */
+  const listsEveryStory = (): boolean => {
+    const { headers, footers, footnotes, endnotes } = partDocument().package;
+    const listed = new Set([...[...headers?.keys() ?? [], ...footers?.keys() ?? []].map(id => resident.partStory(id)), ...(footnotes ?? []).map(({ id }) => `fn:${id}`), ...(endnotes ?? []).map(({ id }) => `en:${id}`)]);
+    return session.story_ids().every(story => !/^(?:hf|fn|en):/.test(story) || listed.has(story.split(':', 2).join(':')));
+  };
+  /**
+   * Whether the document of an app leaves out a header, footer or note there is, or a header or footer of
+   * the `last` save that it still names. One that it names no more was taken away.
+   */
+  const leavesPartsOut = (host: Document | undefined, last: Document | undefined): boolean => {
+    if (!host) return false;
+    const there = partDocument().package, named = host.package;
+    if (sharesPartList()) return false;
+    const names = new Set([...named.relationships?.keys() ?? [], ...listedParts(named.document)]);
+    return (['headers', 'footers'] as const).some(kind => {
+      const lacks = (id: string) => !named[kind]?.has(id) || !named.relationships?.has(id);
+      return [...there[kind]?.keys() ?? []].some(lacks) || [...last?.package[kind]?.keys() ?? []].some(id => names.has(id) && lacks(id));
+    }) || (['footnotes', 'endnotes'] as const).some(kind => (there[kind] ?? []).some(({ id }) => !named[kind]?.some(note => note.id === id)));
+  };
   const sourceProjectionHost = (host: Document | undefined) => {
-    let projectedHost = partsTouched || footnotesAdded || session.part_metadata_json() !== '{}'
+    let projectedHost = sharesPartList()
       ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
     if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
     return projectedHost;
@@ -1557,6 +1579,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const changed = storiesChangedSince(savedStoryRevision);
       // An empty list reads every story, and names none that changed.
       if (stories?.length === 0) markProjectionStories(changed.stories);
+      record.partial ||= leavesPartsOut(host, record.base);
+      record.complete = !record.partial && listsEveryStory();
       const saved = await withHeadersFootersAndNotes(record, () => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       ));

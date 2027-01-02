@@ -143,7 +143,7 @@ test('after a save that failed once its file was written, the next one shows the
     page.insert('Header', 2);
     expect(await page.save()).toMatchObject({ header: [2] });
     page.margins(2500);
-    const failing = spyOn(EditSession.prototype, 'written_paragraph_ids').mockImplementationOnce(() => { throw new Error('Injected failure'); });
+    const failing = spyOn(EditSession.prototype, 'written_paragraph_ids').mockImplementation(() => { throw new Error('Injected failure'); });
     await expect(page.save()).rejects.toThrow('Injected failure');
     failing.mockRestore();
     expect(page.engine.undo()).toBe(true);

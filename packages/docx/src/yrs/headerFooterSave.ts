@@ -134,6 +134,9 @@ export function namedReferences(file: ArrayBuffer): SectionReferences[] {
   return [...sections.values()];
 }
 
+/** The path of the main document of the package `saved`. */
+export const mainDocumentPart = (saved: ArrayBuffer): string => mainDocument(saved).document;
+
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */
 export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<string>, { xml, present } = mainDocument(saved)): Set<string> {
   const added = new Set([...xml.matchAll(REFERENCE_NAME)].map(([, attributes]) => attribute(attributes!, 'id')).filter(id => !opened.has(id)));
