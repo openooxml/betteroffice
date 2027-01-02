@@ -598,6 +598,22 @@ export function IconTextRotationNone(props: IconProps) {
   );
 }
 
+export function IconTextRotationDown(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path transform="rotate(90 480 -480)" d="M160-200v-80h528l-42-42 56-56 138 138-138 138-56-56 42-42H160Zm116-200 164-440h80l164 440h-76l-38-112H392l-40 112h-76Zm138-176h132l-64-182h-4l-64 182Z" />
+    </SvgIcon>
+  );
+}
+
+export function IconTextRotationUp(props: IconProps) {
+  return (
+    <SvgIcon {...props}>
+      <path transform="rotate(-90 480 -480)" d="M160-200v-80h528l-42-42 56-56 138 138-138 138-56-56 42-42H160Zm116-200 164-440h80l164 440h-76l-38-112H392l-40 112h-76Zm138-176h132l-64-182h-4l-64 182Z" />
+    </SvgIcon>
+  );
+}
+
 export function IconWrapText(props: IconProps) {
   return (
     <SvgIcon {...props}>
@@ -940,6 +956,8 @@ const iconMap: Record<string, React.ComponentType<IconProps>> = {
   border_diagonal_up: IconBorderDiagonalUp,
   padding: IconPadding,
   text_rotation_none: IconTextRotationNone,
+  text_rotation_down: IconTextRotationDown,
+  text_rotation_up: IconTextRotationUp,
   wrap_text: IconWrapText,
   height: IconHeight,
   fit_width: IconFitWidth,
