@@ -36,10 +36,12 @@ const COMMANDS: Record<string, (session: YrsSession) => void> = {
 
 type Edit = (session: YrsSession) => void | Promise<void>;
 const saved = (line: string, ...edits: Edit[]) => savedBeside(TABLE, line, ...edits);
-async function savedBeside(table: string, line: string, ...edits: Edit[]): Promise<string> {
+const savedBeside = (table: string, line: string, ...edits: Edit[]) =>
+  savedBody(paragraph(run('First')) + paragraph(line) + paragraph(run('Next')) + KEPT + table + paragraph(run('Last')), ...edits);
+async function savedBody(body: string, ...edits: Edit[]): Promise<string> {
   const session = await createYrsSession();
   open.push(session);
-  session.seedFromDocx(makeDocx(paragraph(run('First')) + paragraph(line) + paragraph(run('Next')) + KEPT + table + paragraph(run('Last')), NOTE, ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'));
+  session.seedFromDocx(makeDocx(body, NOTE, ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'));
   for (const edit of edits) await edit(session);
   const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
   return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
@@ -787,6 +789,182 @@ for (const [beside, edits] of [['', [innerGoes]], [' and a margin changes', [inn
     expect(mayEdit(xml)).not.toContain('Locked');
   });
 }
+
+const addColumn: Edit = (session) => { session.insertColumn(at, 'right'); };
+
+for (const where of ['beside the table', 'in a cell'] as const) {
+  const grid = (content: string) => tableOf(cellOf(run('a')) + cellOf(run('b')), (where === 'in a cell' ? `<w:tc><w:tcPr/>${content}</w:tc>` : cellOf(run('c'))) + cellOf(run('d')));
+  const bodyOf = (content: string) => grid(content) + paragraph(run('Between')) + (where === 'in a cell' ? '' : content);
+
+  for (const [what, label] of [['alone in its line', ''], ['behind a label', 'Name: ']] as const) {
+    test(`a blank field ${what} ${where} holds the word typed into it when a column comes`, async () => {
+      const xml = await savedBeside(bodyOf(paragraph((label ? run(label) : '') + run('Q') + START + run('z') + END)), run('ABC'), (session) => {
+        const line = findLine(session, 'Qz');
+        session.insertText({ ...line, offset: label.length + 2 }, 'WORD');
+        session.deleteRange({ story: line.story, start: { paraId: line.paraId, offset: label.length + 1 }, end: { paraId: line.paraId, offset: label.length + 2 } });
+      }, addColumn);
+      expect(xml.replace(/<[^>]*>/g, '')).toContain(`${label}QWORD`);
+      expect(mayEdit(xml)).toBe('WORD');
+    });
+  }
+
+  test(`a blank field ${where} holds the word typed into it when a column comes`, async () => {
+    const xml = await savedBeside(bodyOf(paragraph(START + END)), run('ABC'), (session) => {
+      const empty = session.storyIds().flatMap((story) => (session.paragraphs(story) as Line[]).map((line) => ({ story, ...line }))).filter(({ text }) => !text);
+      expect(empty).toHaveLength(1);
+      session.insertText({ story: empty[0]!.story, paraId: empty[0]!.paraId, offset: 0 }, 'WORD');
+    }, addColumn);
+    expect(mayEdit(xml)).toBe('WORD');
+  });
+
+  test(`a locked line joined into a passage ${where} cannot be edited when a column comes`, async () => {
+    const xml = await savedBeside(bodyOf(paragraph(START + run('free') + END) + paragraph(run('Locked'))), run('ABC'), (session) => {
+      const [one, next] = [findLine(session, 'free'), findLine(session, 'Locked')];
+      session.deleteRange({ story: one.story, start: { paraId: one.paraId, offset: 4 }, end: { paraId: next.paraId, offset: 0 } });
+    }, addColumn);
+    expect(xml.replace(/<[^>]*>/g, '')).toContain('freeLocked');
+    expect(mayEdit(xml)).not.toContain('Locked');
+  });
+}
+
+/** A place in the text of a line; a table ahead of the line counts as one place before it. */
+const inLine = (session: YrsSession, text: string, offset: number) => {
+  const { story, paraId } = findLine(session, text);
+  const { length } = session.paragraphSpans(story).find((span) => span.paraId === paraId)!;
+  return { story, paraId, offset: length - text.length + offset };
+};
+const fill = (session: YrsSession, row: number, column: number, text: string) => {
+  const { story } = (session.tablePayload('body', 0) as { rows: { cells: { story: string }[] }[] }).rows[row]!.cells[column]!;
+  session.insertText({ story, paraId: (session.paragraphs(story) as Line[])[0]!.paraId, offset: 0 }, text);
+};
+/** Puts a new line in the place of another, as an agent does. */
+const instead = (has: string, text: string): Edit => (session) => {
+  const { story, paraId } = findLine(session, has);
+  for (const step of [
+    { op: 'insertParagraphs', target: { story, paraId }, at: 'end', paragraphs: [{ text }] },
+    { op: 'deleteParagraphs', story, firstParaId: paraId, lastParaId: paraId },
+  ] as const) expect(session.applyEdits({ expectVersion: session.version(), steps: [step] }).ok).toBe(true);
+};
+const ANNA = `${START}${run('Anna')}${END}`;
+
+test('a passage for one column does not open a cell filled in beside it when a column comes and another goes', async () => {
+  const column = START.replace('/>', ' w:colFirst="1" w:colLast="1"/>');
+  const table = tableOf(cellOf(column) + cellOf(run('free')) + cellOf(run('last'))).replace('</w:tbl>', `${END}</w:tbl>`);
+  const xml = await savedBeside(table, run('ABC'), (session) => {
+    fill(session, 0, 0, '100');
+    session.insertColumn(at, 'left');
+    session.deleteColumn({ anchor: { ...at, column: 3 }, head: { ...at, column: 3 } });
+  });
+  const cells = /<w:tr[ >].*?<\/w:tr>/s.exec(xml)![0].split('</w:tc>').map((cell) => cell.replace(/<[^>]*>/g, ''));
+  expect(cells.slice(0, 3)).toEqual(['', '100', 'free']);
+  const open = /w:colFirst="(\d)"/.exec(xml)?.[1];
+  expect(open === undefined ? undefined : cells[Number(open)]).not.toBe('100');
+});
+
+test('a line written anew cannot be edited where a part of it was locked when a column comes', async () => {
+  const xml = await savedBeside(TABLE + paragraph(`${run('Locked')}${START}${run('free')}${END}`), run('ABC'), (session) => {
+    session.replaceRange({ story: 'body', start: inLine(session, 'Lockedfree', 0), end: inLine(session, 'Lockedfree', 10) }, 'Secret');
+  }, addColumn);
+  expect(xml).toContain('Secret');
+  expect(mayEdit(xml)).toBe('');
+});
+
+test('a field keeps its new word when its label is changed as well and a column comes', async () => {
+  const xml = await savedBeside(TABLE + paragraph(`${run('Name:')}${ANNA}`), run('ABC'), (session) => {
+    session.replaceRange({ story: 'body', start: inLine(session, 'Name:Anna', 5), end: inLine(session, 'Name:Anna', 9) }, 'Bob');
+    session.replaceRange({ story: 'body', start: inLine(session, 'Name:Bob', 0), end: inLine(session, 'Name:Bob', 4) }, 'Guest');
+  }, addColumn);
+  expect(xml.replace(/<[^>]*>/g, '')).toContain('Guest:Bob');
+  expect(mayEdit(xml)).toBe('Bob');
+});
+
+test('of two equal letters the locked one stays locked when the open one goes and a column comes', async () => {
+  const xml = await savedBeside(TABLE + paragraph(`${START}${run('Q')}${END}${run('Q')}`), run('ABC'), (session) => {
+    session.deleteRange({ story: 'body', start: inLine(session, 'QQ', 0), end: inLine(session, 'QQ', 1) });
+  }, addColumn);
+  expect(xml.replace(/<[^>]*>/g, '')).toContain('Q');
+  expect(mayEdit(xml)).toBe('');
+});
+
+test('a locked letter behind a field stays locked when the line below goes and a row comes', async () => {
+  const body = tableOf(cellOf(run('a')) + `<w:tc><w:tcPr/>${paragraph(`${run('A')}${START}${run('free')}${END}${run('B')}`)}${paragraph(run('gone'))}</w:tc>`);
+  const xml = await savedBeside(body, run('ABC'), (session) => {
+    session.replaceRange({ story: findLine(session, 'AfreeB').story, start: inLine(session, 'AfreeB', 3), end: inLine(session, 'AfreeB', 5) }, 'XY');
+    const { story, paraId } = findLine(session, 'gone');
+    expect(session.applyEdits({ expectVersion: session.version(), steps: [{ op: 'deleteParagraphs', story, firstParaId: paraId, lastParaId: paraId }] }).ok).toBe(true);
+    session.insertRow(at, 'below');
+  });
+  expect(xml.replace(/<[^>]*>/g, '')).toContain('AfrXYB');
+  expect(mayEdit(xml)).toBe('frXY');
+});
+
+for (const [what, next] of [['a word', ''], ['two lines', 'x']] as const) {
+  test(`${what} typed where a line was cut out and put into a new row cannot be edited`, async () => {
+    const address = `<w:hyperlink w:anchor="K">${run('kim@ab.de')}</w:hyperlink>`;
+    const xml = await savedBeside(tableOf(cellOf(run('a')) + cellOf(run('Mail:') + START + address + END), cellOf(run('c')) + cellOf(run('d'))), run('ABC'), (session) => {
+      const { story } = findLine(session, 'Mail:kim@ab.de');
+      session.insertRow(at, 'below');
+      session.replaceRange({ story, start: inLine(session, 'Mail:kim@ab.de', 0), end: inLine(session, 'Mail:kim@ab.de', 14) }, 'Top');
+      if (next) {
+        session.splitParagraph(inLine(session, 'Top', 3));
+        session.insertText({ story, paraId: (session.paragraphs(story) as Line[])[1]!.paraId, offset: 0 }, next);
+      }
+      fill(session, 1, 1, 'Mail:kim@ab.de');
+    });
+    expect(texts(xml).slice(0, 4)).toEqual(['a', next ? `Top|${next}` : 'Top', '', 'Mail:kim@ab.de']);
+    expect(xml.match(/<w:permStart /g)).toHaveLength(1);
+    expect(mayEdit(xml)).toBe('');
+  });
+}
+
+for (const [where, side] of [['below', 'below'], ['above', 'above']] as const) {
+  test(`words typed into a new row ${where} a filled-in field cannot be edited, those in the field can`, async () => {
+    const xml = await savedBeside(tableOf(cellOf(run('a')) + cellOf(START + END), cellOf(run('c')) + cellOf(run('d'))), run('ABC'), (session) => {
+      fill(session, 0, 1, 'WORD');
+      session.insertRow(at, side);
+      fill(session, side === 'below' ? 1 : 0, 0, 'New');
+      fill(session, side === 'below' ? 1 : 0, 1, 'Row');
+    });
+    expect(mayEdit(xml)).toBe('WORD');
+  });
+}
+
+for (const [what, edit] of [['row', (session: YrsSession) => { session.insertRow(at, 'above'); }], ['column', (session: YrsSession) => { session.insertColumn(at, 'left'); }]] as const) {
+  test(`a field in the first cell keeps its new word when a ${what} comes in front of it`, async () => {
+    const xml = await savedBeside(tableOf(cellOf(ANNA) + cellOf(run('b')), cellOf(run('c')) + cellOf(run('d'))), run('ABC'), (session) => {
+      const { story } = findLine(session, 'Anna');
+      session.replaceRange({ story, start: inLine(session, 'Anna', 0), end: inLine(session, 'Anna', 4) }, 'Bob');
+      edit(session);
+    });
+    expect(mayEdit(xml)).toBe('Bob');
+  });
+}
+
+test('a field in the first cell of a document that begins with a table keeps its new word in its own cell when a row comes above it', async () => {
+  const xml = await savedBody(tableOf(cellOf(ANNA) + cellOf(run('b'))) + paragraph(run('Last')), (session) => {
+    const { story } = findLine(session, 'Anna');
+    session.replaceRange({ story, start: inLine(session, 'Anna', 0), end: inLine(session, 'Anna', 4) }, 'Bob');
+    session.insertRow(at, 'above');
+  });
+  expect(texts(xml)).toEqual(['', '', 'Bob', 'b']);
+  expect(xml.match(/<w:permStart /g)).toHaveLength(1);
+  expect(mayEdit(xml.match(/<w:tc>.*?<\/w:tc>/gs)![2]!)).toBe('Bob');
+});
+
+test('a row put in the place of another one can be edited in the same cell', async () => {
+  const xml = await savedBeside(tableOf(cellOf(run('x')) + cellOf(run('y')), cellOf(run('Name')) + cellOf(ANNA)), run('ABC'), (session) => {
+    session.deleteRow({ anchor: { ...at, row: 1 }, head: { ...at, row: 1 } });
+    session.insertRow(at, 'below');
+    fill(session, 1, 0, 'Name');
+    fill(session, 1, 1, 'Bob');
+  });
+  expect(mayEdit(xml)).toBe('Bob');
+});
+
+test('a line put in the place of another one in a cell can be edited as that one was', async () => {
+  const body = tableOf(cellOf(run('Name')) + `<w:tc><w:tcPr/>${paragraph(ANNA)}${paragraph(run('Note'))}</w:tc>`);
+  expect(mayEdit(await savedBeside(body, run('ABC'), instead('Anna', 'Bob')))).toBe('Bob');
+});
 
 test('a note between the rows of a table and the other lines stay as they were when a row of an inner table goes', async () => {
   const noted = TABLE.replace('</w:tr><w:tr>', '</w:tr><!-- note --><w:tr>');

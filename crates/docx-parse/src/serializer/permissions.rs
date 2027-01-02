@@ -75,7 +75,7 @@ pub(crate) fn keep(
     let Some(prefix) = recorded.token_prefix.as_deref() else {
         return;
     };
-    let replacements = placements(source, part, recorded, patched).unwrap_or_default();
+    let replacements = placements(source, part, recorded, serialized, patched).unwrap_or_default();
     let mut output = String::with_capacity(serialized.len() + 256);
     let mut cursor = 0;
     let mut inserted = 0;
@@ -117,6 +117,42 @@ pub(crate) fn keep(
     }
 }
 
+/// The cell each paragraph of `recorded` stands in, in writing order, as a number of its own, 0
+/// outside all. `serialized` holds each right after its [`token`].
+fn cells(serialized: &str, recorded: &RecordedParagraphs) -> Vec<usize> {
+    let prefix = recorded.token_prefix.as_deref().unwrap_or_default();
+    let mut cells = Vec::with_capacity(recorded.order.len());
+    let mut open = Vec::new();
+    let (mut cursor, mut inserted, mut last) = (0, 0, 0);
+    for (position, entry) in recorded.order.iter().enumerate() {
+        let xml = match entry {
+            Some(ordinal) => recorded.written.get(ordinal),
+            None => {
+                inserted += 1;
+                recorded.inserted.get(inserted - 1)
+            }
+        };
+        let token = token(prefix, position);
+        if let Some(at) = serialized[cursor..].find(&token) {
+            for (tag, _) in serialized[cursor..cursor + at].match_indices("w:tc>") {
+                let ahead = &serialized[..cursor + tag];
+                if ahead.ends_with("</") {
+                    open.pop();
+                } else if ahead.ends_with('<') {
+                    last += 1;
+                    open.push(last);
+                }
+            }
+            cursor += at + token.len();
+            if let Some(xml) = xml.filter(|xml| serialized[cursor..].starts_with(xml.as_str())) {
+                cursor += xml.len();
+            }
+        }
+        cells.push(open.last().copied().unwrap_or_default());
+    }
+    cells
+}
+
 /// The XML with permission markers of each paragraph `recorded` holds for `part` that takes
 /// one, by its position in writing order; `None` when none does. Each paragraph written from a
 /// source paragraph takes, as one text, that paragraph and the removed ones whose nearest
@@ -129,6 +165,7 @@ fn placements(
     source: &str,
     part: &S13SplicedPart,
     recorded: &RecordedParagraphs,
+    serialized: &str,
     patched: &mut BTreeMap<u32, String>,
 ) -> Option<BTreeMap<usize, String>> {
     let occurrences = paragraph_occurrences(source)?;
@@ -221,31 +258,55 @@ fn placements(
     let stayed: HashMap<u32, &S13StayedUnits> = (part.stayed.iter())
         .map(|stayed| (stayed.ordinal, stayed))
         .collect();
-    let mut replacements: BTreeMap<usize, String> = BTreeMap::new();
-    for (ordinal, positions) in &groups {
-        let Some(written) = positions
+    let place = |ordinal: u32, positions: &[usize], patched: &BTreeMap<u32, String>| {
+        let written = positions
             .iter()
             .map(|&position| text(slots[position]))
-            .collect::<Option<Vec<&str>>>()
-        else {
-            continue;
-        };
-        let mut carried = carry(&sources[ordinal], &written);
-        if let ([source], [Some(carried)], Some(stayed)) =
-            (&sources[ordinal][..], &mut carried[..], stayed.get(ordinal))
-        {
-            let patch = patched.get(ordinal).map(String::as_str);
-            if let Some(marked) = by_letter::marked(source, carried, patch, stayed) {
+            .collect::<Option<Vec<&str>>>()?;
+        let (sources, stayed) = (&sources[&ordinal][..], stayed.get(&ordinal));
+        let mut carried = carry(sources, &written);
+        let mut patch = None;
+        if let ([source], [Some(carried)], Some(stayed)) = (sources, &mut carried[..], stayed) {
+            let own = patched.get(&ordinal).map(String::as_str);
+            if let Some(marked) = by_letter::marked(source, carried, own, stayed) {
                 if let Some(written) = marked.written {
                     *carried = written;
                 }
-                patched.extend(marked.patch.map(|xml| (*ordinal, xml)));
+                patch = marked.patch;
             }
-        } else if let ([source], Some(stayed)) = (&sources[ordinal][..], stayed.get(ordinal)) {
+        } else if let ([source], Some(stayed)) = (sources, stayed) {
             let lines = positions.iter().map(|&at| slots[at].paragraph());
             let lines: Vec<_> = lines.zip(written).collect();
             carried = by_letter::split(source, &lines, &carried, stayed).unwrap_or(carried);
         }
+        Some((carried, patch))
+    };
+    let cells = cells(serialized, recorded);
+    let mut replacements: BTreeMap<usize, String> = BTreeMap::new();
+    for (ordinal, mut positions) in groups {
+        let Some((mut carried, mut patch)) = place(ordinal, &positions, patched) else {
+            continue;
+        };
+        // Markers of a line that took no other one stay in its cell, where that opens nothing.
+        let own = (positions.iter()).find(|&&at| matches!(slots[at], Slot::Written(_)));
+        let home = own.map_or(0, |&at| cells[at]);
+        let left = |(&at, line): (&usize, &Option<String>)| {
+            cells[at] != home && line.as_deref().is_some_and(has_markers)
+        };
+        if let [source] = sources[&ordinal][..]
+            && positions.iter().zip(&carried).any(left)
+        {
+            let in_cell = positions.iter().copied().filter(|&at| cells[at] == home);
+            let in_cell: Vec<usize> = in_cell.collect();
+            if let Some(again) = place(ordinal, &in_cell, patched)
+                && let ([Some(line)], Some(stayed)) = (&again.0[..], stayed.get(&ordinal))
+                && by_letter::all_stay_shut(source, line, stayed)
+            {
+                positions = in_cell;
+                (carried, patch) = again;
+            }
+        }
+        patched.extend(patch.map(|xml| (ordinal, xml)));
         for (position, carried) in positions.iter().zip(carried) {
             if let Some(carried) = carried {
                 replacements.insert(*position, carried);
@@ -599,7 +660,9 @@ fn carry(sources: &[&str], written: &[&str]) -> Vec<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    use super::by_letter::stays_shut;
     use super::{carry, edits};
+    use crate::serializer::paragraph_ids::{S13StayedRun, S13StayedUnits, S13WrittenParagraph};
 
     const START: &str = r#"<w:permStart w:id="1" w:edGrp="everyone"/>"#;
     const END: &str = r#"<w:permEnd w:id="1"/>"#;
@@ -617,6 +680,49 @@ mod tests {
             .pop()
             .flatten()
             .unwrap_or_else(|| written.to_owned())
+    }
+
+    /// Whether a line with the marks `[` and `]` stays shut as another one, which holds the
+    /// characters `from..to` of the first at `at`.
+    fn shut(source: &str, written: &str, runs: &[(u32, u32, u32)]) -> Option<bool> {
+        let xml = |line: &str| {
+            let pieces = line.split_inclusive(['[', ']']).map(|piece| {
+                let text = piece.trim_end_matches(['[', ']']);
+                let mark = match &piece[text.len()..] {
+                    "[" => START,
+                    "]" => END,
+                    _ => "",
+                };
+                let text = (!text.is_empty()).then(|| run(text));
+                text.unwrap_or_default() + mark
+            });
+            paragraph(&pieces.collect::<String>())
+        };
+        let width = |line: &str| line.replace(['[', ']'], "").len() as u32;
+        let stayed = S13StayedUnits {
+            width: width(source),
+            runs: (runs.iter())
+                .map(|&(from, to, at)| S13StayedRun {
+                    from,
+                    to,
+                    at,
+                    width: width(written),
+                    paragraph: S13WrittenParagraph::Source(0),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        stays_shut(&xml(source), &xml(written), "1", &stayed)
+    }
+
+    #[test]
+    fn a_line_stays_shut_where_only_open_characters_are_open() {
+        assert_eq!(shut("[A]A", "[A]", &[(1, 2, 0)]), Some(false));
+        assert_eq!(shut("[A]A", "[A]A", &[(1, 2, 1)]), Some(true));
+        assert_eq!(shut("N:[A]", "T:[B]", &[(1, 2, 1)]), Some(true));
+        assert_eq!(shut("N:[A]", "[Top]", &[]), Some(false));
+        assert_eq!(shut("[]", "[Top]", &[]), Some(true));
+        assert_eq!(shut("[AB]", "[BA]", &[(1, 2, 0), (0, 1, 1)]), None);
     }
 
     #[test]
