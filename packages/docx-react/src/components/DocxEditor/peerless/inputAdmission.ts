@@ -993,7 +993,7 @@ export function submitFormattingIntent(
 type AdmissionIntent = PeerlessInputIntent | PeerlessFormattingIntent;
 
 const REPLACES_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['insertText', 'replaceSelection', 'paragraphBreak', 'lineBreak',
-  'pasteFragment', 'insertImage', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
+  'pasteFragment', 'insertImage', 'insertEquation', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
 const KEEPS_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['toggleMark', 'formatRange', 'clearFormatting', 'setParagraphAttrs',
   'applyParagraphStyle', 'formatSelection', 'toggleStrike', 'toggleList', 'changeIndent'] as const);
 
@@ -1002,7 +1002,7 @@ const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
   replacePasteFragment: true,
-  applyEdits: true, replaceMatches: true, insertImage: true, insertShape: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
+  applyEdits: true, replaceMatches: true, insertImage: true, insertEquation: true, insertShape: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,

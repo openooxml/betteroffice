@@ -1266,6 +1266,20 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       (command: YrsEditorCommand): boolean => {
         const session = yrsCore.session;
         if (!session) return false;
+        if (command.type === 'insertEquation') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const caretCell = selectedYrsToolbarCells(session, { ...range, end: range.start }) && currentYrsTableTarget(session)?.focused;
+          const landed = session.insertEquation(
+            range,
+            command.omml,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          if (caretCell) session.setCellSelection({ anchor: caretCell, head: caretCell });
+          return syncYrsInputState(true);
+        }
         if (command.type === 'insertShape') {
           const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
           const range = map && currentYrsToolbarSelection(session, map)?.range;

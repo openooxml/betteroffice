@@ -51,7 +51,7 @@ use super::parts::{
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_over,
 };
-use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::raw::{math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
 use super::splice::{
@@ -5343,8 +5343,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
             }
             InlineNode::Math(math) => {
                 if !math.omml_xml.is_empty() {
-                    validate_math_subtree(&math.omml_xml).ok()?;
-                    self.count += count_paragraph_elements(&math.omml_xml)?;
+                    self.count += count_paragraph_elements(&math_subtree(&math.omml_xml).ok()?)?;
                 }
                 Some(())
             }

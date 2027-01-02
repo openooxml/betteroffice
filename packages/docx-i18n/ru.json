@@ -891,6 +891,7 @@
     "fontFamily": "Шрифт",
     "insertShape": "Вставить фигуру",
     "setShape": "Изменить фигуру",
+    "insertEquation": "Вставить уравнение",
     "imageWrap": "Обтекание текстом",
     "editingMode": "Режим редактирования",
     "review": "Рецензирование",

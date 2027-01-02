@@ -273,6 +273,7 @@ const AT_A_LOCK: { [K in DocxCommandKind]: AtALock | 'elsewhere' | 'target' | 'f
   toggleList: { payload: { kind: 'bullet' } }, changeIndent: { payload: { direction: 'increase' } },
   setTabStops: { payload: { tabs: [{ position: 720, alignment: 'left' }] }, versioned: true }, removeTabStop: { payload: { positionTwips: 720 }, versioned: true },
   insertImage: { payload: { image: { src: PICTURE, alt: 'picture', width: 40, height: 20 } } }, insertShape: { payload: { shape: { preset: 'rect', width: 914400, height: 457200 } } },
+  insertEquation: { payload: { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' } },
   pasteFragment: { payload: { fragment: { paragraphs: [{ text: 'pasted', runs: [{ text: 'pasted' }] }] } } },
   insertTableRow: { payload: { side: 'below' }, cell: true }, insertTableColumn: { payload: { side: 'right' }, cell: true },
   autoFitTable: { payload: {}, cell: true },
@@ -348,7 +349,7 @@ test('behind a command at the caret that a lock refuses everything goes on, and 
 
 test('behind a refused deletion over a control that cannot be deleted everything goes on', async () => {
   const kept = paragraph('Near words') + control('<w:id w:val="12"/><w:lock w:val="sdtLocked"/>', paragraph('Kept words')) + paragraph('Last words');
-  for (const kind of ['deleteBackward', 'deleteForward', 'insertText', 'replaceSelection', 'paragraphBreak', 'pasteFragment', 'insertImage', 'insertShape', 'insertPageBreak'] as const) {
+  for (const kind of ['deleteBackward', 'deleteForward', 'insertText', 'replaceSelection', 'paragraphBreak', 'pasteFragment', 'insertImage', 'insertShape', 'insertEquation', 'insertPageBreak'] as const) {
     const { send, at, words } = await atALock(false, kept);
     await send('select', { selection: { anchor: at('Near words', 2).anchor, focus: at('Last words', 3).focus } });
     const sent = [await send(kind, (AT_A_LOCK[kind] as AtALock).payload), await send('select', { selection: at('Field words', 2) }), await send('insertText', { text: 'n' })];

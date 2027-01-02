@@ -1304,6 +1304,13 @@ export function wrapSession(
         json, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
+    insertEquation: (range, omml, suggesting) => {
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_equation(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        omml, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
     deleteRange: (range, suggesting) => {
       ensureUndo(range.story);
       return mutate(

@@ -18,6 +18,7 @@ const DELETING: { [K in DocxCommandKind]?: DocxCommandPayloads[K] } = {
   insertText: { text: 'x' }, replaceSelection: { text: 'x' }, deleteBackward: {}, deleteForward: {},
   paragraphBreak: {}, lineBreak: {}, insertTable: { rows: 1, columns: 1 }, insertPageBreak: {}, insertSectionBreak: { type: 'nextPage' },
   insertImage: { image: { src: PICTURE, alt: 'picture', width: 40, height: 20 } }, insertShape: { shape: { preset: 'rect', width: 914400, height: 457200 } },
+  insertEquation: { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' },
   pasteFragment: { fragment: { paragraphs: [{ text: 'pasted', runs: [{ text: 'pasted' }] }] } },
 };
 

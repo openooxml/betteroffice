@@ -383,6 +383,8 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
       return isRecord(value) && nonEmpty(value.preset) && [value.width, value.height].every(Number.isFinite);
     case 'setShape':
       return isRecord(value) && (value.id === undefined || typeof value.id === 'string');
+    case 'insertEquation':
+      return isRecord(value) && nonEmpty(value.omml);
     case 'imageWrap':
       return isRecord(value) && typeof value.wrap === 'string' && IMAGE_WRAPS.has(value.wrap);
     case 'imageTransform':
@@ -669,6 +671,8 @@ function evaluate<K extends DocxCommandId>(
       const byId = (args as DocxCommandArgs['setShape'] | undefined)?.id !== undefined;
       return { gate: (byId ? writeGate(env) : textGate(env)) ?? suggestingGate(env) };
     }
+    case 'insertEquation':
+      return { gate: textGate(env) };
     case 'insertFootnote':
     case 'deleteFootnote':
       return {

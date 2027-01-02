@@ -9,7 +9,7 @@ import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
-import { createInputAdmission } from './inputAdmission';
+import { admitDeferredPaste, createInputAdmission } from './inputAdmission';
 import { createPeerlessShellController } from './shellController';
 import { createPeerlessViewStore } from './viewStore';
 
@@ -52,6 +52,7 @@ async function openEditor() {
   const { edit } = connection.client.call;
   connection.client.call.edit = async envelope => {
     sent.push(envelope.kind);
+    if (envelope.kind === 'insertEquation') return edit(envelope).then(answer => new Promise(go => setTimeout(go, 20, answer)));
     if (envelope.kind !== 'acceptRevision' && envelope.kind !== 'rejectRevision') return edit(envelope);
     before();
     const answer = await edit(envelope);
@@ -82,6 +83,17 @@ async function openEditor() {
     decide: (kind: 'acceptRevision' | 'rejectRevision', revisionId: string) => controller.submit({ kind, payload: { revisionId } }),
     type: (text: string) => controller.submit({ kind: 'insertText', payload: { text } }),
     enter: () => controller.submit({ kind: 'paragraphBreak', payload: {} }),
+    paste: (text: string) => { admitDeferredPaste(admission, { isCurrent: () => true, resolve: async () => [{ kind: 'insertText', payload: { text } }] }); },
+    /** A click in front of a line, where it is drawn now. */
+    async clickAt(line: number) {
+      const { paraId } = engine.paragraphs('body')[line]!, { layoutRevision } = initial.frame!.payload, frameEpoch = initial.frame!.revision;
+      const read = await client.documentRead({ kind: 'readParagraphs', request: { view: 'accepted', paraIds: [] } });
+      const drawn = await client.documentRead({ kind: 'rangeHighlights', ranges: [{ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 3 } }],
+        expectVersion: read.version });
+      const { pageId, pageIndex, x, y, height } = drawn.value!.rects[0]![0]!;
+      return () => controller.submit({ kind: 'selectPoint', payload: { page: { pageId, pageIndex }, x: x + 0.5, y: y + height / 2, layoutRevision, frameEpoch, clickCount: 1,
+        modifiers: { shift: false, alt: false, ctrl: false, meta: false } } });
+    },
     send: controller.submit,
     /** What is bold in the first line, and whether the line is centered. */
     firstLine: () => {
@@ -92,6 +104,9 @@ async function openEditor() {
     /** Marks 'Seed' by the numbers it had when somebody looked for it. */
     mark: () => controller.submit({ kind: 'select', payload: { selection: { anchor: { ...at, offset: 0 }, focus: at } } }),
     texts: () => engine.paragraphs('body').map(({ text }) => text),
+    /** The first line with each equation in its place. */
+    withEquations: () => engine.paragraphSegments('body', [0])[0]!.map((part) =>
+      part.kind === 'text' ? part.text : part.kind === 'embed' && part.embedKind === 'math' ? '[equation]' : '').join(''),
     left: () => engine.geometryReader.listRevisions().map(({ revisionId }) => revisionId),
     async close() {
       controller.dispose(); unsubscribe(); admission.dispose(); echoPainter.dispose(); viewStore.dispose();
@@ -217,3 +232,56 @@ test('two decisions in a row are both taken', async () => {
     expect(editor.left()).toEqual([]);
   } finally { await editor.close(); }
 }, 20_000);
+
+describe.each([
+  ['refused', '<m:oMath/>', { ok: false, failure: { code: 'invalid-arguments', message: 'invalid equation: m:oMath is empty' } }, ''],
+  ['inserted', '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>', executed, '[equation]'],
+] as const)('right behind an equation that is %s', (_word, omml, answer, shown) => {
+  const equation = { kind: 'insertEquation', payload: { omml } } as never;
+
+  test('what is typed is written, in order', async () => {
+    const editor = await openEditor();
+    try {
+      const sent = [editor.type('z'), editor.send(equation), ...['a', 'b', 'c'].map(editor.type)];
+      expect(await Promise.all(sent)).toEqual([executed, answer, executed, executed, executed]);
+      expect(editor.withEquations()).toBe(`Seedz${shown}abc`);
+    } finally { await editor.close(); }
+  }, 20_000);
+
+  test('a click, a paste and a letter that wait for it land where they were put', async () => {
+    const editor = await openEditor();
+    try {
+      const click = await editor.clickAt(2);
+      const sent = [editor.send(equation), click()];
+      editor.paste('P');
+      sent.push(editor.type('X'));
+      expect((await Promise.all(sent)).map(({ ok }) => ok)).toEqual([answer.ok, true, true]);
+      expect(editor.withEquations()).toBe(`Seed${shown}`);
+      expect(editor.texts()).toEqual([expect.any(String), 'One first', 'PXTwo second']);
+      expect(editor.sent).toEqual(['insertEquation', 'selectPoint', 'insertText', 'insertText']);
+    } finally { await editor.close(); }
+  }, 20_000);
+
+  test('gridlines switched on do not take what is typed next along', async () => {
+    const editor = await openEditor();
+    try {
+      const gridlines = { kind: 'setRenderEnvironment', payload: { themeColors: {}, showHiddenText: false, showTableGridlines: true } } as never;
+      const sent = [editor.send(equation), editor.send(gridlines), editor.type('X')];
+      expect((await Promise.all(sent)).map(({ ok }) => ok)).toEqual([answer.ok, true, true]);
+      expect(editor.withEquations()).toBe(`Seed${shown}X`);
+    } finally { await editor.close(); }
+  }, 20_000);
+
+  test.each([
+    ['bold', { kind: 'toggleMark', payload: { mark: { type: 'bold' } } }],
+    ['bold as a format', { kind: 'formatRange', payload: { delta: { bold: true } } }],
+  ] as const)('%s holds for what is typed next', async (_name, intent) => {
+    const editor = await openEditor();
+    try {
+      const [first, format, typed] = await Promise.all([editor.send(equation), editor.send(intent as never), editor.type('x')]);
+      expect([first, format.ok, typed]).toEqual([answer, true, executed]);
+      expect(editor.withEquations()).toBe(`Seed${shown}x`);
+      expect(editor.firstLine().bold).toBe('x');
+    } finally { await editor.close(); }
+  }, 20_000);
+});

@@ -110,6 +110,7 @@ async function openEditor(first = run('Seed'), query = 'seed', matchWholeWord = 
         { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents, { source: 'selection', fence: true });
     },
     closeFind: () => search.close(query, options),
+    equation: (omml: string) => controller.submit({ kind: 'insertEquation', payload: { omml } }),
     /** Opens Find, and says how often the words are there. */
     async look() { search.open(false); return (await search.find(query, options)).total; },
     findNext: () => { search.host.searchNext(); },
@@ -401,3 +402,13 @@ test('nothing is replaced where the words found are gone and nobody has selected
     expect((await editor.lines())[0]).toBe('Weed');
   } finally { await editor.close(); }
 }, 20_000);
+
+test.each([
+  ['taken, in another line', '<m:oMath><m:r><m:t>a</m:t></m:r></m:oMath>', 1], ['taken, in front of them', '<m:oMath><m:r><m:t>a</m:t></m:r></m:oMath>', 0],
+  ['refused', '<m:oMath/>', 0],
+])('right behind an equation that is %s the words found are replaced, and what is typed stays', async (_name, omml, line) => {
+  for (const act of [() => {}, (editor: Editor) => editor.key('ArrowDown'), (editor: Editor) => { void editor.size(); }]) {
+    const lines = await after(line, 0, (editor) => { void editor.equation(omml); act(editor); editor.closeFind(); void editor.type('X'); });
+    expect([lines[0]!.endsWith('X'), lines[0]!.includes('Seed')]).toEqual([true, false]);
+  }
+}, 30_000);
