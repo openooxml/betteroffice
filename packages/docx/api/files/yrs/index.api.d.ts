@@ -63,6 +63,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { planResidentListChanges } from './residentCommandLists';
+export { writeParagraphRun } from './paragraphRuns';
 export { planTabStopRemoval } from './tabStops';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
 export { isLockedContentRefusal } from './lockedControls';

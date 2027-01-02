@@ -122,6 +122,7 @@ files/yrs/listCommands.api.d.ts
 files/yrs/lockedControls.api.d.ts
 files/yrs/pagedExport.api.d.ts
 files/yrs/paragraphIdentity.api.d.ts
+files/yrs/paragraphRuns.api.d.ts
 files/yrs/peerMetadata.api.d.ts
 files/yrs/pointPosition.api.d.ts
 files/yrs/preloadDocxEngine.api.d.ts

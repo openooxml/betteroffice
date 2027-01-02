@@ -16,6 +16,7 @@ import {
   planResidentListChanges,
   planTabStopRemoval,
   toggleAcross,
+  writeParagraphRun,
 } from '@betteroffice/docx/yrs';
 import type { YrsStoredFormatting, YrsStoredFormattingAction } from './YrsInput';
 import type { TableContextInfo } from './types';
@@ -310,8 +311,8 @@ export function applyYrsToolbarFormatting(
     return true;
   }
   if (action === 'indent' || action === 'outdent') {
-    const changes = session.paragraphParts(range).parts.flatMap((part) => planResidentListChanges(session, part, { direction: action === 'indent' ? 'increase' : 'decrease' }));
-    inOneUndoStep(session, () => changes.forEach((change) => session.setParagraphAttrs(change.range, change.attrs, suggesting)));
+    const changes = session.paragraphParts(range).parts.flatMap((part) => planResidentListChanges(session, part, { direction: action === 'indent' ? 'increase' : 'decrease', suggesting }));
+    inOneUndoStep(session, () => changes.forEach((run) => writeParagraphRun(session, run, suggesting)));
     return true;
   }
   if (action === 'setRtl' || action === 'setLtr') {
