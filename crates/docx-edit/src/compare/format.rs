@@ -173,7 +173,7 @@ impl RunStyles {
         let resolved = self
             .resolver
             .effective_run_formatting(style, direct.as_ref())
-            .and_then(|value| serde_json::from_value(value).ok())
+            .and_then(|value| docx_parse::json::read_model_tree(&value).ok())
             .unwrap_or_default();
         for (get, set) in TOGGLES {
             set(&mut effective, get(&resolved));

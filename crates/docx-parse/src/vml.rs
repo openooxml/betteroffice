@@ -26,7 +26,7 @@ const MAX_SAFE_EMU: f64 = 1_000_000_000_000.0;
 
 pub type VmlStyle = IndexMap<String, String>;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct HorizontalRule {
     pub width: Option<f64>,
@@ -149,7 +149,7 @@ fn office_attribute<'a>(
     })
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Watermark {
     Text {
@@ -180,7 +180,7 @@ pub enum Watermark {
 }
 
 /// The shape box a text watermark's glyphs are stretched to, as its VML style writes it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct WatermarkBox {
     pub width_pt: f64,
@@ -199,7 +199,7 @@ pub struct WatermarkBox {
     paint: Option<Box<WatermarkPaint>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct WatermarkPaint {
     #[serde(skip_serializing_if = "Option::is_none")]

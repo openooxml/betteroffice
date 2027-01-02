@@ -180,6 +180,11 @@ export function vertical_move_by_handle(handle: number, position: number, direct
 export function vertical_move_json(display_list: string, position: number, direction: string, goal_x: number): string;
 
 /**
+ * [`write_docx_s13_wasm_with_warnings`] for a request as a Hyperfly message.
+ */
+export function write_docx_s13_message(message: Uint8Array, original_docx: Uint8Array): Uint8Array;
+
+/**
  * Writes a DOCX from a typed model and original package.
  */
 export function write_docx_s13_wasm(request_json: string, original_docx: Uint8Array): Uint8Array;
@@ -230,6 +235,7 @@ export interface InitOutput {
     readonly update_display_list: (a: number, b: number, c: number) => [number, number];
     readonly vertical_move_by_handle: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly vertical_move_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly write_docx_s13_message: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly write_docx_s13_wasm: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly write_docx_s13_wasm_with_warnings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 }

@@ -22,7 +22,7 @@ use super::parts::{
 };
 use super::s10::{CanonicalXmlEvent, SerializerDeterminism, canonical_xml_events};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "family", rename_all = "camelCase", deny_unknown_fields)]
 pub enum S12SerializeRequest {
     Document {
@@ -74,7 +74,7 @@ impl S12SerializeRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S12SerializeResponse {
     pub wire_version: u8,

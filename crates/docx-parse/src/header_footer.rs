@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::vml::{Watermark, WatermarkBox, header_watermark};
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_xml};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderFooter {
     #[serde(rename = "type")]
@@ -36,7 +36,7 @@ pub struct HeaderFooter {
 }
 
 /// Relationships of one kind that target one part, in document.xml.rels order; the first is the canonical story.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderFooterAliasGroup {
     pub is_header: bool,

@@ -6,10 +6,13 @@ import {
   PARAGRAPH_PATCH_WRITER_VERSION,
   paragraphPatchWriterVersionWire,
   preloadParseWasm,
+  takesSaveMessages,
+  writeDocxS13MessageWire,
   writeDocxS13WithWarningsWire,
 } from './parseWasm';
 import type { RustParagraphIds, RustSaveDeterminism, RustSaveOptions, RustSaveResult, RustSelectiveSave } from './rustSaveFacade';
 import { withSessionRevisionIds } from './sessionRevisionIds';
+import { writeSaveMessage } from './saveMessage';
 import { collectParts, headerFooterFilename, partText } from './rezip/parts';
 import { preloadOpcWasm, unzipContainer } from './wasm';
 
@@ -90,21 +93,28 @@ export async function writeDocumentWithRustOrdinals(
     ...(paragraphIds === undefined ? {} : { paragraphIds }),
   };
   engineProgress();
-  assertSafeSaveTree(request, 'save');
+  const tellsItsJson = assertSafeSaveTree(request, 'save');
   engineProgress();
-  const kept = (): string[] => {
+  const json = () =>
+    JSON.stringify(
+      fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
+    );
+  const readKept = (): string[] => {
     const parts = unzipContainer(new Uint8Array(originalBuffer));
     return (paragraphIds?.patchedParts ?? []).map(({ part }) => partText(parts[part]) ?? '');
   };
-  const wire = withSessionRevisionIds(request, () =>
-    JSON.stringify(
-      fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
-    ),
-    skipMutations === 'check' ? kept : undefined
+  const kept = skipMutations === 'check' ? readKept : undefined;
+  let wire = withSessionRevisionIds(
+    request,
+    () => (tellsItsJson ? undefined : writeSaveMessage(request, bodySourceOrdinals, fieldsInChanges)) ?? json(),
+    kept
   );
   engineProgress();
   if (yieldSave) await yieldSave();
-  const { bytes, warnings: reported } = writeDocxS13WithWarningsWire(wire, new Uint8Array(originalBuffer));
+  if (typeof wire !== 'string' && !takesSaveMessages()) wire = withSessionRevisionIds(request, json, kept);
+  const original = new Uint8Array(originalBuffer);
+  const { bytes, warnings: reported } =
+    typeof wire === 'string' ? writeDocxS13WithWarningsWire(wire, original) : writeDocxS13MessageWire(wire, original);
   engineProgress();
   const buffer = exactArrayBuffer(bytes);
   if (yieldSave) await yieldSave();
@@ -298,7 +308,9 @@ function validateDeterminism(value: RustSaveDeterminism): void {
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function assertSafeSaveTree(value: unknown, path: string, active = new WeakSet<object>()): void {
+/** Whether a value of the tree says itself, by `toJSON`, how JSON reads it. */
+export function assertSafeSaveTree(value: unknown, path: string, active = new WeakSet<object>()): boolean {
+  let tellsItsJson = false;
   const segments: Array<string | number> = [];
   const currentPath = (): string => {
     let result = path;
@@ -311,6 +323,7 @@ export function assertSafeSaveTree(value: unknown, path: string, active = new We
     if (value === null || typeof value !== 'object') return;
     if (active.has(value)) throw new TypeError(`${currentPath()} contains a cycle`);
     active.add(value);
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') tellsItsJson = true;
     if (Array.isArray(value)) {
       const length = value.length;
       for (let index = 0; index < length; index += 1) {
@@ -330,6 +343,7 @@ export function assertSafeSaveTree(value: unknown, path: string, active = new We
     active.delete(value);
   };
   visit(value);
+  return tellsItsJson;
 }
 
 function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {

@@ -20,7 +20,7 @@ use crate::section::{
 };
 use crate::xml::{ParseError, XmlElement, XmlNode, parse_on_off};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Section {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -28,7 +28,7 @@ pub struct Section {
     pub content: Vec<BlockContent>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentBody {
     pub content: Vec<BlockContent>,

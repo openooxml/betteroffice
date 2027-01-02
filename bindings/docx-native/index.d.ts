@@ -499,6 +499,8 @@ export declare function wasm_live_bytes(): number
 /** The most bytes the calling thread held at once since it started or the last reset. */
 export declare function wasm_peak_bytes(): number
 
+export declare function write_docx_s13_message(message: Uint8Array, originalDocx: Uint8Array): Uint8Array
+
 export declare function write_docx_s13_wasm(requestJson: string, originalDocx: Uint8Array): Uint8Array
 
 export declare function write_docx_s13_wasm_with_warnings(requestJson: string, originalDocx: Uint8Array): Uint8Array

@@ -85,6 +85,7 @@ use revision_paint::TrackedChangeAppearance;
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderEnv {
+    #[serde(deserialize_with = "docx_parse::json::by_message")]
     pub compatibility_flags: docx_parse::CompatibilityFlags,
     /// `w:tblCellMar` of the document's table styles that set one, by style
     /// id, for the sides a table and its cells leave unset.
@@ -251,7 +252,7 @@ pub(crate) fn parse_font_theme(value: Value) -> Result<docx_parse::Theme, serde_
     theme.font_scheme.minor_font = docx_parse::ThemeFont::empty();
     let mut theme = serde_json::to_value(theme)?;
     merge(&mut theme, value);
-    serde_json::from_value(theme)
+    docx_parse::json::read_model_tree(&theme)
 }
 
 fn deserialize_font_theme<'de, D>(deserializer: D) -> Result<Option<docx_parse::Theme>, D::Error>
@@ -3418,7 +3419,7 @@ fn image_outline(
     let color = values
         .get("borderColorValue")
         .and_then(any_json)
-        .and_then(|value| serde_json::from_value::<ColorValue>(value).ok())
+        .and_then(|value| docx_parse::json::read_model_tree::<ColorValue>(&value).ok())
         .and_then(|mut color| {
             color.rgb = color.rgb.take().or_else(|| {
                 color

@@ -13,7 +13,7 @@ pub const DEFAULT_TAB_LEADER: &str = "none";
 pub const MAX_GENERATED_TAB_STOPS: usize = 100_000;
 pub const MAX_LEADER_CHARACTERS: usize = 1_000_000;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TabStop {
     pub position: f64,

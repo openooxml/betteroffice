@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ColorValue, ShapeFill, ShapeOutline, StyleReference};
 
 /// An `a:tblStyleLst` part.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStyleList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,7 +44,7 @@ impl TableStyleList {
 }
 
 /// One `a:tblStyle`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStyle {
     pub style_id: String,
@@ -55,6 +55,7 @@ pub struct TableStyle {
     /// deck can set one without the other. Not set when the style also fills cells in a way that
     /// is not read, such as a theme reference. Read from the file and left out of the JSON form.
     #[serde(default, skip_serializing)]
+    #[hyperfly(skip)]
     pub table_bg: Option<StyleReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_table: Option<TableStylePart>,
@@ -132,7 +133,7 @@ impl TableStyle {
 }
 
 /// An `a:wholeTbl`, band, row or column style part.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStylePart {
     #[serde(default)]
@@ -142,7 +143,7 @@ pub struct TableStylePart {
 }
 
 /// An `a:tcTxStyle`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableTextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +155,7 @@ pub struct TableTextStyle {
 }
 
 /// An `a:tcStyle`, or the fill and borders of a cell's own `a:tcPr`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,7 +165,7 @@ pub struct TableCellStyle {
 }
 
 /// The `a:tcBdr` edges.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellBorders {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,7 +183,7 @@ pub struct TableCellBorders {
 }
 
 /// One edge of an `a:tcBdr`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TableCellBorder {
     /// An `a:noFill` line, which clears the edge a lower style part set.
@@ -191,7 +192,9 @@ pub enum TableCellBorder {
 }
 
 /// The `a:tblPr` flags that select which style parts apply.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStyleFlags {
     pub first_row: bool,

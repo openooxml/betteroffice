@@ -24,7 +24,7 @@ use super::watermark::serialize_watermark;
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Injected serializer seed and clock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SerializerDeterminism {
     pub seed: String,
@@ -47,7 +47,7 @@ impl SerializerDeterminism {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "family", rename_all = "camelCase", deny_unknown_fields)]
 pub enum S10SerializeRequest {
     Border {
@@ -93,7 +93,7 @@ impl S10SerializeRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CanonicalXmlAttribute {
     pub namespace_uri: String,
@@ -101,7 +101,7 @@ pub struct CanonicalXmlAttribute {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -122,7 +122,7 @@ pub enum CanonicalXmlEvent {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct S10SerializeResponse {
     pub wire_version: u8,

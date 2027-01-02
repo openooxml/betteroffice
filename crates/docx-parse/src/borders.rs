@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::scalars::{ColorValue, parse_color_value};
 use crate::xml::XmlElement;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct BorderSpec {
     pub style: String,
@@ -21,7 +21,7 @@ pub struct BorderSpec {
     pub frame: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Borders {
     #[serde(skip_serializing_if = "Option::is_none")]

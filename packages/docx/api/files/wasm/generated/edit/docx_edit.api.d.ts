@@ -2000,6 +2000,11 @@ export function wasm_live_bytes(): number;
 export function wasm_peak_bytes(): number;
 
 /**
+ * [`write_docx_s13_wasm_with_warnings`] for a request as a Hyperfly message.
+ */
+export function write_docx_s13_message(message: Uint8Array, original_docx: Uint8Array): Uint8Array;
+
+/**
  * Writes a DOCX from a typed model and original package.
  */
 export function write_docx_s13_wasm(request_json: string, original_docx: Uint8Array): Uint8Array;
@@ -2361,6 +2366,7 @@ export interface InitOutput {
     readonly wasm_heap_counted: () => number;
     readonly wasm_live_bytes: () => number;
     readonly wasm_peak_bytes: () => number;
+    readonly write_docx_s13_message: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly write_docx_s13_wasm: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly write_docx_s13_wasm_with_warnings: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 }
