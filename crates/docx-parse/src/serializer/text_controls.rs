@@ -12,6 +12,17 @@ const WORD: [&str; 2] = [
     "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ];
 const WORD_2010: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+const RELATIONSHIPS: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships",
+];
+const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+/// Whether a prefix for `space` stands for nothing else in a part that is written here.
+fn one_meaning(space: &str) -> bool {
+    let word = WORD.contains(&space) || space == WORD_2010;
+    word || space == COMPATIBILITY || RELATIONSHIPS.contains(&space)
+}
 
 /// The settings that make a content control hold text alone.
 const TEXT_ALONE: [&str; 5] = [
@@ -142,8 +153,7 @@ impl<'a> Tree<'a> {
             if let Some(prefix) = prefix.or((*key == "xmlns").then_some("")) {
                 let space = xml[range.clone()].trim();
                 let first = *spaces.entry(prefix).or_insert(space);
-                let word = |space: &str| WORD.contains(&space) || space == WORD_2010;
-                if first != space && (word(first) || word(space)) {
+                if first != space && (one_meaning(first) || one_meaning(space)) {
                     return None;
                 }
             }
@@ -229,34 +239,44 @@ impl Tree<'_> {
     }
 
     /// The prefixes that the lines behind the first declare for themselves and that their content
-    /// needs, for the first to declare. `None` where such a prefix stands for something else too.
-    fn declared(&self, lines: &[usize]) -> Option<String> {
+    /// needs, for the first to declare. `None` where a line declares one of a namespace that is not
+    /// known here, and where its content needs what its tag says of a prefix.
+    fn declared(&self, control: usize, lines: &[usize]) -> Option<String> {
         let declares = |at: usize| {
             let attributes = self.tags[at].attributes.iter();
-            attributes.filter(|(name, _)| name.starts_with("xmlns"))
+            let names = attributes.filter(|(name, _)| name.starts_with("xmlns"));
+            names.map(|(name, range)| {
+                let prefix = name.strip_prefix("xmlns:").unwrap_or_default();
+                (prefix, self.xml[range.clone()].trim())
+            })
         };
+        let uses = |line: usize, prefix: &str| self.xml[self.inner(line)].contains(prefix);
+        let (first, later) = lines.split_first()?;
+        let mut own = declares(*first).filter(|(_, space)| !one_meaning(space));
+        if own.any(|(prefix, _)| later.iter().any(|line| uses(*line, prefix))) {
+            return None;
+        }
         let mut declared = String::new();
-        for &line in &lines[1..] {
-            let content = &self.xml[self.inner(line)];
-            for (name, range) in declares(line) {
-                let prefix = name.strip_prefix("xmlns:");
-                if prefix.is_some_and(|prefix| !content.contains(prefix)) {
-                    continue;
-                }
-                let space = self.xml[range.clone()].trim();
-                let mut others = (0..self.tags.len()).flat_map(declares);
-                let other = |(key, range): &(&str, Range<usize>)| {
-                    key == name && self.xml[range.clone()].trim() != space
-                };
-                if others.any(other) {
+        for &line in later {
+            let of_ids = |prefix: &str| declares(line).any(|known| known == (prefix, WORD_2010));
+            let attributes = self.tags[line].attributes.iter();
+            let mut ignorable = attributes
+                .filter(|(name, _)| name.ends_with(":Ignorable"))
+                .flat_map(|(_, range)| self.xml[range.clone()].split_whitespace());
+            if ignorable.any(|prefix| uses(line, prefix) && !of_ids(prefix)) {
+                return None;
+            }
+            for (prefix, space) in declares(line) {
+                if prefix.is_empty() || !one_meaning(space) {
                     return None;
                 }
-                if declares(lines[0]).any(|(known, _)| known == name) {
-                    continue;
+                let known = self.prefix(control).strip_suffix(':') == Some(prefix)
+                    || declares(*first).any(|(known, _)| known == prefix);
+                if WORD.contains(&space) && !known {
+                    return None;
                 }
-                prefix?;
-                let declaration = format!(" {name}=\"{space}\"");
-                if !declared.contains(&declaration) {
+                let declaration = format!(" xmlns:{prefix}=\"{space}\"");
+                if uses(line, prefix) && !known && !declared.contains(&declaration) {
                     declared.push_str(&declaration);
                 }
             }
@@ -272,7 +292,7 @@ impl Tree<'_> {
         if all.any(|at| self.child(at, "w:sectPr").is_some()) {
             return None;
         }
-        let declared = self.declared(lines)?;
+        let declared = self.declared(control, lines)?;
         let look = |line: usize| settings(line).and_then(|at| self.look(at));
         let mut joined = Joined {
             ahead: String::new(),
@@ -598,22 +618,43 @@ mod tests {
                 &(format!("<w:p{first}>{}</w:p>", run("one")) + &second),
             )
         };
-        let (own, other) = (r#" xmlns:x="urn:x""#, r#" xmlns:x="urn:other""#);
-        let used = format!("<x:o/>{}", run("two"));
+        let named = |prefix: &str, space: &str| format!(" xmlns:{prefix}=\"{space}\"");
+        let (r, w14) = (named("r", RELATIONSHIPS[0]), named("w14", WORD_2010));
+        let link = format!(r#"<w:hyperlink r:id="rId1">{}</w:hyperlink>"#, run("two"));
+        let x = format!("<x:o/>{}", run("two"));
+        // The line that Enter makes where the root declares none of them.
+        let id = named("mc", COMPATIBILITY) + r#" mc:Ignorable="w14" w14:paraId="1A000001""#;
+        let id = w14 + &id;
+        let ignored = named("mc", COMPATIBILITY) + r#" mc:Ignorable="v""#;
+        let v = format!("<v:o/>{}", run("two"));
         for (first, second, content, expected) in [
-            ("", r#" xmlns:x="urn:x" x:id="1""#, run("two"), Some("")),
-            ("", own, used.clone(), Some(own)),
-            (own, own, used.clone(), Some(own)),
-            (other, own, used.clone(), None),
-            ("", r#" xmlns="urn:x""#, used.clone(), None),
+            ("", &id, &run("two"), Some("")),
+            ("", &r, &link, Some(&r[..])),
+            (&r, &r, &link, Some(&r)),
+            ("", &format!("{id}{r}"), &link, Some(&r)),
+            ("", &named("w", WORD[0]), &run("two"), Some("")),
+            ("", &named("y", WORD[0]), &run("two"), None),
+            ("", &ignored, &run("two"), Some("")),
+            ("", &ignored, &v, None),
+            ("", &named("x", "urn:x"), &x, None),
+            (&named("x", "urn:x"), &id, &x, None),
+            (
+                &named("x", "urn:x"),
+                &id,
+                &run("two"),
+                Some(&named("x", "urn:x")),
+            ),
+            ("", &r#" xmlns="urn:x""#.to_owned(), &run("two"), None),
         ] {
             let saved =
-                with_text_controls_joined(&root("w", WORD[0], &declared(first, second, &content)));
+                with_text_controls_joined(&root("w", WORD[0], &declared(first, second, content)));
             let one = format!("{}<w:r><w:br/></w:r>{content}", run("one"));
             let single = |names: &str| control("<w:text/>", &format!("<w:p{names}>{one}</w:p>"));
             let expected = expected.map(|names| (root("w", WORD[0], &single(names)), false));
             assert_eq!(saved, expected, "{first} {second}");
         }
+        let two = declared("", &r, &link) + &format!("<w:p><r:o{}/></w:p>", named("r", "urn:r"));
+        assert_eq!(with_text_controls_joined(&root("w", WORD[0], &two)), None);
         let twice = |prefix: &str, spaces: [&str; 2]| -> String {
             let other = |space| format!("<{prefix}:o xmlns:{prefix}=\"{space}\"/>");
             spaces.map(other).concat()
