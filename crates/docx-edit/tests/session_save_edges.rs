@@ -726,7 +726,7 @@ fn refuses_shading_edit_to_existing_paragraph_properties() {
     let mut delta = ParaAttrDelta::default();
     delta.other.insert(
         "shading".to_owned(),
-        Some(Any::from_json(r#"{"fill":"FFFF00"}"#).unwrap()),
+        Some(Any::from_json(r#"{"fill":{"rgb":"FFFF00"}}"#).unwrap()),
     );
     doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
         .unwrap();
@@ -737,6 +737,53 @@ fn refuses_shading_edit_to_existing_paragraph_properties() {
             family: ProjectionFamily::Fields, kind, paragraph: 0,
         })) if kind == "shading"
     ));
+}
+
+#[test]
+fn a_restyled_paragraph_saves_without_what_its_styles_give() {
+    let looks = [
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="EEEEEE"/>"#,
+        r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#,
+        r#"<w:tabs><w:tab w:val="left" w:pos="2000"/></w:tabs>"#,
+    ];
+    for look in looks {
+        let styles = format!(
+            r#"<w:styles {NS}><w:style w:type="paragraph" w:default="1" w:styleId="Body"><w:name w:val="Body"/></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:pPr>{look}</w:pPr></w:style></w:styles>"#
+        );
+        for (from, to, by_name) in [
+            ("Body", "Code", true),
+            ("Body", "Code", false),
+            ("Code", "Body", true),
+            ("Code", "Body", false),
+        ] {
+            let content = format!(
+                r#"<w:pPr><w:pStyle w:val="{from}"/></w:pPr>{}"#,
+                run("Text")
+            );
+            let body = paragraph("10000001", &content);
+            let doc = open(&package(&body, false, &[("styles.xml", "styles", &styles)]));
+            let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            if by_name {
+                doc.set_paragraph_attr(&key, "pStyle", Any::from(to))
+                    .unwrap();
+            } else {
+                let mut delta = ParaAttrDelta::default();
+                delta.other.insert("pStyle".to_owned(), Some(Any::from(to)));
+                doc.set_paragraph_attrs(&EditCtx::local("", ""), &ParaSelector::One(key), &delta)
+                    .unwrap();
+            }
+            let saved = doc.save_docx();
+            let saved = saved.unwrap_or_else(|error| panic!("{from} to {to}, {look}: {error:?}"));
+            let xml = document_xml(&saved.bytes);
+            assert!(
+                xml.contains(&format!(r#"<w:pStyle w:val="{to}"/>"#)),
+                "{xml}"
+            );
+            for tag in ["<w:shd", "<w:pBdr", "<w:tabs"] {
+                assert!(!xml.contains(tag), "{xml}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -5015,6 +5015,9 @@ interface SourceIndentScan {
 const sourceIndentScans = new WeakMap<ArrayBuffer, SourceIndentScan | null>();
 const legacyZeroIndentBaseline: ParagraphFormatting = { indentLeft: 0, indentRight: 0 };
 
+/** What a style gives is never the line's own. This leaves out the indents, in which a list has a say as well. */
+const givenByStyle = ({ indentLeft: _, indentRight: __, ...given }: ParagraphFormatting): ParagraphFormatting => given;
+
 function readSourceIndentScan(buffer: ArrayBuffer | undefined): SourceIndentScan | null {
   if (!buffer) return null;
   const cached = sourceIndentScans.get(buffer);
@@ -5273,6 +5276,8 @@ class SaveContext {
   readonly openedTables = new WeakMap<TablePayload, Table>();
   private readonly sourceCells = new Map<string, YrsTableInheritance['rows'][number][number]>();
   private readonly cellParagraphs = new Map<string, ParagraphFormatting | undefined>();
+  /** The cells an edit made: what the style of the table gives where they stand is not known. */
+  private readonly unreadCells = new Set<string>();
   private readonly cellRuns = new Map<string, TextFormatting | undefined>();
 
   constructor(
@@ -5660,6 +5665,7 @@ class SaveContext {
       this.memo.parents.set(cell.story, parent);
       const source = asString(cell.tcPr?._sourceCellStory) ?? cell.story;
       this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? grid[index]?.paragraphFormatting ?? undefined);
+      if (!(source === cell.story && this.sourceCells.has(source)) && !grid[index]) this.unreadCells.add(cell.story);
       this.cellRuns.set(cell.story, this.sourceCells.get(source)?.runFormatting ?? undefined);
     }
   }
@@ -5823,30 +5829,30 @@ class SaveContext {
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     const numbered = properties.numPr != null;
     const legacyIndent = cell || numbered || properties.listNumFmt != null;
+    const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     if (this.syntheticDefaults && !cell && !nested) {
+      // No style of the file is the standard one, but this one is of the file.
+      const resolved = this.styles.getStyle(style) && this.styles.resolveParagraphStyle(style).paragraphFormatting;
+      if (resolved) return { ...givenByStyle(resolved), ...(legacyIndent ? legacyZeroIndentBaseline : {}) };
       return legacyIndent ? legacyZeroIndentBaseline : undefined;
     }
-    const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     const tableFormatting = this.cellParagraphs.get(baselineStoryId);
+    const unread = this.unreadCells.has(baselineStoryId);
     const key = cell
-      ? JSON.stringify([style, tableFormatting, numbered])
+      ? JSON.stringify([style, tableFormatting, numbered, unread])
       : JSON.stringify([style, numbered, nested]);
     if (!this.inherited.has(key)) {
       const resolved = cell
         ? this.inheritance().paragraphFormatting(style || null, tableFormatting)
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
+      // The style of a table goes over the defaults of the file: where it is not known, they may not hold for a list line.
+      const known = (unread ? (this.styles.getStyle(style) ?? this.styles.getDefaultParagraphStyle())?.pPr : resolved) ?? {};
       if (resolved === undefined) {
         this.inherited.set(key, undefined);
       } else if (!numbered && resolved.numPr != null) {
-        this.inherited.set(key, legacyZeroIndentBaseline);
+        this.inherited.set(key, { ...givenByStyle(known), ...legacyZeroIndentBaseline });
       } else if (numbered || nested) {
-        const formatting: ParagraphFormatting = {};
-        if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
-        if (resolved.autoSpaceDN !== undefined) formatting.autoSpaceDN = resolved.autoSpaceDN;
-        if (resolved.adjustRightInd !== undefined) {
-          formatting.adjustRightInd = resolved.adjustRightInd;
-        }
-        this.inherited.set(key, formatting);
+        this.inherited.set(key, givenByStyle(known));
       } else {
         this.inherited.set(key, resolved);
       }

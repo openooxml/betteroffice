@@ -418,9 +418,7 @@ fn finish_paragraph(
         story.defer_here(ProjectionFamily::Fields, kind);
     }
     let formatting = properties
-        .map(|properties| {
-            paragraph::formatting(context, story.id, &story.state, properties, source)
-        })
+        .map(|properties| paragraph::formatting(context, &story.state, properties, source))
         .transpose()?
         .flatten();
     let mut paragraph = paragraph::new(source, saved_id, formatting, content);

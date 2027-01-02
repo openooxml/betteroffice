@@ -31,6 +31,12 @@ export interface ParagraphSaveAttrs extends Record<string, unknown> {
   tabs?: ParagraphFormatting['tabs'];
   outlineLevel?: number;
   contextualSpacing?: boolean;
+  keepNext?: boolean | null;
+  keepLines?: boolean | null;
+  snapToGrid?: boolean | null;
+  suppressLineNumbers?: boolean | null;
+  suppressAutoHyphens?: boolean | null;
+  frame?: ParagraphFormatting['frame'];
   pageBreakBefore?: boolean;
   widowControl?: boolean | null;
   autoSpaceDE?: boolean | null;
@@ -50,8 +56,13 @@ function isStyleSourcedNumPr(attrs: ParagraphSaveAttrs): boolean {
   );
 }
 
+/** Whether two values say the same, in whatever order an object names its parts. */
 export function sameValue(left: unknown, right: unknown): boolean {
-  return left === right || JSON.stringify(left) === JSON.stringify(right);
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const [one, other] = [left, right] as Record<string, unknown>[];
+  return [...new Set([...Object.keys(one), ...Object.keys(other)])].every((key) => sameValue(one[key], other[key]));
 }
 
 /** Whether `attrs[key]` only restates what the paragraph inherits and `orig` leaves unset. */
@@ -180,6 +191,12 @@ export function paragraphAttrsToFormatting(
     attrs.tabs ||
     attrs.outlineLevel != null ||
     attrs.contextualSpacing ||
+    attrs.keepNext != null ||
+    attrs.keepLines != null ||
+    attrs.snapToGrid != null ||
+    attrs.suppressLineNumbers != null ||
+    attrs.suppressAutoHyphens != null ||
+    attrs.frame ||
     attrs.pageBreakBefore ||
     attrs.widowControl != null ||
     attrs.autoSpaceDE != null ||
@@ -210,6 +227,12 @@ export function paragraphAttrsToFormatting(
     tabs: attrs.tabs || undefined,
     outlineLevel: attrs.outlineLevel ?? undefined,
     contextualSpacing: attrs.contextualSpacing || undefined,
+    keepNext: attrs.keepNext ?? undefined,
+    keepLines: attrs.keepLines ?? undefined,
+    snapToGrid: attrs.snapToGrid ?? undefined,
+    suppressLineNumbers: attrs.suppressLineNumbers ?? undefined,
+    suppressAutoHyphens: attrs.suppressAutoHyphens ?? undefined,
+    frame: attrs.frame || undefined,
     pageBreakBefore: attrs.pageBreakBefore || undefined,
     widowControl: attrs.widowControl ?? undefined,
     autoSpaceDE: attrs.autoSpaceDE ?? undefined,
