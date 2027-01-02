@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Number, Value};
+use ooxml_drawingml::json::{Value, to_text};
 use yrs::any::{F64_MAX_SAFE_INTEGER, F64_MIN_SAFE_INTEGER};
 use yrs::block::{BLOCK_GC_REF_NUMBER, BLOCK_ITEM_DELETED_REF_NUMBER, HAS_PARENT_SUB};
 use yrs::encoding::write::Write;
@@ -76,7 +76,7 @@ impl Encoder for DeterministicEncoderV1 {
     }
 
     fn write_json(&mut self, any: &Any) {
-        self.write_string(&serde_json::to_string(&json_value(any)).unwrap());
+        self.write_string(&to_text(&json_value(any)));
     }
 
     fn write_key(&mut self, string: &str) {
@@ -159,7 +159,7 @@ impl Encoder for CountingEncoderV1 {
     }
 
     fn write_json(&mut self, any: &Any) {
-        let json = serde_json::to_string(&json_value(any)).unwrap();
+        let json = to_text(&json_value(any));
         self.write_string(&json);
         if !self.unstable_json && !json_stable_fast(any) && !json_stable(any, &json) {
             self.unstable_json = true;
@@ -315,31 +315,20 @@ fn json_stable(any: &Any, json: &str) -> bool {
     original == decoded
 }
 
-fn json_value(any: &Any) -> Value {
+/// What [`Any::to_json`] writes, with the names of a record sorted.
+pub(crate) fn json_value(any: &Any) -> Value {
     match any {
         Any::Null | Any::Undefined => Value::Null,
-        Any::Bool(value) => Value::Bool(*value),
-        Any::Number(value) if *value as i64 as f64 == *value => {
-            Value::Number(Number::from(*value as i64))
-        }
-        Any::Number(value) => Number::from_f64(*value)
-            .map(Value::Number)
-            .unwrap_or(Value::Null),
-        Any::BigInt(value) => Value::Number(Number::from(*value)),
-        Any::String(value) => Value::String(value.to_string()),
-        Any::Buffer(value) => Value::Array(
-            value
-                .iter()
-                .map(|byte| Value::Number(Number::from(*byte)))
-                .collect(),
-        ),
-        Any::Array(values) => Value::Array(values.iter().map(json_value).collect()),
+        Any::Bool(value) => Value::from(*value),
+        Any::Number(value) if *value as i64 as f64 == *value => Value::from(*value as i64),
+        Any::Number(value) => Value::from(*value),
+        Any::BigInt(value) => Value::from(*value),
+        Any::String(value) => Value::from(&**value),
+        Any::Buffer(value) => value.iter().copied().collect(),
+        Any::Array(values) => values.iter().map(json_value).collect(),
         Any::Map(values) => {
-            let sorted: BTreeMap<_, _> = values
-                .iter()
-                .map(|(key, value)| (key.clone(), json_value(value)))
-                .collect();
-            Value::Object(sorted.into_iter().collect::<Map<_, _>>())
+            let fields = |(name, value): (&String, &Any)| (name.clone(), json_value(value));
+            Value::Object(values.iter().map(fields).collect())
         }
     }
 }
@@ -364,11 +353,54 @@ mod tests {
     }
 
     fn assert_json_stability(value: &Any, stable: bool) {
-        let json = serde_json::to_string(&json_value(value)).unwrap();
+        let json = to_text(&json_value(value));
         assert_eq!(json_stable(value, &json), stable, "{value:?}");
         let mut encoder = CountingEncoderV1::default();
         encoder.write_json(value);
         assert_eq!(!encoder.unstable_json, stable, "{value:?}");
+    }
+
+    #[test]
+    fn a_shared_value_is_written_as_the_library_writes_it() {
+        let numbers = [
+            0.0,
+            -0.0,
+            0.1,
+            -2.5,
+            1e-7,
+            5e-324,
+            9_007_199_254_740_993.0,
+            i64::MIN as f64,
+            i64::MAX as f64,
+            1e19,
+            1e21,
+            f64::MAX,
+            f64::NAN,
+            f64::NEG_INFINITY,
+        ];
+        let mut values: Vec<_> = numbers.into_iter().map(Any::Number).collect();
+        values.extend([i64::MIN, -1, 0, i64::MAX].map(Any::BigInt));
+        values.extend(["", "\"\\/\u{0}\u{1f}\u{7f}\n", "שלום 😀 e\u{301}"].map(Any::from));
+        values.extend([Any::Null, Any::Undefined, Any::Bool(false)]);
+        values.push(Any::Buffer(Arc::from([0, 127, 255])));
+        let list = Any::Array(values.iter().cloned().collect());
+        let record = |value: Any| Any::Map(Arc::new([("\"ש\"".to_owned(), value)].into()));
+        values.extend([
+            list.clone(),
+            record(list.clone()),
+            record(record(Any::Undefined)),
+        ]);
+        for value in values {
+            let mut text = String::new();
+            value.to_json(&mut text);
+            assert_eq!(to_text(&json_value(&value)), text, "{value:?}");
+        }
+        let names = ["b", "a", "ä", "B", ""].map(|name| (name.to_owned(), Any::Null));
+        let sorted = json_value(&Any::Map(Arc::new(names.into())));
+        assert_eq!(
+            to_text(&sorted),
+            r#"{"":null,"B":null,"a":null,"b":null,"ä":null}"#
+        );
     }
 
     #[test]

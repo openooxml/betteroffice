@@ -187,6 +187,7 @@ pub use list_definitions::{
     CreatedListDefinition, LIST_DEF, LIST_DEFINITIONS, ListIdentity, ListKind,
     resolve_list_identity,
 };
+pub use ooxml_drawingml::json::Value as JsonValue;
 pub use op::{Loc, LocRange, OpError, OpResult, Receipt, SplitReceipt};
 pub use ops::paragraph::{
     INDENT_STEP_TWIPS, MergeDirection, ParaAttrDelta, ParaSelector, ResolvedStyleProjection,

@@ -1,13 +1,16 @@
 //! JSON read and written as every release does it, to the byte. Shared workbooks store this text, and
 //! the keys of cell formats and the fingerprint of a workbook are hashes of it, so the spelling of a
-//! value never changes. A hidden door between our own crates, not an API.
+//! value never changes. A hidden door between our own crates, not an API, but for [`Value`], which
+//! docx-edit exports.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+mod macros;
 mod value;
-pub use value::{Value, pointer_child};
+pub use crate::__json as json;
+pub use value::{Map, Place, Value, pointer_child};
 
 #[cfg(test)]
 mod tests;

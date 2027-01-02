@@ -173,6 +173,206 @@ fn values_sort_keys_and_keep_the_last_entry() {
 }
 
 #[test]
+fn a_value_is_built_as_serde_builds_it() {
+    const NAME: &str = "named";
+    let (text, none, list) = ("שלום \"1\"".to_owned(), None::<u32>, vec![0.5_f32, 0.1]);
+    macro_rules! both {
+        ($($json:tt)+) => {
+            assert_eq!(json!($($json)+).to_string(), serde_json::json!($($json)+).to_string())
+        };
+    }
+    both!(null);
+    both!([]);
+    both!({});
+    both!(text.as_str());
+    both!([
+        1,
+        -1,
+        1.0,
+        -0.0,
+        f64::NAN,
+        u64::MAX,
+        i64::MIN,
+        true,
+        null,
+        [],
+        {},
+        [[null],],
+    ]);
+    both!({
+        "z": null,
+        "a": { "list": list.clone(), "none": none, "some": Some(3_u8) },
+        "a": [1, { "b": text.len() + 1 }, list.len()],
+        (NAME): if text.is_empty() { "" } else { text.as_str() },
+        NAME: text.chars().rev().collect::<String>(),
+    });
+}
+
+#[test]
+fn a_value_changes_in_place_as_serde_changes_it() {
+    macro_rules! changed {
+        ($($json:tt)+) => {{
+            let mut value = $($json)+!({ "a": [1, { "b": "c" }], "n": null, "~/": { "0": 1 } });
+            value["a"][1]["b"] = $($json)+!([true]);
+            value["n"]["new"]["deep"] = $($json)+!(2);
+            value["a"][0] = $($json)+!("first");
+            *value.pointer_mut("/~0~1/0").unwrap() = $($json)+!(3);
+            assert!(value.pointer_mut("/a/00").is_none() && value.pointer_mut("a").is_none());
+            assert!(value.get_mut("a").unwrap().get_mut(2).is_none());
+            let taken = value["a"][1].take();
+            value.as_object_mut().unwrap().insert("taken".to_owned(), taken);
+            value["a"].as_array_mut().unwrap().push($($json)+!(-4));
+            let text = value.to_string();
+            assert!(value["missing"]["deeper"][7].is_null());
+            assert_eq!(value.to_string(), text);
+            text
+        }};
+    }
+    assert_eq!(changed!(json), changed!(serde_json::json));
+}
+
+#[test]
+fn a_value_equals_what_serde_says_it_equals() {
+    let texts = [
+        "1",
+        "1.0",
+        "-1",
+        "-1.0",
+        "0",
+        "0.0",
+        "-0.0",
+        "0.5",
+        "9223372036854775807",
+        "9223372036854775808",
+        "9223372036854775808.0",
+        "18446744073709551615",
+        "1.8446744073709552e19",
+        "-9223372036854775808",
+        "-9223372036854775808.0",
+        r#""1""#,
+        "true",
+        "null",
+        "[1]",
+        "[1.0]",
+        r#"{"a":1}"#,
+        r#"{"a":1.0}"#,
+        r#"{"a":2,"a":1}"#,
+        "{}",
+    ];
+    for left in texts {
+        let (ours, serdes) = (from_text::<Value>(left).unwrap(), serde_value(left));
+        for right in texts {
+            let same = ours == from_text::<Value>(right).unwrap();
+            assert_eq!(same, serdes == serde_value(right), "{left} {right}");
+        }
+        macro_rules! same {
+            ($($other:expr),*) => {$(assert_eq!(ours == $other, serdes == $other, "{left}");)*};
+        }
+        same!(
+            "1",
+            *"1",
+            "1".to_owned(),
+            true,
+            1,
+            -1_i64,
+            i64::MIN,
+            1_u32,
+            i64::MAX as u64 + 1,
+            u64::MAX
+        );
+        for number in [0.5, 1.0, 0.0, -0.0, i64::MAX as f64, f64::NAN] {
+            same!(number);
+        }
+    }
+}
+
+fn serde_value(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn only_a_record_or_null_takes_a_name_and_only_a_list_a_place() {
+    for text in [
+        "null",
+        "{}",
+        r#"{"a":1}"#,
+        "[]",
+        "[1]",
+        "true",
+        "0",
+        r#""a""#,
+    ] {
+        macro_rules! written {
+            (mut $value:expr, $place:expr) => {{
+                let mut value = $value;
+                let write = std::panic::AssertUnwindSafe(|| {
+                    let place = &mut value[$place];
+                    std::mem::take(place).to_string()
+                });
+                let was = std::panic::catch_unwind(write).ok();
+                (was, value.to_string())
+            }};
+            ($value:expr, $place:expr) => {{
+                let value = $value;
+                let write = std::panic::AssertUnwindSafe(|| {
+                    assert!(value["missing"].is_null());
+                    value[$place].is_null()
+                });
+                let was_null = std::panic::catch_unwind(write).ok();
+                (was_null, value.to_string())
+            }};
+        }
+        let (ours, serdes) = (from_text::<Value>(text).unwrap(), serde_value(text));
+        assert_eq!(
+            written!(ours.clone(), "b"),
+            written!(serdes.clone(), "b"),
+            "{text}"
+        );
+        assert_eq!(
+            written!(ours.clone(), 0),
+            written!(serdes.clone(), 0),
+            "{text}"
+        );
+        assert_eq!(
+            written!(mut ours.clone(), "b"),
+            written!(mut serdes.clone(), "b"),
+            "{text}"
+        );
+        assert_eq!(
+            written!(mut ours.clone(), "a"),
+            written!(mut serdes.clone(), "a"),
+            "{text}"
+        );
+        assert_eq!(
+            written!(mut ours.clone(), 0),
+            written!(mut serdes.clone(), 0),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_record_keeps_its_names_sorted_and_the_last_of_two() {
+    macro_rules! built {
+        ($map:ty, $($json:tt)+) => {{
+            let mut record = <$map>::new();
+            for (name, value) in [("b", 1), ("a", 2), ("ä", 3), ("B", 4), ("b", 5), ("", 6)] {
+                record.insert(name.to_owned(), $($json)+!(value));
+            }
+            record.extend([("a".to_owned(), $($json)+!(7))]);
+            let names: Vec<_> = record.keys().cloned().collect();
+            (names, $($json)+!(record).to_string(), $($json)+!({ "z": 1, "y": 2, "z": 3 }).to_string())
+        }};
+    }
+    let (names, text, twice) = built!(Map, json);
+    assert_eq!(names, ["", "B", "a", "b", "ä"]);
+    assert_eq!(
+        (names, text, twice),
+        built!(serde_json::Map<String, serde_json::Value>, serde_json::json)
+    );
+}
+
+#[test]
 fn depth_limit_counts_objects_and_arrays_together() {
     for depth in [1, 126, 127, 128, 129] {
         let mut text = String::from("0");
