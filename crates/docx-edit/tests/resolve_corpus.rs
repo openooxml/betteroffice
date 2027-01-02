@@ -112,12 +112,18 @@ fn assert_joined_body(doc: &EditingDoc, text: &str) {
 }
 
 fn seed_pending_block(doc: &EditingDoc, kind: &str, deleted: bool) -> [String; 2] {
+    seed_unseen_block(doc, kind, deleted).0
+}
+
+/// The same, with what somebody has who has not seen the block yet.
+fn seed_unseen_block(doc: &EditingDoc, kind: &str, deleted: bool) -> ([String; 2], EditingDoc) {
     doc.create_story("body", "oldtail", "Normal", "left")
         .unwrap();
     let split_ctx = if deleted { local() } else { suggesting("Ada") };
     let split = doc
         .split_paragraph(&split_ctx, Position::new("body", 3), None)
         .unwrap();
+    let unseen = copy_of(doc);
     let block_ctx = EditCtx::local("Bob", BLOCK_DATE).suggesting();
     let insert_ctx = if deleted { local() } else { block_ctx.clone() };
     let inserted = if kind == "table" {
@@ -157,10 +163,41 @@ fn seed_pending_block(doc: &EditingDoc, kind: &str, deleted: bool) -> [String; 2
                 .unwrap()
                 .revision_ids
         };
-        [mark.revision_ids[0].clone(), block_ids[0].clone()]
+        ([mark.revision_ids[0].clone(), block_ids[0].clone()], unseen)
     } else {
-        [split.revision_ids[0].clone(), inserted[0].clone()]
+        ([split.revision_ids[0].clone(), inserted[0].clone()], unseen)
     }
+}
+
+fn copy_of(doc: &EditingDoc) -> EditingDoc {
+    let copy = EditingDoc::new(9_001);
+    copy.apply_update_v1(&doc.encode_state_as_update_v1())
+        .unwrap();
+    copy
+}
+
+/// `unseen` takes the mark between two lines before it sees the block that `doc` has behind it, so
+/// the block stands behind text. Nobody gets there alone.
+fn join_unseen(doc: &EditingDoc, unseen: &EditingDoc, start: u32) {
+    unseen
+        .delete_range(&local(), StoryRange::new("body", start, start + 1))
+        .unwrap();
+    doc.apply_update_v1(&unseen.encode_state_as_update_v1())
+        .unwrap();
+    assert!(yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).is_err());
+}
+
+/// The same after `doc` accepted the suggested split and aligned the first line to the right.
+fn join_unseen_right(doc: &EditingDoc, unseen: &EditingDoc, split: &str) {
+    unseen
+        .accept_change(&local(), &ChangeTarget::Revision(split.to_owned()))
+        .unwrap();
+    let first = unseen.paragraphs("body").unwrap()[0].para_id.clone();
+    unseen
+        .set_paragraph_attr(&first, "alignment", Any::from("right"))
+        .unwrap();
+    join_unseen(doc, unseen, 3);
+    assert_eq!(body_texts(doc), ["oldtail"]);
 }
 
 fn seed_pending_table_rows(doc: &EditingDoc, deleted: bool) -> [String; 3] {
@@ -256,26 +293,14 @@ fn assert_only_pending_block_revision(doc: &EditingDoc, id: &str) {
     ));
 }
 
-/// No line holds a page or column break, so the mark before one stays when a plain edit takes it.
-fn keeps_its_mark(kind: &str) -> bool {
-    matches!(kind, "pageBreak" | "columnBreak")
-}
-
-/// A plain edit took the mark between two paragraphs with a pending block behind it, or the author
-/// of a suggested split took that back: the split ahead of a break stays a suggestion then.
+/// No line holds a block behind text, so the mark before a pending one stays when a plain edit takes
+/// it, and also when the author of a suggested split takes that back: the split stays a suggestion.
 fn assert_waits_for_block(
     doc: &EditingDoc,
-    kind: &str,
     [split, block]: &[String; 2],
     operation: &str,
     text: &str,
 ) {
-    if !keeps_its_mark(kind) {
-        assert_eq!(body_texts(doc), [text]);
-        assert_eq!(body_len(doc), text.len() as u32 + 2);
-        assert_only_pending_block_revision(doc, block);
-        return;
-    }
     let first = text.strip_suffix("tail").unwrap();
     assert_eq!(body_texts(doc), [first, "tail"]);
     let blocks = yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).unwrap();
@@ -503,7 +528,7 @@ fn resolving_pending_block_ranges_and_all_changes_still_joins() {
 }
 
 #[test]
-fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
+fn plain_edits_and_split_retraction_keep_marks_before_pending_blocks() {
     for kind in ["table", "blockSdt", "pageBreak", "columnBreak"] {
         for deleted_block in [false, true] {
             for operation in ["delete", "replace", "rich", "merge", "retract"] {
@@ -541,20 +566,13 @@ fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
                     _ => unreachable!(),
                 }
                 .unwrap();
-                assert_eq!(
-                    receipt.revision_ids,
-                    if operation == "retract" && !keeps_its_mark(kind) {
-                        vec![ids[0].clone()]
-                    } else {
-                        vec![]
-                    }
-                );
+                assert!(receipt.revision_ids.is_empty());
                 let text = if matches!(operation, "replace" | "rich") {
                     "Xtail"
                 } else {
                     "oldtail"
                 };
-                assert_waits_for_block(&doc, kind, &ids, operation, text);
+                assert_waits_for_block(&doc, &ids, operation, text);
                 let paragraph = doc.paragraphs("body").unwrap().remove(0);
                 assert_eq!(paragraph.para_id, para);
                 assert_eq!(
@@ -567,14 +585,10 @@ fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
                 } else {
                     doc.reject_change(&local(), &target).unwrap();
                 }
-                if keeps_its_mark(kind) {
-                    let first = text.strip_suffix("tail").unwrap();
-                    assert_eq!(body_texts(&doc), [first, "tail"]);
-                    let split = ids[..1].iter().filter(|_| operation == "retract");
-                    assert_eq!(pending(&doc), split.cloned().collect());
-                } else {
-                    assert_joined_body(&doc, text);
-                }
+                let first = text.strip_suffix("tail").unwrap();
+                assert_eq!(body_texts(&doc), [first, "tail"]);
+                let split = ids[..1].iter().filter(|_| operation == "retract");
+                assert_eq!(pending(&doc), split.cloned().collect());
                 let paragraph = doc.paragraphs("body").unwrap().remove(0);
                 assert_eq!(paragraph.para_id, para);
                 assert_eq!(
@@ -583,6 +597,116 @@ fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn text_over_a_block_that_leads_a_line_goes_behind_all_that_lead_it() {
+    for kind in ["table", "blockSdt", "pageBreak", "columnBreak"] {
+        for (rich, suggest) in [(false, false), (false, true), (true, false), (true, true)] {
+            let doc = seed("old");
+            doc.create_story("control", "inside", "Normal", "left")
+                .unwrap();
+            let put = |kind: &str| {
+                let at = Position::new("body", 0);
+                if kind == "table" {
+                    doc.insert_table(&local(), at, 1, 1).unwrap();
+                } else {
+                    let story = vec![("story".to_owned(), Any::from("control"))];
+                    let payload = if kind == "blockSdt" { story } else { vec![] };
+                    doc.insert_embed(&local(), at, kind, payload).unwrap();
+                }
+            };
+            put("pageBreak");
+            put(kind);
+            let ctx = if suggest { suggesting("Ada") } else { local() };
+            let range = StoryRange::new("body", 0, 1);
+            if rich {
+                let run = RichRun {
+                    text: "X".to_owned(),
+                    attrs: Default::default(),
+                };
+                doc.replace_range_rich(&ctx, range, &[run]).unwrap();
+            } else {
+                doc.replace_range(&ctx, range, "X").unwrap();
+            }
+            assert_eq!(body_texts(&doc), ["Xold"], "{kind} {rich} {suggest}");
+            let blocks = yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+            assert_eq!(blocks.len(), if suggest { 3 } else { 2 }, "{kind} {rich}");
+        }
+    }
+}
+
+#[test]
+fn the_mark_that_stays_before_a_block_keeps_its_own_revision() {
+    for suggested in [0, 1] {
+        for table_suggested in [false, true] {
+            let doc = seed("ABC");
+            for (mark, at) in [(0, 1), (1, 3)] {
+                let author = match mark == suggested {
+                    true => suggesting("Ada"),
+                    false => local(),
+                };
+                doc.split_paragraph(&author, Position::new("body", at), None)
+                    .unwrap();
+            }
+            let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
+            doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
+                .unwrap();
+            let bob = match table_suggested {
+                true => suggesting("Bob"),
+                false => local(),
+            };
+            doc.insert_table(&bob, Position::new("body", 4), 1, 1)
+                .unwrap();
+            doc.delete_range(&local(), StoryRange::new("body", 1, 4))
+                .unwrap();
+            // The line end in front of the table is the one that Ada suggested, or not.
+            assert_eq!(body_texts(&doc), ["A", "C"]);
+            let paragraph = doc.paragraphs("body").unwrap().remove(0);
+            assert_eq!(paragraph.para_id, first);
+            assert_eq!(
+                paragraph.properties.get("alignment"),
+                Some(&Any::from("right"))
+            );
+            assert_eq!(paragraph.properties.contains_key("pPrIns"), suggested == 1);
+            assert_eq!(
+                pending(&doc).len(),
+                suggested + usize::from(table_suggested)
+            );
+            // No revision is left that is not listed.
+            for id in pending(&doc) {
+                doc.reject_change(&local(), &ChangeTarget::Revision(id))
+                    .unwrap();
+            }
+            assert!(pending(&doc).is_empty());
+            let joined = suggested == 1 && table_suggested;
+            assert_eq!(
+                body_texts(&doc).concat(),
+                "AC",
+                "{suggested} {table_suggested}"
+            );
+            assert_eq!(body_texts(&doc).len(), if joined { 1 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn a_block_that_leads_a_line_goes_without_moving_the_place_of_the_deletion() {
+    for suggest in [false, true] {
+        let doc = seed("old");
+        for _ in 0..2 {
+            doc.insert_table(&local(), Position::new("body", 0), 1, 1)
+                .unwrap();
+        }
+        let ctx = if suggest { suggesting("Ada") } else { local() };
+        let receipt = doc
+            .replace_range(&ctx, StoryRange::new("body", 0, 1), "")
+            .unwrap();
+        assert_eq!(
+            receipt.range.unwrap(),
+            doc.loc_range_of(&StoryRange::new("body", 0, 0)).unwrap()
+        );
     }
 }
 
@@ -619,17 +743,15 @@ fn plain_joins_preserve_the_first_paragraph_in_either_order() {
                     }
                     plain_join(&doc, &first, operation);
                     if !block_first {
-                        assert_waits_for_block(&doc, kind, &ids, operation, "oldtail");
+                        assert_waits_for_block(&doc, &ids, operation, "oldtail");
                         if deleted {
                             doc.accept_change(&local(), &target).unwrap();
                         } else {
                             doc.reject_change(&local(), &target).unwrap();
                         }
-                        if keeps_its_mark(kind) {
-                            // With the break gone the same edit joins them, as in the other order.
-                            assert_eq!(body_texts(&doc), ["old", "tail"]);
-                            plain_join(&doc, &first, operation);
-                        }
+                        // With the block gone the same edit joins them, as in the other order.
+                        assert_eq!(body_texts(&doc), ["old", "tail"]);
+                        plain_join(&doc, &first, operation);
                     }
                     assert_joined_body(&doc, "oldtail");
                     let paragraph = doc.paragraphs("body").unwrap().remove(0);
@@ -649,7 +771,7 @@ fn plain_joins_preserve_the_first_paragraph_in_either_order() {
 }
 
 #[test]
-fn plain_joins_before_pending_tables_keep_first_properties_after_further_edits() {
+fn joins_before_unseen_tables_keep_first_properties_after_further_edits() {
     for sequence in ["erase", "merge"] {
         let mut outcomes = Vec::new();
         for block_first in [false, true] {
@@ -673,6 +795,7 @@ fn plain_joins_before_pending_tables_keep_first_properties_after_further_edits()
             doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
                 .unwrap();
             let block_at = doc.paragraph_mark_position(old).unwrap().index + 1;
+            let unseen = copy_of(&doc);
             let block = doc
                 .insert_table(
                     &EditCtx::local("Bob", BLOCK_DATE).suggesting(),
@@ -683,7 +806,7 @@ fn plain_joins_before_pending_tables_keep_first_properties_after_further_edits()
                 .unwrap();
             let target = ChangeTarget::Revision(block.revision_ids[0].clone());
             if sequence == "erase" {
-                plain_join(&doc, &first, "delete");
+                join_unseen(&doc, &unseen, 3);
                 doc.delete_range(&local(), StoryRange::new("body", 0, 3))
                     .unwrap();
                 assert_only_pending_block_revision(&doc, &block.revision_ids[0]);
@@ -704,7 +827,10 @@ fn plain_joins_before_pending_tables_keep_first_properties_after_further_edits()
                     doc.reject_change(&local(), &target).unwrap();
                 }
             } else {
-                doc.merge_paragraphs(&local(), old, MergeDirection::Forward)
+                unseen
+                    .merge_paragraphs(&local(), old, MergeDirection::Forward)
+                    .unwrap();
+                doc.apply_update_v1(&unseen.encode_state_as_update_v1())
                     .unwrap();
                 if block_first {
                     doc.reject_change(&local(), &target).unwrap();
@@ -736,17 +862,17 @@ fn plain_joins_before_pending_tables_keep_first_properties_after_further_edits()
 }
 
 #[test]
-fn plain_joins_preserve_the_first_paragraph_with_range_or_id_block_rejection() {
+fn joins_before_an_unseen_block_preserve_the_first_paragraph_with_range_or_id_rejection() {
     let mut outcomes = Vec::new();
     for by_range in [false, true] {
         let doc = EditingDoc::new(325);
-        let ids = seed_pending_block(&doc, "table", false);
+        let (ids, unseen) = seed_unseen_block(&doc, "table", false);
         doc.accept_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
             .unwrap();
         let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
         doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
             .unwrap();
-        plain_join(&doc, &first, "delete");
+        join_unseen_right(&doc, &unseen, &ids[0]);
         let target = if by_range {
             ChangeTarget::Range(StoryRange::new("body", 3, 4))
         } else {
@@ -766,17 +892,17 @@ fn plain_joins_preserve_the_first_paragraph_with_range_or_id_block_rejection() {
 }
 
 #[test]
-fn rejecting_a_block_deletion_after_a_plain_join_preserves_the_first_paragraph() {
+fn rejecting_a_block_deletion_after_an_unseen_join_preserves_the_first_paragraph() {
     let mut outcomes = Vec::new();
     for reject_block_deletion in [false, true] {
         let doc = EditingDoc::new(327);
-        let ids = seed_pending_block(&doc, "table", false);
+        let (ids, unseen) = seed_unseen_block(&doc, "table", false);
         doc.accept_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
             .unwrap();
         let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
         doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
             .unwrap();
-        plain_join(&doc, &first, "delete");
+        join_unseen_right(&doc, &unseen, &ids[0]);
         if reject_block_deletion {
             let deletion = doc
                 .delete_range(&suggesting("Carol"), StoryRange::new("body", 3, 4))
@@ -803,35 +929,28 @@ fn rejecting_a_block_deletion_after_a_plain_join_preserves_the_first_paragraph()
 }
 
 #[test]
-fn plain_joins_preserve_the_first_paragraph_across_multiple_tables() {
+fn joins_before_two_unseen_tables_preserve_the_first_paragraph() {
     let mut outcomes = Vec::new();
     for second_first in [false, true] {
-        let doc = EditingDoc::new(326);
-        let ids = seed_pending_block(&doc, "table", false);
-        doc.accept_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
-            .unwrap();
+        let doc = seed("oldmidtail");
+        for at in [3, 7] {
+            doc.split_paragraph(&local(), Position::new("body", at), None)
+                .unwrap();
+        }
         let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
         doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
             .unwrap();
-        doc.insert_text(
-            &local(),
-            Position::new("body", 5),
-            "mid",
-            FormatPolicy::Plain,
-        )
-        .unwrap();
-        doc.split_paragraph(&local(), Position::new("body", 8), None)
-            .unwrap();
-        let second = doc
-            .insert_table(&suggesting("Carol"), Position::new("body", 9), 1, 1)
-            .unwrap()
-            .revision_ids[0]
-            .clone();
-        assert_ne!(ids[1], second);
-        plain_join(&doc, &first, "delete");
-        doc.delete_range(&local(), StoryRange::new("body", 7, 8))
-            .unwrap();
-        let mut blocks = [ids[1].clone(), second];
+        let unseen = copy_of(&doc);
+        let mut blocks = [("Bob", 4), ("Carol", 9)].map(|(author, at)| {
+            doc.insert_table(&suggesting(author), Position::new("body", at), 1, 1)
+                .unwrap()
+                .revision_ids[0]
+                .clone()
+        });
+        assert_ne!(blocks[0], blocks[1]);
+        join_unseen(&doc, &unseen, 3);
+        join_unseen(&doc, &unseen, 6);
+        assert_eq!(body_texts(&doc), ["oldmidtail"]);
         if second_first {
             blocks.reverse();
         }
@@ -878,13 +997,13 @@ fn deferred_resolution_joins_keep_the_surviving_paragraph_properties() {
 #[test]
 fn rejecting_a_pending_table_preserves_an_unrelated_plain_split() {
     let doc = EditingDoc::new(329);
-    let ids = seed_pending_block(&doc, "table", false);
+    let (ids, unseen) = seed_unseen_block(&doc, "table", false);
     doc.accept_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
         .unwrap();
     let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
     doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
         .unwrap();
-    plain_join(&doc, &first, "delete");
+    join_unseen_right(&doc, &unseen, &ids[0]);
     let split = doc
         .split_paragraph(&local(), Position::new("body", 1), None)
         .unwrap();
@@ -908,11 +1027,10 @@ fn rejecting_a_pending_table_preserves_an_unrelated_plain_split() {
 #[test]
 fn accepting_a_pending_table_deletion_keeps_a_suggested_split() {
     let doc = EditingDoc::new(330);
-    let ids = seed_pending_block(&doc, "table", true);
+    let (ids, unseen) = seed_unseen_block(&doc, "table", true);
     doc.reject_change(&local(), &ChangeTarget::Revision(ids[0].clone()))
         .unwrap();
-    let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
-    plain_join(&doc, &first, "delete");
+    join_unseen(&doc, &unseen, 3);
     doc.split_paragraph(&suggesting("Cy"), Position::new("body", 1), None)
         .unwrap();
     doc.accept_change(&local(), &ChangeTarget::Revision(ids[1].clone()))
@@ -1087,7 +1205,7 @@ fn plain_joins_before_distinct_pending_rows_keep_the_first_paragraph() {
             doc.set_paragraph_attr(&first, "alignment", Any::from("right"))
                 .unwrap();
             plain_join(&doc, &first, operation);
-            assert_eq!(body_texts(&doc), ["oldtail"]);
+            assert_eq!(body_texts(&doc), ["old", "tail"]);
             for id in &ids[1..] {
                 let target = ChangeTarget::Revision(id.clone());
                 if deleted {
@@ -1097,6 +1215,9 @@ fn plain_joins_before_distinct_pending_rows_keep_the_first_paragraph() {
                 }
                 .unwrap();
             }
+            // With the rows gone the same edit joins them.
+            assert_eq!(body_texts(&doc), ["old", "tail"]);
+            plain_join(&doc, &first, operation);
             assert_joined_body(&doc, "oldtail");
             let paragraph = doc.paragraphs("body").unwrap().remove(0);
             assert_eq!(paragraph.para_id, first);

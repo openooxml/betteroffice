@@ -13,9 +13,9 @@ use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
     After, Chunk, ChunkKind, IndexedStory, SuggestionEnds, adjacent_paragraph_change_revision_id,
     adjacent_revision_id, adopt_pilcrow, block_embed_at, capture_pilcrow, last_pilcrow,
-    needs_mark_before, paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed,
-    position_chunks, position_chunks_indexed, range_chunks, range_chunks_observed_indexed,
-    remove_units, snapshot_range, utf16_len,
+    paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed, position_chunks,
+    position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
+    snapshot_range, utf16_len,
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
@@ -373,30 +373,33 @@ pub(crate) struct DeleteOutcome {
     pub changes: Vec<Change>,
 }
 
-/// Where a suggested replacement of `range` inserts, before its deletion runs:
-/// after the text it strikes out, as Word places it, and at most before the
-/// story's final unit. None in plain mode, and where that unit is a block embed,
-/// which only a paragraph boundary may precede: the text then goes at the start.
-/// `chunks` cover `range` and the unit after it.
-fn after_struck_text(
+/// Where the text goes that replaces `range`, if not at its start: `total` units of it, none where
+/// the range is only deleted. A suggestion puts it after the text it strikes out, as Word places it,
+/// and at most before the story's final unit, but at the start where that unit is a block embed,
+/// which only a paragraph boundary may precede. Where a block that leads a line is replaced, text
+/// goes behind all that lead it. `chunks` cover `range` and the unit after it.
+fn replacement_place(
     story: &TextRef,
     txn: &TransactionMut<'_>,
     ctx: &EditCtx,
     range: &StoryRange,
-    len: u32,
+    (len, total): (u32, u32),
     chunks: &[Chunk],
 ) -> Option<u32> {
-    if !ctx.is_suggesting() || len == 0 {
+    if len == 0 {
         return None;
     }
     let at = range.end.min(story.len(txn) - 1);
-    let block = chunks.iter().any(|chunk| {
-        chunk.start == at
-            && matches!(&chunk.kind, ChunkKind::Embed(Some(map))
-                if crate::map_string(map, txn, KIND_KEY)
-                    .is_some_and(|kind| crate::segments::is_block_embed(&kind)))
+    let block = chunks
+        .iter()
+        .any(|chunk| chunk.start == at && chunk.is_block_embed(txn));
+    let in_one_line = !chunks.iter().any(|chunk| {
+        matches!(chunk.kind, ChunkKind::Pilcrow(_)) && (range.start..at).contains(&chunk.start)
     });
-    (!block).then_some(at)
+    match block {
+        true => (total > 0 && in_one_line).then(|| past_leading_blocks(story, txn, at)),
+        false => ctx.is_suggesting().then_some(at),
+    }
 }
 
 /// Refuses a deletion over a content control that is locked against it, or over what holds one: as
@@ -542,20 +545,21 @@ pub(crate) fn plain_delete(
         .first()
         .map(|(_, map)| capture_pilcrow(map, txn));
 
+    // No line holds a block behind text, also where the block is a suggestion.
+    let mark_before_block = pilcrows_in_range.last().filter(|_| {
+        block_embed_at(story, txn, end)
+            && (replacement_has_content || paragraph_content_before(story, txn, start))
+    });
+    // That mark keeps its own revision, which nobody decided.
+    let own_revisions: &[&str] = match mark_before_block {
+        Some(_) => &[crate::PPR_INS, crate::PPR_DEL],
+        None => &[],
+    };
     let protected_pilcrow = final_pilcrow
         .as_ref()
         .filter(|(index, _)| *index >= start && *index < end)
-        .cloned()
-        .or_else(|| {
-            pilcrows_in_range
-                .last()
-                .filter(|_| {
-                    block_embed_at(story, txn, end)
-                        && (replacement_has_content || paragraph_content_before(story, txn, start))
-                        && needs_mark_before(story, txn, end)
-                })
-                .cloned()
-        });
+        .or(mark_before_block)
+        .cloned();
     let mut changes = Vec::new();
     let (removed, survivor) = if let Some((index, map)) = protected_pilcrow {
         if end > index + 1 {
@@ -587,12 +591,21 @@ pub(crate) fn plain_delete(
         (end - start, survivor)
     };
 
-    if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
+    if let (Some((donor_id, mut donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
+            donor_props.retain(|(key, _)| !own_revisions.contains(&key.as_str()));
             let cut = pilcrows_in_range[0].0 > start;
             let joint = (story, start, cut);
-            adopt_pilcrow(doc, txn, joint, &survivor, &donor_id, &donor_props, &[]);
+            adopt_pilcrow(
+                doc,
+                txn,
+                joint,
+                &survivor,
+                &donor_id,
+                &donor_props,
+                own_revisions,
+            );
         }
     }
     DeleteOutcome { removed, changes }
@@ -1101,7 +1114,7 @@ impl EditingDoc {
         let (chunks, _) = range_chunks_observed_indexed(&story, txn, &mut range, indexed.as_ref());
         refuse_undeletable(txn, ctx, &range, &chunks)?;
         let len = range.end - range.start;
-        let after = after_struck_text(&story, txn, ctx, &range, len, &chunks);
+        let after = replacement_place(&story, txn, ctx, &range, (len, total), &chunks);
         let mut at = after.unwrap_or(range.start);
         if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
@@ -1217,7 +1230,7 @@ impl EditingDoc {
                 }
                 changes = outcome.changes;
             } else {
-                changes = plain_delete(
+                let outcome = plain_delete(
                     self,
                     txn,
                     &story,
@@ -1225,8 +1238,11 @@ impl EditingDoc {
                     range.end,
                     &chunks,
                     total > 0,
-                )
-                .changes;
+                );
+                if after.is_some() {
+                    at -= outcome.removed;
+                }
+                changes = outcome.changes;
             }
         }
         let removed = before_len - story.len(txn);
@@ -1355,7 +1371,7 @@ impl EditingDoc {
         let chunks = range_chunks(&story, txn, &mut range);
         refuse_undeletable(txn, ctx, &range, &chunks)?;
         let len = range.end - range.start;
-        let after = after_struck_text(&story, txn, ctx, &range, len, &chunks);
+        let after = replacement_place(&story, txn, ctx, &range, (len, total), &chunks);
         let mut at = after.unwrap_or(range.start);
         if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
@@ -1407,16 +1423,13 @@ impl EditingDoc {
                 }
                 changes = outcome.changes;
             } else {
-                changes = plain_delete(
-                    self,
-                    txn,
-                    &story,
-                    range.start,
-                    range.end,
-                    &chunks,
-                    runs.iter().any(|run| !run.text.is_empty()),
-                )
-                .changes;
+                let written = runs.iter().any(|run| !run.text.is_empty());
+                let outcome =
+                    plain_delete(self, txn, &story, range.start, range.end, &chunks, written);
+                if after.is_some() {
+                    at -= outcome.removed;
+                }
+                changes = outcome.changes;
             }
         }
         let mut cursor = at;
