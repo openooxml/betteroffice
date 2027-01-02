@@ -227,7 +227,8 @@ export function listedSections({ sections, finalSectionProperties }: ResidentPar
 
 /**
  * For each of `sections`, in order: the references to the `added` headers and footers that `shown` gives it by the id of the paragraph that
- * closes it and that its own settings lack. A header a section takes over from the one before stays taken over. Null when no section lacks one.
+ * closes it and that its own settings lack. A header a section takes over from the one before stays taken over. Null when no section lacks one,
+ * and when `shown` still has a section whose end is gone: the page names sections by their place in it.
  */
 export function lackingReferences(
   sections: readonly { closingParagraphId: string; authored: SectionProperties }[],
@@ -235,6 +236,8 @@ export function lackingReferences(
   added: ReadonlySet<string>,
   lives: (rId: string) => boolean,
 ): SectionReferences[] | null {
+  const closing = new Set<string | undefined>(sections.map(({ closingParagraphId }) => closingParagraphId));
+  if ([...shown.keys()].slice(0, -1).some(id => id !== undefined && !closing.has(id))) return null;
   const before = new Map<string, string>();
   const lacking = sections.map(({ closingParagraphId, authored }) => {
     const of = (key: keyof SectionReferences) => {

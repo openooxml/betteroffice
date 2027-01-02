@@ -3121,6 +3121,17 @@ test('a header is gone from a file whose sections a section break of the editor 
   } finally { engine.destroy(); }
 }, TIMEOUT);
 
+test('a header made on the last page goes into no other section after a section break was deleted', async () => {
+  const mark = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>';
+  const { client, engine } = await openWorker({ sectPr: mark, bodyXml: line('Start') + closedBy(mark, 'One') + line('Middle') + closedBy(mark, 'Two') + line('Tail') });
+  try {
+    const edit = commandsTo(client, engine), [start, , middle] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    await edit('deleteBackward', { selection: { anchor: { story: 'body', paraId: start!, offset: 5 }, focus: { story: 'body', paraId: middle!, offset: 0 } } });
+    await edit('ensurePart', { kind: 'header', section: engine.propertyDocument().package.document.sections![1]!.id, page: 1 });
+    expect((await savedParts(client)).marks[0]).toBe(mark);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('page setup by a program, which lists no headers, takes none out of the file', async () => {
   const { client, engine } = await openWorker({ headersFooters: true });
   try {

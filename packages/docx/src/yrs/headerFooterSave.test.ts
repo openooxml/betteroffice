@@ -147,6 +147,7 @@ test('a section lacks only a new header that it shows itself and does not name',
   expect(lacking([headers(['default', 'other'])], [headers(['default', 'new'], ['first', 'new'])])).toEqual([['new']]);
   expect(lacking([headers(['default', 'opened'])], [headers(['default', 'new'])])).toBeUndefined();
   expect(lacking([headers()], [headers(['default', 'opened'])])).toBeUndefined();
+  expect(lacking([headers()], [headers(['default', 'new']), headers(), headers()])).toBeUndefined();
 });
 
 test('a header is taken for removed only when the list lacks it and its text is gone', () => {
