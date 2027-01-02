@@ -228,6 +228,42 @@ impl Tree<'_> {
         (bare && lines.len() > 1).then_some(lines)
     }
 
+    /// The prefixes that the lines behind the first declare for themselves and that their content
+    /// needs, for the first to declare. `None` where such a prefix stands for something else too.
+    fn declared(&self, lines: &[usize]) -> Option<String> {
+        let declares = |at: usize| {
+            let attributes = self.tags[at].attributes.iter();
+            attributes.filter(|(name, _)| name.starts_with("xmlns"))
+        };
+        let mut declared = String::new();
+        for &line in &lines[1..] {
+            let content = &self.xml[self.inner(line)];
+            for (name, range) in declares(line) {
+                let prefix = name.strip_prefix("xmlns:");
+                if prefix.is_some_and(|prefix| !content.contains(prefix)) {
+                    continue;
+                }
+                let space = self.xml[range.clone()].trim();
+                let mut others = (0..self.tags.len()).flat_map(declares);
+                let other = |(key, range): &(&str, Range<usize>)| {
+                    key == name && self.xml[range.clone()].trim() != space
+                };
+                if others.any(other) {
+                    return None;
+                }
+                if declares(lines[0]).any(|(known, _)| known == name) {
+                    continue;
+                }
+                prefix?;
+                let declaration = format!(" {name}=\"{space}\"");
+                if !declared.contains(&declaration) {
+                    declared.push_str(&declaration);
+                }
+            }
+        }
+        Some(declared)
+    }
+
     /// The lines as one paragraph with the settings of the first, and where they stood.
     fn join(&self, control: usize, lines: &[usize]) -> Option<(Range<usize>, Joined)> {
         let (first, last) = (*lines.first()?, *lines.last()?);
@@ -236,18 +272,11 @@ impl Tree<'_> {
         if all.any(|at| self.child(at, "w:sectPr").is_some()) {
             return None;
         }
-        // A prefix that a later line declares for itself would not be declared any more.
-        let declares = |line: &usize| {
-            let mut names = self.tags[*line].attributes.iter();
-            names.any(|(name, _)| name.starts_with("xmlns"))
-        };
-        if lines[1..].iter().any(declares) {
-            return None;
-        }
+        let declared = self.declared(lines)?;
         let look = |line: usize| settings(line).and_then(|at| self.look(at));
         let mut joined = Joined {
             ahead: String::new(),
-            paragraph: format!("{}>", self.opening(first)),
+            paragraph: format!("{}{declared}>", self.opening(first)),
             behind: String::new(),
             lost: false,
         };
@@ -561,6 +590,30 @@ mod tests {
         };
         let saved = with_text_controls_joined(&root("w", WORD[0], &own(&held)));
         assert_eq!(saved, Some((root("w", WORD[0], &own(&single)), false)));
+        // What a later line declares goes along where its content needs it.
+        let declared = |first: &str, attributes: &str, content: &str| {
+            let second = format!("<w:p{attributes}>{content}</w:p>");
+            control(
+                "<w:text/>",
+                &(format!("<w:p{first}>{}</w:p>", run("one")) + &second),
+            )
+        };
+        let (own, other) = (r#" xmlns:x="urn:x""#, r#" xmlns:x="urn:other""#);
+        let used = format!("<x:o/>{}", run("two"));
+        for (first, second, content, expected) in [
+            ("", r#" xmlns:x="urn:x" x:id="1""#, run("two"), Some("")),
+            ("", own, used.clone(), Some(own)),
+            (own, own, used.clone(), Some(own)),
+            (other, own, used.clone(), None),
+            ("", r#" xmlns="urn:x""#, used.clone(), None),
+        ] {
+            let saved =
+                with_text_controls_joined(&root("w", WORD[0], &declared(first, second, &content)));
+            let one = format!("{}<w:r><w:br/></w:r>{content}", run("one"));
+            let single = |names: &str| control("<w:text/>", &format!("<w:p{names}>{one}</w:p>"));
+            let expected = expected.map(|names| (root("w", WORD[0], &single(names)), false));
+            assert_eq!(saved, expected, "{first} {second}");
+        }
         let twice = |prefix: &str, spaces: [&str; 2]| -> String {
             let other = |space| format!("<{prefix}:o xmlns:{prefix}=\"{space}\"/>");
             spaces.map(other).concat()
