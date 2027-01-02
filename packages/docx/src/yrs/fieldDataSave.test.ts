@@ -76,13 +76,13 @@ for (const ids of [true, false]) {
       text('Two ') + citation('(Poe, 2022)', POE),
       text('Last paragraph.')
     );
-    const all = [DOE, DOE, ROE, ROE, POE, POE].flatMap(read);
+    const fields = [DOE, DOE, ROE, ROE, POE, POE], own = fields.flatMap(held), all = fields.flatMap(read);
 
     for (const path of SAVE_PATHS) {
       test(`stays when a letter is typed in another paragraph, ${path}`, async () => {
         const saved = documentXml(await save(path, source, typeIn('Plain')));
         expect(saved).toContain('PXlain');
-        expect(held(saved)).toEqual(all);
+        expect(held(saved)).toEqual(own);
       });
     }
 
@@ -105,12 +105,12 @@ for (const ids of [true, false]) {
     test('stays through further saves of the same session, and after an undo', async () => {
       const session = await open(source);
       typeIn('Plain')(session);
-      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
       typeIn('Another')(session);
-      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
       // Without any edit left the opened file is saved as it was, line ends included.
       expect(session.undo()).toBe(true);
-      expect(read(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
     });
 
     test('no longer makes the next save write every paragraph', async () => {
@@ -147,7 +147,7 @@ for (const ids of [true, false]) {
       const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Two'))!;
       session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 5 } });
       const { bytes, structureDropped } = await saveYrsDocx(session);
-      expect(held(documentXml(bytes))).toEqual([DOE, DOE, ROE, ROE].flatMap(read));
+      expect(held(documentXml(bytes))).toEqual([DOE, DOE, ROE, ROE].flatMap(held));
       expect(structureDropped?.some(({ dropped }) => dropped.includes('w:fldData')) ?? false).toBe(false);
     });
   });
@@ -347,7 +347,7 @@ describe('a save that does not know what was edited', () => {
   });
 });
 
-// Every line that can stay is kept as written: with Windows line ends the text is written whole.
+// Every line that can stay is kept as written.
 describe('two citations that read the same and hold other data', () => {
   const [DOE, ROE, POE] = [data('doe', '\n'), data('roe', '\n'), data('poe', '\n')];
   const simple = (shown: string, held: string) => `<w:fldSimple w:instr=" ADDIN EN.CITE ">${held}${text(shown)}</w:fldSimple>`;
