@@ -1,7 +1,8 @@
 import { expect, test, type Page } from 'playwright/test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import type {} from './pptx-selection-ends-harness';
+
+declare global { interface Window { __selectionEnds: { ready: Promise<unknown>; errors: string[]; text(index: number): Promise<string> } } }
 
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
