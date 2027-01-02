@@ -55,7 +55,7 @@ import { TableBorderPicker } from '../ui/TableBorderPicker';
 import { TableBorderWidthPicker } from '../ui/TableBorderWidthPicker';
 import { TableCellFillPicker } from '../ui/TableCellFillPicker';
 import { TableGridInline } from '../ui/TableGridInline';
-import { TableMoreDropdown } from '../ui/TableMoreDropdown';
+import { TableMoreDropdown, TEXT_DIRECTIONS } from '../ui/TableMoreDropdown';
 import { ZoomControl } from '../ui/ZoomControl';
 import { useFixedDropdown } from '../../hooks/useFixedDropdown';
 import { Button } from '../ui/Button';
@@ -649,6 +649,13 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         t('tableAdvanced.verticalAlignment'),
         VERTICAL_ALIGNMENTS.map((entry) =>
           item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey), value?.cellVerticalAlign === entry.align)
+        )
+      ),
+      submenu(
+        'textDirection',
+        t('tableAdvanced.textDirection'),
+        TEXT_DIRECTIONS.map(({ direction, labelKey, values }) =>
+          item({ type: 'cellTextDirection', direction }, t(labelKey), values.includes(value?.cellTextDirection))
         )
       ),
       submenu(
@@ -1293,6 +1300,7 @@ function CommandTableControls() {
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
           cellNoWrap: value?.cellNoWrap,
           cellVerticalAlign: value?.cellVerticalAlign,
+          cellTextDirection: value?.cellTextDirection,
         }}
         actionState={(action) => {
           const itemState = store.getState('tableAction', action);

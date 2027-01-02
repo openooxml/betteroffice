@@ -110,6 +110,16 @@ async function openTableDialog(page: Page, item: string) {
   await overflowItem(page, ['Table', item]);
 }
 
+async function textDirection(page: Page, label: string) {
+  const more = page.getByTestId('toolbar-table-more');
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('button', { name: label, exact: true }).click();
+    return;
+  }
+  await overflowItem(page, ['Table', 'Text direction', label]);
+}
+
 const openTableProperties = (page: Page) => openTableDialog(page, 'Table properties...');
 
 async function savedTable(page: Page, info: TestInfo, step: string) {
@@ -147,6 +157,8 @@ async function savedTable(page: Page, info: TestInfo, step: string) {
       title: text('tblCaption'),
       description: text('tblDescription'),
       rows: Array.from(table.getElementsByTagNameNS('*', 'tr')).map((row) => row.textContent),
+      directions: Array.from(table.getElementsByTagNameNS('*', 'tc')).map((cell) =>
+        cell.getElementsByTagNameNS('*', 'textDirection')[0]?.getAttributeNS(w, 'val') ?? null),
     };
   }, xml);
 }
@@ -270,4 +282,18 @@ test('worker rows sorted through the dialog are saved and undone in one step', a
   await input.focus();
   await input.press('ControlOrMeta+z');
   await expect.poll(async () => (await savedTable(page, info, 'sort-undone')).rows).toEqual(['R0C0R0C1', 'R1C0R1C1']);
+});
+
+test('the table menu turns the text of cells', async ({ page }, info) => {
+  const input = await open(page);
+  await textDirection(page, 'Bottom to top');
+  expect((await savedTable(page, info, 'turned-up')).directions).toEqual(['btLr', null, null, null]);
+
+  await selectEntireTable(page, input);
+  await textDirection(page, 'Top to bottom');
+  expect((await savedTable(page, info, 'turned-down')).directions).toEqual(['tbRl', 'tbRl', 'tbRl', 'tbRl']);
+  await info.attach('turned-down', { body: await page.screenshot(), contentType: 'image/png' });
+
+  await textDirection(page, 'Horizontal');
+  expect((await savedTable(page, info, 'horizontal')).directions).toEqual([null, null, null, null]);
 });

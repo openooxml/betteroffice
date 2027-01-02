@@ -764,6 +764,7 @@ describe('overflow coverage', () => {
       'Border width',
       'Cell Fill Color',
       'Vertical alignment',
+      'Text direction',
       'Table alignment',
       'Sort ascending',
       'Sort descending',
@@ -793,6 +794,7 @@ describe('overflow coverage', () => {
       '3 pt',
     ]);
     expect(labels(find(tree, ['Table', 'Vertical alignment']))).toEqual(['Top', 'Middle', 'Bottom']);
+    expect(labels(find(tree, ['Table', 'Text direction']))).toEqual(['Horizontal', 'Top to bottom', 'Bottom to top']);
     expect(labels(find(tree, ['Table', 'Table alignment']))).toEqual([
       'Align table left',
       'Align table center',
@@ -811,6 +813,7 @@ describe('overflow coverage', () => {
       [['Table', 'Border width', '1.5 pt'], { type: 'borderWidth', size: 12 }],
       [['Table', 'Cell Fill Color', 'Red'], { type: 'cellFillColor', color: 'FF0000' }],
       [['Table', 'Border Color', 'Automatic'], { type: 'borderColor', color: '000000' }],
+      [['Table', 'Text direction', 'Bottom to top'], { type: 'cellTextDirection', direction: 'btLr' }],
       [
         ['Table', 'Table alignment', 'Align table center'],
         { type: 'tableProperties', props: { justification: 'center' } },

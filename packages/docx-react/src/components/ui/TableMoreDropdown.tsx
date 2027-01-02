@@ -16,6 +16,7 @@ import { sortAtCursor, type TableSortTarget } from '../../commands/tableSort';
 import type { TableAction } from './TableToolbar';
 import { useFixedDropdown } from '../../hooks/useFixedDropdown';
 import { useTranslation } from '../../i18n';
+import type { TranslationKey } from '@betteroffice/docx-i18n';
 
 export interface TableMoreDropdownProps {
   onAction: (action: TableAction) => void;
@@ -31,10 +32,23 @@ export interface TableMoreDropdownProps {
     table?: { attrs?: { justification?: string } };
     cellNoWrap?: boolean;
     cellVerticalAlign?: 'top' | 'center' | 'bottom';
+    cellTextDirection?: string;
     /** What sorting by the current column starts from. */
     sort?: TableSortTarget | null;
   } | null;
 }
+
+/** Text directions of a cell; `values` are the names a file can use for each. */
+export const TEXT_DIRECTIONS: readonly {
+  direction: 'btLr' | 'tbRl' | null;
+  icon: string;
+  labelKey: TranslationKey;
+  values: readonly (string | undefined)[];
+}[] = [
+  { direction: null, icon: 'text_rotation_none', labelKey: 'tableAdvanced.textHorizontal', values: [undefined, 'lr', 'lrTb'] },
+  { direction: 'tbRl', icon: 'text_rotation_down', labelKey: 'tableAdvanced.textDown', values: ['tbRl'] },
+  { direction: 'btLr', icon: 'text_rotation_up', labelKey: 'tableAdvanced.textUp', values: ['btLr'] },
+];
 
 const menuItemStyles: CSSProperties = {
   display: 'flex',
@@ -142,6 +156,44 @@ export function TableMoreDropdown({
     );
   };
 
+  const cellChoice = (icon: string, label: string, action: TableAction, isActive: boolean) => {
+    const state = actionState?.(action);
+    const background = isActive ? 'var(--doc-primary-light)' : 'transparent';
+    return (
+      <button
+        key={icon}
+        type="button"
+        aria-label={label}
+        aria-pressed={isActive}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 32,
+          height: 28,
+          border: '1px solid var(--doc-border)',
+          borderRadius: 4,
+          backgroundColor: background,
+          borderColor: isActive ? 'var(--doc-primary)' : 'var(--doc-border)',
+          color: isActive ? 'var(--doc-primary)' : 'var(--doc-text)',
+          cursor: 'pointer',
+        }}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.backgroundColor = 'var(--doc-bg-hover)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.backgroundColor = background;
+        }}
+        disabled={state ? !state.enabled : false}
+        title={state?.description ?? label}
+        onClick={() => handleAction(action)}
+      >
+        <MaterialSymbol name={icon} size={16} />
+      </button>
+    );
+  };
+
   const button = (
     <Button
       variant="ghost"
@@ -227,57 +279,19 @@ export function TableMoreDropdown({
           {/* Vertical alignment */}
           <div style={sectionLabelStyles}>{t('tableAdvanced.verticalAlignment')}</div>
           <div style={{ display: 'flex', gap: 4, padding: '4px 14px' }}>
-            {(['top', 'center', 'bottom'] as const).map((align) => {
-              const icons = {
-                top: 'vertical_align_top',
-                center: 'vertical_align_center',
-                bottom: 'vertical_align_bottom',
-              };
-              const labelKeys = {
-                top: 'tableAdvanced.top' as const,
-                center: 'tableAdvanced.middle' as const,
-                bottom: 'tableAdvanced.bottom' as const,
-              };
-              const isActive = tableContext?.cellVerticalAlign === align;
-              const background = isActive ? 'var(--doc-primary-light)' : 'transparent';
-              return (
-                <button
-                  key={align}
-                  type="button"
-                  aria-label={t(labelKeys[align])}
-                  aria-pressed={isActive}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 32,
-                    height: 28,
-                    border: '1px solid var(--doc-border)',
-                    borderRadius: 4,
-                    backgroundColor: background,
-                    borderColor: isActive ? 'var(--doc-primary)' : 'var(--doc-border)',
-                    color: isActive ? 'var(--doc-primary)' : 'var(--doc-text)',
-                    cursor: 'pointer',
-                  }}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={(e) => {
-                    (e.currentTarget as HTMLButtonElement).style.backgroundColor =
-                      'var(--doc-bg-hover)';
-                  }}
-                  onMouseLeave={(e) => {
-                    (e.currentTarget as HTMLButtonElement).style.backgroundColor = background;
-                  }}
-                  disabled={actionState ? !actionState({ type: 'cellVerticalAlign', align }).enabled : false}
-                  title={
-                    actionState?.({ type: 'cellVerticalAlign', align }).description ??
-                    t(labelKeys[align])
-                  }
-                  onClick={() => handleAction({ type: 'cellVerticalAlign', align })}
-                >
-                  <MaterialSymbol name={icons[align]} size={16} />
-                </button>
-              );
-            })}
+            {cellChoice('vertical_align_top', t('tableAdvanced.top'), { type: 'cellVerticalAlign', align: 'top' }, tableContext?.cellVerticalAlign === 'top')}
+            {cellChoice('vertical_align_center', t('tableAdvanced.middle'), { type: 'cellVerticalAlign', align: 'center' }, tableContext?.cellVerticalAlign === 'center')}
+            {cellChoice('vertical_align_bottom', t('tableAdvanced.bottom'), { type: 'cellVerticalAlign', align: 'bottom' }, tableContext?.cellVerticalAlign === 'bottom')}
+          </div>
+
+          <div style={separatorStyles} role="separator" />
+
+          {/* Text direction */}
+          <div style={sectionLabelStyles}>{t('tableAdvanced.textDirection')}</div>
+          <div style={{ display: 'flex', gap: 4, padding: '4px 14px' }}>
+            {TEXT_DIRECTIONS.map(({ direction, icon, labelKey, values }) =>
+              cellChoice(icon, t(labelKey), { type: 'cellTextDirection', direction }, values.includes(tableContext?.cellTextDirection))
+            )}
           </div>
 
           <div style={separatorStyles} role="separator" />
