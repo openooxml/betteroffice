@@ -44,13 +44,13 @@ export async function readWorkerSection(controller: WorkerShellController, { atC
 }
 
 export async function applyWorkerProperty(controller: WorkerShellController, query: PeerlessWorkerQuery, intent: PeerlessInputIntent,
-  onError?: (error: Error) => void): Promise<boolean> {
+  onError?: (error: Error) => void, refocus = () => true): Promise<boolean> {
   try {
     const env = controller.environment();
     if (env.readOnly || (env.mode !== 'editing' && !(env.mode === 'suggesting' && intent.kind === 'setHyperlink'))) throw new Error('Document is not editable');
     const result = await controller.applyQuery(query, omitUndefined(intent));
     if (!result.ok) throw new Error(result.failure.message);
-    controller.ref.focus();
+    if (refocus()) controller.ref.focus();
     return true;
   } catch (error) { onError?.(error instanceof Error ? error : new Error(String(error))); return false; }
 }

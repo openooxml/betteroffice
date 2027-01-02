@@ -37,15 +37,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use docx_layout::display_list::{InlineSdtWidgetAttrs, StructuralRevisionKind};
 use docx_layout::label_mark::mark_label;
 use docx_layout::types::{
-    BlockId, BorderStyle, BoxEdges, CellBorderSpec, CellBorders, ChartBlock, ColumnBreakBlock,
-    ColumnLayout, FieldRun, FloatingTablePosition, HorizontalRule, HyperlinkInfo, ImageRun,
-    ImageRunPosition, LayoutBlock, LineBreakRun, ListNumPr, PageBreakBlock, PageMargins,
-    ParagraphAttrs, ParagraphBlock, ParagraphBorders, ParagraphIndent, ParagraphSpacing, Run,
-    RunFontSlots, RunFormatting, RunLanguageSlots, SdtGroup, SectionBreakBlock, SectionBreakType,
-    ShapeBlock, Size, SpacingExplicit, TabRun, TabStop, TableBlock, TableCell, TableRow, TextRun,
-    UnderlineSpec,
+    BlockId, BorderStyle, BoxEdges, CellBorderSpec, CellBorders, CellMarker, ChartBlock,
+    ColumnBreakBlock, ColumnLayout, FieldRun, FloatingTablePosition, HorizontalRule, HyperlinkInfo,
+    ImageRun, ImageRunPosition, LayoutBlock, LayoutNumber, LineBreakRun, ListNumPr, PageBreakBlock,
+    PageMargins, ParagraphAttrs, ParagraphBlock, ParagraphBorders, ParagraphIndent,
+    ParagraphSpacing, RevisionInfo, Run, RunFontSlots, RunFormatting, RunLanguageSlots, SdtGroup,
+    SectionBreakBlock, SectionBreakType, ShapeBlock, Size, SpacingExplicit, TabRun, TabStop,
+    TableBlock, TableCell, TableRow, TextRun, UnderlineSpec,
 };
 use docx_parse::{drawingml::resolve_color_value_to_hex, scalars::ColorValue};
 use serde_json::{Map as JsonMap, Value};
@@ -85,6 +86,7 @@ use revision_paint::TrackedChangeAppearance;
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderEnv {
+    #[serde(deserialize_with = "deserialize_compatibility_flags")]
     pub compatibility_flags: docx_parse::CompatibilityFlags,
     /// `w:tblCellMar` of the document's table styles that set one, by style
     /// id, for the sides a table and its cells leave unset.
@@ -251,7 +253,22 @@ pub(crate) fn parse_font_theme(value: Value) -> Result<docx_parse::Theme, serde_
     theme.font_scheme.minor_font = docx_parse::ThemeFont::empty();
     let mut theme = serde_json::to_value(theme)?;
     merge(&mut theme, value);
-    serde_json::from_value(theme)
+    docx_parse::json::read_model_tree(&theme)
+}
+
+fn deserialize_compatibility_flags<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<docx_parse::CompatibilityFlags, D::Error> {
+    let mut flags = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    if let Some(flags) = flags.as_object_mut() {
+        flags.retain(|name, value| match name.as_str() {
+            "compatibilityMode" => value
+                .as_u64()
+                .is_some_and(|mode| u8::try_from(mode).is_ok()),
+            _ => value.is_boolean(),
+        });
+    }
+    Ok(docx_parse::json::read_model_tree(&flags).unwrap_or_default())
 }
 
 fn deserialize_font_theme<'de, D>(deserializer: D) -> Result<Option<docx_parse::Theme>, D::Error>
@@ -942,7 +959,7 @@ fn push_linked_number(
     comments: &[CommentInterval],
     story_index: u32,
     pm_start: u32,
-    widget: Option<&Value>,
+    widget: Option<&InlineSdtWidgetAttrs>,
     env: &RenderEnv,
 ) -> bool {
     let mut formatting = lower_run_formatting(attributes, env);
@@ -957,7 +974,7 @@ fn push_linked_number(
         pm_end: pm_start + 1,
         inherited_hyperlink,
         hyperlink_size_inherited: false,
-        inline_sdt_widget: widget.cloned(),
+        inline_sdt_widget: widget.cloned().map(Box::new),
         atom: true,
         revision_hidden: env.revision_hidden(attributes),
     });
@@ -1136,9 +1153,7 @@ fn walk_story_chunks<T: ReadTxn>(
             .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
             .and_then(|cell| {
                 cell_paragraph
-                    .get_or_insert_with(|| {
-                        next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
-                    })
+                    .get_or_insert_with(|| next_cell_paragraph(cell, &chunks[chunk_index..], txn))
                     .as_ref()?
                     .run_attrs(cell, attributes)
             });
@@ -1165,11 +1180,7 @@ fn walk_story_chunks<T: ReadTxn>(
                     .filter(|cell| cell.story == story_id)
                     .and_then(|cell| {
                         cell_paragraph.take().unwrap_or_else(|| {
-                            cell_text::CellParagraph::new(
-                                cell,
-                                story_id,
-                                pilcrow_values(pilcrow, txn),
-                            )
+                            cell_text::CellParagraph::new(cell, pilcrow_values(pilcrow, txn))
                         })
                     })
                     .map_or_else(
@@ -1992,7 +2003,6 @@ fn walk_story_chunks<T: ReadTxn>(
                         flip_v: None,
                         rotation_bounds: None,
                         wrap_text: None,
-                        wrap_polygon: None,
                         allow_overlap: None,
                         layout_in_cell: None,
                         no_change_aspect: None,
@@ -3101,7 +3111,9 @@ fn lower_table<T: ReadTxn>(
                     default_margins,
                 )),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
-                tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
+                tracked_marker: tc_pr
+                    .get("cellMarker")
+                    .and_then(|value| cell_marker(value, env)),
                 merge_continuation: (v_merge == Some("continue")).then_some(true),
             });
             for end in column_row_ends.iter_mut().skip(column).take(colspan) {
@@ -3196,7 +3208,6 @@ fn lower_table<T: ReadTxn>(
         layout_mode: None,
         table_layout: Some(layout_mode.unwrap_or_else(|| "autofit".to_owned())),
         width_algorithm: None,
-        style_cascade: None,
         background: None,
         justification: map_string(tbl_pr, "justification"),
         bidi: (map_bool(tbl_pr, "bidi") == Some(true)).then_some(true),
@@ -3347,10 +3358,12 @@ fn automatic_text_needs_white(color: &str) -> bool {
     luminance < 0.1791
 }
 
+fn read_any<T: serde::de::DeserializeOwned>(value: &Any) -> serde_json::Result<T> {
+    serde_json::from_str(&serde_json::to_string(value)?)
+}
+
 fn any_json(value: &Any) -> Option<Value> {
-    let value: Value = serde_json::to_string(value)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())?;
+    let value: Value = read_any(value).ok()?;
     (!value.is_null()).then_some(value)
 }
 
@@ -3426,7 +3439,7 @@ fn image_outline(
     let color = values
         .get("borderColorValue")
         .and_then(any_json)
-        .and_then(|value| serde_json::from_value::<ColorValue>(value).ok())
+        .and_then(|value| docx_parse::json::read_model_tree::<ColorValue>(&value).ok())
         .and_then(|mut color| {
             color.rgb = color.rgb.take().or_else(|| {
                 color
@@ -3527,7 +3540,6 @@ fn lower_image_values(
         flip_v,
         rotation_bounds,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: map_bool(values, "noChangeAspect"),
@@ -4029,8 +4041,6 @@ fn sdt_group_from_values(values: &std::collections::HashMap<String, Any>, pos: i
         repeating_item: repeating_sdt_item(map_string(values, "rawPropertiesXml").as_deref()),
         control_id: map_number(values, "id").map(|value| value as i64),
         pos: None,
-        control_state: None,
-        properties: None,
     }
 }
 
@@ -4059,7 +4069,7 @@ fn stamp_sdt_group(blocks: &mut [LayoutBlock], group: SdtGroup) {
 fn inline_checkbox_widget(
     values: &std::collections::HashMap<String, Any>,
     pos: i64,
-) -> Option<Value> {
+) -> Option<Box<InlineSdtWidgetAttrs>> {
     if map_string(values, "sdtType").as_deref() != Some("checkbox") {
         return None;
     }
@@ -4070,24 +4080,16 @@ fn inline_checkbox_widget(
     {
         return None;
     }
-    let mut widget = JsonMap::from_iter([
-        ("kind".to_owned(), Value::String("checkbox".to_owned())),
-        ("groupId".to_owned(), Value::String(format!("sdt@{pos}"))),
-        ("pos".to_owned(), Value::from(pos)),
-    ]);
-    if let Some(value) = map_string(values, "tag") {
-        widget.insert("tag".to_owned(), Value::String(value));
-    }
-    if let Some(value) = map_string(values, "alias") {
-        widget.insert("alias".to_owned(), Value::String(value));
-    }
-    if let Some(value) = map_number(values, "id") {
-        widget.insert("controlId".to_owned(), Value::from(value as i64));
-    }
-    if let Some(value) = authored_checkbox_value(values).or_else(|| map_bool(values, "checked")) {
-        widget.insert("checked".to_owned(), Value::Bool(value));
-    }
-    Some(Value::Object(widget))
+    Some(Box::new(InlineSdtWidgetAttrs {
+        kind: "checkbox".to_owned(),
+        group_id: format!("sdt@{pos}"),
+        pos,
+        tag: map_string(values, "tag"),
+        alias: map_string(values, "alias"),
+        control_id: map_number(values, "id").map(|value| value as i64),
+        checked: authored_checkbox_value(values).or_else(|| map_bool(values, "checked")),
+        ..Default::default()
+    }))
 }
 
 fn authored_checkbox_value(values: &std::collections::HashMap<String, Any>) -> Option<bool> {
@@ -4163,7 +4165,7 @@ fn lower_inline_sdt<T: ReadTxn>(
     story_index: u32,
     paragraph_pm_start: u64,
     node_pm_start: u32,
-    inherited_widget: Option<Value>,
+    inherited_widget: Option<Box<InlineSdtWidgetAttrs>>,
     runs: &mut Vec<RawRun>,
 ) -> u32 {
     let values = shared_values(sdt, txn);
@@ -4186,7 +4188,7 @@ fn lower_inline_sdt_values(
     story_index: u32,
     paragraph_pm_start: u64,
     node_pm_start: u32,
-    inherited_widget: Option<Value>,
+    inherited_widget: Option<Box<InlineSdtWidgetAttrs>>,
     runs: &mut Vec<RawRun>,
 ) {
     let absolute_pos = paragraph_pm_start + 1 + u64::from(node_pm_start);
@@ -4287,7 +4289,7 @@ fn lower_inline_sdt_values(
                     &[],
                     story_index,
                     child_pm_start,
-                    widget.as_ref(),
+                    widget.as_deref(),
                     env,
                 );
             }
@@ -4769,7 +4771,7 @@ struct RawRun {
     pm_start: u32,
     pm_end: u32,
     /// Checkbox chrome inherited from the nearest editable inline SDT.
-    inline_sdt_widget: Option<Value>,
+    inline_sdt_widget: Option<Box<InlineSdtWidgetAttrs>>,
     /// Content of an embed rather than story text.
     atom: bool,
     /// Content the previewed revision decisions leave out of layout.
@@ -5178,7 +5180,6 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,
@@ -5706,7 +5707,6 @@ fn flush_paragraph(
 /// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
-    story_id: &str,
     chunks: &[yrs::types::text::Diff<YChange>],
     txn: &T,
 ) -> Option<cell_text::CellParagraph> {
@@ -5714,7 +5714,7 @@ fn next_cell_paragraph<T: ReadTxn>(
         Out::YMap(pilcrow) if is_pilcrow(pilcrow, txn) => Some(pilcrow_values(pilcrow, txn)),
         _ => None,
     })?;
-    cell_text::CellParagraph::new(cell, story_id, values)
+    cell_text::CellParagraph::new(cell, values)
 }
 
 pub(crate) fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
@@ -6251,10 +6251,8 @@ fn lower_run_formatting(attributes: Option<&Attrs>, env: &RenderEnv) -> RunForma
             Any::Map(map) => map.get("effects").unwrap_or(value),
             _ => value,
         };
-        if !is_nullish(effects) {
-            result.modern_effects = serde_json::to_string(effects)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok());
+        if matches!(effects, Any::Map(_)) {
+            result.modern_effects = read_any(effects).ok();
         }
     }
 
@@ -6638,7 +6636,7 @@ fn lower_paragraph_attrs(
 
     if env.tracked_change_appearance.is_word() {
         for revision in result.p_pr_ins.iter_mut().chain(result.p_pr_del.iter_mut()) {
-            revision["changeBarOnly"] = Value::Bool(true);
+            revision.change_bar_only = true;
         }
         if let Some(Any::Array(changes)) = values.get("pPrChange") {
             let mut pending = false;
@@ -7046,7 +7044,6 @@ fn lower_math_kind(
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,
@@ -7336,19 +7333,43 @@ fn paragraph_style_id(values: &BTreeMap<String, Any>) -> Option<String> {
     value_string(values.get("styleId")).or_else(|| value_string(values.get("pStyle")))
 }
 
-fn paragraph_revision_value(value: &Any, env: &RenderEnv) -> Option<Value> {
+fn paragraph_revision_value(value: &Any, env: &RenderEnv) -> Option<Box<RevisionInfo>> {
     let revision = revision_meta(value, env)?;
-    let mut object = JsonMap::new();
-    object.insert("revisionId".to_owned(), Value::from(revision.id));
-    object.insert(
-        "author".to_owned(),
-        revision.author.map(Value::from).unwrap_or(Value::Null),
-    );
-    object.insert(
-        "date".to_owned(),
-        revision.date.map(Value::from).unwrap_or(Value::Null),
-    );
-    Some(Value::Object(object))
+    Some(Box::new(RevisionInfo {
+        revision_id: Some(LayoutNumber::Float(revision.id)),
+        author: revision.author,
+        date: revision.date,
+        change_bar_only: false,
+    }))
+}
+
+/// The tracked change a cell carries. A mark without a readable revision keeps its kind.
+fn cell_marker(value: &Any, env: &RenderEnv) -> Option<Box<CellMarker>> {
+    let marker = any_map(value)?;
+    let kind = match map_string(marker, "kind")?.as_str() {
+        "ins" => StructuralRevisionKind::Ins,
+        "del" => StructuralRevisionKind::Del,
+        "merge" => StructuralRevisionKind::Merge,
+        _ => return None,
+    };
+    let info = marker.get("info");
+    let text = |key| {
+        info.and_then(any_map)
+            .and_then(|info| map_string(info, key))
+    };
+    Some(Box::new(CellMarker {
+        info: RevisionInfo {
+            revision_id: info
+                .and_then(|info| revision_meta(info, env))
+                .map(|revision| LayoutNumber::Float(revision.id)),
+            author: text("author"),
+            date: text("date"),
+            change_bar_only: false,
+        },
+        kind,
+        v_merge: map_string(marker, "vMerge"),
+        v_merge_orig: map_string(marker, "vMergeOrig"),
+    }))
 }
 
 fn resolve_paragraph_shading(value: &Any, env: &RenderEnv) -> Option<String> {
@@ -7679,6 +7700,20 @@ fn half_points_to_pixels(half_points: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_unreadable_compatibility_flag_leaves_the_others() {
+        let env: super::RenderEnv = serde_json::from_value(serde_json::json!({
+            "compatibilityFlags": {"compatibilityMode": 15, "noLeading": true, "adjustLineHeightInTable": null}
+        }))
+        .unwrap();
+        let read = docx_parse::CompatibilityFlags {
+            compatibility_mode: 15,
+            no_leading: true,
+            ..Default::default()
+        };
+        assert_eq!(env.compatibility_flags, read);
+    }
+
     #[test]
     fn a_color_outside_ascii_is_tinted_and_shaded_as_black() {
         for change in [super::apply_tint, super::apply_shade] {

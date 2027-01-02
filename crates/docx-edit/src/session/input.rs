@@ -30,12 +30,9 @@ impl EditSessionCore {
             .ok_or_else(|| EngineError::message("resident input requires a selection"))?;
         let story = selection.story.clone();
         writable_story(self.engine.doc(), &story)?;
-        let (anchor, head) = self
-            .engine
-            .doc()
-            .resolve_cached_sticky_selection(&story, &selection.anchor, &selection.head)
-            .map_err(EngineError::message)?;
-        if anchor != head {
+        let (anchor, head) = self.selection_ends(selection)?;
+        // Where a peer took out what was selected, the unit beside the caret was not.
+        if anchor != head || selection.emptied {
             return Err(EngineError::message(
                 "resident input currently requires a collapsed selection",
             ));
@@ -224,20 +221,8 @@ impl EditSessionCore {
             if !crate::engine::body_or_body_cell_story(&selection.story) {
                 None
             } else {
-                let doc = self.engine.doc();
-                let anchor = doc
-                    .cached_sticky_offset(&selection.story, &selection.anchor)
-                    .ok()
-                    .flatten();
-                let head = if selection.anchor == selection.head {
-                    anchor
-                } else {
-                    doc.cached_sticky_offset(&selection.story, &selection.head)
-                        .ok()
-                        .flatten()
-                };
-                match (anchor, head) {
-                    (Some(anchor), Some(head)) if anchor == head => {
+                match self.selection_ends(selection) {
+                    Ok((anchor, head)) if anchor == head => {
                         let loc = index_loc(self.engine.doc(), &selection.story, head)?;
                         Some((loc.para_id, loc.node_offset))
                     }
@@ -283,11 +268,7 @@ impl EditSessionCore {
             .ok_or_else(|| EngineError::message("apply_input requires a resident selection"))?;
         let story = selection.story.clone();
         writable_story(self.engine.doc(), &story)?;
-        let (anchor, head) = self
-            .engine
-            .doc()
-            .resolve_cached_sticky_selection(&story, &selection.anchor, &selection.head)
-            .map_err(EngineError::message)?;
+        let (anchor, head) = self.selection_ends(selection)?;
         if anchor != head {
             return Err(EngineError::message(
                 "apply_input currently requires a collapsed selection",
@@ -335,11 +316,7 @@ impl EditSessionCore {
             .ok_or_else(|| EngineError::message("apply_input requires a resident selection"))?;
         let story = selection.story.clone();
         writable_story(self.engine.doc(), &story)?;
-        let (anchor, head) = self
-            .engine
-            .doc()
-            .resolve_cached_sticky_selection(&story, &selection.anchor, &selection.head)
-            .map_err(EngineError::message)?;
+        let (anchor, head) = self.selection_ends(selection)?;
         if anchor != head {
             return Err(EngineError::message(
                 "apply_input currently requires a collapsed selection",

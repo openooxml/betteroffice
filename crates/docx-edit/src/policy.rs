@@ -8,6 +8,7 @@ use yrs::types::text::YChange;
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
 use crate::batch::EditFailureCode;
+use crate::content_controls::lock_state;
 use crate::ops::ChunkKind;
 use crate::{DEL, EditingDoc, INS, KIND_KEY, OpError, OpResult, map_string};
 
@@ -71,6 +72,78 @@ fn locks_content(lock: Option<&str>) -> bool {
 pub fn control_locks_contents(lock: Option<&str>, item: bool) -> Option<bool> {
     let locked = locks_content(lock);
     (locked || !item).then_some(locked)
+}
+
+/// Whether the embed `map` is a content control locked against deletion, `sdtLocked` or
+/// `sdtContentLocked` (ECMA-376 Part 1, 17.5.2.23), or holds one, however deep.
+pub(crate) fn undeletable<T: ReadTxn>(txn: &T, map: &MapRef) -> bool {
+    let mut held = Vec::new();
+    locked_against_deletion(txn, map, &mut held) || hold_undeletable(txn, held)
+}
+
+/// Whether one of `stories`, or of those that they hold, has a content control locked against
+/// deletion.
+pub(crate) fn hold_undeletable<T: ReadTxn>(txn: &T, mut stories: Vec<String>) -> bool {
+    let mut seen = HashSet::new();
+    while let Some(story) = stories.pop() {
+        let Some(text) = crate::story_text(txn, &story) else {
+            continue;
+        };
+        if !seen.insert(story) {
+            continue;
+        }
+        let locked = text
+            .diff(txn, YChange::identity)
+            .into_iter()
+            .any(|part| match part.insert {
+                Out::YMap(map) => locked_against_deletion(txn, &map, &mut stories),
+                _ => false,
+            });
+        if locked {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the embed `map` is such a control itself. The stories that it holds are added to `held`.
+fn locked_against_deletion<T: ReadTxn>(txn: &T, map: &MapRef, held: &mut Vec<String>) -> bool {
+    let locked = || lock_state(map_string(map, txn, "lock").as_deref()).1;
+    match map_string(map, txn, KIND_KEY).as_deref() {
+        Some("sdt") => {
+            locked()
+                || matches!(map.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
+        }
+        Some("blockSdt") => {
+            held.extend(map_string(map, txn, "story"));
+            locked()
+        }
+        Some("table") => {
+            if let Some(Out::Any(Any::Array(rows))) = map.get(txn, "rows") {
+                held.extend(cell_stories(&rows).map(str::to_owned));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Whether an inline control's frozen content holds a control locked against deletion.
+fn holds_locked_control(content: &Any) -> bool {
+    let Any::Array(items) = content else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let Any::Map(item) = item else {
+            return false;
+        };
+        let Some(Any::Map(payload)) = item.get("payload") else {
+            return false;
+        };
+        item.get("kind") == Some(&Any::from("sdt"))
+            && (matches!(payload.get("lock"), Some(Any::String(lock)) if lock_state(Some(lock)).1)
+                || payload.get("content").is_some_and(holds_locked_control))
+    })
 }
 
 pub(crate) struct Ownership {
@@ -169,6 +242,13 @@ impl Ownership {
         self.owners.contains_key(story)
     }
 
+    /// Whether the nearest content control around `story` locks its contents, and `None` where the
+    /// owners cannot be told.
+    pub fn locks(&self, story: &str) -> Option<bool> {
+        let chain = self.chain(story).ok()?;
+        Some(deciding(&chain).is_some_and(Owner::content_locked))
+    }
+
     /// The owners of `story`, nearest first; errors on a cycle, excessive nesting, or when
     /// more than one container references `story` or a story owning it.
     pub fn chain(&self, story: &str) -> Result<Vec<&Owner>, (EditFailureCode, String)> {
@@ -239,9 +319,7 @@ pub(crate) fn content_locked_around<T: ReadTxn>(doc: &EditingDoc, txn: &T, story
             Some((_, owner)) if owner.decides() => return owner.content_locked(),
             Some((parent, _)) => current = parent,
             None => {
-                return Ownership::build(doc, txn)
-                    .chain(current)
-                    .is_ok_and(|chain| deciding(&chain).is_some_and(Owner::content_locked));
+                return Ownership::build(doc, txn).locks(current) == Some(true);
             }
         }
     }
@@ -260,6 +338,11 @@ impl EditingDoc {
     /// [`content_locked_around`] in the committed document. Typing asks for every letter, so the
     /// answer is kept until a table, a control or a lock changes.
     pub(crate) fn contents_locked(&self, story: &str) -> bool {
+        !is_root(story) && self.contents_locked_in(&self.yrs_doc().transact(), story)
+    }
+
+    /// [`Self::contents_locked`] at the start of a change, whose transaction has written nothing.
+    pub(crate) fn contents_locked_in<T: ReadTxn>(&self, txn: &T, story: &str) -> bool {
         if is_root(story) {
             return false;
         }
@@ -274,10 +357,9 @@ impl EditingDoc {
         if let Some(locked) = locks.answers.get(story) {
             return *locked;
         }
-        let txn = self.yrs_doc().transact();
-        let locked = content_locked_around(self, &txn, story);
+        let locked = content_locked_around(self, txn, story);
         // The cells of a table share the answer, and a selection of them asks for each.
-        for cell in cells_beside(&txn, story) {
+        for cell in cells_beside(txn, story) {
             locks.answers.insert(cell, locked);
         }
         locks.answers.insert(story.to_owned(), locked);
@@ -505,6 +587,19 @@ mod tests {
             let now = content_locked_around(doc, &txn, story);
             assert_eq!(doc.contents_locked(story), now, "{case}: {story}");
         }
+    }
+
+    #[test]
+    fn an_equation_stays_out_of_locked_contents() {
+        let doc = two_controls();
+        let equation = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let equation = docx_parse::equation::Equation::parse(equation).unwrap();
+        let put = |story: &str| {
+            let range = crate::StoryRange::new(story, 0, 0);
+            doc.insert_equation(&local(), range, &equation)
+        };
+        assert!(matches!(put("body:sdt1"), Err(crate::OpError::LockedSdt)));
+        put(CELL).unwrap();
     }
 
     #[test]

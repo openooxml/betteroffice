@@ -17,9 +17,10 @@ use crate::shape::Shape;
 use crate::xml::parse_javascript_integer_prefix;
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::{S13SpliceAnchor, S13SplicedPart};
+use super::paragraph_ids::{S13SpliceAnchor, S13SplicedPart, S13StayedUnits};
 use super::paragraph_patch::NamespaceScopes;
 use super::s13::element_span;
+use super::table_splice::ChangedTables;
 use super::xml_writer::js_number;
 
 const W_NAMESPACE: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -328,6 +329,42 @@ pub(super) fn line_with_told_breaks(line: &str, (_, gone, ahead): &ToldBreaks) -
     source_with_told_breaks(line, &[(0, gone.clone(), ahead.clone())])
 }
 
+/// Gives each of the `patched` paragraphs that is written from the one in front of it, as `fronts`
+/// says, the breaks that close it in `source`, but for those `told` names as gone. One that has
+/// another break there too is written from the model.
+pub(super) fn close_with_own_breaks(
+    source: &str,
+    told: &[ToldBreaks],
+    fronts: &BTreeMap<u32, u32>,
+    patched: &mut BTreeMap<u32, String>,
+) {
+    let occurrences = paragraph_occurrences(source).unwrap_or_default();
+    for joined in fronts.keys() {
+        let Some(line) = patched.remove(joined) else {
+            continue;
+        };
+        let gone = told.iter().filter(|(at, ..)| at == joined);
+        let gone: Vec<u32> = gone.flat_map(|(_, gone, _)| gone.clone()).collect();
+        let closed = || {
+            let span = paragraph_span(source, occurrences.get(*joined as usize)?)?;
+            let (breaks, _) = breaks_of_line(&source[span])?;
+            let left = (0u32..).zip(breaks).filter(|(at, _)| !gone.contains(at));
+            let runs = left.map(|(_, of)| of.closes.then(|| break_run(of.page)));
+            let runs = runs.collect::<Option<String>>()?;
+            Some(format!("{}{runs}</w:p>", line.strip_suffix("</w:p>")?))
+        };
+        if let Some(line) = closed() {
+            patched.insert(*joined, line);
+        }
+    }
+}
+
+/// A run that holds nothing but a page break, or a column break.
+fn break_run(page: bool) -> String {
+    let kind = if page { "page" } else { "column" };
+    format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
+}
+
 /// `source` without the breaks that `told` names as gone from a paragraph, by their number in it,
 /// and with new ones in front of its content, each a page break or not. Nothing else of the
 /// paragraph changes. `None` when one does not stand where it is said to.
@@ -352,11 +389,7 @@ fn source_with_told_breaks(source: &str, told: &[ToldBreaks]) -> Option<String> 
             continue;
         }
         let at = content_start(paragraph)?;
-        let runs = ahead.iter().map(|page| {
-            let kind = if *page { "page" } else { "column" };
-            format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
-        });
-        let runs: String = runs.collect();
+        let runs: String = ahead.iter().map(|page| break_run(*page)).collect();
         let content = if at.is_empty() {
             runs
         } else {
@@ -790,6 +823,9 @@ pub(crate) fn bookmark_id(xml: &str) -> Option<String> {
 /// Counts bookmark and comment markers by kind and ID.
 fn marker_counts(xml: &str) -> Option<BTreeMap<(String, String), isize>> {
     let mut counts = BTreeMap::new();
+    if !xml.contains("bookmark") && !xml.contains("comment") {
+        return Some(counts);
+    }
     let mut reader = quick_xml::NsReader::from_reader(xml.as_bytes());
     loop {
         match reader.read_resolved_event().ok()?.1 {
@@ -813,6 +849,31 @@ fn marker_counts(xml: &str) -> Option<BTreeMap<(String, String), isize>> {
             _ => {}
         }
     }
+}
+
+/// Whether the table `written` holds every bookmark and comment marker of the one in the model,
+/// and none more often than that one and the source do. Of the comments `loose`, whose end stands
+/// between two paragraphs, the end and the reference may be missing: the model moved them in.
+pub(super) fn holds_markers(
+    source: &str,
+    written: &str,
+    model: &str,
+    loose: Option<&BTreeSet<String>>,
+) -> Option<bool> {
+    let [source, written, model] = [source, written, model].map(marker_counts);
+    let (source, written, model) = (source?, written?, model?);
+    let count = |markers: &BTreeMap<_, isize>, marker| markers.get(marker).copied().unwrap_or(0);
+    let moved = |(name, id): &(String, String)| {
+        matches!(name.as_str(), "w:commentRangeEnd" | "w:commentReference")
+            && loose.is_some_and(|loose| loose.contains(id))
+    };
+    let held = (model.iter()).all(|(marker, wanted)| {
+        let kept = count(&written, marker);
+        kept >= *wanted || moved(marker) && kept >= count(&source, marker)
+    });
+    let single = (written.iter())
+        .all(|(marker, held)| *held <= count(&source, marker).max(count(&model, marker)));
+    Some(held && single)
 }
 
 fn subtract(
@@ -988,9 +1049,16 @@ struct Edges<'s> {
     field_after: bool,
 }
 
+/// Whether a paragraph can go right in front of another, as the first part of one that holds a
+/// section's end does. With several people in the document the part is written whole instead.
+fn splits_section_ends() -> bool {
+    crate::xml::reads_fields_in_changes()
+}
+
 impl Edges<'_> {
     /// Whether a paragraph goes in at `anchor` exactly where the model has it: with only a
-    /// paragraph, a table, the section or the edge of its story or cell on the far side.
+    /// paragraph, a table, the section or the edge of its story or cell on the far side, or a
+    /// bookmark's tag in front of the first part of a line that holds a section's end.
     fn admit(&self, anchor: S13SpliceAnchor) -> bool {
         match anchor {
             S13SpliceAnchor::After(_) if self.field_after => false,
@@ -1000,8 +1068,14 @@ impl Edges<'_> {
                 None => false,
             },
             S13SpliceAnchor::Before(_) => match self.before {
-                Some((name, false)) => PARENTS.contains(&name),
-                Some((name, true)) => name == "w:tcPr",
+                Some((name, false)) => {
+                    PARENTS.contains(&name)
+                        || (splits_section_ends()
+                            && matches!(name, "w:bookmarkStart" | "w:bookmarkEnd"))
+                }
+                Some((name, true)) => {
+                    name == "w:tcPr" || (splits_section_ends() && matches!(name, "w:p" | "w:tbl"))
+                }
                 None => false,
             },
         }
@@ -1163,6 +1237,9 @@ pub(crate) fn reported_anywhere(name: &str) -> bool {
 
 /// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
 pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
+    if source == written {
+        return Vec::new();
+    }
     let counts = |xml: &str| {
         let mut counts = [0u32; STRUCTURE.len()];
         for tag in tags(xml).unwrap_or_default() {
@@ -1269,6 +1346,23 @@ pub(crate) fn dropped_from_story(source: &str, written: &str) -> Vec<String> {
         })
         .map(|(name, _)| name.to_owned())
         .collect()
+}
+
+/// The [`dropped_structure`] of a part or paragraph that a session save writes from the model, and
+/// its [`dropped_passage_marks`].
+pub(crate) fn dropped_from_model(source: &str, written: &str) -> Vec<&'static str> {
+    let mut dropped = dropped_structure(source, written);
+    dropped.extend(dropped_passage_marks(source, written));
+    dropped
+}
+
+/// The marks of passages that only some may edit of which `written` holds fewer than `source`.
+pub(crate) fn dropped_passage_marks(source: &str, written: &str) -> Vec<&'static str> {
+    const MARKS: [&str; 2] = ["w:permStart", "w:permEnd"];
+    if source == written || !MARKS.iter().any(|mark| source.contains(mark)) {
+        return Vec::new();
+    }
+    dropped_from_paragraph(&MARKS, source, written)
 }
 
 /// The `names` of elements a paragraph of such a part holds fewer of than its `source`.
@@ -1544,18 +1638,24 @@ impl<'a> Fragment<'a> {
         names
     }
 
-    /// The bytes of each run of the fragment, in document order and at any depth, that holds a
-    /// note reference tag, with the names of the elements that enclose it.
-    fn note_reference_runs(&self) -> Vec<(Vec<&'a str>, &'a str)> {
-        let xml = self.xml;
+    /// Each run of the fragment, in document order and at any depth, that holds a note reference
+    /// tag.
+    fn note_reference_runs(&self) -> Vec<usize> {
         let holders = self.reference_holders();
         (0..self.elements.len())
             .filter(|index| holders[*index] && self.tag(*index).name == "w:r")
-            .map(|index| {
-                let bytes = &xml[self.elements[index].range.clone()];
-                (self.enclosing_names(index), bytes)
-            })
             .collect()
+    }
+
+    /// Whether the run `written_run` of `written` is the run `run` of this fragment with all of its
+    /// properties, and maybe more.
+    fn keeps_formatting(&self, run: usize, written: &Self, written_run: usize) -> bool {
+        let own = self.reference_run(run, true);
+        let rewritten = written.reference_run(written_run, true);
+        own.zip(rewritten)
+            .is_some_and(|((own, note), (now, same))| {
+                note == same && own.iter().all(|property| now.contains(property))
+            })
     }
 
     /// Whether the run `run` holds one note reference tag and otherwise only `w:rPr` and
@@ -1580,11 +1680,18 @@ impl<'a> Fragment<'a> {
 }
 
 /// Whether the runs of `written` that hold a note reference tag have, in document order, the
-/// bytes and the enclosing element names of those of `source`.
+/// enclosing element names of those of `source` and their bytes, or more formatting than they had.
 fn keeps_reference_runs(source: &str, written: &str) -> Option<bool> {
     let source = Fragment::new(source, tags(source)?)?;
     let written = Fragment::new(written, tags(written)?)?;
-    Some(source.note_reference_runs() == written.note_reference_runs())
+    let (runs, written_runs) = (source.note_reference_runs(), written.note_reference_runs());
+    let kept = |(&run, &written_run): (&usize, &usize)| {
+        let bytes = &source.xml[source.elements[run].range.clone()];
+        let same = bytes == &written.xml[written.elements[written_run].range.clone()];
+        source.enclosing_names(run) == written.enclosing_names(written_run)
+            && (same || source.keeps_formatting(run, &written, written_run))
+    };
+    Some(runs.len() == written_runs.len() && runs.iter().zip(&written_runs).all(kept))
 }
 
 /// The number of `w:ins` and of `w:del` elements the paragraph `written` would hold if each note
@@ -1671,27 +1778,36 @@ fn base_dropped_revisions(source: &str, written: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the element `counterpart` of `written` holds the runs of the element `element` of
-/// `source`, with or without their `w:rStyle`.
-fn same_reference_runs<'a>(
+/// Whether somebody formatted a reference in the element `counterpart` of `written`, which holds
+/// the runs of the element `element` of `source`, with or without their `w:rStyle`; `None` where
+/// it does not hold them, or one of them has less formatting.
+fn formats_references<'a>(
     source: &Fragment<'a>,
     element: usize,
     written: &Fragment<'a>,
     counterpart: usize,
-) -> bool {
+) -> Option<bool> {
     let runs = &source.elements[element].children;
     let written_runs = &written.elements[counterpart].children;
-    runs.len() == written_runs.len()
-        && runs.iter().zip(written_runs).all(|(&run, &written_run)| {
-            let rewritten = written.reference_run(written_run, true);
-            rewritten.is_some()
-                && (rewritten == source.reference_run(run, false)
-                    || rewritten == source.reference_run(run, true))
-        })
+    (runs.len() == written_runs.len()).then_some(())?;
+    let mut formats = false;
+    for (&run, &written_run) in runs.iter().zip(written_runs) {
+        let rewritten = written.reference_run(written_run, true);
+        rewritten.is_some().then_some(())?;
+        if rewritten != source.reference_run(run, false)
+            && rewritten != source.reference_run(run, true)
+        {
+            let kept = source.keeps_formatting(run, written, written_run);
+            kept.then_some(())?;
+            formats = true;
+        }
+    }
+    Some(formats)
 }
 
 /// The byte range in `written` of the counterpart of each of `revisions`, with the byte range in
-/// `source` that replaces it, ordered by position in `written`; `None` unless each revision is a
+/// `source` that replaces it, ordered by position in `written`, without those somebody formatted a
+/// reference in; `None` unless each revision is a
 /// child of the paragraph with a `w:id` no other of `revisions` of its name shares, and `written`
 /// holds exactly one element of its name and `w:id`, a child of the paragraph holding the same
 /// runs.
@@ -1727,11 +1843,11 @@ fn restorations(
         let (Some(counterpart), None) = (counterparts.next(), counterparts.next()) else {
             return None;
         };
-        if written.tag(counterpart).empty
-            || written_children.binary_search(&counterpart).is_err()
-            || !same_reference_runs(&source, element, &written, counterpart)
-        {
+        if written.tag(counterpart).empty || written_children.binary_search(&counterpart).is_err() {
             return None;
+        }
+        if formats_references(&source, element, &written, counterpart)? {
+            continue;
         }
         replacements.push((
             written.elements[counterpart].range.clone(),
@@ -1928,6 +2044,70 @@ fn keeps_ranges(source: &str, written: &str) -> Option<bool> {
         Some((ranges.unpaired, ranges.all))
     }
     Some(unwrapped(source)? && unwrapped(written)? && crossing(source)? == crossing(written)?)
+}
+
+/// How many fields that start before `xml` end or separate in it, and how many it leaves open.
+pub(super) fn crossing_fields(xml: &str) -> Option<[usize; 3]> {
+    crossing_fields_of(xml, &tags(xml)?)
+}
+
+fn crossing_fields_of(xml: &str, tags: &[Tag<'_>]) -> Option<[usize; 3]> {
+    let [mut ends, mut separators, mut open] = [0; 3];
+    for tag in tags
+        .iter()
+        .filter(|tag| !tag.end && local_name(tag.name) == "fldChar")
+    {
+        match unescaped(xml, attribute(tag, "w:fldCharType")?)?.as_str() {
+            "begin" => open += 1,
+            "end" if open > 0 => open -= 1,
+            "end" => ends += 1,
+            _ => separators += usize::from(open == 0),
+        }
+    }
+    Some([ends, separators, open])
+}
+
+/// Whether writing the table `source` as `written`, empty when it is deleted, leaves the markup
+/// around it whole: both hold the same moves and the same ends of fields and ranges whose other
+/// end lies outside the table.
+pub(super) fn keeps_table_ranges(source: &str, written: &str) -> Option<bool> {
+    fn read(xml: &str) -> Option<([usize; 3], Ends<'_>, usize)> {
+        let tags = tags(xml)?;
+        let moves = tags.iter().filter(|tag| {
+            let local = local_name(tag.name);
+            !tag.end && (local.starts_with("move") || local.starts_with("customXmlMove"))
+        });
+        let moves = moves.count();
+        let mut ends = ranges_of(xml, &tags)?.unpaired;
+        ends.retain(|(kind, _, _), _| !matches!(*kind, "spell" | "gram"));
+        Some((crossing_fields_of(xml, &tags)?, ends, moves))
+    }
+    Some(read(source)? == read(written)?)
+}
+
+/// The permission markers that take the place of the deleted `table`: those whose other end lies
+/// outside it. `None` when it holds other markup that reaches out of it.
+pub(super) fn deleted_table(table: &str) -> Option<String> {
+    let unpaired = ranges(table)?.unpaired;
+    let mut left = String::new();
+    for tag in tags(table)?.iter().filter(|tag| !tag.end) {
+        let opens = match local_name(tag.name) {
+            "permStart" => true,
+            "permEnd" => false,
+            _ => continue,
+        };
+        let id = unescaped(table, attribute(tag, "w:id")?)?;
+        if unpaired.contains_key(&("perm", id, opens)) {
+            tag.empty.then_some(())?;
+            left.push_str(&table[tag.range.clone()]);
+        }
+    }
+    keeps_table_ranges(table, &left)?.then_some(left)
+}
+
+/// Whether every permission range with an end in `paragraphs` has its other end there too.
+pub(super) fn holds_whole_permissions(paragraphs: &str) -> bool {
+    ranges(paragraphs).is_some_and(|ranges| ranges.unpaired.keys().all(|end| end.0 != "perm"))
 }
 
 /// `xml` without its field characters. `None` with one that holds data, unless `data` allows it:
@@ -2315,11 +2495,16 @@ fn unpaired(xml: &str) -> Option<Ends<'_>> {
 }
 
 fn ranges(xml: &str) -> Option<Ranges<'_>> {
+    ranges_of(xml, &tags(xml)?)
+}
+
+/// [`ranges`] of `xml`, whose tags are `tags`.
+fn ranges_of<'a>(xml: &'a str, tags: &[Tag<'a>]) -> Option<Ranges<'a>> {
     let mut open: HashMap<(&str, String), usize> = HashMap::new();
     let mut ends = Ends::new();
     let mut all = Ends::new();
     let mut field_or_move = false;
-    for tag in tags(xml)? {
+    for tag in tags {
         if tag.end {
             continue;
         }
@@ -2331,7 +2516,7 @@ fn ranges(xml: &str) -> Option<Ranges<'_>> {
             field_or_move = true;
         }
         let (kind, id, opens) = if local == "proofErr" {
-            let (kind, opens) = match &*unescaped(xml, attribute(&tag, "w:type")?)? {
+            let (kind, opens) = match &*unescaped(xml, attribute(tag, "w:type")?)? {
                 "spellStart" => ("spell", true),
                 "spellEnd" => ("spell", false),
                 "gramStart" => ("gram", true),
@@ -2354,7 +2539,7 @@ fn ranges(xml: &str) -> Option<Ranges<'_>> {
                     _ => continue,
                 },
             };
-            (kind, unescaped(xml, attribute(&tag, "w:id")?)?, opens)
+            (kind, unescaped(xml, attribute(tag, "w:id")?)?, opens)
         };
         *all.entry((kind, id.clone(), opens)).or_insert(0) += 1;
         let count = open.entry((kind, id.clone())).or_insert(0);
@@ -3231,24 +3416,32 @@ fn row_edits<'a>(
     recorded: &RecordedParagraphs,
     inserted: &[(S13SpliceAnchor, &str)],
     removed: &BTreeSet<u32>,
-    patches: &[super::paragraph_ids::S13TablePatch],
+    excluded: &[(Range<usize>, Option<Range<usize>>)],
 ) -> Option<RowEdits<'a>> {
     if inserted.is_empty() && removed.is_empty() {
         return Some(RowEdits::default());
     }
     let mut source_rows = row_spans(source)?;
     let mut target_rows = row_spans(serialized)?;
-    let excluded = super::table_splice::patch_spans(source, serialized, recorded, patches)?;
     source_rows.retain(|row| {
         !excluded
             .iter()
             .any(|(span, _)| span.contains(&row.span.start))
     });
     target_rows.retain(|row| {
-        !excluded
-            .iter()
-            .any(|(_, span)| span.contains(&row.span.start))
+        !excluded.iter().any(|(_, span)| {
+            span.as_ref()
+                .is_some_and(|span| span.contains(&row.span.start))
+        })
     });
+    // A deleted table leaves the ones behind it with other numbers.
+    for rows in [&mut source_rows, &mut target_rows] {
+        let mut numbers = BTreeMap::new();
+        for row in rows {
+            let next = numbers.len();
+            row.table = *numbers.entry(row.table).or_insert(next);
+        }
+    }
     let mut edits = RowEdits::default();
     if source_rows.is_empty() {
         return Some(edits);
@@ -3781,11 +3974,73 @@ fn keeps_unusual_spots(
     patched: &BTreeMap<u32, String>,
 ) -> bool {
     let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
-    !patched.keys().any(|ordinal| spots.needs_model(*ordinal))
+    // A paragraph joined with the one behind it is written there, from its own source, and what
+    // stands beside it stays where it is.
+    let fronts = fronts(part);
+    let joined: BTreeSet<&u32> = fronts.values().collect();
+    let removed = part.removed.iter().filter(|at| !joined.contains(at));
+    let source = |at: &u32| fronts.get(at).copied().unwrap_or(*at);
+    let copied = part.paragraph_patches.iter();
+    let copied = copied.filter(|patch| patch.takes_front_as_it_is());
+    let copied: BTreeSet<u32> = copied.map(|patch| patch.ordinal).collect();
+    let mut edited = patched.keys().filter(|at| !copied.contains(at));
+    !edited.any(|at| spots.needs_model(source(at)))
         && spots.admits(
-            anchors.chain(part.removed.iter().copied()),
-            !part.table_patches.is_empty(),
+            anchors.chain(removed.copied()),
+            part.table_patches.iter().any(|table| !table.row_plan),
         )
+}
+
+/// The source paragraphs that hold nothing of another one, and of which nothing went to another one.
+fn own_lines(part: &S13SplicedPart) -> BTreeMap<u32, &S13StayedUnits> {
+    let alone = part.stayed.iter().filter(|line| line.alone());
+    alone.map(|line| (line.ordinal, line)).collect()
+}
+
+/// Whether beside a table written anew a line may keep what was deleted from it, or markup of a
+/// line that went. Where that can be, the part is written whole.
+fn lines_keep_lost(
+    source: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+    written: &HashMap<u32, String>,
+    [changed, removed]: [&BTreeSet<u32>; 2],
+    inserted: &[(S13SpliceAnchor, &str)],
+) -> bool {
+    let was = |ordinal| &source[Range::clone(&spans[ordinal])];
+    let unread = |xml: &str| xml.contains("<w:smartTag") || xml.contains("<w:customXml");
+    changed.iter().chain(removed).any(|at| holds_break(was(at)))
+        || (changed.iter().filter_map(|at| written.get(at))).any(|xml| holds_break(xml))
+        || inserted.iter().any(|(_, xml)| holds_break(xml))
+        || !removed.is_empty() && changed.iter().any(|at| unread(was(at)))
+}
+
+/// Whether the model writes the bookmark and comment marks that stand between the paragraphs of
+/// `source`, and no others there.
+fn marks_agree_between(
+    source: &str,
+    serialized: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+    written: &HashMap<u32, String>,
+    inserted: &[(S13SpliceAnchor, &str)],
+) -> Option<bool> {
+    let mut outside_source = marker_counts(source)?;
+    let mut outside_written = marker_counts(serialized)?;
+    let mut end = 0;
+    for (ordinal, span) in spans {
+        ooxml_opc::progress::tick();
+        if span.start < end {
+            return None;
+        }
+        end = span.end;
+        subtract(&mut outside_source, marker_counts(&source[span.clone()])?);
+        if let Some(xml) = written.get(ordinal) {
+            subtract(&mut outside_written, marker_counts(xml)?);
+        }
+    }
+    for (_, xml) in inserted {
+        subtract(&mut outside_written, marker_counts(xml)?);
+    }
+    Some(outside_source == outside_written)
 }
 
 fn splice_story_part_inner(
@@ -3845,14 +4100,9 @@ fn splice_story_part_inner(
         return None;
     }
     let occurrences = paragraph_occurrences(source)?;
-    let rows = row_edits(
-        source,
-        serialized,
-        recorded,
-        &inserted,
-        &removed,
-        &part.table_patches,
-    )?;
+    let tables = ChangedTables::read(source, serialized, recorded, &part.table_patches)?;
+    let excluded = tables.spans();
+    let rows = row_edits(source, serialized, recorded, &inserted, &removed, &excluded)?;
     let mut spans = BTreeMap::new();
     for &ordinal in written.keys().chain(&removed) {
         let occurrence = occurrences
@@ -3860,24 +4110,12 @@ fn splice_story_part_inner(
             .filter(|occurrence| occurrence.ordinal == ordinal)?;
         spans.insert(ordinal, paragraph_span(source, occurrence)?);
     }
-    let mut outside_source = marker_counts(source)?;
-    let mut outside_written = marker_counts(serialized)?;
-    let mut end = 0;
-    for (ordinal, span) in &spans {
-        ooxml_opc::progress::tick();
-        if span.start < end {
-            return None;
-        }
-        end = span.end;
-        subtract(&mut outside_source, marker_counts(&source[span.clone()])?);
-        if let Some(xml) = written.get(ordinal) {
-            subtract(&mut outside_written, marker_counts(xml)?);
-        }
+    let anew = part.table_patches.iter().any(|table| table.whole);
+    let whole = anew || !super::table_splice::only_rows_change(&tables);
+    if whole && lines_keep_lost(source, &spans, written, [&changed, &removed], &inserted) {
+        return None;
     }
-    for (_, xml) in &inserted {
-        subtract(&mut outside_written, marker_counts(xml)?);
-    }
-    if outside_source != outside_written {
+    if !marks_agree_between(source, serialized, &spans, written, &inserted)? {
         return None;
     }
     let mut replaced = BTreeSet::new();
@@ -3920,9 +4158,11 @@ fn splice_story_part_inner(
             replaced.insert(ordinal);
         }
     }
+    let restructured = super::table_splice::restructured(&tables);
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let formatting_alone = format_only_part(part);
     let mut restorations = HashMap::new();
+    let mut unformatted = false;
     replaced.retain(|ordinal| {
         let edited = format_only.contains(ordinal);
         if !edited && (!formatting_alone || changed.contains(ordinal)) {
@@ -3937,6 +4177,7 @@ fn splice_story_part_inner(
                 edited
             }
             Err(dropped) => {
+                unformatted |= edited;
                 if edited {
                     options
                         .replace_reasons
@@ -3946,6 +4187,9 @@ fn splice_story_part_inner(
             }
         }
     });
+    if whole && unformatted {
+        return None;
+    }
     if !restorations.is_empty() {
         recording.to_mut().written.extend(restorations);
     }
@@ -3970,7 +4214,37 @@ fn splice_story_part_inner(
     let refused: BTreeSet<u32> = (part.legacy_paragraphs.iter().map(|entry| entry.ordinal))
         .chain(part.paragraph_patches.iter().map(|entry| entry.ordinal))
         .collect();
+    // A line that holds other field characters than its source does, those of the removed one it
+    // begins with.
+    let took_over = |joined: &u32, front: &u32| {
+        let held = [front, joined].map(|ordinal| Some(&source[spans.get(ordinal)?.clone()]));
+        let ([Some(front), Some(own)], Some(xml)) = (held, written.get(joined)) else {
+            return false;
+        };
+        !keeps_field_characters(own, xml) && keeps_field_characters(&[front, own].concat(), xml)
+    };
+    let fronts: BTreeMap<u32, u32> = (recorded.fronts.iter())
+        .filter(|(joined, front)| took_over(joined, front))
+        .map(|(&joined, &front)| (front, joined))
+        .collect();
+    let goes_alone = |ordinal: &u32| {
+        let paragraph = &source[spans[ordinal].clone()];
+        if recorded.moved_field_ends.contains(ordinal) || fronts.contains_key(ordinal) {
+            simple(&without_field_characters(paragraph, false, false)?)
+        } else if options.field_data {
+            let data = !paragraph.contains("fldData");
+            simple(&without_field_characters(paragraph, true, data)?)
+        } else {
+            simple(paragraph)
+        }
+    };
+    // Whether each line that goes with a table or comes with it could be written alone too.
+    let mut lines_alone = true;
     for ordinal in replaced.iter().chain(&removed) {
+        if removed.contains(ordinal) && restructured.holds(*ordinal) {
+            lines_alone &= goes_alone(ordinal).unwrap_or(false) && replaceable(ordinal);
+            continue;
+        }
         let paragraph = &source[spans[ordinal].clone()];
         let admitted = match written.get(ordinal) {
             Some(xml) => {
@@ -3978,6 +4252,7 @@ fn splice_story_part_inner(
                     && changed.contains(ordinal)
                     && !patched.contains_key(ordinal);
                 if recorded.carried_field_ends.contains(ordinal)
+                    || fronts.values().any(|joined| joined == ordinal)
                     || (recorded.paired_fields.contains(ordinal)
                         && keeps_field_characters(paragraph, xml))
                 {
@@ -3992,14 +4267,7 @@ fn splice_story_part_inner(
                     keeps_ranges(paragraph, xml)?
                 }
             }
-            None if recorded.moved_field_ends.contains(ordinal) => {
-                simple(&without_field_characters(paragraph, false, false)?)?
-            }
-            None if options.field_data => {
-                let data = !paragraph.contains("fldData");
-                simple(&without_field_characters(paragraph, true, data)?)?
-            }
-            None => simple(paragraph)?,
+            None => goes_alone(ordinal)?,
         };
         if !replaceable(ordinal) || !admitted {
             return None;
@@ -4009,16 +4277,28 @@ fn splice_story_part_inner(
         if rows.inserted.contains(&at) {
             continue;
         }
-        if !in_story(&anchor.ordinal())
-            || !layout
-                .edges
-                .get(&anchor.ordinal())
-                .is_some_and(|edges| edges.admit(*anchor))
-            || !simple(xml)?
-        {
+        let alone = in_story(&anchor.ordinal())
+            && (layout.edges.get(&anchor.ordinal())).is_some_and(|edges| edges.admit(*anchor))
+            && simple(xml).unwrap_or(false);
+        if restructured.inserted.contains(&at) {
+            lines_alone &= alone;
+        } else if !alone {
             return None;
         }
     }
+    // Rows that cannot be placed without a plan for their table have the whole text written, with
+    // the markers of the written and removed lines alone, or none beside new sections.
+    let rows_alone =
+        !part.table_patches.is_empty() && part.table_patches.iter().all(|table| table.row_plan);
+    let short = rows_alone
+        && lines_alone
+        && row_edits(source, serialized, recorded, &inserted, &removed, &[]).is_some();
+    let row_plan = rows_alone && (!options.sections || short);
+    let lost = if row_plan && !short {
+        super::permissions::outside(source, &spans)?
+    } else {
+        BTreeSet::new()
+    };
     let changed_ranges = ranged
         .iter()
         .map(|ordinal| {
@@ -4089,19 +4369,19 @@ fn splice_story_part_inner(
         }
         Cow::Owned(patched)
     };
-    let occurrences = match &source {
-        Cow::Borrowed(_) => occurrences,
-        Cow::Owned(patched) => paragraph_occurrences(patched)?,
+    // The root may have taken a namespace in, and lines their ids: all behind them moved.
+    let as_read = matches!((&rooted, &source), (Cow::Borrowed(_), Cow::Borrowed(_)));
+    let (occurrences, tables, rows) = if as_read {
+        (occurrences, tables, rows)
+    } else {
+        let tables = ChangedTables::read(&source, serialized, recorded, &part.table_patches)?;
+        let excluded = tables.spans();
+        let rows = row_edits(
+            &source, serialized, recorded, &inserted, &removed, &excluded,
+        )?;
+        (paragraph_occurrences(&source)?, tables, rows)
     };
     let span = |ordinal: u32| paragraph_span(&source, occurrences.get(ordinal as usize)?);
-    let rows = row_edits(
-        &source,
-        serialized,
-        recorded,
-        &inserted,
-        &removed,
-        &part.table_patches,
-    )?;
     let rendered = if part.table_patches.is_empty() {
         BTreeMap::new()
     } else {
@@ -4120,21 +4400,17 @@ fn splice_story_part_inner(
             })
             .collect::<Option<BTreeMap<_, _>>>()?
     };
+    let beside_lines = tables.permissions_beside_lines();
+    let merged = tables.merged_rows();
     let tables = super::table_splice::patch_tables(
-        &source,
-        serialized,
-        recorded,
-        &part.table_patches,
+        &tables,
         &rendered,
+        &removed,
+        beside_lines.as_ref(),
+        None,
     )?;
     if !rows.inserted.is_disjoint(&tables.inserted) {
         return None;
-    }
-    for (_, _, xml) in &tables.edits {
-        let prefixes = required_prefixes(xml)?;
-        if !root_binds(&source, serialized, &prefixes, false)? {
-            return None;
-        }
     }
     let mut edits: Vec<(Range<usize>, u8, String)> = rows
         .edits
@@ -4156,7 +4432,8 @@ fn splice_story_part_inner(
         let range = span(ordinal)?;
         let patched =
             changed_comment_ranges(&source[range.clone()], &written[&ordinal], &unloaded)?;
-        edits.push((range, 0, patched));
+        let rank = if splits_section_ends() { 2 } else { 0 };
+        edits.push((range, rank, patched));
     }
     let structural = rows.inserted.union(&tables.inserted).copied().collect();
     let offsets = insertion_offsets(
@@ -4188,6 +4465,45 @@ fn splice_story_part_inner(
     let output = fragments.concat();
     if !recorded.moved_field_ends.is_empty() && !keeps_field_characters(&source, &output) {
         return None;
+    }
+    let page_breaks = |xml: &str| marks(xml).map(|marks| (marks.page_breaks, marks.column_breaks));
+    let breaks = holds_break(&output) || holds_break(serialized);
+    if whole && breaks && page_breaks(&output)? != page_breaks(serialized)? {
+        return None;
+    }
+    let mut output = output;
+    // The marks of joined lines are placed first, as what is judged here has to stay out.
+    if !part.table_patches.is_empty() {
+        let joined = super::permissions::marks_at_joints(&source, part, recorded, &output);
+        output = joined.unwrap_or(output);
+    }
+    if !part.table_patches.is_empty() && super::permissions::has_markers(&output) {
+        // These are written short, or with their marks, without a plan for the table too.
+        let placed = !whole && lines_alone || row_plan;
+        let own = own_lines(part);
+        let opened =
+            super::permissions::opened(&source, &output, recorded, placed, &own, &merged, &lost);
+        let mut opened = match opened {
+            Some(opened) => opened,
+            // Without the plan for the tables the same text is written, with all its markers. One that
+            // stands beside a line may take in what was joined to that line.
+            None if short => {
+                let beside = super::permissions::beside_lines(&source)?;
+                let mut opened = super::permissions::for_columns(&output)?;
+                opened.retain(|id| beside.contains(id));
+                opened
+            }
+            None if placed => {
+                let mut opened = super::permissions::for_columns(&output)?;
+                opened.extend(lost);
+                opened
+            }
+            None => return None,
+        };
+        if !anew {
+            opened.extend(beside_lines.unwrap_or_default());
+        }
+        output = super::permissions::without(&output, &opened)?;
     }
     options.replace_reasons.extend(tables.reasons);
     if expanded
@@ -4341,12 +4657,13 @@ fn splice_fragments<'a>(
     Some(fragments)
 }
 
-struct XmlPositions<'a> {
-    elements: Vec<(&'a str, Range<usize>, Option<usize>)>,
-    paragraphs: Vec<usize>,
+pub(super) struct XmlPositions<'a> {
+    /// Name, span and parent of each element, in document order.
+    pub(super) elements: Vec<(&'a str, Range<usize>, Option<usize>)>,
+    pub(super) paragraphs: Vec<usize>,
 }
 
-fn xml_positions(xml: &str) -> Option<XmlPositions<'_>> {
+pub(super) fn xml_positions(xml: &str) -> Option<XmlPositions<'_>> {
     let mut positions = XmlPositions {
         elements: Vec::new(),
         paragraphs: Vec::new(),
@@ -4495,6 +4812,15 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
+/// By each paragraph of `part` joined with removed ones in front of it, the one it begins with.
+pub(super) fn fronts(part: &S13SplicedPart) -> BTreeMap<u32, u32> {
+    let patched = (part.paragraph_patches.iter()).map(|patch| (patch.ordinal, patch.front));
+    let written = (part.legacy_paragraphs.iter()).map(|line| (line.ordinal, line.front));
+    (patched.chain(written))
+        .filter_map(|(joined, front)| Some((joined, front?)))
+        .collect()
+}
+
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
 /// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
@@ -4541,13 +4867,14 @@ pub(crate) fn replace_story_part(
     {
         return None;
     }
+    let patches = if inserted.is_empty() && removed.is_empty() {
+        &[][..]
+    } else {
+        &part.table_patches
+    };
+    let excluded = ChangedTables::read(&source, serialized, recorded, patches)?.spans();
     let rows = row_edits(
-        &source,
-        serialized,
-        recorded,
-        &inserted,
-        &removed,
-        &part.table_patches,
+        &source, serialized, recorded, &inserted, &removed, &excluded,
     )?;
     let scopes = NamespaceScopes::new(&source);
     let mut edits = Vec::new();
@@ -4670,9 +4997,21 @@ pub(crate) fn replace_story_part(
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
     }
+    let mut together = Vec::new();
+    for (&joined, &front) in &recorded.fronts {
+        let (front, joined) = (span(front)?, span(joined)?);
+        let both = [&source[front.clone()], &source[joined.clone()]].concat();
+        if (edits.iter())
+            .any(|(range, _, xml)| *range == joined && keeps_field_characters(&both, xml))
+        {
+            together.extend([front, joined]);
+        }
+    }
     let changed_boundaries: Vec<_> = edits
         .iter()
-        .filter(|(range, _, xml)| !keeps_field_characters(&source[range.clone()], xml))
+        .filter(|(range, _, xml)| {
+            !together.contains(range) && !keeps_field_characters(&source[range.clone()], xml)
+        })
         .map(|(range, _, _)| range)
         .collect();
     if !changed_boundaries.is_empty()
@@ -4722,7 +5061,6 @@ pub(crate) fn splice_source_direct(
 ) -> Option<String> {
     if recorded.conflict
         || !part.replaced.is_empty()
-        || !part.table_patches.is_empty()
         || recorded.written.len() != part.paragraphs.len()
         || part
             .paragraphs
@@ -4802,21 +5140,48 @@ pub(crate) fn splice_source_direct(
             .get(ordinal)
             .is_some_and(|parent| PARENTS.contains(parent))
     };
-    if removed.iter().any(|ordinal| !in_story(ordinal)) {
-        return None;
+    let tables = ChangedTables::read(source, serialized, recorded, &part.table_patches)?;
+    let rows = row_edits(
+        source,
+        serialized,
+        recorded,
+        &inserted,
+        &removed,
+        &tables.spans(),
+    )?;
+    let restructured = !part.table_patches.is_empty() || !rows.edits.is_empty();
+    let (mut anew, mut loose) = (false, BTreeSet::new());
+    if restructured {
+        // Any other reason to refuse a changed table alone holds here as well. Which words a passage
+        // only some may edit holds beside a row changed without a plan for its table is not known.
+        anew = part.table_patches.iter().any(|table| table.whole)
+            || !super::table_splice::only_rows_change(&tables);
+        let written = &recorded.written;
+        if marks_agree_between(source, serialized, &spans, written, &inserted)?
+            || anew && lines_keep_lost(source, &spans, written, [&changed, &removed], &inserted)
+            || part.table_patches.iter().all(|table| table.row_plan)
+                && super::permissions::has_markers(source)
+        {
+            return None;
+        }
+        loose = loose_comment_ends(source, &spans)?;
     }
+    let cells = super::table_splice::restructured(&tables);
     for ordinal in &removed {
-        if layout.parents.get(ordinal).copied() == Some("w:tc")
+        if rows.removed.contains(ordinal) || cells.holds(*ordinal) {
+            continue;
+        }
+        if !in_story(ordinal)
+            || layout.parents.get(ordinal).copied() == Some("w:tc")
             || !simple(&source[spans[ordinal].clone()])?
         {
             return None;
         }
     }
-    let rows = row_edits(source, serialized, recorded, &inserted, &removed, &[])?;
-    if !rows.edits.is_empty() {
-        return None;
-    }
-    for (anchor, xml) in &inserted {
+    for (at, (anchor, xml)) in inserted.iter().enumerate() {
+        if rows.inserted.contains(&at) || cells.inserted.contains(&at) {
+            continue;
+        }
         let ordinal = anchor.ordinal();
         if !in_story(&ordinal) || !simple(xml)? {
             return None;
@@ -4870,12 +5235,13 @@ pub(crate) fn splice_source_direct(
     let occurrences = paragraph_occurrences(&source)?;
     let span = |ordinal: u32| paragraph_span(&source, occurrences.get(ordinal as usize)?);
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
-    let mut edits: Vec<(Range<usize>, u8, String)> = Vec::new();
+    let mut edited: Vec<(u32, String)> = Vec::new();
     for &ordinal in &changed {
         let candidate = patched[&ordinal].as_str();
         let xml = if format_only.contains(&ordinal) {
             match format_edit(&source[span(ordinal)?], candidate) {
                 Ok(xml) => xml,
+                Err(_) if anew => return None,
                 Err(dropped) => {
                     replace_reasons.push(kept_reason(ordinal, &dropped));
                     continue;
@@ -4893,25 +5259,69 @@ pub(crate) fn splice_source_direct(
         } else {
             xml.into_owned()
         };
-        edits.push((span(ordinal)?, 2, xml));
+        edited.push((ordinal, xml));
     }
-    for &ordinal in &removed {
-        edits.push((span(ordinal)?, 2, String::new()));
-    }
-    let offsets = insertion_offsets(
+    // A new prefix or paragraph ID moves the tables in the source.
+    let tables = ChangedTables::read(&source, serialized, recorded, &part.table_patches)?;
+    let rows = row_edits(
         &source,
         serialized,
         recorded,
         &inserted,
-        &BTreeSet::new(),
-        None,
+        &removed,
+        &tables.spans(),
     )?;
-    for ((anchor, xml), at) in inserted.iter().zip(offsets) {
+    let mut rendered = BTreeMap::new();
+    if !part.table_patches.is_empty() {
+        for &ordinal in recorded.written.keys() {
+            rendered.insert(ordinal, source[span(ordinal)?].to_owned());
+        }
+        rendered.extend(edited.iter().cloned());
+    }
+    let beside_lines = tables.permissions_beside_lines();
+    let merged = tables.merged_rows();
+    let tables = super::table_splice::patch_tables(
+        &tables,
+        &rendered,
+        &removed,
+        beside_lines.as_ref(),
+        Some(&loose),
+    )?;
+    if !rows.inserted.is_disjoint(&tables.inserted) {
+        return None;
+    }
+    let rewritten = rows.edits.into_iter();
+    let rewritten = rewritten.map(|(range, rank, xml)| (range, rank, xml.to_owned()));
+    let mut edits: Vec<(Range<usize>, u8, String)> = rewritten.chain(tables.edits).collect();
+    for (_, _, xml) in &edits {
+        if !root_binds(&source, serialized, &required_prefixes(xml)?, false)? {
+            return None;
+        }
+    }
+    for (ordinal, xml) in edited {
+        if !tables.paragraphs.contains(&ordinal) {
+            edits.push((span(ordinal)?, 2, xml));
+        }
+    }
+    for &ordinal in &removed {
+        if !rows.removed.contains(&ordinal) && !tables.paragraphs.contains(&ordinal) {
+            edits.push((span(ordinal)?, 2, String::new()));
+        }
+    }
+    let structural = rows.inserted.union(&tables.inserted).copied().collect();
+    let offsets = insertion_offsets(&source, serialized, recorded, &inserted, &structural, None)?;
+    for (index, ((anchor, xml), at)) in inserted.iter().zip(offsets).enumerate() {
+        if structural.contains(&index) {
+            continue;
+        }
         let at = at?;
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, (*xml).to_owned()));
     }
     admit_fragment_namespaces(&source, serialized, &edits)?;
+    if restructured {
+        keep_paragraph_sections(&source, serialized, recorded, &mut edits);
+    }
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
@@ -4920,7 +5330,74 @@ pub(crate) fn splice_source_direct(
     if !unique_ranges(&source, fragments.iter().copied())? {
         return None;
     }
-    Some(fragments.concat())
+    let mut written = fragments.concat();
+    if restructured {
+        let moved = !recorded.moved_field_ends.is_empty();
+        if moved && !keeps_field_characters(&source, &written)
+            || !holds_marks(&source, serialized, &written)?
+        {
+            return None;
+        }
+    }
+    if !part.table_patches.is_empty() && super::permissions::has_markers(&source) {
+        // The marks of joined lines are placed first, as what is judged here has to stay out.
+        let joined = super::permissions::marks_at_joints(&source, part, recorded, &written);
+        written = joined.unwrap_or(written);
+        let (own, none) = (own_lines(part), BTreeSet::new());
+        let mut opened =
+            super::permissions::opened(&source, &written, recorded, false, &own, &merged, &none)?;
+        if !part.table_patches.iter().any(|table| table.whole) {
+            opened.extend(beside_lines.unwrap_or_default());
+        }
+        written = super::permissions::without(&written, &opened)?;
+    }
+    replace_reasons.extend(tables.reasons);
+    Some(written)
+}
+
+/// The comments whose end stands between two of the paragraphs `spans` of `source`, by ID.
+fn loose_comment_ends(
+    source: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+) -> Option<BTreeSet<String>> {
+    let mut outside = marker_counts(source)?;
+    for span in spans.values() {
+        subtract(&mut outside, marker_counts(&source[span.clone()])?);
+    }
+    let ends = (outside.into_keys()).filter(|(name, _)| name == "w:commentRangeEnd");
+    Some(ends.map(|(_, id)| id).collect())
+}
+
+/// Whether `written` holds every bookmark and comment marker of the model's part `serialized`,
+/// none more often than that one or the `source` does, and of each comment all the marks it had:
+/// only the whole write finds a reference a new place. A comment the model no longer has leaves
+/// none.
+fn holds_marks(source: &str, serialized: &str, written: &str) -> Option<bool> {
+    let [own, model, held] = [source, serialized, written].map(marker_counts);
+    let (own, model, held) = (own?, model?, held?);
+    let count = |markers: &BTreeMap<_, isize>, marker: &(String, String)| {
+        markers.get(marker).copied().unwrap_or(0)
+    };
+    let whole = model.keys().all(|marker| count(&held, marker) > 0);
+    let single =
+        (held.iter()).all(|(marker, held)| *held <= count(&own, marker).max(count(&model, marker)));
+    let has = |markers: &BTreeMap<_, isize>, name: &str, id: &String| {
+        count(markers, &(name.to_owned(), id.clone())) > 0
+    };
+    const MARKS: [&str; 3] = [
+        "w:commentReference",
+        "w:commentRangeStart",
+        "w:commentRangeEnd",
+    ];
+    let mut comments = (held.keys()).filter(|(name, _)| MARKS.contains(&name.as_str()));
+    let kept = comments.all(|(_, id)| {
+        let stays = has(&model, MARKS[0], id) || !has(&own, MARKS[0], id);
+        stays
+            && MARKS
+                .iter()
+                .all(|name| !has(&own, name, id) || has(&held, name, id))
+    });
+    Some(whole && single && kept)
 }
 
 #[cfg(test)]
@@ -5323,6 +5800,25 @@ mod tests {
         assignments: &[(u32, &str)],
         (before, after): (&str, &str),
     ) -> Option<String> {
+        splice_beside(
+            source,
+            written,
+            edit,
+            assignments,
+            (before, after),
+            no_comments(),
+        )
+    }
+
+    /// As [`splice_written`], in a save with `comments`.
+    fn splice_beside(
+        source: &str,
+        written: &[(Option<u32>, &str)],
+        edit: Edit,
+        assignments: &[(u32, &str)],
+        (before, after): (&str, &str),
+        comments: SavedComments,
+    ) -> Option<String> {
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in written {
             match ordinal {
@@ -5363,7 +5859,7 @@ mod tests {
             &assignments,
             &BTreeMap::new(),
             &mut Vec::new(),
-            no_comments(),
+            comments,
         )
     }
 
@@ -6982,6 +7478,16 @@ mod tests {
     }
 
     #[test]
+    fn format_edit_writes_the_bold_of_a_reference_that_keeps_its_style() {
+        let bold = "<w:r><w:rPr><w:rStyle w:val=\"NoteReference\"/><w:b/></w:rPr><w:footnoteReference w:id=\"1\"/></w:r>";
+        let styled = styled_reference("footnote");
+        let source = format!("<w:p>{HEAD}{}{styled}</w:p>", revision("del", 1, &styled));
+        let written = format!("<w:p>{BOLD_HEAD}{}{bold}</w:p>", revision("del", 1, bold));
+        let result = format_edit(&source, &written).expect("the edit is written");
+        assert_eq!(result.into_owned(), written);
+    }
+
+    #[test]
     fn format_edit_keeps_the_source_when_the_rewritten_reference_loses_bold() {
         let bold = "<w:r><w:rPr><w:rStyle w:val=\"NoteReference\"/><w:b/></w:rPr><w:footnoteReference w:id=\"1\"/></w:r>";
         assert_kept(
@@ -7586,6 +8092,75 @@ mod tests {
                 ..Edit::default()
             },
         );
+    }
+
+    #[test]
+    fn insertions_from_both_sides_of_a_gap_keep_their_order() {
+        crate::xml::read_fields_in_changes(true);
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        let behind = "<w:p><w:r><w:t>behind A</w:t></w:r></w:p>";
+        let before = "<w:p><w:r><w:t>before B</w:t></w:r></w:p>";
+        let edit = Edit {
+            inserted: &[S13SpliceAnchor::After(0), S13SpliceAnchor::Before(1)],
+            ..Edit::default()
+        };
+        let written = [
+            (Some(0), first),
+            (None, behind),
+            (None, before),
+            (Some(1), second),
+        ];
+        assert_eq!(
+            splice_written(
+                &body(&format!("{first}\n{second}")),
+                &written,
+                edit,
+                &[],
+                ("", "")
+            ),
+            Some(body(&format!("{first}{behind}\n{before}{second}")))
+        );
+    }
+
+    #[test]
+    fn a_paragraph_goes_in_front_of_one_that_loses_a_comment_in_the_same_save() {
+        crate::xml::read_fields_in_changes(true);
+        let text = "<w:r><w:t>B</w:t></w:r>";
+        let range = |kind: &str| format!("<w:{kind} w:id=\"1\"/>");
+        let [start, end] = ["commentRangeStart", "commentRangeEnd"].map(range);
+        let reference = range("commentReference");
+        let noted = format!("<w:p>{start}{text}{end}<w:r>{reference}</w:r></w:p>");
+        let plain = format!("<w:p>{text}</w:p>");
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let comments = SavedComments {
+            deleted: &HashSet::from(["1".to_owned()]),
+            held: &CommentKeys::new(),
+            rewritten_outside_changes: None,
+        };
+        for front in ["", first] {
+            let ordinal = u32::from(!front.is_empty());
+            let mut written = vec![(None, new), (Some(ordinal), plain.as_str())];
+            if !front.is_empty() {
+                written.insert(0, (Some(0), front));
+            }
+            let edit = Edit {
+                inserted: &[S13SpliceAnchor::Before(ordinal)],
+                ..Edit::default()
+            };
+            assert_eq!(
+                splice_beside(
+                    &body(&format!("{front}{noted}")),
+                    &written,
+                    edit,
+                    &[],
+                    ("", ""),
+                    comments
+                ),
+                Some(body(&format!("{front}{new}{plain}")))
+            );
+        }
     }
 
     #[test]

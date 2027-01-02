@@ -1,3 +1,4 @@
+use ooxml_drawingml::json::to_text;
 use pptx_parse::{
     GraphicFrameData, Table, TableCell, TableProperties, TableRow, TableRowSource, TableStructure,
     TextBody, TextParagraph,
@@ -25,14 +26,18 @@ const MAX_NEW_TABLE_ESCAPES: usize = 500_000;
 /// Medium Style 2 - Accent 1, which PowerPoint gives tables in decks without a default.
 const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TableInsertPosition {
     Before,
     After,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum TableColumnWidth {
     #[default]
@@ -40,7 +45,7 @@ pub enum TableColumnWidth {
     Copy,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableReceipt {
     pub slide_id: String,
@@ -50,7 +55,7 @@ pub struct TableReceipt {
     pub new_cell_refs: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub enum TableEdit {
     InsertRow,
@@ -644,12 +649,7 @@ impl DeckSession {
                     if text.is_some()
                         && let Some(run) = snapshot.paragraphs[paragraph_index].runs.first()
                     {
-                        marker.insert(
-                            &mut txn,
-                            "emptyStyleJson",
-                            serde_json::to_string(&run.style)
-                                .map_err(|error| EditError::Json(error.to_string()))?,
-                        );
+                        marker.insert(&mut txn, "emptyStyleJson", to_text(&run.style));
                     }
                     paragraph_index += 1;
                 }

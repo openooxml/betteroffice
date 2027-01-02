@@ -4,7 +4,7 @@ use betteroffice_xlsx::{
     Align, CellRange, CellRef, CellValue, DefinedName, DrawCmd, GridGeometry, Hyperlink, MAX_COLS,
     Sheet, SheetId, Viewport, WorkbookModel,
 };
-use xlsx_render::{NumberFormatLayout, paint_number_format, run_pieces};
+use xlsx_render::{NumberFormatLayout, TextPiece, paint_number_format, run_pieces};
 
 use super::{Anchor, XlsxAgentWorkbook, corners};
 use crate::check::{
@@ -483,11 +483,19 @@ impl Check<'_> {
                 (start, end - start)
             } else {
                 let needs = match run_pieces(command) {
+                    // Letters that join across a change of color are as wide as in one piece.
                     Some(pieces) => pieces
-                        .iter()
-                        .map(|piece| {
+                        .chunk_by(|a, b| {
+                            let face = |piece: &TextPiece| {
+                                let size = piece.font_size.to_bits();
+                                (piece.font_family.clone(), piece.bold, piece.italic, size)
+                            };
+                            a.is_rtl() && a.bidi_level == b.bidi_level && face(a) == face(b)
+                        })
+                        .map(|joined| {
+                            let (piece, last) = (&joined[0], &joined[joined.len() - 1]);
                             let family = piece.font_family.as_deref().unwrap_or(DEFAULT_FAMILY);
-                            let run = &text[piece.range.clone()];
+                            let run = &text[piece.range.start..last.range.end];
                             measure(family, piece.bold, piece.italic, run, piece.font_size)
                         })
                         .sum(),

@@ -1,6 +1,7 @@
 // @betteroffice/docx declaration yrs/residentEngineSession.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsCellLoc, YrsInlineFormatDelta, YrsTableLoc, YrsTableReceipt } from './index';
+import type { DocxEditRefusal, DocxTextRange } from './edits';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 import type { DocxSidebarReader } from './sidebarReads';
 import type { ProposalGeometryReader, ProposalGeometryRevision } from './proposalGeometry';
@@ -25,7 +26,7 @@ export interface ResidentExactPrefixLayout {
     /** The widest page of the whole document, while only a prefix is laid out. */
     documentWidth?: number;
 }
-export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' | 'applyDeleteProfiled' | 'applyInput' | 'applyInputProfiled' | 'applyRawOps' | 'applyUpdate' | 'applyUpdateChunks' | 'paragraphs' | 'selectionContext' | 'storySegments' | 'contentLocked' | 'openParts' | 'cellSelection' | 'setCellSelection' | 'insertRow' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'setCellBorders' | 'setTableProperties' | 'setCellTextFormat' | 'setTableHeaderRows' | 'insertTable' | 'insertTableFragment' | 'validateTableFragment' | 'insertImage' | 'insertPageBreak' | 'insertSectionBreak' | 'tablePayload' | 'setHyperlink' | 'setImageGeometryAt' | 'setColumnWidth' | 'setRowHeight' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'beginUndoCapture' | 'addUndoBoundary' | 'canUndo' | 'canRedo' | 'undo' | 'redo' | 'addComment' | 'setCommentRanges' | 'listComments' | 'acceptChange' | 'rejectChange' | 'beginRegionLayout' | 'buildDisplayListFrame' | 'buildDisplayPagesFrame' | 'releaseDisplayPagesFrame' | 'clearFonts' | 'destroy' | 'encodeSelection' | 'encodeStateAsUpdate' | 'encodeStateAsUpdateChunks' | 'encodeStateVector' | 'findContentControls' | 'listContentControls' | 'layoutDocumentJson' | 'layoutFontRequirementsJson' | 'layoutDocumentWithRegionsRetainedJson' | 'layoutDocumentWithRegionsRetainedMeta' | 'retainedLayoutJson' | 'loadMediaSources' | 'loadNoteSeparators' | 'loadState' | 'setPartialDocument' | 'measureParagraphJson' | 'onUpdate' | 'outlineGlyphJson' | 'registerFont' | 'updateFontOutlines' | 'registerSubstituteFont' | 'residentCaretSnapshot' | 'residentDeletedUnits' | 'resumeRegionLayout' | 'selection' | 'selectionText' | 'resolveComment' | 'searchText' | 'encodeStickyPosition' | 'resolveStickyPosition' | 'setDisplayRetainBuiltPages' | 'setDisplayWindow' | 'setSelection' | 'readStories' | 'listStories' | 'storiesChangedSince' | 'yrsBlocksForStory'> & {
+export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' | 'applyDeleteProfiled' | 'applyInput' | 'applyInputProfiled' | 'applyRawOps' | 'applyUpdate' | 'applyUpdateChunks' | 'paragraphs' | 'selectionContext' | 'storySegments' | 'contentLocked' | 'openParts' | 'paragraphParts' | 'cellSelection' | 'setCellSelection' | 'insertRow' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'setCellBorders' | 'setTableProperties' | 'setCellTextFormat' | 'setTableHeaderRows' | 'insertTable' | 'insertTableFragment' | 'validateTableFragment' | 'insertImage' | 'insertPageBreak' | 'insertSectionBreak' | 'tablePayload' | 'setHyperlink' | 'setImageGeometryAt' | 'setColumnWidth' | 'setRowHeight' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'insertEquation' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'beginUndoCapture' | 'addUndoBoundary' | 'canUndo' | 'canRedo' | 'undo' | 'redo' | 'addComment' | 'setCommentRanges' | 'listComments' | 'acceptChange' | 'rejectChange' | 'beginRegionLayout' | 'buildDisplayListFrame' | 'buildDisplayPagesFrame' | 'releaseDisplayPagesFrame' | 'clearFonts' | 'destroy' | 'encodeSelection' | 'encodeStateAsUpdate' | 'encodeStateAsUpdateChunks' | 'encodeStateVector' | 'findContentControls' | 'listContentControls' | 'layoutDocumentJson' | 'layoutFontRequirementsJson' | 'layoutDocumentWithRegionsRetainedJson' | 'layoutDocumentWithRegionsRetainedMeta' | 'retainedLayoutJson' | 'loadMediaSources' | 'loadNoteSeparators' | 'loadState' | 'setPartialDocument' | 'measureParagraphJson' | 'onUpdate' | 'outlineGlyphJson' | 'registerFont' | 'updateFontOutlines' | 'registerSubstituteFont' | 'residentCaretSnapshot' | 'residentDeletedUnits' | 'resumeRegionLayout' | 'selection' | 'selectionText' | 'resolveComment' | 'searchText' | 'encodeStickyPosition' | 'encodeStickySelection' | 'resolveStickySelection' | 'resolveStickyPosition' | 'setDisplayRetainBuiltPages' | 'setDisplayWindow' | 'setSelection' | 'readStories' | 'listStories' | 'storiesChangedSince' | 'yrsBlocksForStory'> & {
     /** Whether the table style keeps the text of a cell from wrapping. The cell's own setting comes first. */
     styleNoWrap(at: YrsCellLoc): boolean;
     /** Whether a table formats its first row as a header, by its own look or else that of its style. */
@@ -126,7 +127,13 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     partDocument(): Document;
     /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
     inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
-    /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+    /**
+     * Whether `section` surely names one entry of the list of sections, as found when the document was opened. None does in a text that ended in a
+     * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where a content control holds a
+     * section, which the list does not, only `final` does.
+     */
+    namesSection(section: string): boolean;
+    /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
     storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
     /** The ids of every footnote in the opened package, the separators included, and of those with a mark of their own; empty until `loadFootnotes` has run. */
@@ -178,7 +185,25 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     };
     isInContents(story: string, paragraphId: string): boolean;
     /** @internal */
-    proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
+    proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'> & {
+        /** Replaces many places as one step, all or none; `kept` counts those that cannot be changed. */
+        replacePlaces(request: {
+            expectVersion: string;
+            targets: DocxTextRange[];
+            text: string;
+            suggest?: {
+                author: string;
+                date: string;
+            };
+        }): {
+            ok: true;
+            version: string;
+            applied: boolean;
+            replaced: number;
+            kept: number;
+            changedStories: string[];
+        } | DocxEditRefusal;
+    };
     /** @internal */
     pageTextsJson(pages: Uint32Array): string;
     /** @internal */

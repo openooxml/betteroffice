@@ -430,15 +430,19 @@ impl Codec for Stylesheet {
     }
 }
 
-type TableRecord = (Option<StyledTable>, Option<CreatedTableRecord>);
+/// Whether its filter is on, then the table.
+type TableRecord = (bool, (Option<StyledTable>, Option<CreatedTableRecord>));
 
 fn write_tables(tables: &[Table], w: &mut Writer) {
     let styled = |table: &Table| (table.clone(), table.style.clone());
     tables
         .iter()
-        .map(|table| match &table.created {
-            Some(created) => (None, Some((styled(table), created.style.clone()))),
-            None => (Some(styled(table)), None),
+        .map(|table| {
+            let record = match &table.created {
+                Some(created) => (None, Some((styled(table), created.style.clone()))),
+                None => (Some(styled(table)), None),
+            };
+            (table.filtered, record)
         })
         .collect::<Vec<TableRecord>>()
         .write(w);
@@ -447,10 +451,13 @@ fn write_tables(tables: &[Table], w: &mut Writer) {
 fn read_tables(r: &mut Reader<'_>) -> SnapshotResult<Vec<Table>> {
     Vec::<TableRecord>::read(r)?
         .into_iter()
-        .map(|entry| match entry {
-            (Some(table), None) => Ok(styled_table(table)),
-            (None, Some(table)) => Ok(created_table(table)),
-            _ => Err(SnapshotError::new("invalid recovery table")),
+        .map(|(filtered, entry)| {
+            let table = match entry {
+                (Some(table), None) => styled_table(table),
+                (None, Some(table)) => created_table(table),
+                _ => return Err(SnapshotError::new("invalid recovery table")),
+            };
+            Ok(Table { filtered, ..table })
         })
         .collect()
 }
@@ -715,9 +722,9 @@ impl Codec for Op {
                 formulas.write(w);
             }
             Self::SetTables { tables }
-                if tables
-                    .iter()
-                    .all(|table| table.style.is_empty() && table.created.is_none()) =>
+                if tables.iter().all(|table| {
+                    table.style.is_empty() && table.created.is_none() && !table.filtered
+                }) =>
             {
                 w.u8(37);
                 tables.write(w);
@@ -832,7 +839,9 @@ impl Codec for Op {
                     w.bytes(&crate::data_validation::encode_edit(edit));
                 }
             }
-            Self::SetTables { tables } if tables.iter().any(|table| table.created.is_some()) => {
+            Self::SetTables { tables }
+                if (tables.iter()).any(|table| table.created.is_some() || table.filtered) =>
+            {
                 w.u8(46);
                 write_tables(tables, w);
             }

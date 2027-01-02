@@ -11,7 +11,6 @@ import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
-import { addedFootnoteIds } from './addedFootnotes';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -52,6 +51,7 @@ import type {
   ParagraphContent,
   ParagraphFormatting,
   Run,
+  NoteReferenceContent,
   RunContent,
   HorizontalRuleContent,
   TextFormatting,
@@ -1439,7 +1439,7 @@ function inlineContentForItem(
     case 'break':
       return { type: 'run', content: [{ type: 'break' }] };
     case 'tab':
-      return tabRun(item.attributes, format);
+      return atomRun({ type: 'tab' }, item.attributes, format);
     case 'image':
       return imageRunFromPayload(item.payload);
     case 'horizontalRule':
@@ -1463,29 +1463,24 @@ function inlineContentForItem(
       return inlineSdtFromPayload(item.payload, recovery, format);
     case 'noteRef': {
       const footnote = item.payload.footnoteRefId;
-      const endnote = item.payload.endnoteRefId;
-      return {
-        type: 'run',
-        // A reference from the file is written bare; one to an added note keeps its style.
-        ...(footnote !== undefined && recovery.addedNotes.has(Number(footnote)) ? { formatting: format(item.attributes) } : {}),
-        content: [
-          footnote !== undefined
-            ? { type: 'footnoteRef', id: revisionId(footnote) }
-            : { type: 'endnoteRef', id: revisionId(endnote) },
-        ],
-      };
+      const type = footnote !== undefined ? 'footnoteRef' : 'endnoteRef';
+      const id = revisionId(footnote ?? item.payload.endnoteRefId);
+      // All numbers read alike: which run of the file is its own only the note can tell.
+      const _sourceRunFormatting = recovery.notes().get(`${type}:${id}`)?.run.formatting;
+      return atomRun({ type, id }, { ...item.attributes, _sourceRunFormatting }, format);
     }
     default:
       return null;
   }
 }
 
-function tabRun(attributes: Attrs, format: RunFormatter): Run {
+/** The run of a tab or a note reference, with its own properties as a run of text has them. */
+function atomRun(content: RunContent, attributes: Attrs, format: RunFormatter): Run {
   const formatting = format(attributes);
   return {
     type: 'run',
     ...runPropertyChanges(attributes, format),
-    content: [{ type: 'tab' }],
+    content: [content],
     ...(Object.keys(formatting).length > 0 ? { formatting } : {}),
     ...directionScopes(attributes),
   };
@@ -1498,7 +1493,7 @@ function trackedContentForItem(item: InlineItem, info: TrackedChangeInfo, inCont
     child = inlineSdtContent(ordinary ? [ordinary] : [])[0] ?? { type: 'run', content: [] };
   } else if (item.kind === 'embed' && item.embedKind === 'sdt') child = inlineSdtFromPayload(item.payload, recovery, format);
   else if (item.kind === 'embed' && item.embedKind === 'image') child = imageRunFromPayload(item.payload);
-  else if (item.kind === 'embed' && item.embedKind === 'tab') child = tabRun(item.attributes, format);
+  else if (item.kind === 'embed' && item.embedKind === 'tab') child = atomRun({ type: 'tab' }, item.attributes, format);
   else if (item.kind === 'embed' && item.embedKind === 'horizontalRule')
     child = horizontalRuleRun(item.payload, item.attributes, format);
   else if (item.kind === 'embed' && item.embedKind === 'shape')
@@ -1551,7 +1546,7 @@ function addToHyperlink(
   if (item.kind === 'text') child = createTextRun(item.text, item.attributes, format);
   else if (item.embedKind === 'break') {
     child = { type: 'run', content: [{ type: 'break' }] };
-  } else if (item.embedKind === 'tab') child = tabRun(item.attributes, format);
+  } else if (item.embedKind === 'tab') child = atomRun({ type: 'tab' }, item.attributes, format);
   else if (item.embedKind === 'horizontalRule') {
     child = horizontalRuleRun(item.payload, item.attributes, format);
   } else if (item.embedKind === 'image') child = imageRunFromPayload(item.payload);
@@ -3246,6 +3241,14 @@ function restoreLineBreaks(content: ParagraphContent[], base: Paragraph | undefi
   }
 }
 
+/** A note whose mark of its own still stands behind it, as in the file, has no number there. */
+function keepOwnMarks(content: readonly ParagraphContent[], recovery: ChartRecovery): void {
+  for (const { note, behind } of noteReferences(content)) {
+    const mark = recovery.notes().get(`${note.type}:${note.id}`)?.mark;
+    if (mark && behind.startsWith(mark)) note.customMarkFollows = true;
+  }
+}
+
 function paragraphFromStory(
   paraId: string,
   properties: Attrs,
@@ -3309,6 +3312,7 @@ function paragraphFromStory(
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
   if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
+  if (items.some((item) => item.kind === 'embed' && item.embedKind === 'noteRef')) keepOwnMarks(content, recovery);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
     type: 'rawXml',
@@ -4187,9 +4191,41 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story, and the footnotes its file does not have. */
+/** The run a note is referred to in, and the character that stands behind it in place of a number. */
+interface OpenedNote { run: Run; mark?: string }
+
+/** The note references of `content`, each with its run and the text right behind it. */
+function noteReferences(content: readonly ParagraphContent[]): { note: NoteReferenceContent; run: Run; behind: string }[] {
+  const entries = paragraphChartRuns(content).flatMap((run) => run.content.map((entry) => ({ run, entry })));
+  return entries.flatMap(({ run, entry }, at) => {
+    if (entry.type !== 'footnoteRef' && entry.type !== 'endnoteRef') return [];
+    const next = entries[at + 1]?.entry;
+    const behind = next?.type === 'symbol' ? String.fromCodePoint(Number.parseInt(next.char, 16) || 0) : next?.type === 'text' ? next.text : '';
+    return [{ note: entry, run, behind }];
+  });
+}
+
+const openedNotes = new WeakMap<object, ReadonlyMap<string, OpenedNote>>();
+
+/** The notes of the document `session` was opened from by type and ID, read once; of `base` where it has none. */
+function notesAsOpened(session: YrsSession, base: Document): ReadonlyMap<string, OpenedNote> {
+  const opened = sessionMaterializedSource(session) ?? base;
+  const known = openedNotes.get(opened);
+  if (known) return known;
+  const notes = new Map<string, OpenedNote>();
+  for (const blocks of collectBaseStories(session, opened).values()) for (const block of blocks) {
+    if (block.type !== 'paragraph') continue;
+    for (const { note, run, behind } of noteReferences(block.content)) {
+      notes.set(`${note.type}:${note.id}`, { run, ...(note.customMarkFollows ? { mark: [...behind][0] } : {}) });
+    }
+  }
+  openedNotes.set(opened, notes);
+  return notes;
+}
+
+/** Chart placements recoverable from the base document, keyed per story, and the notes of the opened one. */
 interface ChartRecovery {
-  addedNotes: ReadonlySet<number>;
+  notes(): ReadonlyMap<string, OpenedNote>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -4328,6 +4364,18 @@ function storyBlockKeys(blocks: readonly BlockContent[], storyId: string): Array
   });
 }
 
+function splitFronts(keys: Iterable<string | undefined>): Map<string, string> {
+  const fronts = new Map<string, string>();
+  for (const key of keys) {
+    if (!key) continue;
+    for (let at = key.indexOf('~'); at >= 0; at = key.indexOf('~', at + 1)) {
+      const source = key.slice(0, at);
+      if (!fronts.has(source)) fronts.set(source, key);
+    }
+  }
+  return fronts;
+}
+
 function projectedBookmarkPositions(blocks: readonly BlockContent[]): Map<string, Partial<Record<BookmarkKind, number>>> {
   const positions = new Map<string, Partial<Record<BookmarkKind, number>>>();
   const visited = new WeakSet<object>();
@@ -4383,7 +4431,9 @@ export function restoreBlockBookmarks(
   if (!base.some(isBlockBookmark)) return projected;
   const keys = storyBlockKeys(base, storyId);
   const live = new Map<string, number>();
-  storyBlockKeys(projected, storyId).forEach((key, index) => {
+  const projectedKeys = storyBlockKeys(projected, storyId);
+  const fronts = splitFronts(projectedKeys);
+  projectedKeys.forEach((key, index) => {
     if (key !== undefined) live.set(key, index);
   });
   const nextPositions = new Array<number | undefined>(base.length);
@@ -4391,7 +4441,7 @@ export function restoreBlockBookmarks(
   for (let index = base.length - 1; index >= 0; index -= 1) {
     nextPositions[index] = next;
     const key = keys[index];
-    const position = key === undefined ? undefined : live.get(key);
+    const position = key === undefined ? undefined : live.get(fronts.get(key) ?? key);
     if (position !== undefined) next = position;
   }
   const present = projectedBookmarkPositions(projected);
@@ -4415,7 +4465,7 @@ export function restoreBlockBookmarks(
       boundaries.push(boundary);
     }
     const key = keys[index];
-    const position = key === undefined ? undefined : live.get(key);
+    const position = key === undefined ? undefined : live.get(key) ?? live.get(fronts.get(key) ?? '');
     if (position !== undefined) previous = position;
   }
   for (const [id, pair] of pairs) {
@@ -4482,18 +4532,24 @@ function restoreTextBoxBookmarks(content: ParagraphContent[], base: readonly Par
   }
 }
 
-function restoreRawBlocks(projected: BlockContent[], base: readonly BlockContent[], storyId: string): BlockContent[] {
+function restoreRawBlocks(
+  projected: BlockContent[], base: readonly BlockContent[], storyId: string, fronts: ReadonlyMap<string, string>
+): BlockContent[] {
   projected = restoreBlockBookmarks(projected, base, storyId);
+  const keys = fronts.size ? storyBlockKeys(base, storyId) : [];
   let offset = 0;
   for (let index = 0; index < base.length; index += 1) {
     const block = base[index]!;
     if (!isRawXml(block) || isBlockBookmark(block)) continue;
-    const following = base.slice(index + 1).find((candidate) =>
-      candidate.type === 'paragraph' && candidate.paraId && projected.some((entry) =>
-        entry.type === 'paragraph' && entry.paraId === candidate.paraId));
-    const anchor = following?.type === 'paragraph'
-      ? projected.findIndex((entry) => entry.type === 'paragraph' && entry.paraId === following.paraId)
-      : -1;
+    let anchor = -1;
+    for (let next = index + 1; next < base.length && anchor < 0; next += 1) {
+      const candidate = base[next]!;
+      if (candidate.type !== 'paragraph') continue;
+      const first = fronts.get(keys[next]?.slice(1) ?? '');
+      if (!first && !candidate.paraId) continue;
+      anchor = projected.findIndex(entry => entry.type === 'paragraph' &&
+        (first ? projectedSessionKey(entry) === first : entry.paraId === candidate.paraId));
+    }
     const position = anchor >= 0 ? anchor : Math.min(index + offset, projected.length);
     projected.splice(position, 0, block);
     offset = Math.max(0, position - index);
@@ -4612,7 +4668,8 @@ function keptSpan(
   payload: Attrs | undefined,
   owner: number,
   blocks: readonly BlockContent[],
-  keys: ReadonlyArray<string | undefined>
+  keys: ReadonlyArray<string | undefined>,
+  fronts: ReadonlyMap<string, string>
 ): FieldBlockSpan {
   const code = parsedBlockCount(field.structuredCode);
   const result = parsedBlockCount(field.structuredResult);
@@ -4622,7 +4679,7 @@ function keptSpan(
   let end = owner;
   for (const id of recorded) {
     while (index < blocks.length && isRawXml(blocks[index]!)) index += 1;
-    if (index >= blocks.length || keys[index] !== id) {
+    if (index >= blocks.length || keys[index] !== (fronts.get(id) ?? id)) {
       const kept = end - owner;
       return { code: Math.min(code, kept), result: Math.max(0, kept - code) };
     }
@@ -4846,6 +4903,7 @@ function withKeptBlockCounts(
 ): BlockContent[] {
   if (payloads.size === 0) return blocks;
   const keys = storyBlockKeys(blocks, storyId).map((key) => key?.slice(1));
+  const fronts = splitFronts(keys);
   let changed = false;
   const next = blocks.map((block, owner) => {
     const key = keys[owner];
@@ -4855,7 +4913,7 @@ function withKeptBlockCounts(
     const replacements = new Map(
       fields.map((field, index) => {
         const payload = fields.length === embeds.length ? embeds[index] : undefined;
-        return [field, withBlockCounts(field, keptSpan(field, payload, owner, blocks, keys))] as const;
+        return [field, withBlockCounts(field, keptSpan(field, payload, owner, blocks, keys, fronts))] as const;
       })
     );
     const content = replaceFields(block.content, replacements);
@@ -5014,6 +5072,9 @@ interface SourceIndentScan {
 
 const sourceIndentScans = new WeakMap<ArrayBuffer, SourceIndentScan | null>();
 const legacyZeroIndentBaseline: ParagraphFormatting = { indentLeft: 0, indentRight: 0 };
+
+/** What a style gives is never the line's own. This leaves out the indents, in which a list has a say as well. */
+const givenByStyle = ({ indentLeft: _, indentRight: __, ...given }: ParagraphFormatting): ParagraphFormatting => given;
 
 function readSourceIndentScan(buffer: ArrayBuffer | undefined): SourceIndentScan | null {
   if (!buffer) return null;
@@ -5239,9 +5300,9 @@ class SaveContext {
   private readonly hasCommentReferenceStyle: boolean;
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
+  private notes: ReadonlyMap<string, OpenedNote> | undefined;
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
-  private readonly addedNotes: ReadonlySet<number>;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
   /** Per comment, whether this save writes its source range across stories whole. */
   private readonly whole = new Map<number, boolean>();
@@ -5273,6 +5334,8 @@ class SaveContext {
   readonly openedTables = new WeakMap<TablePayload, Table>();
   private readonly sourceCells = new Map<string, YrsTableInheritance['rows'][number][number]>();
   private readonly cellParagraphs = new Map<string, ParagraphFormatting | undefined>();
+  /** The cells an edit made: what the style of the table gives where they stand is not known. */
+  private readonly unreadCells = new Set<string>();
   private readonly cellRuns = new Map<string, TextFormatting | undefined>();
 
   constructor(
@@ -5317,7 +5380,6 @@ class SaveContext {
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
-    this.addedNotes = addedFootnoteIds(base);
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
     const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
     this.repliedWithoutRange = new Set(
@@ -5660,6 +5722,7 @@ class SaveContext {
       this.memo.parents.set(cell.story, parent);
       const source = asString(cell.tcPr?._sourceCellStory) ?? cell.story;
       this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? grid[index]?.paragraphFormatting ?? undefined);
+      if (!(source === cell.story && this.sourceCells.has(source)) && !grid[index]) this.unreadCells.add(cell.story);
       this.cellRuns.set(cell.story, this.sourceCells.get(source)?.runFormatting ?? undefined);
     }
   }
@@ -5823,30 +5886,30 @@ class SaveContext {
     const nested = !cell && baselineStoryId === storyId && NESTED_STORY_ID.test(storyId);
     const numbered = properties.numPr != null;
     const legacyIndent = cell || numbered || properties.listNumFmt != null;
+    const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     if (this.syntheticDefaults && !cell && !nested) {
+      // No style of the file is the standard one, but this one is of the file.
+      const resolved = this.styles.getStyle(style) && this.styles.resolveParagraphStyle(style).paragraphFormatting;
+      if (resolved) return { ...givenByStyle(resolved), ...(legacyIndent ? legacyZeroIndentBaseline : {}) };
       return legacyIndent ? legacyZeroIndentBaseline : undefined;
     }
-    const style = typeof properties.pStyle === 'string' ? properties.pStyle : '';
     const tableFormatting = this.cellParagraphs.get(baselineStoryId);
+    const unread = this.unreadCells.has(baselineStoryId);
     const key = cell
-      ? JSON.stringify([style, tableFormatting, numbered])
+      ? JSON.stringify([style, tableFormatting, numbered, unread])
       : JSON.stringify([style, numbered, nested]);
     if (!this.inherited.has(key)) {
       const resolved = cell
         ? this.inheritance().paragraphFormatting(style || null, tableFormatting)
         : this.styles.resolveParagraphStyle(style || null).paragraphFormatting;
+      // The style of a table goes over the defaults of the file: where it is not known, they may not hold for a list line.
+      const known = (unread ? (this.styles.getStyle(style) ?? this.styles.getDefaultParagraphStyle())?.pPr : resolved) ?? {};
       if (resolved === undefined) {
         this.inherited.set(key, undefined);
       } else if (!numbered && resolved.numPr != null) {
-        this.inherited.set(key, legacyZeroIndentBaseline);
+        this.inherited.set(key, { ...givenByStyle(known), ...legacyZeroIndentBaseline });
       } else if (numbered || nested) {
-        const formatting: ParagraphFormatting = {};
-        if (resolved.autoSpaceDE !== undefined) formatting.autoSpaceDE = resolved.autoSpaceDE;
-        if (resolved.autoSpaceDN !== undefined) formatting.autoSpaceDN = resolved.autoSpaceDN;
-        if (resolved.adjustRightInd !== undefined) {
-          formatting.adjustRightInd = resolved.adjustRightInd;
-        }
-        this.inherited.set(key, formatting);
+        this.inherited.set(key, givenByStyle(known));
       } else {
         this.inherited.set(key, resolved);
       }
@@ -6007,7 +6070,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
-      addedNotes: this.addedNotes,
+      notes: () => (this.notes ??= notesAsOpened(this.session, this.base)),
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),
@@ -6085,6 +6148,7 @@ class SaveContext {
         } else closing = undefined;
       }
     }
+    const fronts = splitFronts(trailingByParagraph.keys());
     let items: InlineItem[] = [];
     let paragraphStart = 0;
     let inlineStart = 0;
@@ -6403,7 +6467,7 @@ class SaveContext {
         blocks.push({ type: 'paragraph', content: pendingBreaks });
       }
     }
-    const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId);
+    const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId, fronts);
     const projected = withKeptBlockCounts(
       baseBlocks && hasSpanningFieldProjection ? restoreSpanningPageReferences(restored, baseBlocks, storyId) : restored,
       storyId,

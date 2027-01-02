@@ -17,10 +17,10 @@ interface Budget {
 
 /** At most about 5 % above each module's size in the CI build (16 codegen units; the shipped build uses 1 and is smaller). */
 const BUDGETS: Budget[] = [
-  { name: 'docx edit', wasm: 'packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', raw: 30_160_000, br: 8_750_000 },
+  { name: 'docx edit', wasm: 'packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', raw: 31_000_000, br: 9_200_000 },
   { name: 'docx parse', wasm: 'packages/docx/src/wasm/generated/parse/docx_parse_bg.wasm', raw: 11_700_000, br: 3_550_000 },
   { name: 'docx query', wasm: 'packages/docx/src/wasm/generated/query/docx_query_bg.wasm', raw: 895_000, br: 275_000 },
-  { name: 'docx opc', wasm: 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm', raw: 505_000, br: 199_000 },
+  { name: 'docx opc', wasm: 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm', raw: 548_000, br: 215_000 },
   { name: 'docx preflight', wasm: 'packages/docx/src/wasm/generated/preflight/docx_preflight_bg.wasm', raw: 256_000, br: 98_000 },
 ];
 

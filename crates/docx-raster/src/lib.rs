@@ -29,6 +29,7 @@ use docx_layout::display_list::{
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
 use docx_layout::text_placement::FontSpecCache;
 use ooxml_drawingml::camera::QuarterTurn;
+use ooxml_raster::downscale::MAX_PAGE_REDUCED_PIXELS;
 use ooxml_raster::svg;
 use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
@@ -224,9 +225,11 @@ impl PictureFailure {
 
 type ImageOutcome = Result<Arc<DecodedPicture>, PictureFailure>;
 
-/// A picture's pixels as stored, and the quarter turn its camera noted.
+/// A picture's pixels as stored, the size it has in its file where they are
+/// fewer or more, and the quarter turn its camera noted.
 struct DecodedPicture {
     pixmap: Pixmap,
+    intrinsic: Option<(f32, f32)>,
     quarter_turn: Option<QuarterTurn>,
 }
 
@@ -1121,12 +1124,11 @@ fn picture_fill_source<'k>(
         );
         return None;
     };
-    let key = scratch.images.cache.key(&source);
-    let pixmap = scratch
+    let picture = scratch
         .images
         .resolve(reference.unwrap_or_default(), source)?;
-    let intrinsic = scratch.images.cache.intrinsic.get(&key).copied();
-    Some((pixmap, intrinsic))
+    let intrinsic = picture.intrinsic;
+    Some((picture, intrinsic))
 }
 
 /// What a picture fill draws: each source placement, the rectangle a stretched
@@ -2242,6 +2244,7 @@ fn legacy_body_image<'b>(
 struct ImageCharge {
     bytes_pre: u64,
     pixels: u64,
+    reduced: u64,
     bytes_post: u64,
     work: u64,
 }
@@ -2249,6 +2252,8 @@ struct ImageCharge {
 /// What a decode learned about a source.
 enum Decode {
     Decoded(Pixmap),
+    /// Kept smaller because this page has no room left for it as it is.
+    Smaller(Pixmap),
     Refused(PictureReason),
     OverBudget,
 }
@@ -2282,7 +2287,6 @@ pub struct ImageCache {
     bytes: u64,
     hasher: std::hash::RandomState,
     fontdb: Option<(u64, usize, Arc<svg::usvg::fontdb::Database>)>,
-    intrinsic: HashMap<u64, (f32, f32)>,
 }
 
 impl Default for ImageCache {
@@ -2300,7 +2304,6 @@ impl ImageCache {
             bytes: 0,
             hasher: std::hash::RandomState::new(),
             fontdb: None,
-            intrinsic: HashMap::new(),
         }
     }
 
@@ -2379,7 +2382,6 @@ impl ImageCache {
                 break;
             };
             self.recency.remove(&(stamp, evicted));
-            self.intrinsic.remove(&evicted);
             if let Some(entry) = self.entries.remove(&evicted) {
                 self.bytes -= entry.weight;
             }
@@ -2394,6 +2396,7 @@ struct PageImages<'c> {
     fonts: Option<&'c FontStore>,
     resolved: HashMap<u64, ImageOutcome>,
     pixels: u64,
+    reduced: u64,
     bytes: u64,
     work: u64,
     replay: ooxml_metafile::ReplayBudget,
@@ -2411,6 +2414,7 @@ impl<'c> PageImages<'c> {
             fonts: None,
             resolved: HashMap::new(),
             pixels: 0,
+            reduced: 0,
             bytes: 0,
             work: 0,
             replay: ooxml_metafile::ReplayBudget::default(),
@@ -2455,10 +2459,23 @@ impl<'c> PageImages<'c> {
                     Err(failure)
                 }
                 Some((cached, charge)) if self.charge(charge) => cached,
-                Some(_) => Err(self
-                    .refusal
-                    .take()
-                    .unwrap_or_else(|| PictureFailure::new(PictureReason::Budget))),
+                Some((cached, _)) => {
+                    let quarter_turn = cached.ok().and_then(|picture| picture.quarter_turn);
+                    let smaller = self.smaller_source(source);
+                    let intrinsic = self.intrinsic.take();
+                    let failure = self.refusal.take();
+                    smaller
+                        .map(|pixmap| {
+                            Arc::new(DecodedPicture {
+                                pixmap,
+                                intrinsic,
+                                quarter_turn,
+                            })
+                        })
+                        .ok_or_else(|| {
+                            failure.unwrap_or_else(|| PictureFailure::new(PictureReason::Budget))
+                        })
+                }
                 None => self.materialize(key, source),
             };
             self.resolved.insert(key, outcome.clone());
@@ -2509,6 +2526,15 @@ impl<'c> PageImages<'c> {
             );
             return false;
         }
+        if self.reduced + charge.reduced > MAX_PAGE_REDUCED_PIXELS {
+            self.limit(
+                PictureReason::Budget,
+                MAX_PAGE_REDUCED_PIXELS,
+                self.reduced + charge.reduced,
+                "pixels",
+            );
+            return false;
+        }
         if self.bytes + charge.bytes_post > MAX_PAGE_IMAGE_BYTES {
             self.limit(
                 PictureReason::Budget,
@@ -2528,6 +2554,7 @@ impl<'c> PageImages<'c> {
             return false;
         }
         self.pixels += charge.pixels;
+        self.reduced += charge.reduced;
         self.bytes += charge.bytes_post;
         self.work += charge.work;
         true
@@ -2583,20 +2610,22 @@ impl<'c> PageImages<'c> {
                 }
             }
         };
-        if let Some(intrinsic) = self.intrinsic.take()
-            && matches!(decoded, Decode::Decoded(_))
-        {
-            self.cache.intrinsic.insert(key, intrinsic);
-        }
+        let intrinsic = self.intrinsic.take();
         match decoded {
             Decode::Decoded(pixmap) => {
                 let picture = Arc::new(DecodedPicture {
                     pixmap,
+                    intrinsic,
                     quarter_turn,
                 });
                 self.cache.insert(key, Ok(picture.clone()), charge);
                 Ok(picture)
             }
+            Decode::Smaller(pixmap) => Ok(Arc::new(DecodedPicture {
+                pixmap,
+                intrinsic,
+                quarter_turn,
+            })),
             Decode::Refused(reason) => {
                 let failure = self
                     .refusal
@@ -2609,6 +2638,54 @@ impl<'c> PageImages<'c> {
                 .refusal
                 .take()
                 .unwrap_or_else(|| PictureFailure::new(PictureReason::Budget))),
+        }
+    }
+
+    fn smaller_source(&mut self, source: ImageSource<'_, '_>) -> Option<Pixmap> {
+        match source {
+            ImageSource::Registered(bytes) => self.smaller(bytes),
+            ImageSource::Data(payload) => {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(payload);
+                self.smaller(&bytes.ok()?)
+            }
+        }
+    }
+
+    /// A JPEG or PNG the page has no room left for as it is. It is this page's
+    /// alone and never cached: the next page may have room for the whole one.
+    fn smaller(&mut self, bytes: &[u8]) -> Option<Pixmap> {
+        let bytes = ooxml_raster::png_with_end(bytes);
+        let (own_width, own_height) = ooxml_raster::downscale::declared_size(&bytes)?;
+        let read = self.reduced + u64::from(own_width) * u64::from(own_height);
+        if read > MAX_PAGE_REDUCED_PIXELS {
+            self.limit(
+                PictureReason::Budget,
+                MAX_PAGE_REDUCED_PIXELS,
+                read,
+                "pixels",
+            );
+            return None;
+        }
+        let (mut data, width, height) = ooxml_raster::downscale::decode_for_full_page(
+            &bytes,
+            MAX_IMAGE_BYTES,
+            &mut self.reduced,
+            &mut self.bytes,
+            MAX_PAGE_IMAGE_BYTES,
+        )?;
+        self.intrinsic = Some((own_width as f32, own_height as f32));
+        IMAGE_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
+        ooxml_raster::premultiply_rgba(&mut data);
+        Pixmap::from_vec(data, IntSize::from_wh(width, height)?)
+    }
+
+    fn smaller_or(&mut self, bytes: &[u8], over: Decode) -> Decode {
+        match self.smaller(bytes) {
+            Some(pixmap) => {
+                self.refusal = None;
+                Decode::Smaller(pixmap)
+            }
+            None => over,
         }
     }
 
@@ -2719,8 +2796,8 @@ impl<'c> PageImages<'c> {
     }
 
     /// A JPEG or PNG past [`MAX_IMAGE_PIXELS`], decoded at a reduced size. The
-    /// page is charged the source pixels the decode reads and the bytes it may
-    /// hold, before it allocates.
+    /// page is charged the source pixels the decode reads, beside those of the
+    /// pictures it decodes whole, and the bytes it keeps, before it allocates.
     fn decode_reduced(
         &mut self,
         bytes: &[u8],
@@ -2729,16 +2806,18 @@ impl<'c> PageImages<'c> {
         charge: &mut ImageCharge,
     ) -> Decode {
         let declared = u64::from(width) * u64::from(height);
-        if ooxml_raster::downscale::reduced_size(width, height, MAX_IMAGE_PIXELS).is_none()
-            || !(bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
-        {
+        let size =
+            ooxml_raster::downscale::reduced_size(width, height, MAX_IMAGE_PIXELS).filter(|_| {
+                bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            });
+        let Some((kept_width, kept_height)) = size else {
             return self.limit(
                 PictureReason::TooLarge,
                 MAX_IMAGE_PIXELS,
                 declared,
                 "pixels",
             );
-        }
+        };
         let Some((pixels, cost)) =
             ooxml_raster::downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS)
         else {
@@ -2747,26 +2826,29 @@ impl<'c> PageImages<'c> {
         if cost > MAX_IMAGE_BYTES {
             return self.limit(PictureReason::TooLarge, MAX_IMAGE_BYTES, cost, "bytes");
         }
-        if self.pixels + pixels > MAX_PAGE_IMAGE_PIXELS {
+        if self.reduced + pixels > MAX_PAGE_REDUCED_PIXELS {
             return self.limit(
                 PictureReason::Budget,
-                MAX_PAGE_IMAGE_PIXELS,
-                self.pixels + pixels,
+                MAX_PAGE_REDUCED_PIXELS,
+                self.reduced + pixels,
                 "pixels",
             );
         }
-        if self.bytes + cost > MAX_PAGE_IMAGE_BYTES {
-            return self.limit(
+        let kept = u64::from(kept_width) * u64::from(kept_height) * 4;
+        if self.bytes + kept > MAX_PAGE_IMAGE_BYTES {
+            let over = self.limit(
                 PictureReason::Budget,
                 MAX_PAGE_IMAGE_BYTES,
-                self.bytes + cost,
+                self.bytes + kept,
                 "bytes",
             );
+            return self.smaller_or(bytes, over);
         }
-        self.pixels += pixels;
-        self.bytes += cost;
-        charge.pixels = pixels;
-        charge.bytes_post = cost;
+        self.intrinsic = Some((width as f32, height as f32));
+        self.reduced += pixels;
+        self.bytes += kept;
+        charge.reduced = pixels;
+        charge.bytes_post = kept;
         IMAGE_DECODE_COUNT.fetch_add(1, Ordering::Relaxed);
         let Some((mut data, width, height)) =
             ooxml_raster::downscale::decode_reduced(bytes, MAX_IMAGE_PIXELS)
@@ -2780,7 +2862,8 @@ impl<'c> PageImages<'c> {
         }
     }
 
-    /// `Decoded` pixels, `Refused` for content this backend will not draw
+    /// `Decoded` pixels, `Smaller` ones of a JPEG or PNG the page has no room
+    /// left for as it is, `Refused` for content this backend will not draw
     /// (bytes it cannot decode, or an image past [`MAX_IMAGE_PIXELS`] or
     /// [`MAX_IMAGE_BYTES`]), or `OverBudget` when the page's decode budget
     /// left is too small, which the next page retries. Declared pixels are charged before the decoder allocates,
@@ -2834,12 +2917,13 @@ impl<'c> PageImages<'c> {
             return self.decode_reduced(&bytes, declared_width, declared_height, charge);
         }
         if self.pixels + declared > MAX_PAGE_IMAGE_PIXELS {
-            return self.limit(
+            let over = self.limit(
                 PictureReason::Budget,
                 MAX_PAGE_IMAGE_PIXELS,
                 self.pixels + declared,
                 "pixels",
             );
+            return self.smaller_or(&bytes, over);
         }
         let cost = decoder
             .total_bytes()
@@ -2848,12 +2932,13 @@ impl<'c> PageImages<'c> {
             return self.limit(PictureReason::TooLarge, MAX_IMAGE_BYTES, cost, "bytes");
         }
         if self.bytes + cost > MAX_PAGE_IMAGE_BYTES {
-            return self.limit(
+            let over = self.limit(
                 PictureReason::Budget,
                 MAX_PAGE_IMAGE_BYTES,
                 self.bytes + cost,
                 "bytes",
             );
+            return self.smaller_or(&bytes, over);
         }
         self.pixels += declared;
         self.bytes += cost;
@@ -4231,11 +4316,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!((end.width, end.length), (2.0, 6.0));
-        let commands: Vec<ShapePathCommand> = serde_json::from_value(json!([
-            {"type": "move", "x": 0, "y": 0},
-            {"type": "line", "x": 10, "y": 0}
-        ]))
-        .unwrap();
+        let commands = [
+            ShapePathCommand::Move {
+                x: 0.into(),
+                y: 0.into(),
+            },
+            ShapePathCommand::Line {
+                x: 10.into(),
+                y: 0.into(),
+            },
+        ];
         let [start, next, previous, tip] = path_endpoints(&commands).unwrap().unwrap();
         assert_eq!((start, next), ((0.0, 0.0), (10.0, 0.0)));
         let (path, open) = line_end_path(&end, tip, previous, 2.0).unwrap();
@@ -4255,33 +4345,36 @@ mod tests {
 
     #[test]
     fn connector_line_ends_follow_the_first_and_last_nonzero_tangents() {
-        for (preset, commands, expected) in [
-            (
-                "bentConnector2",
-                json!([
-                    {"type": "move", "x": 0, "y": 0},
-                    {"type": "line", "x": 100, "y": 0},
-                    {"type": "line", "x": 100, "y": 0}
-                ]),
-                [(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
-            ),
-            (
-                "curvedConnector2",
-                json!([
-                    {"type": "move", "x": 0, "y": 0},
-                    {"type": "cubic", "cp1x": 50, "cp1y": 0, "cp2x": 100, "cp2y": 40,
-                        "x": 100, "y": 80}
-                ]),
-                [(0.0, 0.0), (50.0, 0.0), (100.0, 40.0), (100.0, 80.0)],
-            ),
-        ] {
-            let commands: Vec<ShapePathCommand> = serde_json::from_value(commands).unwrap();
-            assert_eq!(
-                path_endpoints(&commands).unwrap(),
-                Some(expected),
-                "{preset}"
-            );
-        }
+        let start = ShapePathCommand::Move {
+            x: 0.into(),
+            y: 0.into(),
+        };
+        let corner = ShapePathCommand::Line {
+            x: 100.into(),
+            y: 0.into(),
+        };
+        let bent = [start.clone(), corner.clone(), corner];
+        assert_eq!(
+            path_endpoints(&bent).unwrap(),
+            Some([(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]),
+            "bentConnector2"
+        );
+        let curved = [
+            start,
+            ShapePathCommand::Cubic {
+                cp1x: 50.into(),
+                cp1y: 0.into(),
+                cp2x: 100.into(),
+                cp2y: 40.into(),
+                x: 100.into(),
+                y: 80.into(),
+            },
+        ];
+        assert_eq!(
+            path_endpoints(&curved).unwrap(),
+            Some([(0.0, 0.0), (50.0, 0.0), (100.0, 40.0), (100.0, 80.0)]),
+            "curvedConnector2"
+        );
     }
 
     fn picture_scene(references: &[&str]) -> DisplayList {
@@ -4632,6 +4725,7 @@ mod tests {
             key,
             Ok(Arc::new(DecodedPicture {
                 pixmap: Pixmap::new(1, 1).expect("picture"),
+                intrinsic: None,
                 quarter_turn: None,
             })),
             ImageCharge {
@@ -4823,6 +4917,75 @@ mod tests {
         assert_eq!(decoded_size(&solid_rgb_png(6000, 6000)), Some((4096, 4096)));
     }
 
+    #[test]
+    fn a_full_page_shows_a_photo_smaller_and_leaves_the_next_page_the_whole_one() {
+        let png = solid_rgb_png(3000, 2000);
+        let inline = base64::engine::general_purpose::STANDARD.encode(&png);
+        for registered in [true, false] {
+            let source = || match registered {
+                true => ImageSource::Registered(&png),
+                false => ImageSource::Data(&inline),
+            };
+            let mut cache = ImageCache::default();
+            let mut grid = None;
+            for (pixels, size) in [
+                (MAX_PAGE_IMAGE_PIXELS - 5_999_999, (2443, 1629)),
+                (MAX_PAGE_IMAGE_PIXELS - 6_000_000, (3000, 2000)),
+                (MAX_PAGE_IMAGE_PIXELS - 5_999_999, (2443, 1629)),
+            ] {
+                let mut page = PageImages::new(&mut cache);
+                page.pixels = pixels;
+                let photo = page.resolve("rIdPhoto", source()).expect("photo");
+                assert_eq!((photo.width(), photo.height()), size);
+                let paint = json!({ "pictureTile": { "scaleX": 0.1, "scaleY": 0.1 } });
+                let tiles =
+                    picture_tiles(&paint, &photo, photo.intrinsic, 0.0, 0.0, 900.0, 600.0).unwrap();
+                let places: Vec<_> = tiles.iter().map(|tile| (tile.tx, tile.ty)).collect();
+                assert_eq!(places[1], (300.0, 0.0));
+                assert_eq!(places, *grid.get_or_insert_with(|| places.clone()));
+                assert!(page.pictures.is_empty() && page.refusal.is_none());
+                assert_eq!(page.reduced, if size.0 == 3000 { 0 } else { 6_000_000 });
+            }
+            let mut page = PageImages::new(&mut cache);
+            page.pixels = MAX_PAGE_IMAGE_PIXELS;
+            page.reduced = MAX_PAGE_REDUCED_PIXELS;
+            assert!(page.resolve("rIdPhoto", source()).is_none());
+            assert_eq!(page.pictures[0].reason, PictureReason::Budget);
+            assert_eq!(page.pictures[0].limit, Some(MAX_PAGE_REDUCED_PIXELS));
+        }
+    }
+
+    #[test]
+    fn a_photo_past_the_pixel_cap_fits_a_page_with_little_room() {
+        let huge = solid_rgb_png(6000, 6000);
+        let mut cache = ImageCache::default();
+        for left in [4096 * 4096 * 4 - 1, 4096 * 4096 * 4, 4096 * 4096 * 4 - 1] {
+            let mut page = PageImages::new(&mut cache);
+            page.bytes = MAX_PAGE_IMAGE_BYTES - left;
+            let photo = page
+                .resolve("rIdHuge", ImageSource::Registered(&huge))
+                .expect("photo");
+            assert_eq!(photo.width() == 4096, left == 4096 * 4096 * 4);
+            assert_eq!(photo.intrinsic, Some((6000.0, 6000.0)));
+        }
+    }
+
+    #[test]
+    fn a_photo_past_the_pixel_cap_takes_no_pixels_from_the_others() {
+        let huge = solid_rgb_png(6000, 6000);
+        let mut cache = ImageCache::default();
+        for _ in 0..2 {
+            let mut page = PageImages::new(&mut cache);
+            page.pixels = MAX_PAGE_IMAGE_PIXELS;
+            assert!(
+                page.resolve("rIdHuge", ImageSource::Registered(&huge))
+                    .is_some()
+            );
+            assert_eq!(page.reduced, 36_000_000);
+            assert_eq!(page.bytes, 4096 * 4096 * 4);
+        }
+    }
+
     fn clip(x: f32, y: f32, w: f32, h: f32) -> FRect {
         FRect { x, y, w, h }
     }
@@ -5006,12 +5169,14 @@ mod tests {
         let charge = ImageCharge {
             bytes_pre: 100,
             pixels: 64,
+            reduced: 32,
             bytes_post: 1_000,
             work: 10,
         };
         assert!(page.charge(charge));
         assert_eq!(page.bytes, 1_100);
         assert_eq!(page.pixels, 64);
+        assert_eq!(page.reduced, 32);
         assert_eq!(page.work, 10);
         let mut broke = PageImages::new(&mut cache);
         broke.bytes = MAX_PAGE_IMAGE_BYTES;

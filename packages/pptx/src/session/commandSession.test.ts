@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as Y from 'yjs';
@@ -12,11 +12,13 @@ import type { PptxReadResult, PptxStoryText } from '../edits';
 import type { PresentationCommandFailure } from '../worker';
 import type { DeckSnapshot, SlideDisplayList, SlideSnapshot } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
-import type { PptxDocument } from '../wasm/engine';
+import { applyUpdate, deckSnapshot, engineKind, runCommand, type PptxDocument } from '../wasm/engine';
+import { pooledReader } from 'hyperfly/pooled';
+import { command as commandSchema } from '../wasm/editMessages.json';
 import * as wasm from '../wasm/loader';
 import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
-import type { WireChange } from './commandChange';
+import { readPart, type WireChange } from './commandChange';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
 import * as commandGeometry from './commandGeometry';
@@ -523,7 +525,8 @@ function recordChanges(transport: SessionTransport, intercept?: (
         const ack = message.value as (PresentationCommandAck & { pptx?: PresentationCommandAck }) | null;
         const change = (ack?.pptx?.change ?? ack?.change) as WireChange | undefined;
         if (ack && change) {
-          wire.push(JSON.stringify(change));
+          const parts = change.parts && { ...change.parts, parts: change.parts.parts.map(readPart) };
+          wire.push(JSON.stringify({ ...change, parts }));
           if (intercept) return intercept(change, (other = message) => listener(structuredClone(other)), ack);
         }
       }
@@ -648,15 +651,15 @@ test('every change gives the deck as it is through random edits', async () => {
           reject: () => proposal && invoke('rejectProposal', proposal.id),
           peer: () => {
             peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), pick([9001, 101])!);
-            const theirs = JSON.parse(peer.snapshotJson()) as DeckSnapshot;
+            const theirs = deckSnapshot(peer);
             const vector = peer.encodeStateVector();
             for (let edit = random(3); edit >= 0; edit -= 1) {
               const target = pick(theirs.slides)!;
               const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
-              if (!random(5)) peer.setSlideSizeJson(JSON.stringify({ width: pick([9144000, 9906000]), height: 6858000 }));
-              else if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
-              else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
-              else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
+              if (!random(5)) runCommand(peer, 'setSlideSize', { width: pick([9144000, 9906000])!, height: 6858000 });
+              else if (random(2) && text) runCommand(peer, 'insertText', { storyId: text, index: 0, text: 'peer', style: {} });
+              else if (random(3)) runCommand(peer, 'setSlideNotes', { slideId: target.id, text: `peer ${step}` });
+              else runCommand(peer, 'addPicture', { slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel });
             }
             const bytes = peer.encodeDiff(vector).slice().buffer;
             if (random(2)) { peer.free(); peer = undefined; }
@@ -766,16 +769,44 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       for (const kind of ['undo', 'undo', 'redo', 'redo'] as const) await commit({ kind, payload: input });
       expect(transfers(pixel)).toBe(3);
       expect(transfers(otherPixel)).toBe(3);
+      const heads = wire.map((sent) => (JSON.parse(sent) as { parts: { parts: DeckSnapshot[] } }).parts.parts[0]!);
+      expect(heads.flatMap((deck) => deck.slides)).toEqual([]);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a change is read after its transport gave the bytes away (${mode})`, async () => {
+    const host = await engineHost();
+    let given = 0;
+    const transport: SessionTransport = { ...host.transport, listen: (listener) => host.transport.listen((message) => {
+      const lent = new Set<ArrayBuffer>();
+      JSON.stringify(message, (key, value) => {
+        if (key === 'parts' && Array.isArray(value)) for (const part of value) if (part instanceof Uint8Array) lent.add(part.buffer as ArrayBuffer);
+        return value;
+      });
+      listener(message);
+      for (const buffer of lent) structuredClone(buffer, { transfer: [buffer] });
+      given += lent.size;
+    }) };
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const unread: [PresentationCommandAck, DeckSnapshot][] = [];
+      for (const intent of [insert(selection(story), 'a'), picture(story.slideId), insert(selection(story), 'b')]) {
+        unread.push([await client.dispatch(intent), host.handle().snapshot()]);
+      }
+      if (engineKind !== 'native') expect(given).toBeGreaterThan(unread.length);
+      for (const [ack, expected] of unread) expect(ack.change?.snapshot).toEqual(expected);
     } finally { await client?.dispose(); host.dispose(); }
   });
 
   test(`a grouped picture reaches observers intact after two letters (${mode})`, async () => {
     const host = await engineHost();
     const { transport, transfers } = recordChanges(host.transport, (change, deliver) => {
-      const slide = JSON.parse(change.parts!.texts[1]!) as SlideSnapshot;
+      const [slide] = readPart(change.parts!.parts[1]!).slides as [SlideSnapshot];
       const child = slide.shapes[1]!;
       slide.shapes[1] = { ...child, id: 'group', kind: 'group', geometry: 'group', pendingMedia: null, children: [child] };
-      change.parts!.texts[1] = JSON.stringify(slide);
+      change.parts!.parts[1] = JSON.stringify({ slides: [slide] });
       deliver();
     });
     let client: PresentationCommandClient | undefined;
@@ -883,7 +914,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
     ['another base', (parts) => { parts.base = 7; }],
     ['no text for a picture', (parts) => { parts.added = []; }],
     ['no text for a slide', (parts) => { parts.slideIds.push('unknown'); }],
-    ['no text for a changed slide', (parts) => { parts.texts.pop(); }],
+    ['no text for a changed slide', (parts) => { parts.parts.pop(); }],
   ] as [string, (parts: NonNullable<WireChange['parts']>) => void][])(
     `a change with %s is not put together and the next ones come whole (${mode})`, async (_, damage) => {
       const host = await engineHost();
@@ -970,7 +1001,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       let bytes: ArrayBuffer;
       try {
         const vector = peer.encodeStateVector();
-        peer.insertTextJson(JSON.stringify({ storyId: story.storyId, index: 1, text: 'peer', style: {} }));
+        runCommand(peer, 'insertText', { storyId: story.storyId, index: 1, text: 'peer', style: {} });
         bytes = peer.encodeDiff(vector).slice().buffer;
       } finally { peer.free(); }
       const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
@@ -1003,7 +1034,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       try {
         host.handle().moveShape(story.slideId, story.shapeId, 900_000, 900_000);
         const vector = peer.encodeStateVector();
-        peer.moveShapeJson(JSON.stringify({ slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 }));
+        runCommand(peer, 'moveShape', { slideId: story.slideId, shapeId: story.shapeId, x: 700_000, y: 700_000 });
         await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes: peer.encodeDiff(vector).slice().buffer } });
         const selected = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 2) } });
         let known = selected.version;
@@ -1022,7 +1053,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
             kind: 'range', slideId: story.slideId, shapeId: story.shapeId, storyId: story.storyId, start: 2, end: 2 } }] } } }));
         expect(then.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
         expect(host.handle().story(story.storyId).paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('alZpha');
-        const seen = JSON.parse(peer.applyUpdateJson(host.handle().encodeStateAsUpdate())) as DeckSnapshot;
+        const seen = applyUpdate(peer, host.handle().encodeStateAsUpdate());
         expect(place(seen)).toEqual({ x: 900_000, y: 900_000 });
         expect(seen).toEqual(host.handle().snapshot());
       } finally { peer.free(); }
@@ -1470,13 +1501,13 @@ test('p1_initial_read_content_refusal_fails_open_without_empty_story_cache', asy
   let released: { text: string; snapshot: string; canUndo: boolean; canRedo: boolean } | undefined;
   const read = spyOn(host.Document.prototype, 'readCommandContentJson').mockImplementation(function (this: PptxDocument, request: string) {
     const before = content(JSON.parse(originalRead.call(this, request)) as PptxReadResult);
-    snapshot = this.snapshotJson();
+    snapshot = JSON.stringify(deckSnapshot(this));
     return JSON.stringify({ ok: false, version: before.version,
       failure: { code: 'limit-exceeded', message: 'Read response exceeds 64 MiB' } } satisfies PptxReadResult);
   });
   const free = spyOn(host.Document.prototype, 'free').mockImplementation(function (this: PptxDocument) {
     released = { text: content(JSON.parse(originalRead.call(this, '{}')) as PptxReadResult).stories[0]!.text,
-      snapshot: this.snapshotJson(), canUndo: this.canUndo(), canRedo: this.canRedo() };
+      snapshot: JSON.stringify(deckSnapshot(this)), canUndo: this.canUndo(), canRedo: this.canRedo() };
     originalFree.call(this);
   });
   let client: PresentationCommandClient | undefined;
@@ -1529,7 +1560,7 @@ test('p1_text_reply_contains_ack_selection_state_and_frame', async () => {
       outcomes: [{ seq: 2, status: 'noop', committed: false }],
       editState: { canUndo: true, canRedo: false } });
     expect(covering(noop, story.slideId).slideRevision).toBe(frame.slideRevision);
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(session.document().canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -1629,7 +1660,7 @@ test('p1_refusal_preserves_document_and_allows_next_command', async () => {
     const valid = await session.rpc.call.command(envelope(session.state, seq + 1, insert(selection(story), 'ok')));
     expect(valid.outcomes).toEqual([{ seq: seq + 1, status: 'applied', committed: true }]);
     expect((await session.read(seq + 1)).stories[0]!.text).toBe('okA😀B');
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories).toEqual(before.stories);
     expect(session.document().canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -1813,7 +1844,7 @@ test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => 
       expect(story.text).toBe('1tail');
       expect(story.paragraphs[0]!.fields).toEqual([{ start: 0, end: 1, fieldType: 'slidenum' }]);
       const saved = session.document().saveBytes();
-      const snapshot = session.document().snapshotJson();
+      const snapshot = deckSnapshot(session.document());
       const at = { source: 'confirmed' as const, selection: selection(story, 1, kind === 'replaceText' ? 2 : 1) };
       const intent: PresentationCommandIntent = kind === 'paragraphBreak'
         ? { kind, payload: { ...input, at } } : { kind, payload: { ...input, at, text: 'X\nY' } };
@@ -1823,7 +1854,7 @@ test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => 
         editState: { canUndo: false, canRedo: false } });
       expect((await session.read(1)).stories).toEqual(before.stories);
       expect((await session.read(1)).stories[0]!.text).toBe('1tail');
-      expect(session.document().snapshotJson()).toBe(snapshot);
+      expect(deckSnapshot(session.document())).toEqual(snapshot);
       const result = await session.rpc.call.saveCommandEditor(session.fence(1));
       expect(new Uint8Array(result.bytes)).toEqual(new Uint8Array(saved));
       const roundTrip = await JSZip.loadAsync(result.bytes);
@@ -1963,7 +1994,7 @@ for (const scenario of [
     expect((await session.read(3)).stories).toEqual(afterFirst.stories);
     const redoZip = await JSZip.loadAsync((await session.rpc.call.saveCommandEditor(session.fence(3))).bytes);
     expect(await redoZip.file('ppt/slides/slide1.xml')!.async('string')).toMatch(/<a:fld\b[^>]*\btype="slidenum"/);
-    const snapshot = document.snapshotJson();
+    const snapshot = deckSnapshot(document);
     const second = await session.rpc.call.command(envelope(redone, 4, { kind: 'replaceText',
       payload: { ...input, at: { source: 'confirmed',
         selection: selection(edited, scenario.secondStart, scenario.secondEnd) }, text: scenario.secondText } }));
@@ -1975,7 +2006,7 @@ for (const scenario of [
     expect(after.stories).toEqual(afterFirst.stories);
     expect(after.stories[0]!.text).toBe(scenario.expected);
     expect(after.stories[0]!.paragraphs[0]!.fields).toEqual(fields);
-    expect(document.snapshotJson()).toBe(snapshot);
+    expect(deckSnapshot(document)).toEqual(snapshot);
     const result = await session.rpc.call.saveCommandEditor(session.fence(4));
     expect(new Uint8Array(result.bytes)).toEqual(new Uint8Array(saved.bytes));
     const zip = await JSZip.loadAsync(result.bytes);
@@ -1986,7 +2017,7 @@ for (const scenario of [
       expect(restored.text).toBe(scenario.expected);
       expect(restored.paragraphs[0]!.fields).toEqual(fields);
     } finally { reopened.free(); }
-    document.undoJson();
+    runCommand(document, 'undo', {});
     expect(content(JSON.parse(document.readContentJson('{}')) as PptxReadResult).stories).toEqual(before.stories);
     expect(document.canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -2187,7 +2218,7 @@ test('p1_confirmed_basis_surrogate_boundary_is_checked_before_rebase', async () 
     const invalid = await session.rpc.call.command(envelope(session.state, 2, insert(selection(story, 2), 'X')));
     expect(invalid.outcomes).toEqual([{ seq: 2, status: 'refused', reason: 'invalid-offset', committed: false }]);
     expect((await session.read(2)).stories[0]!.text).toBe('AQQB');
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('A😀B');
     expect(session.document().canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -2214,6 +2245,7 @@ test('p1_text_preflight_reads_only_the_touched_story', async () => {
   const session = await open(['alpha', 'beta', 'gamma']);
   const read = spyOn(session.handle(), 'readContent');
   const storyRead = spyOn(session.handle(), 'story');
+  const formatted = spyOn(wasm, 'presentationStoryFormatting');
   try {
     const story = content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!;
     const inserted = await session.rpc.call.command(envelope(session.state, 1, insert(selection(story), 'AA')));
@@ -2225,10 +2257,12 @@ test('p1_text_preflight_reads_only_the_touched_story', async () => {
     const invalid = await session.rpc.call.command(envelope(broken, 3, insert(selection(story, 999), 'bad')));
     expect(invalid.outcomes).toEqual([{ seq: 3, status: 'refused', reason: 'invalid-offset', committed: false }]);
     expect(read).not.toHaveBeenCalled();
-    expect(storyRead.mock.calls).toEqual([[story.storyId], [story.storyId]]);
+    // Once for each edit: the text comes with its formatting.
+    expect(storyRead).not.toHaveBeenCalled();
+    expect(formatted.mock.calls.map(([, { storyId }]) => storyId)).toEqual([story.storyId, story.storyId]);
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult)
       .stories.map((value) => value.text)).toEqual(['AA\nalpha', 'beta', 'gamma']);
-  } finally { read.mockRestore(); storyRead.mockRestore(); await session.dispose(); }
+  } finally { read.mockRestore(); storyRead.mockRestore(); formatted.mockRestore(); await session.dispose(); }
 });
 
 test('p1_confirmed_ranges_rebase_unlinked_mutations_and_other_story_is_unchanged', async () => {
@@ -2248,7 +2282,7 @@ test('p1_confirmed_ranges_rebase_unlinked_mutations_and_other_story_is_unchanged
     expect(independent.outcomes).toEqual([{ seq: 3, status: 'applied', committed: true }]);
     expect((await session.read(3)).stories.map((value) => value.text)).toEqual(['AAaXha', 'bXa']);
     for (const expected of [['AAaXha', 'beta'], ['AAalpha', 'beta'], ['alpha', 'beta']]) {
-      session.document().undoJson();
+      runCommand(session.document(), 'undo', {});
       expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult)
         .stories.map((value) => value.text)).toEqual(expected);
     }
@@ -2282,9 +2316,9 @@ test('p1_public_client_rebases_original_range_without_implicit_afterSeq', async 
       [{ seq: 2, status: 'applied', committed: true }],
     ]);
     expect(content((await client.read()).result).stories[0]!.text).toBe('AAaXha');
-    host.document().undoJson();
+    runCommand(host.document(), 'undo', {});
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('AAalpha');
-    host.document().undoJson();
+    runCommand(host.document(), 'undo', {});
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(host.document().canUndo()).toBe(false);
   } finally { try { await client?.dispose(); } finally { host.dispose(); } }
@@ -2377,7 +2411,7 @@ test('p1_rebase_deleted_overlap_refuses_without_text_or_undo_changes', async () 
         outcomes: [{ seq: 3, status: 'refused', reason: 'stale-basis', committed: false }] });
       expect((await session.read(3)).stories[0]!.text).toBe('aha');
       expect(session.document().saveBytes()).toEqual(bytes);
-      session.document().undoJson();
+      runCommand(session.document(), 'undo', {});
       expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
       expect(session.document().canUndo()).toBe(false);
     } finally { await session.dispose(); }
@@ -2547,7 +2581,7 @@ test('p1_pending_refusal_cancels_only_explicit_result_dependencies', async () =>
     ]);
     expect(client.state.editState.readOnly).toBe(true);
     expect(content((await client.read()).result).stories.map((value) => value.text)).toEqual(['Balpha', 'beta']);
-    host.document().undoJson();
+    runCommand(host.document(), 'undo', {});
     expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult)
       .stories.map((value) => value.text)).toEqual(['alpha', 'beta']);
     expect(host.document().canUndo()).toBe(false);
@@ -2628,12 +2662,20 @@ for (const failure of ['partial edit', 'trap']) test(`a ${failure} during insert
 
 const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
 
+const readCommand = pooledReader<{ command: string }>(JSON.parse(commandSchema));
+
+/** Questions go through the door of the commands too: they are answered. */
 function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
-  const insert = document.insertTextJson.bind(document);
-  return spyOn(document, 'insertTextJson').mockImplementation((args) => {
-    if (when === 'after') insert(args);
+  const door = (engineKind === 'native' ? 'insertTextJson' : 'commandMessage') as 'commandMessage';
+  const run = document[door].bind(document);
+  const insertion = mock(() => {});
+  const trap = spyOn(document, door).mockImplementation((...args) => {
+    if (engineKind !== 'native' && readCommand(args[0]).command !== 'insertText') return run(...args);
+    insertion();
+    if (when === 'after') run(...args);
     throw when === 'after' ? new Error('insertion failed') : new WebAssembly.RuntimeError('insertion trapped');
   });
+  return { insertion, restore: () => trap.mockRestore() };
 }
 
 test.each(replacementThrows)('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements (%s edit)', async (when, expected) => {
@@ -2644,8 +2686,8 @@ test.each(replacementThrows)('p1_mid_replacement_throw_rejects_every_later_call_
     const initial = session.state;
     const acknowledgements: PresentationCommandAck[] = [];
     session.rpc.on('ack', (ack) => acknowledgements.push(ack));
-    const insertion = trapInsertion(session.document(), when);
-    restore = () => insertion.mockRestore();
+    const { insertion, restore: untrap } = trapInsertion(session.document(), when);
+    restore = untrap;
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, { kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } })), 1, false);
     expect(insertion).toHaveBeenCalledTimes(1);
@@ -2673,8 +2715,8 @@ test.each(replacementThrows)('p1_mid_replacement_throw_notifies_client_failure_o
     const failures: Error[] = [];
     client.subscribe((ack) => acknowledgements.push(ack));
     client.subscribeFailure((error) => failures.push(error));
-    const insertion = trapInsertion(host.document(), when);
-    restore = () => insertion.mockRestore();
+    const { insertion, restore: untrap } = trapInsertion(host.document(), when);
+    restore = untrap;
     await unknownOutcome(client.dispatch({ kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } }), 1);
     expect(insertion).toHaveBeenCalledTimes(1);
@@ -2870,9 +2912,9 @@ test('p1_duplicate_applies_once_and_wrong_identity_is_ignored', async () => {
     const next = await session.rpc.call.command(envelope(first, 2, { kind: 'insertText', payload: { ...input, at: { source: 'confirmed', selection: selection(story, 4) }, text: '!', undoGroup: 'second' } }));
     expect(next.outcomes).toEqual([{ seq: 2, status: 'applied', committed: true }]);
     expect((await session.read(2)).stories[0]!.text).toBe('once!alpha');
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('oncealpha');
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(session.document().canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -2904,11 +2946,11 @@ test('p1_atomic_replacement_break_and_unicode_delete', async () => {
       expect(after.stories[0]!.paragraphs).toHaveLength(item.expected.split('\n').length);
       covering(ack, story.slideId);
       const document = session.document();
-      document.undoJson();
+      runCommand(document, 'undo', {});
       expect(content(JSON.parse(document.readContentJson('{}')) as PptxReadResult).stories).toEqual(before.stories);
       expect(document.canUndo()).toBe(false);
       expect(document.canRedo()).toBe(true);
-      document.redoJson();
+      runCommand(document, 'redo', {});
       expect(content(JSON.parse(document.readContentJson('{}')) as PptxReadResult).stories).toEqual(after.stories);
       expect(document.canUndo()).toBe(true);
       expect(document.canRedo()).toBe(false);
@@ -3561,8 +3603,8 @@ test('pending_shift_click_without_compatible_predecessor_selects_normally', asyn
 });
 
 test('selection_frames_reuse_layout_until_slide_revision_changes', async () => {
-  const original = wasm.presentationDisplayListJson;
-  const layout = spyOn(wasm, 'presentationDisplayListJson').mockImplementation(original);
+  const original = wasm.presentationDisplayList;
+  const layout = spyOn(wasm, 'presentationDisplayList').mockImplementation(original);
   const session = await open(['abc']);
   try {
     const story = (await session.read()).stories[0]!;
@@ -3819,9 +3861,9 @@ test('p1_composition_commit_is_atomic_and_dependents_cancel_after_refusal', asyn
     expect((await session.read(5)).stories[0]!.text).toBe('日本語');
     const independent = await session.rpc.call.command(envelope(ended, 6, insert(selection(story), '!')));
     expect(independent.outcomes).toEqual([{ seq: 6, status: 'applied', committed: true }]);
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('日本語');
-    session.document().undoJson();
+    runCommand(session.document(), 'undo', {});
     expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
     expect(session.document().canUndo()).toBe(false);
   } finally { await session.dispose(); }
@@ -3937,7 +3979,7 @@ test('a confirmed key into a story whose slide a collaborator deleted is refused
   const [live, removed] = content(JSON.parse(author.readContentJson('{}')) as PptxReadResult).stories;
   if (!live || !removed) throw new Error('Missing stories');
   const vector = author.encodeStateVector();
-  author.deleteSlideJson(JSON.stringify({ slideId: removed.slideId }));
+  runCommand(author, 'deleteSlide', { slideId: removed.slideId });
   const update = author.encodeDiff(vector);
   author.free();
   const host = await engineHost();
@@ -4025,7 +4067,7 @@ for (const [name, intent] of deadStoryCommands) {
     const [live, removed] = content(JSON.parse(author.readContentJson('{}')) as PptxReadResult).stories;
     if (!live || !removed) throw new Error('Missing stories');
     const vector = author.encodeStateVector();
-    author.deleteSlideJson(JSON.stringify({ slideId: removed.slideId }));
+    runCommand(author, 'deleteSlide', { slideId: removed.slideId });
     const update = author.encodeDiff(vector);
     author.free();
     const host = await engineHost();

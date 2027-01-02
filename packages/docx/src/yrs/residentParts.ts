@@ -8,13 +8,14 @@ import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '..
 export interface DocxPartTarget {
   kind: 'header' | 'footer' | 'footnote' | 'endnote';
   section: string;
-  page: number;
+  /** Without a page, a header or footer is taken by `variant`, `default` when absent, on the first page of the section that shows it. */
+  page?: number;
   variant?: HeaderFooterType;
   noteId?: number;
   expectVersion: string;
 }
 
-export interface ResidentPartTarget extends Omit<DocxPartTarget, 'expectVersion'> { story: string }
+export interface ResidentPartTarget extends Omit<DocxPartTarget, 'expectVersion' | 'page'> { page: number; story: string }
 export interface ResidentPartGeometry {
   kind: DocxPartTarget['kind'];
   story: string;
@@ -58,7 +59,7 @@ export function validPartTarget(value: unknown): value is DocxPartTarget {
   const p = value as Record<string, unknown>;
   return Object.keys(p).every(key => ['kind', 'section', 'page', 'variant', 'noteId', 'expectVersion'].includes(key)) &&
     ['header', 'footer', 'footnote', 'endnote'].includes(String(p.kind)) && typeof p.section === 'string' &&
-    Number.isSafeInteger(p.page) && Number(p.page) >= 0 && typeof p.expectVersion === 'string' &&
+    (p.page === undefined ? p.kind === 'header' || p.kind === 'footer' : Number.isSafeInteger(p.page) && Number(p.page) >= 0) && typeof p.expectVersion === 'string' &&
     (p.variant === undefined || ['default', 'first', 'even'].includes(String(p.variant))) &&
     (p.noteId === undefined || Number.isSafeInteger(p.noteId) && Number(p.noteId) > 0);
 }
@@ -72,17 +73,60 @@ function properties(document: Document, section: string): SectionProperties | nu
   return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {} : findSection(document, section)?.properties ?? null;
 }
 
-function partVariant(engine: ResidentEngineSession, target: DocxPartTarget, properties: SectionProperties): HeaderFooterType | null {
-  const pages = (JSON.parse(engine.retainedLayoutJson()) as { layout: { pages: { sectionIndex?: number; sectionPageIndex?: number; sectionPageNumber?: number; number: number }[] } }).layout.pages;
-  const page = pages[target.page];
-  if (!page) return null;
-  const localPage = page.sectionPageIndex ?? pages.slice(0, target.page).filter(other => other.sectionIndex === page.sectionIndex).length;
-  const number = page.sectionPageNumber ?? page.number;
-  return target.variant ?? (properties.titlePg && localPage === 0 ? 'first'
-    : (properties.evenAndOddHeaders || engine.partDocument().package.settings?.evenAndOddHeaders) && number % 2 === 0 ? 'even' : 'default');
+interface PartPage { sectionIndex?: number; sectionPageIndex?: number; sectionPageNumber?: number; number: number }
+
+const partPages = (engine: ResidentEngineSession) =>
+  (JSON.parse(engine.retainedLayoutJson()) as { layout: { pages: PartPage[] } }).layout.pages;
+
+function evenPages(engine: ResidentEngineSession, properties: SectionProperties): boolean {
+  return (properties.evenAndOddHeaders || engine.partDocument().package.settings?.evenAndOddHeaders) === true;
 }
 
-export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarget): ResidentPartTarget | null {
+function pageVariant(engine: ResidentEngineSession, pages: PartPage[], index: number, properties: SectionProperties): HeaderFooterType {
+  const page = pages[index]!;
+  const localPage = page.sectionPageIndex ?? pages.slice(0, index).filter(other => other.sectionIndex === page.sectionIndex).length;
+  const number = page.sectionPageNumber ?? page.number;
+  return properties.titlePg && localPage === 0 ? 'first' : evenPages(engine, properties) && number % 2 === 0 ? 'even' : 'default';
+}
+
+function partVariant(engine: ResidentEngineSession, target: DocxPartTarget & { page: number }, properties: SectionProperties): HeaderFooterType | null {
+  const pages = partPages(engine);
+  return pages[target.page] ? target.variant ?? pageVariant(engine, pages, target.page, properties) : null;
+}
+
+/** `target` on the first page that shows its variant; for a section that starts no page, on one of the section before it. */
+function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): DocxPartTarget & { page: number } {
+  if (target.page !== undefined) return { ...target, page: target.page };
+  const document = engine.partDocument();
+  const sections = document.package.document.sections ?? [];
+  const last = Math.max(0, sections.length - 1);
+  const pages = partPages(engine);
+  const variant = target.variant ?? 'default';
+  let index = target.section === 'final' ? last : sections.indexOf(findSection(document, target.section)!);
+  if (index < 0) return { ...target, variant, page: 0 };
+  const section = target.section === 'final' ? 'final' : sections[index]!.id ?? (index === last ? 'final' : target.section);
+  while (index > 0 && !pages.some(page => (page.sectionIndex ?? 0) === index)) index -= 1;
+  const own = (index === last ? properties(document, 'final') : sections[index]!.properties) ?? {};
+  const shown = variant === 'first' ? { ...own, titlePg: true } : own;
+  const fitting = pages.flatMap((page, at) => (page.sectionIndex ?? 0) === index ? [at] : []);
+  return { ...target, section, variant,
+    page: fitting.find(at => pageVariant(engine, pages, at, shown) === variant) ?? fitting[0] ?? 0 };
+}
+
+/** Why a header or footer named without a page cannot be taken, or null. */
+export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'inactive-variant' | 'unsupported-part' | null {
+  if (target.page !== undefined) return null;
+  if (!engine.namesSection(target.section)) return 'unsupported-part';
+  if (target.variant !== 'even') return null;
+  const document = engine.partDocument();
+  // Opening reads the settings that the main document links under their usual name, so of others nothing is known.
+  if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/^(?:\/word\/|\.\/)?settings\.xml$/i.test(path))) return null;
+  const own = properties(document, target.section);
+  return own && !evenPages(engine, own) ? 'inactive-variant' : null;
+}
+
+export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget): ResidentPartTarget | null {
+  const target = placedTarget(engine, input);
   const document = engine.partDocument();
   const props = properties(document, target.section);
   if (!props) return null;
@@ -119,7 +163,22 @@ function freePartId(engine: ResidentEngineSession): string {
   return `rIdPart${engine.clientId}x${stateVectorClock(engine.encodeStateVector(), engine.clientId)}`;
 }
 
-export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null {
+/**
+ * Whether adding a new first page header or footer to `section` also sets that page apart. Beside other people it does so at the end of the text only:
+ * the settings of an earlier section are a single value, and there a change a colleague makes at the same time goes first.
+ */
+const setsFirstPageApart = (engine: ResidentEngineSession, section: string, shared: boolean) =>
+  engine.namesSection('final') && (!shared || section === 'final');
+
+function withSection(document: Document, section: string, change: (properties: SectionProperties) => SectionProperties): Document {
+  const body = document.package.document;
+  const target = findSection(document, section);
+  return { ...document, package: { ...document.package, document: section === 'final' ? updateFinalSectionProperties(body, change)
+    : { ...body, sections: body.sections?.map(entry => entry === target ? { ...entry, properties: change(entry.properties) } : entry) } } };
+}
+
+export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPartTarget, shared = false): Document | null {
+  const target = placedTarget(engine, input);
   const document = engine.partDocument();
   const props = properties(document, target.section);
   if (!props) return null;
@@ -137,20 +196,17 @@ export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPa
       [key]: [...notes.filter(note => note.id !== target.noteId), { type: target.kind, id: target.noteId, noteType: 'normal', content: [] }] } };
   }
   const variant = partVariant(engine, target, props);
-  const section = findSection(document, target.section)?.id;
-  if (!variant || section !== undefined && !engine.storesAddedReferences(section)) return null;
+  if (!variant) return null;
   const id = freePartId(engine);
   const name = target.kind === 'header' ? 'headers' : 'footers';
   const refKey = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
   const parts = new Map(document.package[name]);
   parts.set(id, { type: target.kind, hdrFtrType: variant, content: [] });
-  const refs = [...props[refKey] ?? [], { type: variant, rId: id }];
-  const body = target.section === 'final' ? updateFinalSectionProperties(document.package.document, properties => ({ ...properties, [refKey]: refs }))
-    : { ...document.package.document, sections: document.package.document.sections?.map(section => section.id === target.section || section.properties.sectionId === target.section
-      ? { ...section, properties: { ...section.properties, [refKey]: refs } } : section) };
+  const refs = [...(props[refKey] ?? []).filter(({ type }) => type !== variant), { type: variant, rId: id }];
+  const next = withSection(document, target.section, properties => ({ ...properties, [refKey]: refs, ...(target.variant === 'first' && setsFirstPageApart(engine, target.section, shared) ? { titlePg: true } : {}) }));
   const relationships = new Map(document.package.relationships);
   relationships.set(id, { id, type: `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${target.kind}`, target: `${target.kind}-${id}.xml` });
-  return { ...document, package: { ...document.package, [name]: parts, relationships, document: body } };
+  return { ...next, package: { ...next.package, [name]: parts, relationships } };
 }
 
 export function removePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null {

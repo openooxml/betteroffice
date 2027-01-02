@@ -1,3 +1,4 @@
+use docx_parse::equation::Equation;
 use docx_parse::serializer::shape_edit::{
     change_shape, parse_shape_change, shape_from_json, shape_properties,
 };
@@ -46,7 +47,13 @@ impl EditSessionCore {
         };
         let mut entries: Vec<_> = payload
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, value)| {
+                let plain = match value {
+                    Any::String(url) if key == "src" => docx_parse::data_url::plain(url),
+                    _ => None,
+                };
+                (key.clone(), plain.map_or_else(|| value.clone(), Any::from))
+            })
             .collect();
         if !payload.contains_key("noChangeAspect") {
             entries.push(("noChangeAspect".to_owned(), Any::Bool(true)));
@@ -85,11 +92,6 @@ impl EditSessionCore {
         unlocked_story(self.engine.doc(), story)?;
         let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
         let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
-        if self.engine.doc().keeps_control_in(story, start, end) {
-            return Err(EngineError::message(
-                "invalid shape: the selection holds a locked content control",
-            ));
-        }
         let ctx = edit_ctx(author_name, author_date)?;
         let shape = serde_json::to_string(&shape).map_err(EngineError::message)?;
         let receipt = self
@@ -101,6 +103,33 @@ impl EditSessionCore {
                 "shape",
                 vec![("shapeJson".to_owned(), Any::from(shape))],
             )
+            .map_err(EngineError::message)?;
+        Ok(text_receipt_json(receipt))
+    }
+
+    /// Puts an equation, given as OMML, in place of a range. Refused before anything changes
+    /// when the OMML is not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        omml: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> EngineResult<String> {
+        let equation = Equation::parse(omml).map_err(EngineError::message)?;
+        writable_story(self.engine.doc(), story)?;
+        let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
+        let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+        let ctx = edit_ctx(author_name, author_date)?;
+        let receipt = self
+            .engine
+            .doc()
+            .insert_equation(&ctx, StoryRange::new(story, start, end), &equation)
             .map_err(EngineError::message)?;
         Ok(text_receipt_json(receipt))
     }

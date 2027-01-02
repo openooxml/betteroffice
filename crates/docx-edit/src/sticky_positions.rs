@@ -1,13 +1,16 @@
 #![cfg_attr(not(feature = "wasm"), allow(dead_code))]
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use yrs::branch::{Branch, BranchPtr};
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Assoc, ID, IndexScope, IndexedSequence, Offset, Out, ReadTxn, StickyIndex, TextRef, Transact,
+    Assoc, ID, IndexScope, IndexedSequence, Offset, Out, ReadTxn, StateVector, StickyIndex,
+    TextRef, Transact, Transaction,
 };
 
+use crate::update_chunks::pieces_since;
 use crate::{EditError, EditingDoc, story_text};
 
 const POSITIONS_PER_STORY: usize = 32;
@@ -200,6 +203,72 @@ impl EditingDoc {
             (Err(error), _) | (_, Err(error)) => Err(error),
         }
     }
+
+    /// What is left of the range from `from` to `to`: from its first to its last unit that stood
+    /// there when it was chosen, with what was written here right beside them. Where none of them
+    /// stands, all but what others wrote at its edges. `later` tells a unit that came since, which
+    /// is one that the document has beyond `known`.
+    pub(crate) fn range_left(
+        &self,
+        story: &str,
+        (from, to): (u32, u32),
+        known: impl Fn(&Transaction) -> StateVector,
+        later: impl Fn(ID) -> Option<Later>,
+    ) -> Result<(u32, u32), String> {
+        let txn = self
+            .yrs_doc()
+            .try_transact()
+            .map_err(|error| error.to_string())?;
+        let pieces = OnceCell::new();
+        // The first clock of the piece that a unit is written in, and the one behind it.
+        let piece = |id: ID| {
+            let pieces = pieces.get_or_init(|| pieces_since(&txn, &known(&txn)));
+            let all = pieces.get(&id.client).map_or(&[][..], Vec::as_slice);
+            let at = all.partition_point(|piece| piece.end <= id.clock);
+            let piece = all.get(at).filter(|piece| piece.contains(&id.clock));
+            piece.cloned().unwrap_or(id.clock..id.clock + 1)
+        };
+        // How many units to leave off at one edge, where a unit that stood there is met and where not.
+        let edge = |back: bool| -> Result<(Option<u32>, u32), String> {
+            let (mut steps, mut others, mut others_only) = (0, 0, 0);
+            while steps < to - from {
+                let at = if back { to - 1 - steps } else { from + steps };
+                let unit = self.cached_sticky_index(story, at, Assoc::After)?;
+                let Some((id, by)) = unit
+                    .as_ref()
+                    .and_then(StickyIndex::id)
+                    .and_then(|id| Some((*id, later(*id)?)))
+                else {
+                    return Ok((Some(others), others_only));
+                };
+                let only = others_only == steps;
+                let piece = piece(id);
+                steps += if back {
+                    id.clock + 1 - piece.start
+                } else {
+                    piece.end - id.clock
+                };
+                if by == Later::Elsewhere {
+                    others = steps;
+                    if only {
+                        others_only = steps;
+                    }
+                }
+            }
+            Ok((None, others_only.min(to - from)))
+        };
+        Ok(match (edge(false)?, edge(true)?) {
+            ((Some(before), _), (Some(behind), _)) => (from + before, to - behind),
+            ((_, before), (_, behind)) => (from + before, (from + before).max(to - behind)),
+        })
+    }
+}
+
+/// Where a unit was written that came after a range was chosen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Later {
+    Here,
+    Elsewhere,
 }
 
 #[cfg(test)]

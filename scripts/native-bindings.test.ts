@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -994,6 +994,18 @@ echo "$answer"`);
     expect(steps.indexOf(loader)).toBeGreaterThan(steps.indexOf(testing));
   });
 
+  test('CI runs every test file of the bindings, by name or with its folder', () => {
+    const root = new URL('../bindings/', import.meta.url);
+    const folders = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => `bindings/${name}/`);
+    const files = ['bindings/', ...folders].flatMap((folder) => readdirSync(new URL(`../${folder}`, import.meta.url))
+      .filter((name) => name.endsWith('.test.ts')).map((name) => folder + name));
+    const asked = Object.values(ci.jobs).flatMap((job: any) => (job.steps ?? []).flatMap((step: any) =>
+      String(step.run ?? '').split('\n').filter((line) => line.includes('bun test ')).flatMap((line) => line.match(/(?:\$package|bindings)\/[\w./-]*/g) ?? [])
+    )).flatMap((path) => path.startsWith('$package/') ? folders.filter((folder) => folder.endsWith('-native/')).map((folder) => folder + path.slice('$package/'.length)) : [path]);
+    expect(files.length).toBeGreaterThan(30);
+    expect(files.filter((file) => !asked.some((path) => path === file || path.endsWith('/') && file.startsWith(path)))).toEqual([]);
+  });
+
   test('every native dist upload can replace the first attempt artifact', () => {
     const uploads = Object.values(dist.jobs).flatMap((job: any) =>
       (job.steps ?? []).filter((step: any) => step.uses?.startsWith('actions/upload-artifact@'))
@@ -1011,7 +1023,8 @@ echo "$answer"`);
       'fail-fast': false,
       matrix: {
         include: [
-          { shard: 'docx', limit: 45 },
+          { shard: 'docx-1', limit: 45 },
+          { shard: 'docx-2', limit: 45 },
           { shard: 'xlsx', limit: 30 },
           { shard: 'pptx', limit: 30 },
         ],
@@ -1035,7 +1048,8 @@ echo "$answer"`);
       ['Test the xlsx packages on the native engine', 'xlsx'],
       ['Check engine surface', 'pptx'],
       ['Test the pptx packages on the native engine', 'pptx'],
-      ['Test the docx packages on the native engine', 'docx'],
+      ['Test the first half of the docx packages on the native engine', 'docx-1'],
+      ['Test the second half of the docx packages on the native engine', 'docx-2'],
       ['Test the agents package on the native engine', 'pptx'],
       ['Test the command-line package on the native engine', 'pptx'],
       ['Check native and wasm parity', 'pptx'],
@@ -1118,7 +1132,7 @@ echo "$answer"`);
     expect(wasm.run).toContain('bun run --filter @betteroffice/vsdx build:wasm');
     const parity = packageJob.steps.find((step: any) => step.name === 'Check native and wasm parity');
     expect(parity.run).toBe(
-      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/parity.test.ts bindings/docx-native/engine.test.ts bindings/docx-native/threads.test.ts bindings/docx-native/png.test.ts bindings/docx-native/pdf.test.ts bindings/docx-native/pngEffectsSkipped.test.ts bindings/docx-native/displayListParity.test.ts bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/docx-native/formFieldDataSave.test.ts bindings/pptx-native/pdf.test.ts\nbun test bindings/raw-surface.test.ts\n'
+      'bun test bindings/xlsx-native/parity.test.ts bindings/pptx-native/parity.test.ts bindings/xlsx-native/engine.test.ts bindings/xlsx-native/pdf.test.ts bindings/pptx-native/engine.test.ts bindings/docx-native/ bindings/pptx-native/png.test.ts bindings/engine-parity/docx.test.ts bindings/engine-parity/xlsx.test.ts bindings/engine-parity/pptx.test.ts bindings/engine-parity/harness.test.ts bindings/pptx-native/pdf.test.ts\nbun test bindings/raw-surface.test.ts\n'
     );
     const fonts = parityJob.steps.find((step: any) => step.name === 'Build the font packages and decoder');
     expect(fonts.run).toBe('bun run build:fonts');
@@ -1142,13 +1156,11 @@ echo "$answer"`);
       'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/xlsx/ packages/xlsx-i18n/ packages/xlsx-react scripts/parity/parity.test.ts scripts/native-engine.test.ts'
     );
     expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(parity));
-    const docx = packageJob.steps.find(
-      (step: any) => step.name === 'Test the docx packages on the native engine'
-    );
-    expect(docx.run).toBe(
-      'bun test --isolate --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/'
-    );
-    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docx));
+    const docxHalves = packageJob.steps.filter((step: any) => step.name?.endsWith('half of the docx packages on the native engine'));
+    expect(docxHalves.map((step: any) => step.run)).toEqual([1, 2].map((half) =>
+      `bun test --isolate --shard=${half}/2 --preload ./scripts/native-engine-preload.ts packages/docx/ packages/docx-i18n/ packages/docx-react/`
+    ));
+    expect(packageJob.steps.indexOf(xlsx)).toBeLessThan(packageJob.steps.indexOf(docxHalves[0]));
     const pptx = packageJob.steps.find(
       (step: any) => step.name === 'Test the pptx packages on the native engine'
     );
@@ -1159,8 +1171,8 @@ echo "$answer"`);
       (step: any) => step.name === 'Test the agents package on the native engine'
     );
     expect(agents.run).toBe('bun test --isolate --preload ./scripts/native-engine-preload.ts packages/agents/');
-    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docx));
-    expect(packageJob.steps.indexOf(docx)).toBeLessThan(packageJob.steps.indexOf(agents));
+    expect(packageJob.steps.indexOf(pptx)).toBeLessThan(packageJob.steps.indexOf(docxHalves[0]));
+    expect(packageJob.steps.indexOf(docxHalves[0])).toBeLessThan(packageJob.steps.indexOf(agents));
     const surface = packageJob.steps.find((step: any) => step.name === 'Check engine surface');
     expect(surface.run).toContain('bun scripts/check-engine-surface.ts pptx-metafile');
     const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -1407,6 +1419,19 @@ describe('native package public names', () => {
     }
   });
 
+  test('every package built with the drawing crates carries the notice of Hyperfly', () => {
+    const notice = read('packages/docx/LICENSES/Apache-2.0-Hyperfly.txt');
+    const bindings = readdirSync(new URL('../bindings/', import.meta.url));
+    const wheels = bindings.filter((name) => existsSync(new URL(`../bindings/${name}/pyproject.toml`, import.meta.url)));
+    const platforms = NATIVE_PACKAGES.flatMap((path) => readdirSync(new URL(`../${path}/npm`, import.meta.url)).map((platform) => `${path}/npm/${platform}`));
+    const packages = ['docx', 'pptx', 'vsdx', 'xlsx'].map((format) => `packages/${format}/LICENSES`);
+    expect(wheels.length).toBeGreaterThan(3);
+    for (const path of [...packages, ...platforms, ...wheels.map((name) => `bindings/${name}/licenses`)]) {
+      expect(read(`${path}/Apache-2.0-Hyperfly.txt`), path).toBe(notice);
+    }
+    for (const name of wheels) expect(read(`bindings/${name}/pyproject.toml`), name).toContain('"licenses/Apache-2.0-Hyperfly.txt"');
+  });
+
   test('the mimalloc notice carries both upstream copyrights', () => {
     const notice = read('bindings/docx-native/npm/linux-x64-gnu/MIT-mimalloc.txt');
     expect(notice).toContain('Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen');
@@ -1426,7 +1451,7 @@ describe('native package public names', () => {
         expect(identity).toBe(triple);
         expect(platform.main).toBe(`${manifest.napi.binaryName}.${triple}.node`);
         const allocator = format === 'xlsx' ? [] : ['MIT-mimalloc.txt'];
-        expect(platform.files).toEqual([platform.main, 'BSD-3-Clause-Zstandard.txt', 'MIT-wuff.txt', ...allocator]);
+        expect(platform.files).toEqual([platform.main, 'BSD-3-Clause-Zstandard.txt', 'MIT-wuff.txt', 'Apache-2.0-Hyperfly.txt', ...allocator]);
         for (const notice of allocator) {
           expect(read(`${path}/npm/${identity}/${notice}`)).toBe(read('bindings/docx-native/npm/linux-x64-gnu/MIT-mimalloc.txt'));
         }

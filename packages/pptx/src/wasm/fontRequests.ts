@@ -1,4 +1,5 @@
 import type { RequestedFontFace } from '../../../../shared/pptxDefaultFonts';
+import { requestedFontFaces } from './engine';
 import type { PresentationHandle } from './loader';
 import { presentationContexts } from './presentationContext';
 
@@ -13,6 +14,5 @@ export function presentationRequestedFontFaces(
 ): RequestedFontFace[] {
   const context = presentationContexts.get(handle);
   if (!context) throw new Error('Presentation font requests are unavailable');
-  return context.jsonWasmCall<{ faces: RequestedFontFace[] }>(
-    () => context.renderer.requestedFontFacesJson(context.doc, slideId)).faces;
+  return context.wasmCall(() => requestedFontFaces(context.renderer, context.doc, slideId));
 }

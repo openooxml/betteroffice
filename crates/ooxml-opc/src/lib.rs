@@ -15,6 +15,7 @@ use js_sys::{Object, Reflect, Uint8Array};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+mod part_names;
 pub mod progress;
 mod retained;
 mod sanitize;
@@ -93,10 +94,55 @@ pub fn unzip_parts_with_limits(
 
 /// As [`unzip_parts_with_limits`], inflating only the entries `keep` accepts.
 /// Every entry's path is still checked.
+///
+/// A part that a Word document links under a name other than the one Word gives it, as
+/// `word/styles2.xml`, is handed out under the usual name, and the content types and links name it
+/// so too. So is the main part of a workbook, as `xl/workbook2.xml`. The package's bytes stay as
+/// they are.
 pub fn unzip_parts_where(
     data: &[u8],
     max_expanded_bytes: u64,
     keep: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip(data, max_expanded_bytes, keep, true)
+}
+
+/// As [`unzip_parts`], with every part under its own name.
+fn unzip_as_named(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip(data, MAX_TOTAL_UNCOMPRESSED_BYTES, |_| true, false)
+}
+
+/// The names the parts of `archive` are handed out under, `None` where those are their own.
+fn part_names(archive: &zip::ZipArchive<Cursor<&[u8]>>) -> Option<part_names::PartNames> {
+    let mut listed = archive.clone();
+    let names: Vec<String> = (0..listed.len())
+        .filter_map(|index| {
+            let entry = listed
+                .by_index_raw(index)
+                .ok()
+                .filter(|entry| !entry.is_dir())?;
+            Some(entry.name().ok()?.into_owned())
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    part_names::PartNames::of(&names, |name| {
+        let mut archive = archive.clone();
+        let index = archive.index_for_name(name)?;
+        let mut bytes = Vec::new();
+        let entry = archive.by_index(index).ok()?;
+        entry
+            .take(part_names::MAX_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    })
+}
+
+fn unzip(
+    data: &[u8],
+    max_expanded_bytes: u64,
+    keep: impl Fn(&str) -> bool,
+    under_usual_names: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let budget = max_expanded_bytes.min(MAX_TOTAL_UNCOMPRESSED_BYTES);
     let mut archive =
@@ -106,6 +152,7 @@ pub fn unzip_parts_where(
         return Err(format!("zip entry count exceeds {MAX_ENTRY_COUNT}"));
     }
 
+    let names = under_usual_names.then(|| part_names(&archive)).flatten();
     let mut parts = Vec::with_capacity(archive.len());
     let mut total: u64 = 0;
     let mut seen_paths = HashSet::new();
@@ -128,7 +175,10 @@ pub fn unzip_parts_where(
         if !seen_paths.insert(security_path) {
             return Err(format!("duplicate normalized zip entry path: {name}"));
         }
-        if !keep(&name) {
+        let handed_out = names
+            .as_ref()
+            .map_or(name.as_str(), |names| names.of_part(&name));
+        if !keep(handed_out) {
             continue;
         }
 
@@ -152,8 +202,14 @@ pub fn unzip_parts_where(
         if buf.len() as u64 != declared {
             buf.shrink_to_fit();
         }
+        if let Some(names) = &names {
+            let renamed = names.renamed(&name, &buf, remaining);
+            buf = renamed
+                .map_err(|part_names::TooLarge| format!("inflated size exceeds {budget} bytes"))?
+                .unwrap_or(buf);
+        }
         total += buf.len() as u64;
-        parts.push((name, buf));
+        parts.push((handed_out.to_owned(), buf));
     }
 
     Ok(parts)
@@ -373,6 +429,13 @@ fn rezip_preserving<S: AsRef<[u8]>>(
     let mut archive = zip::ZipArchive::new(Cursor::new(source))
         .ok()
         .filter(|archive| archive.len() <= MAX_ENTRY_COUNT);
+    let names = archive.as_ref().and_then(part_names);
+    if names.is_some() && holds_exactly(source, entries) {
+        if let Some(added) = added {
+            *added = Vec::new();
+        }
+        return Ok(source.to_vec());
+    }
     let mut previous = added
         .as_deref()
         .filter(|bytes| !bytes.is_empty())
@@ -387,7 +450,9 @@ fn rezip_preserving<S: AsRef<[u8]>>(
             progress::pulse();
             let bytes = bytes.as_ref();
             if let Some(source) = &mut archive
-                && let Some(member) = source.index_for_name(name)
+                && let Some(member) = (names.as_ref())
+                    .and_then(|names| source.index_for_name(names.own_of(name)))
+                    .or_else(|| source.index_for_name(name))
             {
                 if copy_unchanged_member(source, &mut writer, member, name, bytes)? {
                     continue;
@@ -417,6 +482,15 @@ fn rezip_preserving<S: AsRef<[u8]>>(
         }
     }
     Ok(output)
+}
+
+/// Whether `entries` are the parts of `package` as [`unzip_parts`] hands them out.
+fn holds_exactly<S: AsRef<[u8]>>(package: &[u8], entries: &[(String, S)]) -> bool {
+    unzip_parts(package).is_ok_and(|parts| {
+        parts.len() == entries.len()
+            && (parts.iter().zip(entries))
+                .all(|((name, bytes), (other, edited))| name == other && bytes == edited.as_ref())
+    })
 }
 
 fn added_archive(output: &[u8], members: &[(usize, &str)]) -> Result<Vec<u8>, String> {

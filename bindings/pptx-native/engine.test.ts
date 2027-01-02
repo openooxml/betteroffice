@@ -7,6 +7,10 @@ import initWasm, * as wasm from '../../packages/pptx/src/wasm/generated/pptx_was
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectSavedPartsEqual } from '../native-parity';
 import { expectFontFace, fontCases, fontErrorCases } from '../font-fixtures';
+import { anchors } from '../engine-parity/pptxAnchors';
+import { deckSnapshot, sessionMetadata } from '../engine-parity/pptxDeck';
+import { applyUpdate, runCommand } from '../engine-parity/pptxEdits';
+import { hitTest, hitTestSlide, layoutSlide, previewShapeRect, requestedFontFaces, snapshotWithLayoutKeys } from '../engine-parity/pptxMessages';
 
 type Engine = Pick<typeof wasm,
   | 'PptxDocument'
@@ -16,13 +20,12 @@ type Engine = Pick<typeof wasm,
   | 'exportPptxStructuredJson'
   | 'exportPptxMarkdownJson'
   | 'renderPptxMarkdownJson'
-  | 'compileSlideJson'
   | 'rendererVersion'
   | 'decodeTiffPng'
   | 'decodeFontFace'
 >;
 
-const native = require('./index.js') as Engine & { engineVersion(): string };
+const native = require('./index.js') as Engine & { compileSlideJson(slideJson: string): string; engineVersion(): string };
 const fixture = readFileSync(new URL('../../apps/demo/public/betteroffice-demo.pptx', import.meta.url));
 const bytes = () => new Uint8Array(fixture);
 const normalized = (json: string): unknown => JSON.parse(json.replace(/[0-9a-f]{16}-\d+/g, '<version>'));
@@ -45,7 +48,7 @@ beforeAll(async () => {
 });
 
 function storyId(doc: wasm.PptxDocument): string {
-  const snapshot = JSON.parse(doc.snapshotJson()) as Snapshot;
+  const snapshot = JSON.parse(deckSnapshot(doc)) as Snapshot;
   const story = snapshot.slides.flatMap((slide) => slide.shapes)
     .flatMap((shape) => shape.textStories)[0];
   expect(story).toBeDefined();
@@ -120,34 +123,35 @@ function runScript(engine: Engine) {
   const renderer = new engine.PptxRenderer();
   try {
     expect(doc.clientId).toBe(7);
-    const snapshot = doc.snapshotJson();
-    const metadata = doc.sessionMetadataJson();
+    const snapshot = deckSnapshot(doc);
+    const metadata = sessionMetadata(doc);
     const content = doc.readContentJson('{}');
     const id = storyId(doc);
-    const story = doc.storyJson(JSON.stringify({ storyId: id }));
-    const withKeys = renderer.snapshotWithLayoutKeysJson(doc);
+    const story = runCommand(doc, 'story', { storyId: id });
+    const withKeys = snapshotWithLayoutKeys(renderer, doc);
     const slides = (JSON.parse(snapshot) as Snapshot).slides;
     const shape = slides[0]!.shapes[0]!;
-    const preview = renderer.previewShapeRectJson(doc, {
+    const preview = previewShapeRect(renderer, doc, {
       slideId: slides[0]!.id, shapeId: shape.id,
       x: shape.x + 1000, y: shape.y + 2000, width: shape.width + 3000, height: shape.height + 4000,
     });
-    expect(normalized(doc.snapshotJson())).toEqual(normalized(snapshot));
+    expect(normalized(deckSnapshot(doc))).toEqual(normalized(snapshot));
     const layouts = slides.map((slide, index) => {
-      const layout = renderer.layoutSlideJson(doc, index);
-      const hit = renderer.hitTestJson(40.5, 40.25);
+      const layout = layoutSlide(renderer, doc, index);
+      const hit = hitTest(renderer, 40.5, 40.25);
       const key = renderer.slideLayoutKey(doc, index);
       const active = renderer.setActiveSlide(doc, slide.id, key);
       expect(active).toBe(true);
-      const slideHit = renderer.hitTestSlideJson(doc, slide.id, 40.5, 40.25);
+      const slideHit = hitTestSlide(renderer, doc, slide.id, 40.5, 40.25);
       return { layout: normalized(layout), hit: normalized(hit), key, active, slideHit: normalized(slideHit) };
     });
-    const anchor = doc.anchorCaretJson(JSON.stringify({ storyId: id, index: 0 }));
-    const resolved = doc.resolveCaretAnchorJson(anchor);
-    expect(JSON.parse(resolved)).toBe(0);
+    const { anchorCaret, resolveCaret } = anchors(doc);
+    const anchor = anchorCaret(doc as never, id, 0);
+    const resolved = resolveCaret(doc as never, anchor);
+    expect(resolved).toBe(0);
     doc.startUpdateObservation();
-    const edited = doc.insertTextJson(JSON.stringify({ storyId: id, index: 0, text: 'Parity ' }));
-    const movedAnchor = doc.resolveCaretAnchorJson(anchor);
+    const edited = runCommand(doc, 'insertText', { storyId: id, index: 0, text: 'Parity ' });
+    const movedAnchor = resolveCaret(doc as never, anchor);
     const drained = doc.drainUpdateEvent();
     expect(drained.byteLength).toBeGreaterThan(1);
     expect(drained[0]).toBe(0);
@@ -155,24 +159,24 @@ function runScript(engine: Engine) {
     const stateVector = doc.encodeStateVector();
     const update = doc.encodeStateAsUpdate();
     const diff = doc.encodeDiff(new Uint8Array([0]));
-    const applied = other.applyUpdateJson(update);
-    expect(normalized(other.snapshotJson())).toEqual(normalized(doc.snapshotJson()));
+    const applied = applyUpdate(other, update);
+    expect(normalized(deckSnapshot(other))).toEqual(normalized(deckSnapshot(doc)));
     const structured = doc.exportStructuredJson('{}');
     const markdown = doc.exportMarkdownJson('{}');
     const saved = renderer.saveBytes(doc);
-    const undone = doc.undoJson();
-    const restoredAnchor = doc.resolveCaretAnchorJson(anchor);
-    expect(JSON.parse(restoredAnchor)).toBe(0);
+    const undone = runCommand(doc, 'undo', {});
+    const restoredAnchor = resolveCaret(doc as never, anchor);
+    expect(restoredAnchor).toBe(0);
     const undoVector = doc.encodeStateVector();
     const undoUpdate = doc.encodeStateAsUpdate();
     return {
       json: {
         snapshot: normalized(snapshot), metadata: normalized(metadata), content: normalized(content),
         story: normalized(story), withKeys: normalized(withKeys), preview: normalized(preview), layouts,
-        anchor: normalized(anchor), resolved: normalized(resolved), movedAnchor: normalized(movedAnchor),
+        anchor, resolved, movedAnchor,
         edited: normalized(edited), applied: normalized(applied),
         structured: normalized(structured), markdown: normalized(markdown), undone: normalized(undone),
-        restoredAnchor: normalized(restoredAnchor),
+        restoredAnchor,
       },
       drained, stateVector, update, diff, undoVector, undoUpdate, saved,
     };
@@ -210,7 +214,7 @@ function runOpens(engine: Engine) {
     const nullReplay = engine.PptxDocument.openReplayBaseline(source, null, null);
     documents.push(nullReplay);
     return documents.map((doc) => ({
-      snapshot: normalized(doc.snapshotJson()), clientId: doc.clientId,
+      snapshot: normalized(deckSnapshot(doc)), clientId: doc.clientId,
       mode: doc.undoCaptureMode(), version: normalized(JSON.stringify(doc.documentVersion())),
     }));
   } finally {
@@ -242,8 +246,7 @@ describe('pptx native engine parity', () => {
       const structured = engine.exportPptxStructuredJson(bytes(), '{}');
       const markdown = engine.exportPptxMarkdownJson(bytes(), '{}');
       const rendered = engine.renderPptxMarkdownJson(JSON.stringify(JSON.parse(structured).content), '{}');
-      const compiled = engine.compileSlideJson(JSON.stringify({ widthPx: 960, heightPx: 540, shapes: [] }));
-      return [parsed, metadata, structured, markdown, rendered, compiled].map(normalized);
+      return [parsed, metadata, structured, markdown, rendered].map(normalized);
     };
     expect(run(native)).toEqual(run(wasm));
     const failure = expectThrownParity(
@@ -253,15 +256,20 @@ describe('pptx native engine parity', () => {
     expect(typeof failure).toBe('string');
   });
 
+  test('compiles a slide given as JSON', () => {
+    const compiled = JSON.parse(native.compileSlideJson(JSON.stringify({ widthPx: 960, heightPx: 540, shapes: [] })));
+    expect(compiled).toMatchObject({ width: 960, height: 540, background: { color: '#ffffff' }, primitives: [] });
+  });
+
   test('requested font faces match for the deck, each slide and an unknown slide', () => {
     const run = (engine: Engine) => {
       const doc = engine.PptxDocument.openCollaborative(bytes(), 7);
       const renderer = new engine.PptxRenderer();
       try {
-        const slides = (JSON.parse(doc.snapshotJson()) as Snapshot).slides;
-        const deck = renderer.requestedFontFacesJson(doc);
-        expect(JSON.parse(deck).faces.length).toBeGreaterThan(0);
-        const perSlide = slides.map((slide) => renderer.requestedFontFacesJson(doc, slide.id));
+        const slides = (JSON.parse(deckSnapshot(doc)) as Snapshot).slides;
+        const deck = requestedFontFaces(renderer, doc);
+        expect(JSON.parse(deck).length).toBeGreaterThan(0);
+        const perSlide = slides.map((slide) => requestedFontFaces(renderer, doc, slide.id));
         return { deck, perSlide };
       } finally {
         renderer.free();
@@ -275,8 +283,8 @@ describe('pptx native engine parity', () => {
     const nativeRenderer = new native.PptxRenderer();
     try {
       expectThrownParity(
-        () => wasmRenderer.requestedFontFacesJson(wasmDoc, 'missing-slide'),
-        () => nativeRenderer.requestedFontFacesJson(nativeDoc, 'missing-slide'),
+        () => requestedFontFaces(wasmRenderer, wasmDoc, 'missing-slide'),
+        () => requestedFontFaces(nativeRenderer, nativeDoc, 'missing-slide'),
       );
     } finally {
       wasmRenderer.free();
@@ -306,10 +314,10 @@ describe('pptx native engine parity', () => {
       const doc = engine.PptxDocument.openCollaborative(input.slice(), 7);
       const renderer = new engine.PptxRenderer();
       try {
-        const slide = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0];
-        const deck = JSON.parse(renderer.requestedFontFacesJson(doc));
-        expect(deck.faces).toEqual(faces.map(({ text: _text, ...face }) => face));
-        expect(JSON.parse(renderer.requestedFontFacesJson(doc, slide.id))).toEqual(deck);
+        const slide = (JSON.parse(deckSnapshot(doc)) as Snapshot).slides[0];
+        const deck = JSON.parse(requestedFontFaces(renderer, doc));
+        expect(deck).toEqual(faces.map(({ text: _text, ...face }) => face));
+        expect(JSON.parse(requestedFontFaces(renderer, doc, slide.id))).toEqual(deck);
         return deck;
       } finally {
         renderer.free();
@@ -335,10 +343,10 @@ describe('pptx native engine parity', () => {
     const run = (engine: Engine) => {
       const doc = engine.PptxDocument.openCollaborative(input.slice(), 7);
       try {
-        const snapshot = JSON.parse(doc.snapshotJson()) as { slides: { shapes: { textStories: Story[] }[] }[] };
+        const snapshot = JSON.parse(deckSnapshot(doc)) as { slides: { shapes: { textStories: Story[] }[] }[] };
         const story = snapshot.slides[0]!.shapes.flatMap((shape) => shape.textStories)[0]!;
         expect(story.paragraphs.map((entry) => entry.runs.map((item) => item.text))).toEqual([['Hello']]);
-        doc.insertTextJson(JSON.stringify({ storyId: story.id, index: 5, text: '_X_', style: story.paragraphs[0]!.runs[0]!.style }));
+        runCommand(doc, 'insertText', { storyId: story.id, index: 5, text: '_X_', style: story.paragraphs[0]!.runs[0]!.style });
         return doc.saveBytes();
       } finally {
         doc.free();
@@ -356,14 +364,14 @@ describe('pptx native engine parity', () => {
       const doc = engine.PptxDocument.openCollaborative(bytes(), 7);
       const renderer = new engine.PptxRenderer();
       try {
-        const slideId = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0].id;
-        const { shapeId } = JSON.parse(doc.addTextBoxJson(JSON.stringify({ slideId, draft: {
+        const slideId = (JSON.parse(deckSnapshot(doc)) as Snapshot).slides[0].id;
+        const { shapeId } = JSON.parse(runCommand(doc, 'addTextBox', { slideId, draft: {
           name: 'Coverage', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
           text: 'A👩‍💻हB', style: { fontFamily: 'Arial', fontSizePt: 18, color: '#000000' },
-        } }))) as { shapeId: string };
+        } })) as { shapeId: string };
         const fontId = renderer.registerFont('Arial', false, false, new Uint8Array(font));
         const layout = () => {
-          const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+          const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
           return list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)
             .flatMap((box) => box.kind === 'textBox' ? box.lines.flatMap((line) => line.runs) : []);
         };
@@ -412,7 +420,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('A😀 hello salut');
@@ -447,7 +455,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('Read third');
@@ -483,7 +491,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const paragraphs = list.primitives.flatMap((primitive) => primitive.kind === 'textBox' ? primitive.paragraphs : []);
         expect(paragraphs).toHaveLength(1);
         expect(paragraphs[0]!.runs.map((run) => run.text).join('')).toBe('x'.repeat(1_025));
@@ -523,7 +531,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const tables = list.primitives.flatMap((primitive) => primitive.kind === 'table' ? [primitive] : []);
         expect(tables).toHaveLength(1);
         const grid = tables[0]!.grid;
@@ -555,7 +563,7 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         renderer.registerFont('Arial', false, false, font);
-        const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+        const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
         const charts = list.primitives.flatMap((primitive) => primitive.kind === 'chart' ? [primitive] : []);
         expect(charts).toHaveLength(1);
         expect(charts[0]!.data).toEqual({
@@ -589,8 +597,8 @@ describe('pptx native engine parity', () => {
     const nativeDoc = native.PptxDocument.openCollaborative(bytes(), 7);
     try {
       expect(typeof expectThrownParity(
-        () => wasmDoc.insertTextJson('{'),
-        () => nativeDoc.insertTextJson('{'),
+        () => runCommand(wasmDoc, 'setSlideNotes', { slideId: 'missing', text: 'x' }),
+        () => runCommand(nativeDoc, 'setSlideNotes', { slideId: 'missing', text: 'x' }),
       )).toBe('string');
       const decode = expectThrownParity(
         () => wasmDoc.validateEditsJson('{'),
@@ -682,7 +690,7 @@ describe('pptx native engine parity', () => {
         const proposal = JSON.parse(doc.proposeJson(JSON.stringify({
           agentId: 'parity', edits: [{ type: 'replaceText', storyId: id, start: 0, end: 1, text: 'P' }],
         })));
-        doc.insertTextJson(JSON.stringify({ storyId: id, index: 0, text: 'Changed ' }));
+        runCommand(doc, 'insertText', { storyId: id, index: 0, text: 'Changed ' });
         return proposal.id as string;
       });
       const failure = expectThrownParity(
@@ -719,7 +727,7 @@ describe('pptx native engine parity', () => {
     const renderer = new native.PptxRenderer();
     try {
       doc.startUpdateObservation();
-      doc.insertTextJson(JSON.stringify({ storyId: storyId(doc), index: 0, text: 'Bytes ' }));
+      runCommand(doc, 'insertText', { storyId: storyId(doc), index: 0, text: 'Bytes ' });
       const drained = doc.drainUpdateEvent();
       const copied = drained.slice();
       const first = drained[0];
@@ -752,10 +760,10 @@ describe('pptx native engine parity', () => {
     const renderer = new native.PptxRenderer();
     doc.free();
     for (const call of [
-      () => doc.snapshotJson(), () => doc.clientId, () => doc.documentVersion(),
-      () => doc.canUndo(), () => doc.encodeStateVector(), () => doc.insertTextJson('{}'),
+      () => deckSnapshot(doc), () => doc.clientId, () => doc.documentVersion(),
+      () => doc.canUndo(), () => doc.encodeStateVector(), () => runCommand(doc, 'insertText', { storyId: '', index: 0, text: '' }),
       () => doc.clearUpdateObservation(), () => doc.saveBytes(),
-      () => renderer.layoutSlideJson(doc, 0), () => renderer.saveBytes(doc),
+      () => layoutSlide(renderer, doc, 0), () => renderer.saveBytes(doc),
       () => renderer.setActiveSlide(doc, 'slide', 'key'),
     ]) {
       const failure = caughtValue(call);
@@ -764,7 +772,7 @@ describe('pptx native engine parity', () => {
     }
     renderer.free();
     for (const call of [
-      () => renderer.hitTestJson(0, 0), () => renderer.layoutSlideJson(doc, 0),
+      () => hitTest(renderer, 0, 0), () => layoutSlide(renderer, doc, 0),
       () => renderer.saveBytes(doc), () => renderer.setActiveSlide(doc, 'slide', 'key'),
       () => renderer.registerFont('Arial', false, false, new Uint8Array()),
       () => renderer.setBrowserCoverageFallback(true),
@@ -789,7 +797,7 @@ test('shape proposal refs, deleted frames, and picture cap match wasm', () => {
   const docs = [wasm.PptxDocument.openCollaborative(fixture, 8), native.PptxDocument.openCollaborative(fixture, 8)];
   const renderers = [new wasm.PptxRenderer(), new native.PptxRenderer()];
   try {
-    const slide = JSON.parse(docs[0].snapshotJson()).slides[0];
+    const slide = JSON.parse(deckSnapshot(docs[0])).slides[0];
     const rect = { x: 0, y: 0, width: 1000000, height: 500000 };
     const request = JSON.stringify({ agentId: 'parity', edits: [
       { type: 'addTextBox', ref: 'box', slideId: slide.id, draft: { name: 'Box', rect, text: '', style: {} } },
@@ -820,7 +828,7 @@ test('paragraph proposal JSON, preview, acceptance and undo match wasm', async (
   const docs = [wasm.PptxDocument.openCollaborative(fixture, 9), native.PptxDocument.openCollaborative(fixture, 9)];
   const renderers = [new wasm.PptxRenderer(), new native.PptxRenderer()];
   try {
-    const before = docs.map(doc => JSON.parse(doc.snapshotJson()));
+    const before = docs.map(doc => JSON.parse(deckSnapshot(doc)));
     const slide = before[0].slides[0];
     const request = JSON.stringify({ agentId: 'parity', edits: [
       { type: 'setStoryParagraphs', storyId: slide.shapes[0].textStories[0].id, paragraphs: [
@@ -838,14 +846,14 @@ test('paragraph proposal JSON, preview, acceptance and undo match wasm', async (
     expect(diffs[0].textChanges.some((change: { kind: string }) => change.kind === 'deletion')).toBe(true);
     expect(diffs[0].shapeChanges).toContainEqual({ shapeId: slide.shapes[0].id, kind: 'changed' });
     for (const [index, doc] of docs.entries()) {
-      expect(JSON.parse(doc.snapshotJson())).toEqual(before[index]);
+      expect(JSON.parse(deckSnapshot(doc))).toEqual(before[index]);
       doc.acceptProposalJson(JSON.stringify({ id: proposals[index].id }));
     }
-    expect(JSON.parse(docs[0].snapshotJson())).toEqual(JSON.parse(docs[1].snapshotJson()));
+    expect(JSON.parse(deckSnapshot(docs[0]))).toEqual(JSON.parse(deckSnapshot(docs[1])));
     await expectSavedPartsEqual(docs[0].saveBytes(), docs[1].saveBytes());
     for (const [index, doc] of docs.entries()) {
-      doc.undoJson();
-      expect(JSON.parse(doc.snapshotJson())).toEqual(before[index]);
+      runCommand(doc, 'undo', {});
+      expect(JSON.parse(deckSnapshot(doc))).toEqual(before[index]);
     }
     const invalid = JSON.stringify({ agentId: 'parity', edits: [{ type: 'setStoryParagraphs', storyId: slide.shapes[0].textStories[0].id, paragraphs: [] }] });
     expectThrownParity(() => docs[0].proposeJson(invalid), () => docs[1].proposeJson(invalid));
@@ -860,7 +868,7 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('%s proposal JSON, 
   const docs = [wasm.PptxDocument.openCollaborative(fixture, 10), native.PptxDocument.openCollaborative(fixture, 10)];
   const renderers = [new wasm.PptxRenderer(), new native.PptxRenderer()];
   try {
-    const before = docs.map(doc => JSON.parse(doc.snapshotJson()));
+    const before = docs.map(doc => JSON.parse(deckSnapshot(doc)));
     const slide = before[0].slides[0];
     const edit = type === 'setSlideLayout'
       ? { type, slideId: slide.id, layoutPartPath: 'ppt/slideLayouts/slideLayout2.xml', mapping: [[slide.shapes[0].id, 8]] }
@@ -873,7 +881,7 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('%s proposal JSON, 
     expect(diffs[0]).toEqual(diffs[1]);
     expect(JSON.stringify(diffs[0].frame)).toContain('#123456');
     for (const [index, doc] of docs.entries()) {
-      expect(JSON.parse(doc.snapshotJson())).toEqual(before[index]);
+      expect(JSON.parse(deckSnapshot(doc))).toEqual(before[index]);
       expect(JSON.parse(doc.proposalSlideStripJson(proposals[index].id))[0].status).toBe('changed');
       const byId = JSON.parse(renderers[index].layoutProposalDiffSlideByIdJson(doc, proposals[index].id, slide.id));
       expect(byId.frame).toEqual(diffs[index].frame);
@@ -881,8 +889,8 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('%s proposal JSON, 
     }
     await expectSavedPartsEqual(docs[0].saveBytes(), docs[1].saveBytes());
     for (const [index, doc] of docs.entries()) {
-      doc.undoJson();
-      expect(JSON.parse(doc.snapshotJson())).toEqual(before[index]);
+      runCommand(doc, 'undo', {});
+      expect(JSON.parse(deckSnapshot(doc))).toEqual(before[index]);
     }
   } finally {
     for (const renderer of renderers) renderer.free();
@@ -996,13 +1004,13 @@ describe('host WOFF2 faces', () => {
     const doc = engine.PptxDocument.openCollaborative(bytes(), 7);
     const renderer = new engine.PptxRenderer();
     try {
-      const slideId = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0].id;
-      const { shapeId } = JSON.parse(doc.addTextBoxJson(JSON.stringify({ slideId, draft: {
+      const slideId = (JSON.parse(deckSnapshot(doc)) as Snapshot).slides[0].id;
+      const { shapeId } = JSON.parse(runCommand(doc, 'addTextBox', { slideId, draft: {
         name: 'Host face', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
         text: 'ABC CBA', style: { fontFamily: 'Synthetic Host', fontSizePt: 18, color: '#000000' },
-      } }))) as { shapeId: string };
+      } })) as { shapeId: string };
       const fontId = renderer[register]('Synthetic Host', false, false, font);
-      const list = JSON.parse(renderer.layoutSlideJson(doc, 0)) as SlideDisplayList;
+      const list = JSON.parse(layoutSlide(renderer, doc, 0)) as SlideDisplayList;
       const runs = list.primitives.filter((primitive) => primitive.kind === 'textBox' && primitive.shapeId === shapeId)
         .flatMap((box) => box.kind === 'textBox' ? box.lines.flatMap((line) => line.runs) : []);
       return { fontId, runs };

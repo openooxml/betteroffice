@@ -3914,6 +3914,13 @@ describe('workbook commands', () => {
     } finally { failing.mockRestore(); await session.dispose(); }
   });
 
+  test('reads a sheet edit in a workbook with a protected structure as a locked target', () => {
+    const message = "the workbook's structure is protected against adding sheets";
+    expect(classifyRefusal(new Error(message), 'applyOps')).toMatchObject({
+      reason: 'locked-target', result: { ok: false, failure: { code: 'locked-target', message } },
+    });
+  });
+
   test('structural refusals carry the engine message and what the edit would have broken', () => {
     for (const [method, message, cause] of [
       ['applyOps', 'xl/charts/chart1.xml references cells this edit would move, and it cannot be rewritten', 'chart'],

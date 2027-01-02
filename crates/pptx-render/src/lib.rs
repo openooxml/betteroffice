@@ -2,6 +2,8 @@
 
 mod chart;
 mod display_list;
+#[cfg(feature = "messages")]
+mod finite_paths;
 #[cfg(feature = "fitted-text")]
 #[doc(hidden)]
 pub mod fitted;

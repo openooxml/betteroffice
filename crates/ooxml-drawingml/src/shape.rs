@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ColorValue;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeFill {
     #[serde(rename = "type")]
@@ -26,7 +26,7 @@ impl ShapeFill {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct GradientFill {
     #[serde(rename = "type")]
     pub gradient_type: String,
@@ -35,13 +35,13 @@ pub struct GradientFill {
     pub stops: Vec<GradientStop>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct GradientStop {
     pub position: f64,
     pub color: ColorValue,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PatternFill {
     pub preset: String,
@@ -49,7 +49,7 @@ pub struct PatternFill {
     pub bg: ColorValue,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeOutline {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +71,7 @@ pub struct ShapeOutline {
 }
 
 /// Shape effects.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeEffects {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,16 +79,19 @@ pub struct ShapeEffects {
 }
 
 /// Outer shadow in EMUs and 60000ths of a degree.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct OuterShadow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorValue>,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub blur_radius: i64,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub distance: i64,
     #[serde(default, skip_serializing_if = "is_zero_emu")]
+    #[hyperfly(via = "crate::page_whole::PageWhole")]
     pub direction: i64,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub rotate_with_shape: bool,
@@ -143,7 +146,7 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct LineEnd {
     #[serde(rename = "type")]
     pub end_type: String,
@@ -153,7 +156,7 @@ pub struct LineEnd {
     pub length: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum GeometryPathCommand {
     Move {
@@ -181,13 +184,13 @@ pub enum GeometryPathCommand {
     Close,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Size2D {
     pub width: f64,
     pub height: f64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform2D {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,13 +201,13 @@ pub struct Transform2D {
     pub flip_v: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct Point2D {
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct TransformResult {
     pub size: Size2D,
     #[serde(skip_serializing_if = "Option::is_none")]

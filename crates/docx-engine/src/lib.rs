@@ -278,6 +278,10 @@ pub fn write_docx_s13_wasm_with_warnings(
         .map_err(EngineError::message)
 }
 
+pub fn write_docx_s13_message(message: &[u8], original_docx: &[u8]) -> EngineResult<Vec<u8>> {
+    docx_parse::write_docx_s13_message_bytes(message, original_docx).map_err(EngineError::message)
+}
+
 pub fn decode_tiff_png(data: &[u8]) -> EngineResult<Vec<u8>> {
     docx_parse::decode_tiff_png_bytes(data).map_err(EngineError::message)
 }

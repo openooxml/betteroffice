@@ -24,9 +24,6 @@ pub const MAX_FRAME_IMAGE_PIXELS: u64 = 67_108_864;
 const MAX_IMAGE_BYTES: u64 = 268_435_456;
 /// The same, summed across one frame.
 const MAX_FRAME_IMAGE_BYTES: u64 = 536_870_912;
-/// The pixels one frame reads of pictures past [`MAX_IMAGE_PIXELS`], beside those of the others.
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_FRAME_REDUCED_PIXELS: u64 = 8 * MAX_IMAGE_PIXELS;
 
 /// Why a picture is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +78,8 @@ pub(crate) struct Pictures<'a> {
     images: &'a ImageMap<'a>,
     decoded: HashMap<&'a str, Result<Pixmap, PictureReason>>,
     crops: HashMap<(&'a str, [i32; 4]), Option<Pixmap>>,
+    /// What the copies in `crops` take of `bytes`.
+    crop_bytes: u64,
     skipped: Vec<SkippedPicture>,
     skipped_places: HashSet<(String, [u32; 4])>,
     pixels: u64,
@@ -94,6 +93,7 @@ impl<'a> Pictures<'a> {
             images,
             decoded: HashMap::new(),
             crops: HashMap::new(),
+            crop_bytes: 0,
             skipped: Vec::new(),
             skipped_places: HashSet::new(),
             pixels: 0,
@@ -143,6 +143,11 @@ impl<'a> Pictures<'a> {
             return Ok(());
         };
         if !self.decoded.contains_key(key) {
+            // A part can be painted without its copy, a picture not without its pixels.
+            if self.bytes + MAX_IMAGE_BYTES > MAX_FRAME_IMAGE_BYTES {
+                self.bytes -= std::mem::take(&mut self.crop_bytes);
+                self.crops.clear();
+            }
             let decoded = self.decode(bytes);
             self.decoded.insert(key, decoded);
         }
@@ -163,7 +168,9 @@ impl<'a> Pictures<'a> {
         let (rect, placed) = turned(*turn, around);
         let sides = [rect.x, rect.y, rect.w, rect.h];
         let crop = [crop.left, crop.top, crop.right, crop.bottom];
-        let upright = QuarterTurn::read(bytes).and_then(|photo| photo.upright(sides, crop));
+        let upright = QuarterTurn::read(bytes)
+            .filter(|_| turn.is_none())
+            .and_then(|photo| photo.upright(sides, crop));
         let ([a, b, c, d, e, f], [left, top, shown_w, shown_h], crop) = match upright {
             Some(photo) => (photo.matrix, photo.rect, photo.crop),
             None => ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], sides, crop),
@@ -179,26 +186,31 @@ impl<'a> Pictures<'a> {
         else {
             return Ok(());
         };
-        let source = if kept.width() == image.width() && kept.height() == image.height() {
-            image.as_ref()
+        let (source, from) = if kept.width() == image.width() && kept.height() == image.height() {
+            (image.as_ref(), (0, 0))
         } else {
             let edges = [kept.left(), kept.top(), kept.right(), kept.bottom()];
             let cost = u64::from(kept.width()) * u64::from(kept.height()) * 4;
-            let bytes = &mut self.bytes;
+            let (bytes, crop_bytes) = (&mut self.bytes, &mut self.crop_bytes);
             let cropped = self.crops.entry((key, edges)).or_insert_with(|| {
                 if *bytes + cost > MAX_FRAME_IMAGE_BYTES {
                     return None;
                 }
                 let pixels = image.clone_rect(kept)?;
                 *bytes += cost;
+                *crop_bytes += cost;
                 Some(pixels)
             });
-            let Some(cropped) = cropped else {
-                self.skip(asset_id, place, PictureReason::Budget);
-                return Ok(());
-            };
-            cropped.as_ref()
+            // Without room for a copy the part is painted from the whole picture.
+            match cropped {
+                Some(cropped) => (cropped.as_ref(), (0, 0)),
+                None => (image.as_ref(), (kept.left(), kept.top())),
+            }
         };
+        let (scale_x, scale_y) = (
+            shown_w / kept.width() as f32,
+            shown_h / kept.height() as f32,
+        );
         let paint = Paint {
             shader: Pattern::new(
                 source,
@@ -206,12 +218,12 @@ impl<'a> Pictures<'a> {
                 FilterQuality::Bilinear,
                 1.0,
                 Transform::from_row(a, b, c, d, e, f).pre_concat(Transform::from_row(
-                    shown_w / source.width() as f32,
+                    scale_x,
                     0.0,
                     0.0,
-                    shown_h / source.height() as f32,
-                    left,
-                    top,
+                    scale_y,
+                    left - from.0 as f32 * scale_x,
+                    top - from.1 as f32 * scale_y,
                 )),
             ),
             anti_alias: true,
@@ -251,7 +263,8 @@ impl<'a> Pictures<'a> {
     }
 }
 
-/// The pixels of a picture; a JPEG or PNG past [`MAX_IMAGE_PIXELS`] is decoded at a reduced size.
+/// The pixels of a picture; a JPEG or PNG past [`MAX_IMAGE_PIXELS`], or one the frame has no room
+/// left for as it is, is decoded at a reduced size.
 pub(crate) fn decode_rgba(
     bytes: &[u8],
     pixels_used: &mut u64,
@@ -287,7 +300,7 @@ pub(crate) fn decode_rgba(
     }
     if *pixels_used + pixels > MAX_FRAME_IMAGE_PIXELS || *bytes_used + cost > MAX_FRAME_IMAGE_BYTES
     {
-        return Err(PictureReason::Budget);
+        return decode_smaller(&bytes, bytes_used, reduced_pixels);
     }
     *pixels_used += pixels;
     *bytes_used += cost;
@@ -312,6 +325,30 @@ pub(crate) fn for_writer(bytes: &[u8]) -> Cow<'_, [u8]> {
     #[cfg(target_arch = "wasm32")]
     {
         Cow::Borrowed(bytes)
+    }
+}
+
+fn decode_smaller(
+    bytes: &[u8],
+    bytes_used: &mut u64,
+    reduced_pixels: &mut u64,
+) -> Result<image::RgbaImage, PictureReason> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        downscale::decode_for_full_page(
+            bytes,
+            MAX_IMAGE_BYTES,
+            reduced_pixels,
+            bytes_used,
+            MAX_FRAME_IMAGE_BYTES,
+        )
+        .and_then(|(data, width, height)| image::RgbaImage::from_raw(width, height, data))
+        .ok_or(PictureReason::Budget)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (bytes, bytes_used, reduced_pixels);
+        Err(PictureReason::Budget)
     }
 }
 
@@ -345,10 +382,11 @@ fn decode_reduced(
         return Err(PictureReason::TooLarge);
     }
     let kept = u64::from(kept_width) * u64::from(kept_height) * 4;
-    if *reduced_pixels + read > MAX_FRAME_REDUCED_PIXELS
-        || *bytes_used + kept > MAX_FRAME_IMAGE_BYTES
-    {
+    if *reduced_pixels + read > downscale::MAX_PAGE_REDUCED_PIXELS {
         return Err(PictureReason::Budget);
+    }
+    if *bytes_used + kept > MAX_FRAME_IMAGE_BYTES {
+        return decode_smaller(bytes, bytes_used, reduced_pixels);
     }
     *reduced_pixels += read;
     *bytes_used += kept;
@@ -689,11 +727,73 @@ pub(crate) mod tests {
         pictures
             .paint(&mut target, &mut clip_surface, &left_half)
             .unwrap();
-        assert_eq!(rgb(&target, 2), (0, 0, 0));
-        assert_eq!(
-            pictures.into_skipped(),
-            [skipped("xl/media/image1.png", PictureReason::Budget)]
-        );
+        assert_eq!(rgb(&target, 2), (255, 0, 0));
+        assert_eq!(pictures.bytes, MAX_FRAME_IMAGE_BYTES - 3);
+        assert_eq!(pictures.into_skipped(), []);
+    }
+
+    #[test]
+    fn a_part_of_a_picture_shows_the_same_with_and_without_room_for_its_copy() {
+        let mut photo = Vec::new();
+        image::GrayImage::from_fn(400, 200, |x, y| image::Luma([(x / 4 + y / 2) as u8]))
+            .write_to(&mut Cursor::new(&mut photo), image::ImageFormat::Png)
+            .unwrap();
+        let images = ImageMap::from([("xl/media/image1.png", photo.as_slice())]);
+        let crop = ImageCrop {
+            left: 0.05,
+            top: 0.25,
+            right: 0.4,
+            bottom: 0.1,
+        };
+        let paint = |room: bool| {
+            let mut pictures = Pictures::new(&images);
+            let mut surface = ClipSurface::default();
+            let mut target = Pixmap::new(40, 20).unwrap();
+            let whole = image_command(ImageCrop::default());
+            pictures.paint(&mut target, &mut surface, &whole).unwrap();
+            if !room {
+                pictures.bytes = MAX_FRAME_IMAGE_BYTES;
+            }
+            let mut target = Pixmap::new(40, 20).unwrap();
+            pictures
+                .paint(&mut target, &mut surface, &image_command(crop))
+                .unwrap();
+            assert_eq!(pictures.into_skipped(), []);
+            target
+        };
+        let (copied, whole) = (paint(true), paint(false));
+        for (copied, whole) in copied.data().iter().zip(whole.data()) {
+            assert!(copied.abs_diff(*whole) <= 1, "{copied} {whole}");
+        }
+    }
+
+    #[test]
+    fn a_photo_gets_the_room_that_copies_of_parts_took() {
+        let (first, second) = (red_then_blue_png(), large_picture(image::ImageFormat::Png));
+        let images = ImageMap::from([
+            ("xl/media/image1.png", first.as_slice()),
+            ("xl/media/image2.png", second.as_slice()),
+        ]);
+        let mut pictures = Pictures::new(&images);
+        let mut surface = ClipSurface::default();
+        let mut target = Pixmap::new(40, 20).unwrap();
+        let part = image_command(ImageCrop {
+            left: 0.5,
+            ..ImageCrop::default()
+        });
+        pictures.paint(&mut target, &mut surface, &part).unwrap();
+        assert_eq!((pictures.crops.len(), pictures.crop_bytes), (1, 4));
+        let mut photo = image_command(ImageCrop::default());
+        if let DrawCmd::Image { asset_id, .. } = &mut photo {
+            *asset_id = "xl/media/image2.png".into();
+        }
+        pictures.bytes = MAX_FRAME_IMAGE_BYTES - 2717 * 1358 * 4 + 4;
+        pictures.paint(&mut target, &mut surface, &photo).unwrap();
+        assert_eq!((pictures.crops.len(), pictures.crop_bytes), (0, 0));
+        assert!(pictures.bytes <= MAX_FRAME_IMAGE_BYTES);
+        pictures.paint(&mut target, &mut surface, &part).unwrap();
+        assert_eq!(rgb(&target, 37), (0, 0, 255));
+        assert_eq!(pictures.into_skipped(), []);
     }
 
     fn skipped(id: &str, reason: PictureReason) -> SkippedPicture {
@@ -756,9 +856,42 @@ pub(crate) mod tests {
             pictures.into_skipped()
         };
         assert_eq!(paint(MAX_FRAME_IMAGE_PIXELS, 0), []);
+        let mut pictures = Pictures::new(&images);
+        pictures.bytes = MAX_FRAME_IMAGE_BYTES - downscale::FULL_PAGE_PIXELS * 4;
+        let decoded = pictures.decode(&bytes).unwrap();
+        assert!(u64::from(decoded.width() * decoded.height()) <= downscale::FULL_PAGE_PIXELS);
         assert_eq!(
-            paint(0, MAX_FRAME_REDUCED_PIXELS - MAX_IMAGE_PIXELS),
+            paint(0, downscale::MAX_PAGE_REDUCED_PIXELS - MAX_IMAGE_PIXELS),
             [skipped("xl/media/image1.png", PictureReason::Budget)]
+        );
+    }
+
+    #[test]
+    fn a_full_frame_shows_a_photo_smaller() {
+        let mut photo = Vec::new();
+        image::GrayImage::from_pixel(3000, 2000, image::Luma([128]))
+            .write_to(&mut Cursor::new(&mut photo), image::ImageFormat::Png)
+            .unwrap();
+        let images = ImageMap::from([("xl/media/image1.png", photo.as_slice())]);
+        let paint = |reduced_pixels| {
+            let mut pictures = Pictures::new(&images);
+            (pictures.pixels, pictures.reduced_pixels) = (MAX_FRAME_IMAGE_PIXELS, reduced_pixels);
+            let mut target = Pixmap::new(40, 20).unwrap();
+            let command = image_command(ImageCrop::default());
+            pictures
+                .paint(&mut target, &mut ClipSurface::default(), &command)
+                .unwrap();
+            (
+                rgb(&target, 2),
+                pictures.reduced_pixels - reduced_pixels,
+                pictures.into_skipped(),
+            )
+        };
+        assert_eq!(paint(0), ((128, 128, 128), 6_000_000, vec![]));
+        let unread = vec![skipped("xl/media/image1.png", PictureReason::Budget)];
+        assert_eq!(
+            paint(downscale::MAX_PAGE_REDUCED_PIXELS),
+            ((0, 0, 0), 0, unread)
         );
     }
 
@@ -912,12 +1045,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_rotation_of_a_box_turns_a_photo_from_where_it_shows() {
+    fn the_rotation_of_a_box_turns_a_photo_from_where_it_is_stored() {
         let turned = |orientation, w, h, rotation| {
             turned_photo(orientation, w, h, ImageCrop::default(), rotation)
         };
         assert_eq!(turned(6, 120, 60, 90.0), "BRYG");
         assert_eq!(turned(3, 120, 60, 180.0), "YBGR");
-        assert_eq!(turned(6, 60, 120, 90.0), "YBGR");
+        assert_eq!(turned(6, 60, 120, 90.0), "BRYG");
     }
 }

@@ -72,7 +72,7 @@ pub use inventory::{
 };
 pub use package::{
     PreservedPackage, SheetVisibility, SourceSheetKind, source_sheet_names,
-    worksheet_has_alternate_content,
+    workbook_xml_locks_structure, worksheet_has_alternate_content,
 };
 pub use package_facts::{PackageFacts, PackageFactsView};
 pub use page_setup::{

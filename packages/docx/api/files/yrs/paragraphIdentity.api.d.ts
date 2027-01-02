@@ -167,6 +167,8 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
             ordinal: number;
             before: unknown;
             after: unknown;
+            whole?: boolean;
+            rowPlan?: boolean;
         }>;
         inserted?: Array<{
             before: number;

@@ -22,7 +22,8 @@ use docx_parse::serializer::{
     DroppedStructure, KeptParagraph, S13PageNumbers, S13ParagraphId, S13ParagraphIds,
     S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave,
     S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
-    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
+    with_text_controls_joined, write_docx_s13_parts_with_complete_changes,
+    write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
@@ -279,6 +280,8 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                         lines: lines.map(|(_, lines)| lines.clone()),
                         part,
                         touched,
+                        opened: None,
+                        names: Vec::new(),
                     }
                 })
                 .collect(),
@@ -398,7 +401,32 @@ impl EditingDoc {
 
     /// Saves the session over its source package: unchanged parts and paragraphs keep their
     /// source bytes, edited body paragraphs are spliced in, and an unedited session returns them.
+    /// A saved edit writes each content control that holds text alone as one paragraph, and what does
+    /// not belong into it around the control.
     pub fn save_docx_with_options(
+        &self,
+        options: &SessionSaveOptions,
+    ) -> Result<SessionSave, SessionSaveError> {
+        let mut saved = self.save_docx_as_requested(options)?;
+        let stamped = |part: &String| part == CORE_PROPERTIES_PART;
+        if saved.report.changed_parts.iter().all(stamped) {
+            return Ok(saved);
+        }
+        let joined = with_text_controls_joined(&saved.bytes).map_err(SessionSaveError::Write)?;
+        if let Some((bytes, parts)) = joined {
+            saved.bytes = bytes;
+            let changed = &mut saved.report.changed_parts;
+            for (part, lost) in parts {
+                if let Err(at) = changed.binary_search(&part) {
+                    changed.insert(at, part);
+                }
+                saved.report.structure_dropped.extend(lost);
+            }
+        }
+        Ok(saved)
+    }
+
+    fn save_docx_as_requested(
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
@@ -2576,12 +2604,7 @@ fn written_body_paragraphs(
     let mut written = WrittenParagraphs::default();
     let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
     for part in &plan.spliced_parts {
-        let edited = !part.changed.is_empty()
-            || !part.inserted.is_empty()
-            || !part.removed.is_empty()
-            || !part.paragraph_patches.is_empty()
-            || !part.legacy_paragraphs.is_empty()
-            || !part.table_patches.is_empty();
+        let edited = part.writes();
         if part.part != body_part {
             if edited {
                 return Err(Unsupported::Part {
@@ -2614,7 +2637,8 @@ fn written_body_paragraphs(
                     UnitV1::Atom { .. } => None,
                 });
                 let mut inherited = false;
-                if patch.run_edits.is_empty()
+                if patch.front.is_none()
+                    && patch.run_edits.is_empty()
                     && patch.para_deltas.is_empty()
                     && !patch.text_edits.is_empty()
                     && (patch.seed.units.len() <= 1)
@@ -2911,6 +2935,7 @@ fn text_patch_markup(
         .iter()
         .filter(|patch| {
             patch.control_text.is_none()
+                && patch.front.is_none()
                 && patch.run_edits.is_empty()
                 && patch.para_deltas.is_empty()
                 && !patch.text_edits.is_empty()
@@ -2996,7 +3021,7 @@ fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) 
         ([], [marker]) => {
             marker.ordinal == ordinal
                 && marker.code == PatchErrorCode::UnsupportedStructure
-                && marker.detail == "marker: mutation or touch"
+                && crate::paragraph_patch_plan::BOOKMARK_REFUSALS.contains(&marker.detail.as_str())
         }
         _ => false,
     }

@@ -2,6 +2,8 @@ mod options;
 #[cfg(feature = "raster")]
 mod raster;
 
+#[cfg(all(test, feature = "raster"))]
+mod split_row_tests;
 #[cfg(test)]
 mod tests;
 

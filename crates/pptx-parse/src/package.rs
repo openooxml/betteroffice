@@ -473,6 +473,26 @@ fn parse_package_comments(
     })
 }
 
+impl PptxPackage {
+    /// The authors that the deck lists for comments of this kind, also when it has none of them.
+    #[doc(hidden)]
+    pub fn listed_authors(&self, flavor: CommentFlavor) -> Result<Vec<CommentAuthor>, PptxError> {
+        if self.comment_flavor == Some(flavor) {
+            return Ok(self.comment_authors.clone());
+        }
+        let relationships = self.relationships.get(&self.presentation.part_path);
+        let part = relationships.and_then(|all| authors_part(all, flavor));
+        let Some(part) = part else {
+            return Ok(Vec::new());
+        };
+        let Some(bytes) = self.part_bytes(&part) else {
+            return Ok(Vec::new());
+        };
+        let limits = ParseLimits::default();
+        parse_comment_authors(bytes, &part, flavor, &mut ParseBudget::new(&limits))
+    }
+}
+
 #[derive(Default)]
 struct PackageComments {
     authors: Vec<CommentAuthor>,

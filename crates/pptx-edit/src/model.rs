@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
 use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
@@ -36,7 +37,7 @@ impl EditCtx {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextStyle {
     pub bold: Option<bool>,
@@ -45,20 +46,20 @@ pub struct TextStyle {
     pub color: Option<String>,
     pub font_family: Option<String>,
     pub underline: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub strike: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub spacing_pt: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub baseline_pct: Option<f64>,
     /// `a:rPr@kern`: the smallest size, in points, the run is kerned at.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub kern_pt: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub caps: Option<TextCaps>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextStylePatch {
     pub bold: Option<bool>,
@@ -67,22 +68,22 @@ pub struct TextStylePatch {
     pub color: Option<String>,
     pub font_family: Option<String>,
     pub underline: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub strike: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub spacing_pt: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub baseline_pct: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRunSnapshot {
     pub text: String,
     pub style: TextStyle,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ParagraphSnapshot {
     pub id: String,
@@ -95,20 +96,22 @@ pub struct ParagraphSnapshot {
     pub bullet_json: Option<String>,
     /// The left margin in EMU an edit gave the paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "pptx_parse::PageNumber")]
     pub margin_left: Option<i64>,
     /// The first-line indent in EMU an edit gave the paragraph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "pptx_parse::PageNumber")]
     pub indent: Option<i64>,
     pub runs: Vec<TextRunSnapshot>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ParagraphSource {
     pub id: String,
     pub xml: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct StorySnapshot {
     pub id: String,
@@ -132,7 +135,7 @@ impl StorySnapshot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeSnapshot {
     pub id: String,
@@ -197,12 +200,18 @@ pub struct ShapeSnapshot {
 }
 
 /// The transform a placeholder takes from its layout or master.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct InheritedGeometry {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
     pub rotation_deg: f64,
     pub flip_h: bool,
@@ -210,7 +219,7 @@ pub struct InheritedGeometry {
 }
 
 /// Image data shared by editing peers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingMedia {
     pub content_type: String,
@@ -221,7 +230,9 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ShapeKind {
     Shape,
@@ -232,14 +243,14 @@ pub enum ShapeKind {
 
 pub use pptx_parse::HeaderFooterSettings;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideHeaderFooterText {
     pub shape_id: String,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideDateText {
     pub shape_id: String,
@@ -247,7 +258,7 @@ pub struct SlideDateText {
     pub field: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideHeaderFooter {
     pub footer: Option<SlideHeaderFooterText>,
@@ -255,7 +266,7 @@ pub struct SlideHeaderFooter {
     pub date: Option<SlideDateText>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideLayoutSnapshot {
     #[serde(default)]
@@ -264,7 +275,7 @@ pub struct SlideLayoutSnapshot {
     pub r#type: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideSnapshot {
     #[serde(default)]
@@ -309,7 +320,7 @@ pub struct SlideScope {
     pub height_emu: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckSnapshot {
     pub width_emu: i64,
@@ -325,7 +336,7 @@ fn legacy_comment_flavor(flavor: &CommentFlavor) -> bool {
     *flavor == CommentFlavor::Legacy
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentSnapshot {
     pub id: String,
@@ -334,13 +345,15 @@ pub struct CommentSnapshot {
     pub initials: String,
     pub text: String,
     pub created: Option<String>,
+    #[hyperfly(via = "pptx_parse::PageNumber")]
     pub x_emu: i64,
+    #[hyperfly(via = "pptx_parse::PageNumber")]
     pub y_emu: i64,
     pub parent_id: Option<String>,
     pub resolved: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct CommentReceipt {
     pub comment_id: String,
@@ -349,7 +362,7 @@ pub struct CommentReceipt {
     pub resolved: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideReceipt {
     pub slide_id: String,
@@ -357,7 +370,7 @@ pub struct SlideReceipt {
     pub to_index: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeReceipt {
     pub slide_id: String,
@@ -365,7 +378,7 @@ pub struct ShapeReceipt {
     pub index: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeZOrderReceipt {
     pub slide_id: String,
@@ -375,7 +388,9 @@ pub struct ShapeZOrderReceipt {
 }
 
 /// The width and height every slide of a deck has, in EMU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(deny_unknown_fields)]
 pub struct SlideSize {
     pub width: i64,
@@ -391,14 +406,16 @@ impl SlideSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideSizeReceipt {
     pub before: SlideSize,
     pub after: SlideSize,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformReceipt {
     pub slide_id: String,
@@ -407,15 +424,21 @@ pub struct TransformReceipt {
     pub after: ShapeRect,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub struct ShapeRect {
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub x: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub y: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub width: i64,
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub height: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextReceipt {
     pub story_id: String,
@@ -425,7 +448,9 @@ pub struct TextReceipt {
 }
 
 /// Vertical text alignment (`a:bodyPr/@anchor`) for a text body.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 pub enum TextVerticalAnchor {
     #[serde(rename = "t")]
     Top,
@@ -446,7 +471,9 @@ impl TextVerticalAnchor {
 }
 
 /// Text autofit mode (`a:normAutofit` or `a:noAutofit`) for an added text box.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum TextAutofitMode {
     Normal,
@@ -463,16 +490,22 @@ impl TextAutofitMode {
 }
 
 /// Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextInsets {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub left: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub top: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub right: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    #[hyperfly(via = "ooxml_drawingml::page_whole::PageWhole")]
     pub bottom: Option<i64>,
 }
 
@@ -482,22 +515,24 @@ impl TextInsets {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeDraft {
     pub name: String,
     pub rect: ShapeRect,
     pub text: String,
     pub style: TextStyle,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub text_anchor: Option<TextVerticalAnchor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub autofit: Option<TextAutofitMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub text_insets: Option<TextInsets>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(deny_unknown_fields)]
 pub struct ShapePoint {
     pub x: i64,
@@ -505,7 +540,9 @@ pub struct ShapePoint {
 }
 
 /// The side of a box a routed connector leaves or arrives at.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectorSide {
     Top,
@@ -514,27 +551,27 @@ pub enum ConnectorSide {
     Left,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LineDraft {
     #[serde(default = "default_line_name")]
     pub name: String,
     pub from: ShapePoint,
     pub to: ShapePoint,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub geometry: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub stroke: Option<ShapeStroke>,
     /// With `to_side`, routes a bent connector; the route picks the `bentConnector` preset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub from_side: Option<ConnectorSide>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub to_side: Option<ConnectorSide>,
     /// How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub detour: Option<i64>,
     /// Bend positions of a bent connector as fractions of its frame, replacing the computed ones.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub adjust_values: Option<BTreeMap<String, f64>>,
 }
 
@@ -558,24 +595,24 @@ fn default_line_name() -> String {
     "Line".to_owned()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetShapeDraft {
     pub name: String,
     pub geometry: String,
     pub rect: ShapeRect,
     pub fill: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub style: Option<TextStyle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub text_anchor: Option<TextVerticalAnchor>,
 }
 
 /// A new table with even column widths and row heights, a header row and banded rows, in the
 /// deck's default table style.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TableDraft {
     #[serde(default = "default_table_name")]
@@ -594,14 +631,33 @@ fn default_table_name() -> String {
     "Table".to_owned()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureDraft {
     pub name: String,
     pub rect: ShapeRect,
     pub content_type: String,
     #[serde(rename = "mediaBase64", with = "picture_media_base64")]
+    #[hyperfly(via = "MediaBase64")]
     pub media_bytes: Vec<u8>,
+}
+
+/// Picture bytes as the JSON of a draft holds them.
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub(crate) struct MediaBase64(String);
+
+impl From<Vec<u8>> for MediaBase64 {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+}
+
+impl TryFrom<MediaBase64> for Vec<u8> {
+    type Error = base64::DecodeError;
+
+    fn try_from(text: MediaBase64) -> Result<Self, Self::Error> {
+        base64::engine::general_purpose::STANDARD.decode(text.0)
+    }
 }
 
 mod picture_media_base64 {
@@ -620,20 +676,20 @@ mod picture_media_base64 {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStroke {
     pub color: Option<String>,
     pub width_pt: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub dash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub head_end: Option<LineEnd>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub tail_end: Option<LineEnd>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeFillReceipt {
     pub slide_id: String,
@@ -650,7 +706,7 @@ pub struct SlideBackgroundReceipt {
     pub after: Option<ShapeFill>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideHiddenReceipt {
     pub slide_id: String,
@@ -659,7 +715,7 @@ pub struct SlideHiddenReceipt {
     pub after: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct SlideTransitionReceipt {
     /// The slides whose transition was different.
@@ -667,7 +723,7 @@ pub struct SlideTransitionReceipt {
     pub after: Option<SlideTransition>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
     pub slide_id: String,
@@ -676,7 +732,7 @@ pub struct ShapeStrokeReceipt {
     pub after: Option<ShapeStroke>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct UngroupReceipt {
     pub slide_id: String,
@@ -686,7 +742,7 @@ pub struct UngroupReceipt {
     pub shape_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeAdjustReceipt {
     pub slide_id: String,
@@ -695,7 +751,7 @@ pub struct ShapeAdjustReceipt {
     pub after: BTreeMap<String, f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeRotationReceipt {
     pub slide_id: String,
@@ -803,16 +859,16 @@ fn legal_xml_character(character: char) -> bool {
         || ('\u{10000}'..='\u{10ffff}').contains(&character)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextParagraphDraft {
     pub alignment: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub bullet: Option<bool>,
     pub runs: Vec<TextRunDraft>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextRunDraft {
     pub text: String,

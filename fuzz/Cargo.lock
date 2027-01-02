@@ -103,6 +103,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-opc",
+ "hyperfly-core",
  "indexmap",
  "libm",
  "memchr",
@@ -121,9 +122,11 @@ version = "0.8.1"
 dependencies = [
  "crc32fast",
  "flate2",
+ "hyperfly-core",
  "indexmap",
  "libm",
  "serde",
+ "serde_json",
  "tiff",
  "weezl",
 ]
@@ -192,6 +195,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "harfrust 0.16.2",
+ "hyperfly-core",
  "i_overlay",
  "read-fonts 0.47.0",
  "serde",
@@ -221,6 +225,7 @@ dependencies = [
  "betteroffice-ooxml-diff",
  "betteroffice-ooxml-text",
  "betteroffice-pptx-parse",
+ "hyperfly-core",
  "serde",
  "serde_json",
  "sha2",
@@ -235,6 +240,7 @@ dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-opc",
+ "hyperfly-core",
  "libm",
  "quick-xml",
  "serde",
@@ -356,6 +362,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "libm",
  "serde",
+ "unicode-bidi",
  "unicode-segmentation",
 ]
 
@@ -767,6 +774,29 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
+]
+
+[[package]]
+name = "hyperfly-core"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04e7571c217b9a56b63badc7de01409847b98c22883354c864ee7c65558e37d0"
+dependencies = [
+ "hyperfly-derive",
+ "indexmap",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "hyperfly-derive"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "087c91a7f70813ac6d910478f35d61f8b55590f3f7a73fd144aeabbe1817fa7b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
 ]
 
 [[package]]
@@ -1722,7 +1752,7 @@ dependencies = [
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=98179f6230f7e887dbd574611cf9de2826caa1e3#98179f6230f7e887dbd574611cf9de2826caa1e3"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=e570e195acfb05803e5f413326c2ba98759a4171#e570e195acfb05803e5f413326c2ba98759a4171"
 dependencies = [
  "arc-swap",
  "async-lock",

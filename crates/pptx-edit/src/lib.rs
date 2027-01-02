@@ -22,6 +22,9 @@ mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub mod messages;
 mod metafile;
 mod model;
 mod outline_gradients;
@@ -456,6 +459,16 @@ impl DeckSession {
     }
 
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<DeckSnapshot> {
+        self.apply_update_with(bytes, Ok)
+    }
+
+    /// Applies an update and answers with what `answer` makes of the deck after it. Nothing
+    /// changes when `answer` refuses.
+    pub(crate) fn apply_update_with<T>(
+        &self,
+        bytes: &[u8],
+        answer: impl FnOnce(DeckSnapshot) -> EditResult<T>,
+    ) -> EditResult<T> {
         if bytes.len() > MAX_UPDATE_BYTES {
             return Err(EditError::InvalidUpdate(format!(
                 "update exceeds {MAX_UPDATE_BYTES} bytes"
@@ -476,10 +489,10 @@ impl DeckSession {
             }
         }
         let stored = self.stored_package.get().filter(|_| staged.keeps_package);
-        let snapshot = match stored {
+        let answer = answer(match stored {
             Some(package) => deck::validated_snapshot(&staged.doc, package)?,
             None => deck::validate_doc(&staged.doc)?.1,
-        };
+        })?;
         let watched: std::collections::BTreeSet<String> = self
             .undo
             .borrow()
@@ -520,7 +533,7 @@ impl DeckSession {
         if !self.undo.borrow().ever_kept() {
             collect_garbage(&self.doc, Some(&staged.carried));
         }
-        Ok(snapshot)
+        Ok(answer)
     }
 
     fn stage_update(&self, incoming: Update) -> EditResult<StagedUpdate> {

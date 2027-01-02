@@ -106,11 +106,12 @@ export function createResidentCollaboration(engine: ResidentEngineSession, optio
           if (disposed) return { status: 'refused', reason: 'unsupported-command', ...state() };
           const before = engine.proposalEngine.version();
           const since = engine.storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+          const held = hooks.beforeRemoteMerge?.();
           if (command.kind === 'collabPipe') {
             pipe.run(command.payload);
             if (engine.proposalEngine.version() === before) return { status: 'noop', ...state() };
             engine.markProjectionStories(engine.storiesChangedSince(since).stories);
-            const attribution = hooks.afterRemoteMerge?.(context);
+            const attribution = hooks.afterRemoteMerge?.(context, held);
             return { status: 'applied', ...state(), cause: attribution ? attribution.cause : 'remote' };
           }
           try {
@@ -123,7 +124,7 @@ export function createResidentCollaboration(engine: ResidentEngineSession, optio
               remember(insertion);
             }
             if (engine.proposalEngine.version() === before) return { status: 'noop', ...state() };
-            const attribution = hooks.afterRemoteMerge?.(context);
+            const attribution = hooks.afterRemoteMerge?.(context, held);
             return { status: 'applied', ...state(), cause: attribution ? attribution.cause : 'remote' };
           } catch (error) {
             if (isEngineTrap(error) || engine.proposalEngine.version() !== before) throw error;

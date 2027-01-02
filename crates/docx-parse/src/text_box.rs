@@ -60,7 +60,7 @@ pub(crate) fn with_bookmark_scope<T>(root: &XmlElement, parse: impl FnOnce() -> 
     parse()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextBox {
     #[serde(rename = "type")]
@@ -86,7 +86,7 @@ pub struct TextBox {
     pub body_properties: Option<TextBoxBodyProperties>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TextBoxBodyProperties {
     #[serde(skip_serializing_if = "Option::is_none")]

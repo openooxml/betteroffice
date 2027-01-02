@@ -7,6 +7,7 @@ import { engineStartError } from '../../../../shared/office-session/engineSuppor
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
+import { applySharedState } from '../../../../shared/office-session/sharedState';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '../../../../shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
@@ -498,7 +499,8 @@ export function createWorkbookSessionHost(
       try {
         if (input.initialUpdate) {
           if (!collaborative || retainPeerHydration) throw new Error('Initial updates require a collaborative worker replica');
-          opened.applyUpdate(input.initialUpdate);
+          const state = input.initialUpdate;
+          applySharedState(() => opened.applyUpdate(state));
         }
         if (input.recoveryVersion !== undefined) adoptWorkbookPeerVersion(opened, input.recoveryVersion);
         if (initial?.sheet !== undefined) {

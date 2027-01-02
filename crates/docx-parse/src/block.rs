@@ -32,9 +32,10 @@ use crate::text_box::get_text_box_content_element;
 use crate::theme::Theme;
 use crate::xml::{ParseBudget, ParseError, XmlElement, XmlNode};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct BlockSdt {
     #[serde(rename = "type")]
+    #[hyperfly(skip = "BlockSdt::kind")]
     pub node_type: String,
     pub properties: SdtProperties,
     pub content: Vec<BlockContent>,
@@ -43,13 +44,30 @@ pub struct BlockSdt {
 /// Block payloads live behind `Arc` so derived views (section content,
 /// structured field caches) share the parsed allocation instead of
 /// deep-cloning it. Mutation goes through `Arc::make_mut` copy-on-write.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq, hyperfly_core::typed::Typed)]
+#[serde(tag = "type", rename_all = "camelCase")]
 pub enum BlockContent {
     Paragraph(Arc<Paragraph>),
     Table(Arc<Table>),
     BlockSdt(Arc<BlockSdt>),
     RawXml(Arc<crate::inline::RawInlineXml>),
+}
+
+impl Serialize for BlockContent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Paragraph(block) => block.serialize(serializer),
+            Self::Table(block) => block.serialize(serializer),
+            Self::BlockSdt(block) => block.serialize(serializer),
+            Self::RawXml(block) => block.serialize(serializer),
+        }
+    }
+}
+
+impl BlockSdt {
+    fn kind() -> String {
+        "blockSdt".to_owned()
+    }
 }
 
 impl<'de> Deserialize<'de> for BlockContent {

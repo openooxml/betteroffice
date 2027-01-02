@@ -1,3 +1,4 @@
+import type { CommandKind, ProfiledKind } from '../packages/pptx/src/wasm/editMessages';
 import type { XlsxFontFace } from '../packages/xlsx/src/wasm/pngTarget';
 import type { PngUnavailablePicture } from '../shared/office-session/pngExportError';
 
@@ -75,12 +76,31 @@ export interface PptxPdfOptions {
 
 export interface PptxNativeExtras {
   functions: {
+    compileSlideJson(slideJson: string): string;
     configureFontPacks(latin?: string, intl?: string, cjk?: string): boolean;
     fontPackDiagnosticsJson(): string;
     engineVersion(): string;
   };
   members: {
+    PptxDocument: Record<`${Exclude<CommandKind, 'checkTableEdit'> | `${ProfiledKind}Profiled`}Json`, (args: string) => string> & {
+      checkTableEditJson(args: string): void;
+      anchorCaretJson(args: string): string;
+      resolveCaretAnchorJson(args: string): string;
+      applyUpdateJson(update: Uint8Array): string;
+      snapshotJson(): string;
+      changeSnapshotJson(slideId?: string): string;
+      sessionMetadataJson(): string;
+    };
     PptxRenderer: {
+      hitTestJson(x: number, y: number): string;
+      hitTestSlideJson(document: unknown, id: string, x: number, y: number): string;
+      requestedFontFacesJson(document: unknown, slideId?: string | null): string;
+      layoutSlideJson(document: unknown, slideIndex: number): string;
+      exportSlideJson(document: unknown, slideIndex: number): string;
+      layoutSlideProfiledJson(document: unknown, slideIndex: number): string;
+      layoutProposalSlideJson(document: unknown, id: string, slideIndex: number): string;
+      previewShapeRectJson(document: unknown, request: object): string;
+      snapshotWithLayoutKeysJson(document: unknown): string;
       registerDefaultFonts(document: unknown, slide: number): void;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;
     };

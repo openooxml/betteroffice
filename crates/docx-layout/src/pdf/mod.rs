@@ -4,6 +4,9 @@ mod geometry;
 mod navigation;
 mod pictures;
 mod shapes;
+#[cfg(all(test, feature = "base-latin"))]
+mod split_page_tests;
+mod split_rows;
 mod tags;
 mod text;
 
@@ -34,6 +37,9 @@ pub use budget::{
 };
 #[doc(hidden)]
 pub use navigation::Navigation;
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub use split_rows::with_doubled_lines;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdfAdapterError {
@@ -214,18 +220,20 @@ impl<'a> PdfPainter<'a> {
         fonts: &FontStore,
         chains: &FontChains,
     ) -> Result<()> {
-        let painted = match adapter::paint_page(page, index, fonts, chains, &mut self.resources) {
-            Ok(painted) => painted,
-            Err(error) => {
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    self.resources.next_picture_spent = None;
+        let (painted, held) =
+            match adapter::paint_held(page, index, fonts, chains, &mut self.resources) {
+                Ok(painted) => painted,
+                Err(error) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        self.resources.next_picture_spent = None;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         self.resources.navigation.painted(index);
         self.resources.document.pages.push(painted);
+        self.resources.hold(held);
         Ok(())
     }
 
@@ -236,6 +244,7 @@ impl<'a> PdfPainter<'a> {
 
     pub fn finish(self) -> (ooxml_pdf::Document, Vec<PdfWarning>) {
         let mut resources = self.resources;
+        resources.release();
         let links = resources
             .navigation
             .finish(&mut resources.document, &mut resources.warnings);

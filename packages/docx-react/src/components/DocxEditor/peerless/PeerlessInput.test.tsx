@@ -25,7 +25,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'onNavigateCell' | 'onPasteFragment' | 'onPasteRefused' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
+function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'clipboardReady' | 'onNavigateCell' | 'onPasteFragment' | 'onPasteRefused' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
   const submitted: string[] = [];
   const entries: Array<{
     payload: DocxCommandPayload; options: SubmitOptions<PeerlessEchoIntent>; ticket: CommandTicket;
@@ -1489,7 +1489,7 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
     await act(async () => { finishCopy(); });
     expect(input.submitted).toEqual(['navigate', 'replaceSelection']);
     const deletion = input.entries[1]!;
-    expect(deletion.payload).toEqual({ text: '', selection });
+    expect(deletion.payload).toEqual({ text: '', cut: true, selection });
     expect(deletion.options.after).toBe(input.entries[0]!.ticket);
 
     await act(async () => {
@@ -1498,6 +1498,168 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
     expect(input.submitted).toEqual(['navigate', 'replaceSelection', 'insertText']);
     expect(input.entries[2]!.options.after).toBe(deletion.ticket);
   } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
+});
+
+test('Ctrl+X keeps its place in the input while its words are read, and deletes nothing at a caret', async () => {
+  const caret = { story: 'body', paraId: 'paragraph', offset: 1 };
+  const words = { anchor: caret, focus: { ...caret, offset: 3 } };
+  for (const selected of [true, false]) {
+    const cuts: boolean[] = [];
+    let finishCopy!: () => void;
+    const copying = new Promise<void>((resolve) => { finishCopy = resolve; });
+    const input = mount(false, { clipboardReady: () => false, onClipboard: async (cut, _data, queuedCut) => {
+      cuts.push(cut);
+      await copying;
+      await queuedCut!.deleteSelection(words);
+    } });
+    try {
+      input.snapshot.workerSelection = input.session.state.selection = selected ? words : { anchor: caret, focus: caret };
+      fireEvent.keyDown(input.textarea, { key: 'b', ctrlKey: true });
+      fireEvent.keyUp(input.textarea, { key: 'b', ctrlKey: true });
+      fireEvent.cut(input.textarea);
+      beforeinput(input.textarea, 'insertText', 'z');
+      await act(async () => { input.entries[0]!.settle({ status: 'applied', seq: 1 }, input.session.state.selection!); });
+      expect(cuts).toEqual(selected ? [true] : []);
+      if (selected) {
+        expect(input.submitted).toEqual(['toggleMark']);
+        await act(async () => { finishCopy(); });
+        expect(input.submitted).toEqual(['toggleMark', 'replaceSelection']);
+        expect(input.entries[1]!.payload).toEqual({ text: '', cut: true, selection: words });
+        await act(async () => { input.entries[1]!.settle({ status: 'applied', seq: 2 }, { anchor: caret, focus: caret }); });
+      }
+      expect(input.submitted).toEqual(['toggleMark', ...(selected ? ['replaceSelection'] : []), 'insertText']);
+      expect(input.entries.at(-1)!.options.after).toBe(input.entries.at(-2)!.ticket);
+    } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
+  }
+});
+
+test('words that the clipboard did not take stay, whatever was pressed behind the cut', async () => {
+  const anchor = { story: 'body', paraId: 'paragraph', offset: 1 }, focus = { ...anchor, offset: 3 };
+  const key = (name: string, more = {}) => (input: ReturnType<typeof mount>) => {
+    fireEvent.keyDown(input.textarea, { key: name, ...more });
+    fireEvent.keyUp(input.textarea, { key: name, ...more });
+  };
+  const z = (input: ReturnType<typeof mount>) => { key('z')(input); beforeinput(input.textarea, 'insertText', 'z'); };
+  const paste = (input: ReturnType<typeof mount>) => { fireEvent.paste(input.textarea, { clipboardData: {
+    getData: (type: string) => type === 'text/plain' ? 'P' : '', types: ['text/plain'], files: [], items: [] } }); };
+  const end = ['navigate', { unit: 'character', direction: 'forward', extend: false }], typed = ['insertText', { text: 'z' }], bold = ['toggleMark', { mark: { type: 'bold' } }];
+  const extend = ['navigate', { unit: 'character', direction: 'forward', extend: true }];
+  // The keys behind the cut, what the worker is sent for them, and where the selection is after the first of it.
+  const cases: Record<string, [((input: ReturnType<typeof mount>) => void)[], unknown[], DocxCommandSelection?]> = {
+    nothing: [[], []],
+    letter: [[z], [end, typed]],
+    'Shift+Delete': [[key('Delete', { shiftKey: true })], []],
+    'Shift+Delete, letter': [[key('Delete', { shiftKey: true }), z], [end, typed]],
+    Backspace: [[key('Backspace')], []],
+    'Backspace, letter': [[key('Backspace'), z], [end, typed]],
+    'Ctrl+Backspace, letter': [[key('Backspace', { ctrlKey: true }), z], [end, typed]],
+    'Ctrl+B, letter': [[key('b', { ctrlKey: true }), z], [bold, end, typed]],
+    'Shift+Right, letter': [[key('ArrowRight', { shiftKey: true }), z], [extend, end, typed], { anchor: focus, focus: { ...anchor, offset: 2 } }],
+    'Shift+Right to a caret, letter': [[key('ArrowRight', { shiftKey: true }), z], [extend, typed], { anchor: focus, focus }],
+    'Shift+Right to a caret, paste': [[key('ArrowRight', { shiftKey: true }), paste], [extend, ['replaceSelection', { text: 'P' }]], { anchor: focus, focus }],
+    'Right, letter': [[key('ArrowRight'), z], [end, typed]],
+    Enter: [[key('Enter')], [end, ['paragraphBreak', {}]]],
+    paste: [[paste], [end, ['replaceSelection', { text: 'P' }]]],
+    'an equation': [[(input) => void admitIntent(input.admission, { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } })], [end, ['insertEquation', { omml: '<m:oMath/>' }]]],
+    // Undo leaves a selection of its own.
+    'Ctrl+Z, letter': [[key('z', { ctrlKey: true }), z], [['undo', {}], typed]],
+  };
+  for (const [name, [pressed, sent, selection]] of Object.entries(cases)) {
+    const input = mount(false, { clipboardReady: () => false, onClipboard: async () => {} });
+    try {
+      // A selection made backwards.
+      input.snapshot.workerSelection = input.session.state.selection = { anchor: focus, focus: anchor };
+      fireEvent.cut(input.textarea);
+      for (const press of pressed) press(input);
+      for (let turn = 0, settled = 0; turn < 10; turn++) await act(async () => {
+        for (; settled < input.entries.length; settled++) input.entries[settled]!.settle({ status: 'applied', seq: settled + 1 }, settled === 0 ? selection : undefined);
+      });
+      const got: unknown[] = input.submitted.map((kind, index) => [kind, input.entries[index]!.payload]);
+      expect([name, got]).toEqual([name, sent]);
+    } finally { input.unmount(); input.admission.dispose(); }
+  }
+});
+
+test('a paste behind a cut that the clipboard has taken is given what the clipboard holds now', async () => {
+  const anchor = { story: 'body', paraId: 'paragraph', offset: 1 }, words = { anchor, focus: { ...anchor, offset: 3 } };
+  const input = mount(false, { clipboardReady: () => false, onClipboard: async (_cut, _data, queuedCut) => { await queuedCut!.deleteSelection(words, { text: 'cut', fragment: null }); } });
+  try {
+    input.snapshot.workerSelection = input.session.state.selection = words;
+    fireEvent.cut(input.textarea);
+    await act(async () => {});
+    expect(input.submitted).toEqual(['replaceSelection']);
+    // Somebody copies elsewhere before the worker has answered the deletion.
+    fireEvent.paste(input.textarea, { clipboardData: { getData: (type: string) => type === 'text/plain' ? 'newer' : '', types: ['text/plain'], files: [], items: [] } });
+    await act(async () => { input.entries[0]!.settle({ status: 'applied', seq: 1 }, { anchor, focus: anchor }); });
+    expect(input.entries[1]!.payload).toEqual({ text: 'newer' });
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('a cut that waits for its words strikes them while suggesting', async () => {
+  const anchor = { story: 'body', paraId: 'paragraph', offset: 1 }, words = { anchor, focus: { ...anchor, offset: 3 } };
+  const input = mount(false, { clipboardReady: () => false, onClipboard: async (_cut, _data, queuedCut) => { await queuedCut!.deleteSelection(words); } });
+  try {
+    input.admission.setSuggesting?.('Ada');
+    input.snapshot.workerSelection = input.session.state.selection = words;
+    fireEvent.cut(input.textarea);
+    await act(async () => {});
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries[0]!.payload).toEqual({ text: '', cut: true, selection: words, suggesting: { name: 'Ada', date: expect.any(String) } });
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('a paste right behind a cut pastes the words of the cut, and the clipboard it was given when there was none', async () => {
+  const anchor = { story: 'body', paraId: 'paragraph', offset: 1 }, words = { anchor, focus: { ...anchor, offset: 3 } };
+  const clipboardData = { getData: (type: string) => type === 'text/plain' ? 'old' : '', types: ['text/plain'], files: [], items: [] } as unknown as DataTransfer;
+  for (const [taken, pasted] of [[true, 'new'], [false, 'old']] as const) {
+    let finishCopy!: () => void;
+    const copying = new Promise<void>((resolve) => { finishCopy = resolve; });
+    const input = mount(false, { clipboardReady: () => false, onClipboard: async (_cut, _data, queuedCut) => {
+      await copying;
+      if (taken) await queuedCut!.deleteSelection(words, { text: 'new', fragment: null });
+    } });
+    try {
+      input.snapshot.workerSelection = input.session.state.selection = words;
+      fireEvent.cut(input.textarea);
+      fireEvent.paste(input.textarea, { clipboardData });
+      await act(async () => { finishCopy(); });
+      if (taken) await act(async () => { input.entries[0]!.settle({ status: 'applied', seq: 1 }, { anchor, focus: anchor }); });
+      expect(input.submitted).toEqual([taken ? 'replaceSelection' : 'navigate', 'replaceSelection']);
+      expect(input.entries[1]!.payload).toEqual({ text: pasted });
+      input.entries[1]!.settle({ status: 'applied', seq: 2 }, { anchor, focus: anchor });
+      fireEvent.paste(input.textarea, { clipboardData });
+      await act(async () => {});
+      expect(input.entries[2]!.payload).toEqual({ text: 'old' });
+    } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
+  }
+});
+
+test('a cut over selected cells copies them, and what is typed behind it leaves the cells selected', async () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { clipboardReady: () => false, onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const cell = (paraId: string) => ({ story: `body:${paraId}`, paraId, offset: 0 });
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: cell('a'), focus: cell('b') };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    fireEvent.cut(input.textarea);
+    beforeinput(input.textarea, 'insertText', 'z');
+    await act(async () => {});
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual(['insertText']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('a cut whose words are ready fills the clipboard at once', () => {
+  const cuts: [boolean, boolean][] = [];
+  const input = mount(false, { clipboardReady: () => true, onClipboard: async (cut, _data, queuedCut) => { cuts.push([cut, queuedCut !== undefined]); } });
+  try {
+    fireEvent.cut(input.textarea);
+    expect(cuts).toEqual([[true, false]]);
+    expect(input.submitted).toEqual([]);
+  } finally { input.unmount(); input.admission.dispose(); }
 });
 
 test('Shift+Delete copies highlighted table cells without deleting them', () => {

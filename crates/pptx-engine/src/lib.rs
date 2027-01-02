@@ -1,6 +1,8 @@
 //! Target-neutral PPTX engine boundary shared by the wasm and native backends.
 
 mod float_bits;
+#[cfg(feature = "messages")]
+mod messages;
 mod renderer;
 
 use std::fmt;

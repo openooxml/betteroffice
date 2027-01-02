@@ -7,7 +7,7 @@ fn is_zero(value: &usize) -> bool {
 }
 
 /// A parsed `c:chartSpace`, free of any host-package metadata.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSpace {
     pub chart_type: String,
@@ -63,7 +63,7 @@ pub enum ChartDisplayBlanksAs {
 
 /// One shape a `c:userShapes` part lays over its chart, in paint order. A
 /// group is flattened into the shapes it holds.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartUserShape {
     pub anchor: ChartUserShapeAnchor,
@@ -83,6 +83,7 @@ pub struct ChartUserShape {
     pub text: Option<ChartShapeText>,
     /// `a:avLst` guide values that replace the preset's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[hyperfly(via = "Guides")]
     pub adjustments: Vec<(String, f64)>,
     /// `a:custGeom` paths in fractions of the shape's box.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,7 +134,7 @@ fn is_no_arrow(arrows: &[bool; 2]) -> bool {
 
 /// `cdr:relSizeAnchor` or `cdr:absSizeAnchor`. Positions are fractions of the
 /// chart's frame.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -155,7 +156,7 @@ pub enum ChartUserShapeAnchor {
 }
 
 /// A shape's `txBody`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartShapeText {
     pub paragraphs: Vec<ChartShapeParagraph>,
@@ -171,7 +172,7 @@ pub struct ChartShapeText {
     pub upright: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartShapeParagraph {
     /// `a:pPr/@algn`.
@@ -185,7 +186,7 @@ pub struct ChartShapeParagraph {
 
 /// An `a:r` or `a:fld` with its cached text, or an `a:br` as `"\n"`. The style
 /// already carries the paragraph and list defaults it inherits.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartShapeRun {
     pub text: String,
@@ -197,7 +198,7 @@ pub struct ChartShapeRun {
 }
 
 /// An equation already laid out, in pixels from its left edge and baseline.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ShapeFormula {
     pub width: f64,
     pub ascent: f64,
@@ -205,7 +206,7 @@ pub struct ShapeFormula {
     pub items: Vec<ShapeFormulaItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ShapeFormulaItem {
     /// `y` is the baseline.
@@ -227,7 +228,7 @@ pub enum ShapeFormulaItem {
 }
 
 /// A `c:manualLayout` that places a chart part as fractions of the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartManualLayout {
     pub x: f64,
@@ -237,7 +238,7 @@ pub struct ChartManualLayout {
 }
 
 /// The fill of a `c:spPr`. Absent means the host paints its own default.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -265,7 +266,7 @@ pub enum ChartFill {
 }
 
 /// The `a:ln` of a `c:spPr`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartLine {
     /// `a:ln/a:noFill`: the outline is declared and switched off.
@@ -278,7 +279,7 @@ pub struct ChartLine {
     pub width_emu: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ChartLegend {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
@@ -291,7 +292,7 @@ pub struct ChartLegend {
 }
 
 /// Run properties read off a `c:txPr`, all optional so an absent one inherits.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartTextProperties {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,6 +325,98 @@ impl ChartTextProperties {
             color: self.color.or_else(|| base.color.clone()),
             spacing_pt: self.spacing_pt.or(base.spacing_pt),
         }
+    }
+}
+
+/// Guide names, each with its value, as free JSON: a chart stands anywhere in a document, and the
+/// page sends it as it is.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub struct Guides(Vec<serde_json::Value>);
+
+impl From<Vec<(String, f64)>> for Guides {
+    fn from(guides: Vec<(String, f64)>) -> Self {
+        let pair = |(name, value): (String, f64)| serde_json::json!([name, value]);
+        Self(guides.into_iter().map(pair).collect())
+    }
+}
+
+impl TryFrom<Guides> for Vec<(String, f64)> {
+    type Error = ();
+
+    fn try_from(guides: Guides) -> Result<Self, ()> {
+        let pair = |guide: serde_json::Value| match guide.as_array().map(Vec::as_slice) {
+            Some([name, value]) => {
+                let name = name.as_str().ok_or(())?;
+                Ok((name.to_owned(), value.as_f64().ok_or(())?))
+            }
+            _ => Err(()),
+        };
+        guides.0.into_iter().map(pair).collect()
+    }
+}
+
+/// A label run as its JSON holds it, an object of one entry.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub struct LabelRunParts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+}
+
+impl ChartLabelRun {
+    fn blank() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+impl From<ChartLabelRun> for LabelRunParts {
+    fn from(run: ChartLabelRun) -> Self {
+        let (text, field) = match run {
+            ChartLabelRun::Text(text) => (Some(text), None),
+            ChartLabelRun::Field(field) => (None, Some(field)),
+        };
+        Self { text, field }
+    }
+}
+
+impl TryFrom<LabelRunParts> for ChartLabelRun {
+    type Error = ();
+
+    fn try_from(parts: LabelRunParts) -> Result<Self, ()> {
+        match (parts.text, parts.field) {
+            (Some(text), None) => Ok(Self::Text(text)),
+            (None, Some(field)) => Ok(Self::Field(field)),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Numbers where null stands for a blank.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub struct BlankNumbers(Vec<Option<f64>>);
+
+impl From<Vec<f64>> for BlankNumbers {
+    fn from(values: Vec<f64>) -> Self {
+        Self(
+            values
+                .into_iter()
+                .map(|value| value.is_finite().then_some(value))
+                .collect(),
+        )
+    }
+}
+
+impl From<BlankNumbers> for Vec<f64> {
+    fn from(values: BlankNumbers) -> Self {
+        values
+            .0
+            .into_iter()
+            .map(|value| value.unwrap_or(f64::NAN))
+            .collect()
     }
 }
 
@@ -381,13 +474,14 @@ pub mod blank_numbers {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSeries {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub categories: Vec<String>,
     #[serde(with = "blank_numbers")]
+    #[hyperfly(via = "BlankNumbers")]
     pub values: Vec<f64>,
     /// Clear for the slices or bubbles of a series without a fill.
     pub color: String,
@@ -419,6 +513,7 @@ pub struct ChartSeries {
         skip_serializing_if = "Option::is_none",
         with = "blank_numbers::optional"
     )]
+    #[hyperfly(via = "BlankNumbers")]
     pub x_values: Option<Vec<f64>>,
     /// `c:bubbleSize` of a bubble series.
     #[serde(
@@ -426,6 +521,7 @@ pub struct ChartSeries {
         skip_serializing_if = "Option::is_none",
         with = "blank_numbers::optional"
     )]
+    #[hyperfly(via = "BlankNumbers")]
     pub bubble_sizes: Option<Vec<f64>>,
     /// Positions in `values` whose cell holds `#N/A`, ascending. A line passes
     /// over them. Empty where the chart shows `#N/A` as an empty cell. The JSON
@@ -444,7 +540,7 @@ pub struct ChartSeries {
     pub line: Option<ChartLine>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ChartMarker {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
@@ -454,7 +550,7 @@ pub struct ChartMarker {
     pub color: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ChartPoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<f64>,
@@ -468,7 +564,7 @@ pub struct ChartPoint {
 }
 
 /// A `c:dLbls`, every switch optional so an unset one inherits its parent.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartDataLabels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,7 +599,7 @@ pub struct ChartDataLabels {
 }
 
 /// One `c:dLbl`: an index plus the switches that override the series default.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPointLabel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -519,7 +615,8 @@ pub struct ChartPointLabel {
 
 /// A piece of a `c:tx` label: text the deck wrote, or a field PowerPoint
 /// recomputes from the point every time it draws.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
+#[hyperfly(via = "LabelRunParts", blank = "ChartLabelRun::blank")]
 #[serde(rename_all = "camelCase")]
 pub enum ChartLabelRun {
     Text(String),
@@ -527,7 +624,7 @@ pub enum ChartLabelRun {
     Field(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPlotGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -577,7 +674,7 @@ pub struct ChartPlotGroup {
     pub data_labels: Option<ChartDataLabels>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct ChartAxes {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<ChartAxis>,
@@ -585,7 +682,7 @@ pub struct ChartAxes {
     pub value: Option<ChartAxis>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartAxis {
     #[serde(skip_serializing_if = "Option::is_none")]

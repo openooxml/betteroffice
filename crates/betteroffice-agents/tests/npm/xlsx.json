@@ -1043,6 +1043,191 @@
       "answer": {
         "refused": "STALE_TARGET"
       }
+    },
+    {
+      "method": "overview",
+      "with": [],
+      "answer": {
+        "name": "workbook.xlsx",
+        "format": "xlsx",
+        "version": "…28",
+        "sheets": 3,
+        "capabilities": {
+          "grep": "literal",
+          "proposals": "cell inputs and formulas",
+          "render": true,
+          "export": true,
+          "batchEdits": true,
+          "formatting": true,
+          "structure": "…",
+          "sort": true,
+          "attachment": "WorkbookHandle, including an editor edit peer"
+        },
+        "workflow": "xlsx_outline lists stable sheet IDs and version; xlsx_read_range reads A1 ranges; write tools require that version and return changed cells. xlsx_preview renders a range. office_export saves a new file."
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {}
+      ],
+      "answer": {
+        "version": "…28",
+        "items": [
+          {
+            "autoFilter": null,
+            "editable": true,
+            "frozen": {
+              "columns": 0,
+              "rows": 0
+            },
+            "headerFooter": null,
+            "kind": "worksheet",
+            "name": "Budget",
+            "sheetId": "sheet:0",
+            "visibility": "visible"
+          },
+          {
+            "autoFilter": null,
+            "editable": true,
+            "frozen": {
+              "columns": 0,
+              "rows": 0
+            },
+            "headerFooter": null,
+            "kind": "worksheet",
+            "name": "Summary",
+            "sheetId": "sheet:1",
+            "visibility": "visible"
+          },
+          {
+            "autoFilter": null,
+            "editable": true,
+            "frozen": {
+              "columns": 0,
+              "rows": 0
+            },
+            "headerFooter": null,
+            "kind": "worksheet",
+            "name": "Styled",
+            "sheetId": "sheet:2",
+            "visibility": "visible"
+          }
+        ],
+        "nextOffset": null,
+        "total": 3
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "Summary"
+        }
+      ],
+      "answer": {
+        "version": "…28",
+        "items": [
+          {
+            "autoFilter": null,
+            "editable": true,
+            "frozen": {
+              "columns": 0,
+              "rows": 0
+            },
+            "headerFooter": null,
+            "kind": "worksheet",
+            "name": "Summary",
+            "sheetId": "sheet:1",
+            "visibility": "visible"
+          }
+        ],
+        "nextOffset": null,
+        "total": 1
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "offset": 1,
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "version": "…28",
+        "items": [
+          {
+            "autoFilter": null,
+            "editable": true,
+            "frozen": {
+              "columns": 0,
+              "rows": 0
+            },
+            "headerFooter": null,
+            "kind": "worksheet",
+            "name": "Summary",
+            "sheetId": "sheet:1",
+            "visibility": "visible"
+          }
+        ],
+        "nextOffset": 2,
+        "total": 3
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_SHEET",
+        "details": {
+          "sheets": [
+            {
+              "sheetId": "sheet:0",
+              "name": "Budget"
+            },
+            {
+              "sheetId": "sheet:1",
+              "name": "Summary"
+            },
+            {
+              "sheetId": "sheet:2",
+              "name": "Styled"
+            }
+          ],
+          "total": 3
+        }
+      }
+    },
+    {
+      "method": "verify",
+      "with": [],
+      "answer": {
+        "reopened": true,
+        "bytes": "…",
+        "checks": [
+          "save",
+          "reopen"
+        ],
+        "unchecked": [
+          "visual fidelity",
+          "semantic correctness",
+          "formula correctness"
+        ]
+      }
+    },
+    {
+      "method": "verify",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL"
+      }
     }
   ]
 }

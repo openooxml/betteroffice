@@ -788,9 +788,7 @@ struct Cells<'i, 'a> {
 fn deleted_cell(cell: &TableCell) -> bool {
     cell.tracked_marker
         .as_ref()
-        .and_then(|v| v.get("kind"))
-        .and_then(|v| v.as_str())
-        == Some("del")
+        .is_some_and(|marker| marker.kind == docx_layout::display_list::StructuralRevisionKind::Del)
 }
 
 impl PageTableCell {

@@ -11,14 +11,18 @@ pub const MAX_CHART_DATA_TEXT_BYTES: usize = 1024 * 1024;
 
 /// What a chart plots, as text for assistive technology: one row per category
 /// and one column per series.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartData {
     pub categories: Vec<String>,
     pub series: Vec<ChartDataSeries>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartDataSeries {
     #[serde(default, skip_serializing_if = "Option::is_none")]

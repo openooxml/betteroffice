@@ -589,7 +589,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if (!(error instanceof Error) || isEngineTrap(error)) return undefined;
   if (isTableHeaderRefusal(error.message)) return structuralRefusal(error.message);
-  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$)/.test(error.message)) {
+  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$|the workbook's structure is protected against [a-z ]+$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
   const picture = method === 'addPicture' || method === 'movePicture' ||
@@ -646,7 +646,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
       case 'The picture must have a positive size and fit on the worksheet.':
       case 'Use an intact PNG or JPEG with a matching content type.':
       case 'Use a picture description of at most 32,767 characters without control characters.':
-      case 'A rotated or flipped picture cannot be resized.':
+      case 'A picture turned by this angle cannot be resized.':
       case 'Edit rows or columns first, then this picture in a separate step.':
       case 'The picture position is outside the stacking order.':
       case 'A new picture needs a one-cell anchor.':

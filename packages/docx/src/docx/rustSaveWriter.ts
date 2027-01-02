@@ -1,17 +1,32 @@
 import { engineProgress } from '../utils/engineProgress';
 import type { BlockContent, Document, Hyperlink, Image, Run } from '../types/document';
-import { visitTrackedControlContent } from '../utils/trackedControlContent';
+import { visitTrackedControlContent, visitWrittenRuns } from '../utils/trackedControlContent';
 import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import {
   PARAGRAPH_PATCH_WRITER_VERSION,
   paragraphPatchWriterVersionWire,
   preloadParseWasm,
+  takesSaveMessages,
+  writeDocxS13MessageWire,
   writeDocxS13WithWarningsWire,
 } from './parseWasm';
 import type { RustParagraphIds, RustSaveDeterminism, RustSaveOptions, RustSaveResult, RustSelectiveSave } from './rustSaveFacade';
 import { withSessionRevisionIds } from './sessionRevisionIds';
+import { writeSaveMessage } from './saveMessage';
 import { collectParts, headerFooterFilename, partText } from './rezip/parts';
 import { preloadOpcWasm, unzipContainer } from './wasm';
+
+/** States different even pages, a setting of the whole document, when no section does. */
+function withStatedEvenPages({ document, settings }: Document['package']): Document['package']['document'] {
+  const states = (blocks: BlockContent[]): boolean => blocks.some(block =>
+    block.type === 'paragraph' ? block.sectionProperties?.evenAndOddHeaders !== undefined
+      : block.type === 'blockSdt' && states(block.content));
+  if (!settings || document.finalSectionProperties?.evenAndOddHeaders !== undefined || states(document.content)) return document;
+  return {
+    ...document,
+    finalSectionProperties: { ...document.finalSectionProperties, evenAndOddHeaders: settings.evenAndOddHeaders === true },
+  };
+}
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
@@ -52,7 +67,7 @@ export async function writeDocumentWithRustOrdinals(
   const pkg = document.package;
   const request = {
     determinism: fixed,
-    document: pkg.document,
+    document: withStatedEvenPages(pkg),
     headerEntries: headerFooterSaveEntries(pkg.headers),
     footerEntries: headerFooterSaveEntries(pkg.footers),
     footnotes: pkg.footnotes ?? [],
@@ -78,56 +93,73 @@ export async function writeDocumentWithRustOrdinals(
     ...(paragraphIds === undefined ? {} : { paragraphIds }),
   };
   engineProgress();
-  assertSafeSaveTree(request, 'save');
+  const tellsItsJson = assertSafeSaveTree(request, 'save');
   engineProgress();
-  const wire = withSessionRevisionIds(request, () =>
+  const json = () =>
     JSON.stringify(
       fieldsInChanges ? [request, bodySourceOrdinals ?? null, true] : bodySourceOrdinals ? [request, bodySourceOrdinals] : request
-    )
+    );
+  const readKept = (): string[] => {
+    const parts = unzipContainer(new Uint8Array(originalBuffer));
+    return (paragraphIds?.patchedParts ?? []).map(({ part }) => partText(parts[part]) ?? '');
+  };
+  const kept = skipMutations === 'check' ? readKept : undefined;
+  let wire = withSessionRevisionIds(
+    request,
+    () => (tellsItsJson ? undefined : writeSaveMessage(request, bodySourceOrdinals, fieldsInChanges)) ?? json(),
+    kept
   );
   engineProgress();
   if (yieldSave) await yieldSave();
-  const { bytes, warnings } = writeDocxS13WithWarningsWire(wire, new Uint8Array(originalBuffer));
+  if (typeof wire !== 'string' && !takesSaveMessages()) wire = withSessionRevisionIds(request, json, kept);
+  const original = new Uint8Array(originalBuffer);
+  const { bytes, warnings: reported } =
+    typeof wire === 'string' ? writeDocxS13WithWarningsWire(wire, original) : writeDocxS13MessageWire(wire, original);
   engineProgress();
   const buffer = exactArrayBuffer(bytes);
   if (yieldSave) await yieldSave();
-  if (!selective && skipMutations !== true) applyRustSaveMutations(document, originalBuffer, buffer, skipMutations === 'check');
+  const told: NewPictures = new Map();
+  const warnings = reported.filter((warning) => {
+    if (!warning.startsWith(NEW_PICTURES)) return true;
+    for (const [part, pictures] of JSON.parse(warning.slice(NEW_PICTURES.length)) as [string, [number, string | null][]][]) told.set(part, pictures);
+    return false;
+  });
+  if (!selective && skipMutations !== true) {
+    const lost = applyRustSaveMutations(document, buffer, told, skipMutations === 'check');
+    if (lost.length) warnings.push(`DOCX_STRUCTURE_DROPPED ${JSON.stringify(lost.map((part) => ({ part, dropped: ['w:drawing'], paragraphs: [] })))}`);
+  }
   return { buffer, determinism: fixed, warnings: [...(document.warnings ?? []), ...warnings] };
 }
 
-/** Refuses a save that did not register every new picture. Applies saved relationship IDs to bound model nodes unless `checkOnly`. */
+const NEW_PICTURES = 'DOCX_NEW_PICTURES ';
+/** For each part, by the path of its relationships: how long the address of each new picture is, and the id the save gave it. */
+type NewPictures = Map<string, [length: number, id: string | null][]>;
+
+/** Applies saved relationship IDs to bound model nodes unless `checkOnly`. Returns the parts with a new picture the save says nothing of. */
 function applyRustSaveMutations(
   document: Document,
-  originalBuffer: ArrayBuffer,
   savedBuffer: ArrayBuffer,
+  told: NewPictures,
   checkOnly = false
-): void {
-  const originalParts = unzipContainer(new Uint8Array(originalBuffer));
-  const savedParts = unzipContainer(new Uint8Array(savedBuffer));
+): string[] {
+  const savedParts = checkOnly ? {} : unzipContainer(new Uint8Array(savedBuffer));
+  const lost: string[] = [];
 
   for (const part of collectParts(document)) {
-    const originalRelationships = partText(originalParts[part.relsPath]) ?? '';
-    const savedRelationships = partText(savedParts[part.relsPath]) ?? '';
-    const originalIds = new Set(
-      relationshipTags(originalRelationships).map((tag) => relationshipAttribute(tag, 'Id'))
-    );
-    const newImageIds = relationshipTags(savedRelationships)
-      .filter((tag) => relationshipAttribute(tag, 'Type')?.endsWith('/image'))
-      .map((tag) => relationshipAttribute(tag, 'Id'))
-      .filter((id): id is string => !!id && !originalIds.has(id));
     const images = collectNewImages(part.blocks);
-    if (images.length > newImageIds.length) {
-      throw new Error(
-        `Rust save image mutation mismatch in ${part.relsPath}: ` +
-          `${images.length} model images, ${newImageIds.length} relationships`
-      );
-    }
+    const given = told.get(part.relsPath) ?? [];
+    if (images.length > given.length) lost.push(part.relsPath.replace('_rels/', '').replace(/\.rels$/, ''));
     if (checkOnly) continue;
-    images.forEach((image, index) => {
-      image.rId = newImageIds[index];
-      numberedPictures.add(image);
-    });
+    if (images.length === given.length && images.every(({ src }, index) => src!.length === given[index]![0])) {
+      images.forEach((image, index) => {
+        const id = given[index]![1];
+        if (id === null) return;
+        image.rId = id;
+        numberedPictures.add(image);
+      });
+    }
 
+    const savedRelationships = partText(savedParts[part.relsPath]) ?? '';
     const savedHyperlinks = relationshipTags(savedRelationships).filter(
       (tag) =>
         relationshipAttribute(tag, 'Type')?.endsWith('/hyperlink') &&
@@ -146,10 +178,10 @@ function applyRustSaveMutations(
     }
   }
 
-  if (checkOnly) return;
+  if (checkOnly) return lost;
   const headers = document.package.headers;
   const relationships = document.package.relationships;
-  if (!headers || !relationships) return;
+  if (!headers || !relationships) return lost;
   for (const [ownerId, header] of headers) {
     const watermark = header.watermark;
     if (!watermark || watermark.kind !== 'picture') continue;
@@ -168,6 +200,7 @@ function applyRustSaveMutations(
     const id = match && relationshipAttribute(match, 'Id');
     if (id) watermark.relId = id;
   }
+  return lost;
 }
 
 /** Pictures a save gave their id. Only the file it wrote has that id. */
@@ -190,7 +223,7 @@ function collectNewImages(blocks: BlockContent[], wanted = (image: Image) => !im
     for (const content of run.content) {
       if (
         content.type === 'drawing' &&
-        content.image.src?.startsWith('data:') &&
+        content.image.src &&
         wanted(content.image)
       ) {
         images.push(content.image);
@@ -199,30 +232,13 @@ function collectNewImages(blocks: BlockContent[], wanted = (image: Image) => !im
   };
   for (const block of blocks) {
     if (block.type === 'paragraph') {
-      for (const content of block.content) {
-        if (content.type === 'run') visitRun(content);
-        else if (
-          content.type === 'insertion' ||
-          content.type === 'deletion' ||
-          content.type === 'moveFrom' ||
-          content.type === 'moveTo'
-        ) {
-          for (const inline of content.content) {
-            if (inline.type === 'run') visitRun(inline);
-            else visitTrackedControlContent(inline, (node) => {
-              if (node.type === 'run') visitRun(node);
-            }, false, true);
-          }
-        } else {
-          visitTrackedControlContent(content, (node) => {
-            if (node.type === 'run') visitRun(node);
-          });
-        }
-      }
+      for (const content of block.content) visitWrittenRuns(content, visitRun);
     } else if (block.type === 'table') {
       for (const row of block.rows) {
         for (const cell of row.cells) images.push(...collectNewImages(cell.content, wanted));
       }
+    } else if (block.type === 'blockSdt') {
+      images.push(...collectNewImages(block.content, wanted));
     }
   }
   return images;
@@ -292,7 +308,9 @@ function validateDeterminism(value: RustSaveDeterminism): void {
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function assertSafeSaveTree(value: unknown, path: string, active = new WeakSet<object>()): void {
+/** Whether a value of the tree says itself, by `toJSON`, how JSON reads it. */
+export function assertSafeSaveTree(value: unknown, path: string, active = new WeakSet<object>()): boolean {
+  let tellsItsJson = false;
   const segments: Array<string | number> = [];
   const currentPath = (): string => {
     let result = path;
@@ -305,6 +323,7 @@ export function assertSafeSaveTree(value: unknown, path: string, active = new We
     if (value === null || typeof value !== 'object') return;
     if (active.has(value)) throw new TypeError(`${currentPath()} contains a cycle`);
     active.add(value);
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') tellsItsJson = true;
     if (Array.isArray(value)) {
       const length = value.length;
       for (let index = 0; index < length; index += 1) {
@@ -324,6 +343,7 @@ export function assertSafeSaveTree(value: unknown, path: string, active = new We
     active.delete(value);
   };
   visit(value);
+  return tellsItsJson;
 }
 
 function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {

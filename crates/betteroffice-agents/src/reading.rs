@@ -165,6 +165,16 @@ pub(crate) fn byte_at(text: &str, at: usize) -> usize {
     text.len()
 }
 
+/// The first `units` of a text, and the length of the whole.
+pub(crate) fn beginning(text: &str, units: usize) -> (String, usize) {
+    (text[..byte_at(text, units)].to_owned(), utf16(text))
+}
+
+pub(crate) fn next_offset(offset: usize, limit: usize, total: usize) -> Option<usize> {
+    let next = offset.saturating_add(limit);
+    (next < total).then_some(next)
+}
+
 pub(crate) fn window(text: &str, options: &ReadOptions) -> Result<TextWindow> {
     let total = utf16(text);
     if options.start > total {

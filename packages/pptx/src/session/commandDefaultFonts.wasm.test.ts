@@ -18,7 +18,7 @@ import type { PptxPaintFont } from '../../../../shared/office-session/render/ppt
 import { engineKind } from '../wasm/enginePng';
 import { defaultFontInstaller, fontFaceLoader, type BundledFontPolicy, type DefaultFontFace, type DefaultFontPayload, type FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { decodeFontFace, initWasm, openPresentation } from '../wasm/loader';
-import { PptxDocument, PptxRenderer } from '../wasm/engine';
+import { deckSnapshot, PptxDocument, PptxRenderer } from '../wasm/engine';
 import { defaultFontLayout, releaseDefaultFontLayout } from '../wasm/enginePngFonts';
 import type { SlideDisplayList } from '../types';
 import { paintSlide } from '../render/canvas';
@@ -978,8 +978,8 @@ test.each(['Simplified Arabic', 'Traditional Arabic'])('%s and Arial use their P
     clients.push(client);
     const document = PptxDocument.openCollaborative(bytes, 1);
     try {
-      const { slides } = JSON.parse(document.snapshotJson()) as { slides: Array<{ id: string }> };
-      const png = await defaultFontLayout(document, slides[0].id, [], undefined);
+      const { slides } = deckSnapshot(document);
+      const png = await defaultFontLayout(document, slides[0]!.id, [], undefined);
       const expected = positioned(png.list);
       expect(expected.map((run) => run.family).sort()).toEqual(['Noto Naskh Arabic', family, lastResort.family].sort());
       const editor = JSON.parse(new TextDecoder().decode(client.state.frame!.displayList)) as SlideDisplayList;

@@ -1,4 +1,5 @@
-import type { YrsLoc } from './index';
+import { tableAnchors } from './storyPlainText';
+import type { YrsLoc, YrsSession } from './index';
 
 /** One native paragraph in the yrs-backed display-position projection. */
 export interface YrsInputParagraphSpan {
@@ -69,4 +70,36 @@ export function displayPositionToYrsLoc(map: YrsInputPositionMap, position: numb
 /** Compare two Locs in document order using one live map. */
 export function compareYrsLocs(map: YrsInputPositionMap, a: YrsLoc, b: YrsLoc): number {
   return yrsLocToDisplayPosition(map, a) - yrsLocToDisplayPosition(map, b);
+}
+
+/**
+ * @internal Where the text of `story` begins or ends. A header, a footer or a note may end with a table or a control, with no
+ * paragraph behind it, or hold nothing else: then the edge is in there.
+ */
+export function storyEdge(
+  read: Pick<YrsSession, 'storyIds' | 'storySegments'> & { spans(story: string): readonly { paraId: string; length: number }[] },
+  story: string,
+  backward: boolean
+): YrsLoc | null {
+  let stories: ReadonlySet<string> | undefined;
+  const edgeOf = (story: string): YrsLoc | null => {
+    const own = read.spans(story).at(backward ? 0 : -1);
+    const edge = own ? { story, paraId: own.paraId, offset: backward ? 0 : own.length } : null;
+    if (edge && (backward || story === 'body')) return edge;
+    const segments = read.storySegments(story);
+    for (const segment of backward ? segments : [...segments].reverse()) {
+      if (segment.kind !== 'embed') break;
+      const { embedKind, payload } = segment;
+      const held = embedKind === 'table' && Array.isArray(payload.rows) ? tableAnchors({ rows: payload.rows }).anchors.map((cell) => cell.story)
+        : embedKind === 'blockSdt' ? [payload.story] : [];
+      for (const child of backward ? held : held.reverse()) {
+        // A cell can have lost its text, and then it takes no letter.
+        stories ??= new Set(read.storyIds());
+        const at = typeof child === 'string' && stories.has(child) ? edgeOf(child) : null;
+        if (at) return at;
+      }
+    }
+    return edge;
+  };
+  return edgeOf(story);
 }

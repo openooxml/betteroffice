@@ -42,7 +42,7 @@ serde_json = "1"
 sha2 = "0.10"
 
 [patch.crates-io]
-yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "98179f6230f7e887dbd574611cf9de2826caa1e3" }
+yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "e570e195acfb05803e5f413326c2ba98759a4171" }
 
 [profile.release]
 opt-level = 3

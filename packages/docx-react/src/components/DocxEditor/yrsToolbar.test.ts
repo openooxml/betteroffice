@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import JSZip from 'jszip';
@@ -15,6 +15,7 @@ import { yrsCellStory } from './yrsCommands';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  removeYrsTabStop,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
   type FormattingAction,
@@ -56,6 +57,69 @@ async function selected(text: string, start: number, end: number) {
 }
 
 describe('toolbar formatting adapter', () => {
+  test('a list and an indent over several lines are one write, and as a suggestion one for each line', async () => {
+    for (const suggesting of [undefined, { name: 'Ada', date: '2027-01-01T00:00:00Z' }]) for (const action of ['bulletList', 'indent'] as const) {
+      const { session, map } = await selected('Line', 0, 0);
+      for (let line = 0; line < 3; line++) session.splitParagraph({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: line === 0 ? 4 : 0 });
+      const { start, end } = wholeStory(session, 'body');
+      session.setSelection({ story: 'body', ...start }, { story: 'body', ...end });
+      const written = spyOn(session, 'setParagraphAttrs');
+      expect(applyYrsToolbarFormatting(session, map(), action, suggesting)).toBe(true);
+      expect([action, written.mock.calls.length]).toEqual([action, suggesting ? 4 : 1]);
+    }
+  });
+
+  test('a line that somebody splits while a list or an indent is written keeps its second half as it was', async () => {
+    for (const action of ['bulletList', 'indent'] as const) {
+      const { session, map } = await selected('First', 0, 0);
+      for (const text of ['AB', 'C']) {
+        session.splitParagraph({ story: 'body', ...wholeStory(session, 'body').end });
+        session.insertText({ story: 'body', ...wholeStory(session, 'body').end }, text);
+      }
+      const ids = session.paragraphs('body').map(({ paraId }) => paraId);
+      // The first line goes by itself, and its write is what the other person's split comes in behind.
+      session.setParagraphAttrs({ story: 'body', start: { paraId: ids[0]!, offset: 0 }, end: { paraId: ids[0]!, offset: 0 } }, { indentLeft: 1440 });
+      const other = await createYrsSession();
+      sessions.push(other);
+      other.loadState(session.encodeState());
+      const known = other.encodeStateVector();
+      other.splitParagraph({ story: 'body', paraId: ids[1]!, offset: 1 });
+      const split = other.encodeStateAsUpdate(known);
+      const { start, end } = wholeStory(session, 'body');
+      session.setSelection({ story: 'body', ...start }, { story: 'body', ...end });
+      let arrived = false;
+      session.onUpdate(() => {
+        if (arrived) return;
+        arrived = true;
+        session.applyUpdate(split);
+      });
+      expect(applyYrsToolbarFormatting(session, map(), action)).toBe(true);
+      expect(session.paragraphs('body').map(({ text, properties }) => [text, action === 'indent' ? properties.indentLeft ?? 0 : properties.numPr != null]))
+        .toEqual(action === 'indent' ? [['First', 2160], ['A', 720], ['B', 0], ['C', 720]] : [['First', true], ['A', true], ['B', false], ['C', true]]);
+    }
+  });
+
+  test('taking a tab stop out leaves each paragraph and each cell its others, as one undo step', async () => {
+    const session = await createYrsSession();
+    sessions.push(session);
+    const { paraId } = session.createStory('body', 'First');
+    const cell = insertTextCell(session, { story: 'body', paraId, offset: 5 }, 'Cell');
+    const read = () => ['body', cell].flatMap((story) => session.paragraphs(story)).map(({ text, properties }) =>
+      [text, ((properties.tabs ?? []) as { position: number }[]).map(({ position }) => position)]);
+    const [first, ...others] = [...session.paragraphs('body').map(({ paraId }) => ['body', paraId]), [cell, session.paragraphs(cell)[0]!.paraId]] as [string, string][];
+    const own = (at: [string, string], ...positions: number[]) => session.setParagraphAttrs(
+      { story: at[0], start: { paraId: at[1], offset: 0 }, end: { paraId: at[1], offset: 0 } }, { tabs: positions.map((position) => ({ position, alignment: 'left' as const })) });
+    own(first!, 720, 2160);
+    for (const other of others) own(other, 720, 1440);
+    const before = read();
+    session.beginUndoCapture();
+    session.addUndoBoundary();
+    removeYrsTabStop(session, wholeStory(session, 'body'), 720);
+    expect(read()).toEqual(before.map(([text, positions]) => [text, (positions as number[]).filter((position) => position !== 720)]));
+    session.undo();
+    expect(read()).toEqual(before);
+  });
+
   test('sets paragraph spacing and clears competing spacing on only the supplied side', async () => {
     const { session, map, selection } = await selected('hello world', 0, 0);
     session.setParagraphAttrs(selection().range, { spaceAfter: 160, other: {

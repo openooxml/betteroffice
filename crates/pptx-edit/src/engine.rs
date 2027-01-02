@@ -7,14 +7,23 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{StickyIndex, Subscription};
+use yrs::{StateVector, StickyIndex, Subscription};
+
+#[cfg(feature = "messages")]
+mod messages;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub use messages::deck_message;
 
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
-    CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
-    LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
-    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TableDraft, TextReceipt, TextStyle,
-    TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession, DeckSnapshot,
+    EditCtx, EditRequest, FindRequest, HistoryReceipt, LineDraft, MAX_REQUEST_BYTES, PictureDraft,
+    PresetShapeDraft, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt,
+    ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideHiddenReceipt, SlideReceipt, SlideSizeReceipt, SlideTransitionReceipt, StorySnapshot,
+    TableDraft, TableReceipt, TextReceipt, TextStyle, TextStylePatch, TransformReceipt,
+    UngroupReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -173,13 +182,13 @@ struct SearchTextArgs {
     limit: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct StoryArgs {
     story_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct StoryFormattingArgs {
     slide_id: String,
@@ -192,6 +201,13 @@ struct StoryFormattingArgs {
 struct AnchorCaretArgs {
     story_id: String,
     index: u32,
+    /// With this, the range from `index` to it is anchored.
+    to: Option<u32>,
+    /// For a range that is anchored anew: the state it was first made in.
+    seen: Option<String>,
+    /// With this, every unit from `index` on is anchored.
+    #[serde(default)]
+    units: bool,
 }
 
 /// A caret anchor across the JSON boundary: the story and its base64 v1-encoded sticky index.
@@ -202,7 +218,42 @@ struct CaretAnchorJson {
     position: String,
 }
 
+/// A range by its first and its last unit, and the state of the document it was made in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RangeAnchorJson {
+    story_id: String,
+    first: String,
+    last: String,
+    seen: String,
+    /// To resolve it: the range between the two places it was made from, as they stand now.
+    #[serde(skip_serializing)]
+    within: Option<(u32, u32)>,
+}
+
+/// Units of a story that one client wrote one after the other: client, clock and length.
+pub type UnitRun = (u64, u32, u32);
+
+/// The units of a story by their ids.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnitAnchorsJson {
+    story_id: String,
+    units: Vec<UnitRun>,
+    /// To resolve them: which ones.
+    #[serde(default, skip_serializing)]
+    places: Vec<Option<u32>>,
+}
+
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum AnchorJson {
+    Range(RangeAnchorJson),
+    Units(UnitAnchorsJson),
+    Caret(CaretAnchorJson),
+}
+
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
@@ -215,7 +266,7 @@ struct InsertTextArgs {
     style: TextStyle,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct DeleteTextArgs {
     story_id: String,
@@ -225,7 +276,7 @@ struct DeleteTextArgs {
     allow_paragraph_join: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct FormatTextArgs {
     story_id: String,
@@ -235,7 +286,7 @@ struct FormatTextArgs {
     patch: TextStylePatch,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetParagraphBulletArgs {
     story_id: String,
@@ -245,7 +296,7 @@ struct SetParagraphBulletArgs {
     bullet: Option<pptx_parse::Bullet>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetParagraphAlignmentArgs {
     story_id: String,
@@ -255,7 +306,7 @@ struct SetParagraphAlignmentArgs {
     alignment: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddCommentArgs {
     slide_id: String,
@@ -270,7 +321,7 @@ struct AddCommentArgs {
     y_emu: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct ReplyCommentArgs {
     comment_id: String,
@@ -281,7 +332,7 @@ struct ReplyCommentArgs {
     created: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct CommentPositionArgs {
     comment_id: String,
@@ -289,33 +340,33 @@ struct CommentPositionArgs {
     y_emu: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct CommentStatusArgs {
     comment_id: String,
     resolved: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct CommentIdArgs {
     comment_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct CommentFlavorArgs {
     flavor: CommentFlavor,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct ParagraphBreakArgs {
     story_id: String,
     index: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct InsertSlideArgs {
     index: u32,
@@ -324,93 +375,95 @@ struct InsertSlideArgs {
     instantiate_placeholders: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SlideArgs {
     slide_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetSlideNotesArgs {
     slide_id: String,
     text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetSlideHiddenArgs {
     slide_id: String,
     hidden: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetSlideTransitionArgs {
     slide_ids: Vec<String>,
     #[serde(deserialize_with = "crate::batch::nullable")]
+    #[hyperfly(required)]
     transition: Option<crate::SlideTransition>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
     #[serde(default)]
+    #[hyperfly(via = "crate::proposals::LayoutSlots")]
     mapping: Vec<(String, u32)>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct MoveSlideArgs {
     slide_id: String,
     to_index: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetStoryParagraphsArgs {
     story_id: String,
     paragraphs: Vec<crate::TextParagraphDraft>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddTextBoxArgs {
     slide_id: String,
     draft: ShapeDraft,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddShapeArgs {
     slide_id: String,
     draft: PresetShapeDraft,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddLineArgs {
     slide_id: String,
     draft: LineDraft,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddTableArgs {
     slide_id: String,
     draft: TableDraft,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct GroupShapesArgs {
     slide_id: String,
     shape_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct AddPictureArgs {
     slide_id: String,
@@ -421,7 +474,7 @@ struct AddPictureArgs {
     media_base64: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TableCheckArgs {
     edit: crate::TableEdit,
@@ -436,7 +489,7 @@ struct TableCheckArgs {
     width: crate::TableColumnWidth,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TableArgs {
     slide_id: String,
@@ -450,14 +503,14 @@ struct TableArgs {
     width: crate::TableColumnWidth,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct ShapeArgs {
     slide_id: String,
     shape_id: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct MoveShapeArgs {
     slide_id: String,
@@ -466,7 +519,7 @@ struct MoveShapeArgs {
     y: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct ResizeShapeArgs {
     slide_id: String,
@@ -475,7 +528,7 @@ struct ResizeShapeArgs {
     height: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetShapeRectArgs {
     slide_id: String,
@@ -483,7 +536,7 @@ struct SetShapeRectArgs {
     rect: ShapeRect,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetShapeFillArgs {
     slide_id: String,
@@ -491,7 +544,7 @@ struct SetShapeFillArgs {
     color: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetShapeStrokeArgs {
     slide_id: String,
@@ -500,7 +553,7 @@ struct SetShapeStrokeArgs {
     stroke: ShapeStroke,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetShapeAdjustArgs {
     slide_id: String,
@@ -508,7 +561,7 @@ struct SetShapeAdjustArgs {
     adjustments: BTreeMap<String, f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct SetShapeRotationArgs {
     slide_id: String,
@@ -524,19 +577,25 @@ struct HistoryResult {
 }
 
 /// boundary stage latencies of one profiled edit, in milliseconds.
-#[derive(Serialize)]
+#[derive(Serialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 struct EditProfile {
+    #[hyperfly(null_if_not_finite)]
     parse_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     apply_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     serialize_ms: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, hyperfly_core::typed::Encode)]
 #[serde(rename_all = "camelCase")]
 struct HistoryProfile {
+    #[hyperfly(null_if_not_finite)]
     undo_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     snapshot_ms: f64,
+    #[hyperfly(null_if_not_finite)]
     serialize_ms: f64,
 }
 
@@ -702,12 +761,16 @@ impl Document {
     #[doc(hidden)]
     pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
         match slide_id {
-            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            Some(slide_id) => json(
+                self.session
+                    .slide_snapshot(slide_id)
+                    .map_err(message_error)?,
+            ),
             None => self
                 .session
-                .publish_change(&mut self.published.borrow_mut()),
+                .publish_change_json(&mut self.published.borrow_mut())
+                .map_err(message_error),
         }
-        .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -833,43 +896,137 @@ impl Document {
     }
 
     pub fn story_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: StoryArgs = parse_args(args)?;
-        json(self.session.story(&args.story_id).map_err(message_error)?)
+        json(self.story(parse_args(args)?)?)
     }
 
     pub fn story_formatting_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: StoryFormattingArgs = parse_args(args)?;
-        json(
-            self.session
-                .story_formatting(&args.slide_id, &args.shape_id, &args.story_id)
-                .map_err(message_error)?,
-        )
+        json(self.story_formatting(parse_args(args)?)?)
     }
 
     /// Anchors a caret offset so that later edits, undo and remote updates move it.
     pub fn anchor_caret_json(&self, args: &str) -> Result<String, EngineError> {
         let args: AnchorCaretArgs = parse_args(args)?;
-        let anchor = self
-            .session
-            .anchor_caret(&args.story_id, args.index)
-            .map_err(message_error)?;
+        if args.units {
+            let units = self.anchor_units(&args.story_id, args.index)?;
+            return json(units.map(|units| UnitAnchorsJson {
+                story_id: args.story_id,
+                units,
+                places: Vec::new(),
+            }));
+        }
+        if let Some(to) = args.to {
+            let [first, last, seen] =
+                self.anchor_range(&args.story_id, args.index, to, args.seen)?;
+            return json(RangeAnchorJson {
+                story_id: args.story_id,
+                first,
+                last,
+                seen,
+                within: None,
+            });
+        }
         json(CaretAnchorJson {
-            position: base64::engine::general_purpose::STANDARD.encode(anchor.position.encode_v1()),
-            story_id: anchor.story_id,
+            position: self.anchor_caret(&args.story_id, args.index)?,
+            story_id: args.story_id,
         })
     }
 
     /// The current offset of an anchor from `anchorCaretJson`, or `null` once its story is gone.
+    /// For a range `[from, to]`, which meet where nothing of it is left, and for units the offset of
+    /// each, or `null` once it is gone.
     pub fn resolve_caret_anchor_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CaretAnchorJson = parse_args(args)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(args.position)
-            .map_err(message_error)?;
-        let position = StickyIndex::decode_v1(&bytes).map_err(message_error)?;
-        json(self.session.resolve_caret_anchor(&CaretAnchor {
-            story_id: args.story_id,
-            position,
+        match parse_args(args)? {
+            AnchorJson::Caret(caret) => json(self.resolve_caret(&caret.story_id, &caret.position)?),
+            AnchorJson::Units(UnitAnchorsJson {
+                story_id,
+                units,
+                places,
+            }) => json(self.resolve_units(&story_id, &units, places)),
+            AnchorJson::Range(range) => json(self.resolve_range(
+                &range.story_id,
+                [&range.first, &range.last],
+                &range.seen,
+                range.within,
+            )?),
+        }
+    }
+
+    /// The position of a caret as base64 text; later edits, undo and remote updates move it.
+    pub fn anchor_caret(&self, story_id: &str, index: u32) -> Result<String, EngineError> {
+        let anchor = self.session.anchor_caret(story_id, index);
+        Ok(base64_text(
+            &anchor.map_err(message_error)?.position.encode_v1(),
+        ))
+    }
+
+    /// The offset of a position from `anchor_caret`, or `None` once its story is gone.
+    pub fn resolve_caret(
+        &self,
+        story_id: &str,
+        position: &str,
+    ) -> Result<Option<u32>, EngineError> {
+        Ok(self.session.resolve_caret_anchor(&CaretAnchor {
+            story_id: story_id.to_owned(),
+            position: sticky_index(position)?,
         }))
+    }
+
+    /// The first and the last unit of a range and the state it was made in, or `seen` for a range
+    /// that is anchored anew.
+    #[doc(hidden)]
+    pub fn anchor_range(
+        &self,
+        story_id: &str,
+        from: u32,
+        to: u32,
+        seen: Option<String>,
+    ) -> Result<[String; 3], EngineError> {
+        let ends = self.session.range_ends(story_id, from, to);
+        let [first, last] = ends
+            .map_err(message_error)?
+            .map(|end| base64_text(&end.encode_v1()));
+        let seen = seen.unwrap_or_else(|| base64_text(&self.session.encode_state_vector_v1()));
+        Ok([first, last, seen])
+    }
+
+    /// Where a range from `anchor_range` stands. Its ends meet where nothing of it is left. `within`
+    /// is the range between the two places it was made from, as they stand now.
+    #[doc(hidden)]
+    pub fn resolve_range(
+        &self,
+        story_id: &str,
+        [first, last]: [&str; 2],
+        seen: &str,
+        within: Option<(u32, u32)>,
+    ) -> Result<Option<(u32, u32)>, EngineError> {
+        let ends = [sticky_index(first)?, sticky_index(last)?];
+        let seen = StateVector::decode_v1(&base64_bytes(seen)?).map_err(message_error)?;
+        let within = within.unwrap_or((u32::MAX, 0));
+        Ok(self.session.standing_range(story_id, ends, &seen, within))
+    }
+
+    /// The units of a story from `index` on by their ids, in runs of client, clock and length.
+    #[doc(hidden)]
+    pub fn anchor_units(
+        &self,
+        story_id: &str,
+        index: u32,
+    ) -> Result<Option<Vec<UnitRun>>, EngineError> {
+        self.session
+            .unit_runs(story_id, index)
+            .map_err(message_error)
+    }
+
+    /// The offset of each of these units, or `None` once it is gone.
+    #[doc(hidden)]
+    pub fn resolve_units(
+        &self,
+        story_id: &str,
+        units: &[UnitRun],
+        places: impl IntoIterator<Item = Option<u32>>,
+    ) -> Vec<Option<u32>> {
+        let place = |index: Option<u32>| self.session.unit_place(story_id, units, index?);
+        places.into_iter().map(place).collect()
     }
 
     pub fn media_bytes(&self, part_path: &str) -> Result<Vec<u8>, EngineError> {
@@ -900,11 +1057,7 @@ impl Document {
     }
 
     pub fn apply_update_json(&self, update: &[u8]) -> Result<String, EngineError> {
-        json(
-            self.session
-                .apply_update_v1(update)
-                .map_err(message_error)?,
-        )
+        json(self.apply_update(update)?)
     }
 
     /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
@@ -996,170 +1149,66 @@ impl Document {
     }
 
     pub fn format_text_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: FormatTextArgs = parse_args(args)?;
-        json(
-            self.session
-                .format_text(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    &args.patch,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.format_text(parse_args(args)?)?)
     }
 
     pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetParagraphBulletArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_paragraph_bullet(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    args.bullet.as_ref(),
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_paragraph_bullet(parse_args(args)?)?)
     }
 
     pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetParagraphAlignmentArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_paragraph_alignment(
-                    &local_context(),
-                    &args.story_id,
-                    args.start,
-                    args.end,
-                    args.alignment.as_deref(),
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_paragraph_alignment(parse_args(args)?)?)
     }
 
     pub fn add_comment_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: AddCommentArgs = parse_args(args)?;
-        json(
-            self.session
-                .add_comment(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.author,
-                    &args.initials,
-                    &args.text,
-                    &args.created,
-                    args.x_emu,
-                    args.y_emu,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.add_comment(parse_args(args)?)?)
     }
 
     pub fn reply_to_comment_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ReplyCommentArgs = parse_args(args)?;
-        json(
-            self.session
-                .reply_to_comment(
-                    &local_context(),
-                    &args.comment_id,
-                    &args.author,
-                    &args.initials,
-                    &args.text,
-                    &args.created,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.reply_to_comment(parse_args(args)?)?)
     }
 
     pub fn set_comment_position_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CommentPositionArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_comment_position(&local_context(), &args.comment_id, args.x_emu, args.y_emu)
-                .map_err(message_error)?,
-        )
+        json(self.set_comment_position(parse_args(args)?)?)
     }
 
     pub fn set_comment_status_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CommentStatusArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_comment_status(&local_context(), &args.comment_id, args.resolved)
-                .map_err(message_error)?,
-        )
+        json(self.set_comment_status(parse_args(args)?)?)
     }
 
     pub fn remove_comment_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CommentIdArgs = parse_args(args)?;
-        json(
-            self.session
-                .remove_comment(&local_context(), &args.comment_id)
-                .map_err(message_error)?,
-        )
+        json(self.remove_comment(parse_args(args)?)?)
     }
 
     pub fn set_comment_flavor_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CommentFlavorArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_comment_flavor(&local_context(), args.flavor)
-                .map_err(message_error)?,
-        )
+        json(self.set_comment_flavor(parse_args(args)?)?)
     }
 
     pub fn set_slide_size_json(&self, args: &str) -> Result<String, EngineError> {
-        let size: crate::SlideSize = parse_args(args)?;
-        json(
-            self.session
-                .set_slide_size(&local_context(), size)
-                .map_err(message_error)?,
-        )
+        json(self.set_slide_size(parse_args(args)?)?)
     }
 
     pub fn comments_json(&self) -> Result<String, EngineError> {
-        json(self.session.comments().map_err(message_error)?)
+        json(self.comments()?)
     }
 
     pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ParagraphBreakArgs = parse_args(args)?;
-        json(
-            self.session
-                .insert_paragraph_break(&local_context(), &args.story_id, args.index)
-                .map_err(message_error)?,
-        )
+        json(self.insert_paragraph_break(parse_args(args)?)?)
     }
 
     pub fn set_story_paragraphs_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetStoryParagraphsArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_story_paragraphs(&local_context(), &args.story_id, &args.paragraphs)
-                .map_err(message_error)?,
-        )
+        json(self.set_story_paragraphs(parse_args(args)?)?)
     }
 
     pub fn insert_table_row_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: TableArgs = parse_args(args)?;
-        json(
-            self.session
-                .insert_table_row(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    args.index,
-                    args.position
-                        .ok_or_else(|| message_error("position must be before or after"))?,
-                    &args.cells,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.insert_table_row(parse_args(args)?)?)
     }
 
     pub fn check_table_edit_json(&self, args: &str) -> Result<(), EngineError> {
-        let args: TableCheckArgs = parse_args(args)?;
+        self.check_table_edit(parse_args(args)?)
+    }
+
+    fn check_table_edit(&self, args: TableCheckArgs) -> Result<(), EngineError> {
         let insert = matches!(
             args.edit,
             crate::TableEdit::InsertRow | crate::TableEdit::InsertColumn
@@ -1183,39 +1232,15 @@ impl Document {
     }
 
     pub fn delete_table_row_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: TableArgs = parse_args(args)?;
-        json(
-            self.session
-                .delete_table_row(&local_context(), &args.slide_id, &args.shape_id, args.index)
-                .map_err(message_error)?,
-        )
+        json(self.delete_table_row(parse_args(args)?)?)
     }
 
     pub fn insert_table_column_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: TableArgs = parse_args(args)?;
-        json(
-            self.session
-                .insert_table_column_with_width(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    args.index,
-                    args.position
-                        .ok_or_else(|| message_error("position must be before or after"))?,
-                    &args.cells,
-                    args.width,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.insert_table_column(parse_args(args)?)?)
     }
 
     pub fn delete_table_column_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: TableArgs = parse_args(args)?;
-        json(
-            self.session
-                .delete_table_column(&local_context(), &args.slide_id, &args.shape_id, args.index)
-                .map_err(message_error)?,
-        )
+        json(self.delete_table_column(parse_args(args)?)?)
     }
 
     pub fn insert_slide_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1223,12 +1248,7 @@ impl Document {
     }
 
     pub fn duplicate_slide_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: MoveSlideArgs = parse_args(args)?;
-        json(
-            self.session
-                .duplicate_slide(&local_context(), &args.slide_id, args.to_index)
-                .map_err(message_error)?,
-        )
+        json(self.duplicate_slide(parse_args(args)?)?)
     }
 
     pub fn insert_slide_profiled_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1237,60 +1257,27 @@ impl Document {
     }
 
     pub fn delete_slide_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SlideArgs = parse_args(args)?;
-        json(
-            self.session
-                .delete_slide(&local_context(), &args.slide_id)
-                .map_err(message_error)?,
-        )
+        json(self.delete_slide(parse_args(args)?)?)
     }
 
     pub fn set_slide_layout_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetSlideLayoutArgs = parse_args(args)?;
-        self.session
-            .set_slide_layout(
-                &local_context(),
-                &args.slide_id,
-                &args.layout_part_path,
-                &args.mapping,
-            )
-            .map_err(message_error)?;
-        json(())
+        json(self.set_slide_layout(parse_args(args)?)?)
     }
 
     pub fn set_slide_notes_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetSlideNotesArgs = parse_args(args)?;
-        self.session
-            .set_slide_notes(&local_context(), &args.slide_id, &args.text)
-            .map_err(message_error)?;
-        json(())
+        json(self.set_slide_notes(parse_args(args)?)?)
     }
 
     pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetSlideHiddenArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
-                .map_err(message_error)?,
-        )
+        json(self.set_slide_hidden(parse_args(args)?)?)
     }
 
     pub fn set_slide_transition_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetSlideTransitionArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
-                .map_err(message_error)?,
-        )
+        json(self.set_slide_transition(parse_args(args)?)?)
     }
 
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: MoveSlideArgs = parse_args(args)?;
-        json(
-            self.session
-                .move_slide(&local_context(), &args.slide_id, args.to_index)
-                .map_err(message_error)?,
-        )
+        json(self.move_slide(parse_args(args)?)?)
     }
 
     pub fn add_text_box_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1303,111 +1290,47 @@ impl Document {
     }
 
     pub fn add_shape_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: AddShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .add_shape(&local_context(), &args.slide_id, &args.draft)
-                .map_err(message_error)?,
-        )
+        json(self.add_shape(parse_args(args)?)?)
     }
 
     pub fn add_line_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: AddLineArgs = parse_args(args)?;
-        json(
-            self.session
-                .add_line(&local_context(), &args.slide_id, &args.draft)
-                .map_err(message_error)?,
-        )
+        json(self.add_line(parse_args(args)?)?)
     }
 
     pub fn add_picture_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: AddPictureArgs = parse_args(args)?;
-        let media_bytes = base64::engine::general_purpose::STANDARD
-            .decode(&args.media_base64)
-            .map_err(|error| message_error(format!("invalid image data: {error}")))?;
-        let draft = PictureDraft {
-            name: args.name,
-            rect: args.rect,
-            content_type: args.content_type,
-            media_bytes,
-        };
-        json(
-            self.session
-                .add_picture(&local_context(), &args.slide_id, &draft)
-                .map_err(message_error)?,
-        )
+        json(self.add_picture(parse_args(args)?)?)
     }
 
     pub fn add_table_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: AddTableArgs = parse_args(args)?;
-        json(
-            self.session
-                .add_table(&local_context(), &args.slide_id, &args.draft)
-                .map_err(message_error)?,
-        )
+        json(self.add_table(parse_args(args)?)?)
     }
 
     pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: GroupShapesArgs = parse_args(args)?;
-        json(
-            self.session
-                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
-                .map_err(message_error)?,
-        )
+        json(self.group_shapes(parse_args(args)?)?)
     }
 
     pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.ungroup_shapes(parse_args(args)?)?)
     }
 
     pub fn remove_shape_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .remove_shape(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.remove_shape(parse_args(args)?)?)
     }
 
     pub fn bring_shape_to_front_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .bring_to_front(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.bring_shape_to_front(parse_args(args)?)?)
     }
 
     pub fn send_shape_to_back_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .send_to_back(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.send_shape_to_back(parse_args(args)?)?)
     }
 
     pub fn bring_shape_forward_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .bring_forward(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.bring_shape_forward(parse_args(args)?)?)
     }
 
     pub fn send_shape_backward_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .send_backward(&local_context(), &args.slide_id, &args.shape_id)
-                .map_err(message_error)?,
-        )
+        json(self.send_shape_backward(parse_args(args)?)?)
     }
 
     pub fn move_shape_json(&self, args: &str) -> Result<String, EngineError> {
@@ -1420,83 +1343,27 @@ impl Document {
     }
 
     pub fn resize_shape_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: ResizeShapeArgs = parse_args(args)?;
-        json(
-            self.session
-                .resize_shape(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    args.width,
-                    args.height,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.resize_shape(parse_args(args)?)?)
     }
 
     pub fn set_shape_rect_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetShapeRectArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_shape_rect(&local_context(), &args.slide_id, &args.shape_id, args.rect)
-                .map_err(message_error)?,
-        )
+        json(self.set_shape_rect(parse_args(args)?)?)
     }
 
     pub fn set_shape_fill_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetShapeFillArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_shape_fill(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    args.color.as_deref(),
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_shape_fill(parse_args(args)?)?)
     }
 
     pub fn set_shape_stroke_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetShapeStrokeArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_shape_stroke(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    &args.stroke,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_shape_stroke(parse_args(args)?)?)
     }
 
     pub fn set_shape_adjust_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetShapeAdjustArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_shape_adjust(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    &args.adjustments,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_shape_adjust(parse_args(args)?)?)
     }
 
     pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: SetShapeRotationArgs = parse_args(args)?;
-        json(
-            self.session
-                .set_shape_rotation(
-                    &local_context(),
-                    &args.slide_id,
-                    &args.shape_id,
-                    args.degrees,
-                )
-                .map_err(message_error)?,
-        )
+        json(self.set_shape_rotation(parse_args(args)?)?)
     }
 
     pub fn undo_capture_mode(&self) -> String {
@@ -1522,43 +1389,27 @@ impl Document {
     }
 
     pub fn undo_json(&self) -> Result<String, EngineError> {
-        json(HistoryResult {
-            applied: self.session.undo(),
-            snapshot: self.session.snapshot().map_err(message_error)?,
-        })
+        json(self.undo()?)
     }
 
     pub fn undo_receipt_json(&self) -> Result<String, EngineError> {
-        json(self.session.history_step(false).map_err(message_error)?)
+        json(self.history_step(false)?)
     }
 
     pub fn redo_receipt_json(&self) -> Result<String, EngineError> {
-        json(self.session.history_step(true).map_err(message_error)?)
+        json(self.history_step(true)?)
     }
 
     /// `undoJson` timed at its undo, snapshot and serialize boundaries, as
     /// `{"receipt": ..., "profile": {"undoMs", "snapshotMs", "serializeMs"}}`.
     pub fn undo_profiled_json(&self) -> Result<String, EngineError> {
-        let started = (self.host.timer_ms)();
-        let applied = self.session.undo();
-        let undone = (self.host.timer_ms)();
-        let snapshot = self.session.snapshot().map_err(message_error)?;
-        let snapshotted = (self.host.timer_ms)();
-        let receipt = json(HistoryResult { applied, snapshot })?;
-        let serialized = (self.host.timer_ms)();
-        let profile = json(HistoryProfile {
-            undo_ms: undone - started,
-            snapshot_ms: snapshotted - undone,
-            serialize_ms: serialized - snapshotted,
-        })?;
+        let (receipt, profile) = self.undo_timed(json)?;
+        let profile = json(profile)?;
         Ok(format!("{{\"receipt\":{receipt},\"profile\":{profile}}}"))
     }
 
     pub fn redo_json(&self) -> Result<String, EngineError> {
-        json(HistoryResult {
-            applied: self.session.redo(),
-            snapshot: self.session.snapshot().map_err(message_error)?,
-        })
+        json(self.redo()?)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1631,6 +1482,63 @@ impl Document {
             .map_err(message_error)
     }
 
+    fn format_text(&self, args: FormatTextArgs) -> Result<TextReceipt, EngineError> {
+        self.session
+            .format_text(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                &args.patch,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_paragraph_bullet(
+        &self,
+        args: SetParagraphBulletArgs,
+    ) -> Result<TextReceipt, EngineError> {
+        self.session
+            .set_paragraph_bullet(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                args.bullet.as_ref(),
+            )
+            .map_err(message_error)
+    }
+
+    fn set_paragraph_alignment(
+        &self,
+        args: SetParagraphAlignmentArgs,
+    ) -> Result<TextReceipt, EngineError> {
+        self.session
+            .set_paragraph_alignment(
+                &local_context(),
+                &args.story_id,
+                args.start,
+                args.end,
+                args.alignment.as_deref(),
+            )
+            .map_err(message_error)
+    }
+
+    fn insert_paragraph_break(&self, args: ParagraphBreakArgs) -> Result<TextReceipt, EngineError> {
+        self.session
+            .insert_paragraph_break(&local_context(), &args.story_id, args.index)
+            .map_err(message_error)
+    }
+
+    fn set_story_paragraphs(
+        &self,
+        args: SetStoryParagraphsArgs,
+    ) -> Result<StorySnapshot, EngineError> {
+        self.session
+            .set_story_paragraphs(&local_context(), &args.story_id, &args.paragraphs)
+            .map_err(message_error)
+    }
+
     fn insert_slide(&self, args: InsertSlideArgs) -> Result<SlideReceipt, EngineError> {
         if args.instantiate_placeholders {
             self.session.insert_slide_with_placeholders(
@@ -1648,9 +1556,252 @@ impl Document {
         .map_err(message_error)
     }
 
+    fn duplicate_slide(&self, args: MoveSlideArgs) -> Result<SlideReceipt, EngineError> {
+        self.session
+            .duplicate_slide(&local_context(), &args.slide_id, args.to_index)
+            .map_err(message_error)
+    }
+
+    fn delete_slide(&self, args: SlideArgs) -> Result<SlideReceipt, EngineError> {
+        self.session
+            .delete_slide(&local_context(), &args.slide_id)
+            .map_err(message_error)
+    }
+
+    fn move_slide(&self, args: MoveSlideArgs) -> Result<SlideReceipt, EngineError> {
+        self.session
+            .move_slide(&local_context(), &args.slide_id, args.to_index)
+            .map_err(message_error)
+    }
+
+    fn set_slide_layout(&self, args: SetSlideLayoutArgs) -> Result<(), EngineError> {
+        self.session
+            .set_slide_layout(
+                &local_context(),
+                &args.slide_id,
+                &args.layout_part_path,
+                &args.mapping,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_slide_notes(&self, args: SetSlideNotesArgs) -> Result<(), EngineError> {
+        self.session
+            .set_slide_notes(&local_context(), &args.slide_id, &args.text)
+            .map_err(message_error)
+    }
+
+    fn set_slide_size(&self, args: crate::SlideSize) -> Result<SlideSizeReceipt, EngineError> {
+        self.session
+            .set_slide_size(&local_context(), args)
+            .map_err(message_error)
+    }
+
+    fn set_slide_hidden(
+        &self,
+        args: SetSlideHiddenArgs,
+    ) -> Result<SlideHiddenReceipt, EngineError> {
+        self.session
+            .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+            .map_err(message_error)
+    }
+
+    fn set_slide_transition(
+        &self,
+        args: SetSlideTransitionArgs,
+    ) -> Result<SlideTransitionReceipt, EngineError> {
+        self.session
+            .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
+            .map_err(message_error)
+    }
+
+    fn add_comment(&self, args: AddCommentArgs) -> Result<CommentReceipt, EngineError> {
+        self.session
+            .add_comment(
+                &local_context(),
+                &args.slide_id,
+                &args.author,
+                &args.initials,
+                &args.text,
+                &args.created,
+                args.x_emu,
+                args.y_emu,
+            )
+            .map_err(message_error)
+    }
+
+    fn reply_to_comment(&self, args: ReplyCommentArgs) -> Result<CommentReceipt, EngineError> {
+        self.session
+            .reply_to_comment(
+                &local_context(),
+                &args.comment_id,
+                &args.author,
+                &args.initials,
+                &args.text,
+                &args.created,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_comment_position(
+        &self,
+        args: CommentPositionArgs,
+    ) -> Result<CommentReceipt, EngineError> {
+        self.session
+            .set_comment_position(&local_context(), &args.comment_id, args.x_emu, args.y_emu)
+            .map_err(message_error)
+    }
+
+    fn set_comment_status(&self, args: CommentStatusArgs) -> Result<CommentReceipt, EngineError> {
+        self.session
+            .set_comment_status(&local_context(), &args.comment_id, args.resolved)
+            .map_err(message_error)
+    }
+
+    fn remove_comment(&self, args: CommentIdArgs) -> Result<CommentReceipt, EngineError> {
+        self.session
+            .remove_comment(&local_context(), &args.comment_id)
+            .map_err(message_error)
+    }
+
+    fn set_comment_flavor(&self, args: CommentFlavorArgs) -> Result<CommentFlavor, EngineError> {
+        self.session
+            .set_comment_flavor(&local_context(), args.flavor)
+            .map_err(message_error)
+    }
+
     fn add_text_box(&self, args: AddTextBoxArgs) -> Result<ShapeReceipt, EngineError> {
         self.session
             .add_text_box(&local_context(), &args.slide_id, &args.draft)
+            .map_err(message_error)
+    }
+
+    fn story(&self, args: StoryArgs) -> Result<StorySnapshot, EngineError> {
+        self.session.story(&args.story_id).map_err(message_error)
+    }
+
+    fn story_formatting(&self, args: StoryFormattingArgs) -> Result<StorySnapshot, EngineError> {
+        self.session
+            .story_formatting(&args.slide_id, &args.shape_id, &args.story_id)
+            .map_err(message_error)
+    }
+
+    fn comments(&self) -> Result<Vec<CommentSnapshot>, EngineError> {
+        self.session.comments().map_err(message_error)
+    }
+
+    fn apply_update(&self, update: &[u8]) -> Result<DeckSnapshot, EngineError> {
+        self.session.apply_update_v1(update).map_err(message_error)
+    }
+
+    fn undo(&self) -> Result<HistoryResult, EngineError> {
+        Ok(HistoryResult {
+            applied: self.session.undo(),
+            snapshot: self.session.snapshot().map_err(message_error)?,
+        })
+    }
+
+    fn redo(&self) -> Result<HistoryResult, EngineError> {
+        Ok(HistoryResult {
+            applied: self.session.redo(),
+            snapshot: self.session.snapshot().map_err(message_error)?,
+        })
+    }
+
+    /// [`Document::undo`] timed at its undo, its snapshot and the writing of its receipt.
+    fn undo_timed<T>(
+        &self,
+        write: impl FnOnce(HistoryResult) -> Result<T, EngineError>,
+    ) -> Result<(T, HistoryProfile), EngineError> {
+        let started = (self.host.timer_ms)();
+        let applied = self.session.undo();
+        let undone = (self.host.timer_ms)();
+        let snapshot = self.session.snapshot().map_err(message_error)?;
+        let snapshotted = (self.host.timer_ms)();
+        let receipt = write(HistoryResult { applied, snapshot })?;
+        let profile = HistoryProfile {
+            undo_ms: undone - started,
+            snapshot_ms: snapshotted - undone,
+            serialize_ms: (self.host.timer_ms)() - snapshotted,
+        };
+        Ok((receipt, profile))
+    }
+
+    fn history_step(&self, redo: bool) -> Result<HistoryReceipt, EngineError> {
+        self.session.history_step(redo).map_err(message_error)
+    }
+
+    fn add_shape(&self, args: AddShapeArgs) -> Result<ShapeReceipt, EngineError> {
+        self.session
+            .add_shape(&local_context(), &args.slide_id, &args.draft)
+            .map_err(message_error)
+    }
+
+    fn add_line(&self, args: AddLineArgs) -> Result<ShapeReceipt, EngineError> {
+        self.session
+            .add_line(&local_context(), &args.slide_id, &args.draft)
+            .map_err(message_error)
+    }
+
+    fn add_picture(&self, args: AddPictureArgs) -> Result<ShapeReceipt, EngineError> {
+        let media_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&args.media_base64)
+            .map_err(|error| message_error(format!("invalid image data: {error}")))?;
+        let draft = PictureDraft {
+            name: args.name,
+            rect: args.rect,
+            content_type: args.content_type,
+            media_bytes,
+        };
+        self.session
+            .add_picture(&local_context(), &args.slide_id, &draft)
+            .map_err(message_error)
+    }
+
+    fn add_table(&self, args: AddTableArgs) -> Result<ShapeReceipt, EngineError> {
+        self.session
+            .add_table(&local_context(), &args.slide_id, &args.draft)
+            .map_err(message_error)
+    }
+
+    fn insert_table_row(&self, args: TableArgs) -> Result<TableReceipt, EngineError> {
+        self.session
+            .insert_table_row(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                args.index,
+                args.position
+                    .ok_or_else(|| message_error("position must be before or after"))?,
+                &args.cells,
+            )
+            .map_err(message_error)
+    }
+
+    fn delete_table_row(&self, args: TableArgs) -> Result<TableReceipt, EngineError> {
+        self.session
+            .delete_table_row(&local_context(), &args.slide_id, &args.shape_id, args.index)
+            .map_err(message_error)
+    }
+
+    fn insert_table_column(&self, args: TableArgs) -> Result<TableReceipt, EngineError> {
+        self.session
+            .insert_table_column_with_width(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                args.index,
+                args.position
+                    .ok_or_else(|| message_error("position must be before or after"))?,
+                &args.cells,
+                args.width,
+            )
+            .map_err(message_error)
+    }
+
+    fn delete_table_column(&self, args: TableArgs) -> Result<TableReceipt, EngineError> {
+        self.session
+            .delete_table_column(&local_context(), &args.slide_id, &args.shape_id, args.index)
             .map_err(message_error)
     }
 
@@ -1663,6 +1814,119 @@ impl Document {
                 args.x,
                 args.y,
             )
+            .map_err(message_error)
+    }
+
+    fn bring_shape_to_front(&self, args: ShapeArgs) -> Result<ShapeZOrderReceipt, EngineError> {
+        self.session
+            .bring_to_front(&local_context(), &args.slide_id, &args.shape_id)
+            .map_err(message_error)
+    }
+
+    fn send_shape_to_back(&self, args: ShapeArgs) -> Result<ShapeZOrderReceipt, EngineError> {
+        self.session
+            .send_to_back(&local_context(), &args.slide_id, &args.shape_id)
+            .map_err(message_error)
+    }
+
+    fn bring_shape_forward(&self, args: ShapeArgs) -> Result<ShapeZOrderReceipt, EngineError> {
+        self.session
+            .bring_forward(&local_context(), &args.slide_id, &args.shape_id)
+            .map_err(message_error)
+    }
+
+    fn send_shape_backward(&self, args: ShapeArgs) -> Result<ShapeZOrderReceipt, EngineError> {
+        self.session
+            .send_backward(&local_context(), &args.slide_id, &args.shape_id)
+            .map_err(message_error)
+    }
+
+    fn resize_shape(&self, args: ResizeShapeArgs) -> Result<TransformReceipt, EngineError> {
+        self.session
+            .resize_shape(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                args.width,
+                args.height,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_shape_rect(&self, args: SetShapeRectArgs) -> Result<TransformReceipt, EngineError> {
+        self.session
+            .set_shape_rect(&local_context(), &args.slide_id, &args.shape_id, args.rect)
+            .map_err(message_error)
+    }
+
+    fn set_shape_fill(&self, args: SetShapeFillArgs) -> Result<ShapeFillReceipt, EngineError> {
+        self.session
+            .set_shape_fill(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                args.color.as_deref(),
+            )
+            .map_err(message_error)
+    }
+
+    fn set_shape_stroke(
+        &self,
+        args: SetShapeStrokeArgs,
+    ) -> Result<ShapeStrokeReceipt, EngineError> {
+        self.session
+            .set_shape_stroke(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                &args.stroke,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_shape_adjust(
+        &self,
+        args: SetShapeAdjustArgs,
+    ) -> Result<ShapeAdjustReceipt, EngineError> {
+        self.session
+            .set_shape_adjust(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                &args.adjustments,
+            )
+            .map_err(message_error)
+    }
+
+    fn set_shape_rotation(
+        &self,
+        args: SetShapeRotationArgs,
+    ) -> Result<ShapeRotationReceipt, EngineError> {
+        self.session
+            .set_shape_rotation(
+                &local_context(),
+                &args.slide_id,
+                &args.shape_id,
+                args.degrees,
+            )
+            .map_err(message_error)
+    }
+
+    fn remove_shape(&self, args: ShapeArgs) -> Result<ShapeReceipt, EngineError> {
+        self.session
+            .remove_shape(&local_context(), &args.slide_id, &args.shape_id)
+            .map_err(message_error)
+    }
+
+    fn group_shapes(&self, args: GroupShapesArgs) -> Result<ShapeReceipt, EngineError> {
+        self.session
+            .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+            .map_err(message_error)
+    }
+
+    fn ungroup_shapes(&self, args: ShapeArgs) -> Result<UngroupReceipt, EngineError> {
+        self.session
+            .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
             .map_err(message_error)
     }
 }
@@ -1691,6 +1955,20 @@ fn profiled<A: serde::de::DeserializeOwned, R: Serialize>(
 
 fn local_context() -> EditCtx {
     EditCtx::local("wasm")
+}
+
+fn base64_text(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn base64_bytes(text: &str) -> Result<Vec<u8>, EngineError> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(message_error)
+}
+
+fn sticky_index(text: &str) -> Result<StickyIndex, EngineError> {
+    StickyIndex::decode_v1(&base64_bytes(text)?).map_err(message_error)
 }
 
 fn parse_args<T: serde::de::DeserializeOwned>(args: &str) -> Result<T, EngineError> {

@@ -412,6 +412,9 @@ struct SourceStructure {
     merged_lines: HashMap<String, MergedLine>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
+    /// Whether the file was read here, so that the styles above are all there are.
+    #[serde(skip)]
+    patch_table_styles_read: bool,
     /// Cell stories whose source turns `w:noWrap` off, which no version stores in the document.
     #[serde(skip)]
     no_wrap_off: HashSet<String>,
@@ -481,6 +484,9 @@ pub(crate) struct SourceMetadata {
     patch_paragraph_styles: OnceLock<Option<PatchParagraphStyles>>,
     #[serde(skip)]
     pub(crate) preview_shape_sources: Option<crate::bridge::GroupPictureSources>,
+    /// What an opening leaves for who joins; see [`SourceIndex::field_source`].
+    #[serde(skip)]
+    pub(crate) field_source: Option<(String, crate::identity::Fills)>,
 }
 
 struct PatchParagraphStyles {
@@ -644,7 +650,7 @@ pub(crate) struct StyledParagraph {
 }
 
 /// Pilcrow keys seeded from direct formatting with a paragraph-style fallback.
-const STYLE_FALLBACK_KEYS: [&str; 24] = [
+pub(crate) const STYLE_FALLBACK_KEYS: [&str; 24] = [
     "alignment",
     "spaceBefore",
     "spaceAfter",
@@ -844,7 +850,7 @@ impl UnseededTableStyle<'_> {
 }
 
 /// Style resolution for the text of a cell of a table the seed never projected: what an export
-/// writes for it is compared against the styles alone, and what reopening that export seeds
+/// writes for a run of it is compared against the styles alone, and what reopening that export seeds
 /// resolves through the cell's table style properties as well.
 pub(crate) struct CellTextStyle {
     source: Arc<SourceMetadata>,
@@ -878,13 +884,12 @@ impl CellTextStyle {
         self.source.styles.run_attrs(paragraph_style, run_style)
     }
 
-    /// What an export compares the properties of a paragraph of `paragraph_style` against.
+    /// What an export compares the properties of a paragraph of `paragraph_style` in the cell against.
     pub(crate) fn exported_paragraph_inheritance(
         &self,
         paragraph_style: Option<&str>,
     ) -> Option<Value> {
-        self.source
-            .styles
+        self.styles
             .resolve_paragraph_style(paragraph_style)
             .paragraph
             .clone()
@@ -1155,11 +1160,18 @@ impl SourceMetadata {
         attributes: &BTreeMap<String, Any>,
     ) -> Option<&'static str> {
         let seeded = self.structure.body_paragraph_properties.get(paragraph);
+        let style = match attributes.get("pStyle") {
+            Some(Any::String(style)) => Some(style.as_ref()),
+            _ => None,
+        };
+        let noted = |key: &str| matches!(attributes.get("_originalFormatting"), Some(Any::Map(own)) if own.contains_key(key));
         RETAINED_PARAGRAPH_PROPERTIES.into_iter().find(|key| {
             let live = attributes
                 .get(*key)
                 .filter(|value| !matches!(value, Any::Null | Any::Undefined));
+            // What the style of the paragraph gives is not written.
             live != seeded.and_then(|seeded| seeded.get(*key))
+                && (noted(key) || live != self.styles.given(style, key).as_ref())
         })
     }
 
@@ -1302,11 +1314,17 @@ impl SourceMetadata {
         &self.structure.patch_table_styles
     }
 
+    /// Whether `story` is in a cell and what the styles of the tables give was not read yet.
+    pub(crate) fn lacks_table_styles(&self, story: &str) -> bool {
+        !self.structure.patch_table_styles_read
+            && self.peer_patch_table_styles.get().is_none()
+            && std::iter::once(story)
+                .chain(story.match_indices(':').map(|(at, _)| &story[..at]))
+                .any(|prefix| crate::structured::source::cell_table(prefix).is_some())
+    }
+
     pub(crate) fn prepare_patch_table_styles(&self, story: &str, source: &SourceIndex) {
-        let in_cell = std::iter::once(story)
-            .chain(story.match_indices(':').map(|(at, _)| &story[..at]))
-            .any(|prefix| crate::structured::source::cell_table(prefix).is_some());
-        if in_cell && self.structure.patch_table_styles.is_empty() {
+        if self.lacks_table_styles(story) {
             self.peer_patch_table_styles
                 .get_or_init(|| source.patch_table_styles().clone());
         }
@@ -1486,8 +1504,7 @@ impl SourceMetadata {
             .into_iter()
             .map(|(id, style)| {
                 let p_pr = field(Some(style), "pPr")
-                    .cloned()
-                    .map(serde_json::from_value)
+                    .map(docx_parse::json::read_model_tree)
                     .transpose()
                     .ok()?;
                 Some((
@@ -3004,6 +3021,15 @@ impl StyleResolver {
             self.memo = StyleMemo::default();
         }
         previous
+    }
+
+    /// What the style `style_id`, with those it is based on and the defaults of the file, gives a
+    /// paragraph for `key`.
+    pub(crate) fn given(&self, style_id: Option<&str>, key: &str) -> Option<Any> {
+        self.enabled.then_some(())?;
+        let style = self.resolve_paragraph_style(style_id);
+        let value = field(style.paragraph.as_ref(), key).filter(|value| !value.is_null())?;
+        any_from_value(drop_nulls(value.clone())).ok()
     }
 
     pub(crate) fn paragraph_defaults(
@@ -9534,7 +9560,7 @@ fn resolve_seed_font_names(value: &mut Value, theme: &docx_parse::Theme) {
 /// The digest the writer compares a complex field's `sourceRunDigest` with, or `None` when
 /// `field_json` is not a complex field.
 pub fn field_run_digest(field_json: &str) -> Option<String> {
-    let complex: docx_parse::ComplexField = serde_json::from_str(field_json).ok()?;
+    let complex: docx_parse::ComplexField = docx_parse::json::read_model(field_json).ok()?;
     Some(docx_parse::field_run_digest(&complex))
 }
 
@@ -9545,7 +9571,7 @@ fn kept_run_digest(value: &Value) -> Option<String> {
     {
         return None;
     }
-    let complex: docx_parse::ComplexField = serde_json::from_value(value.clone()).ok()?;
+    let complex: docx_parse::ComplexField = docx_parse::json::read_model_tree(value).ok()?;
     Some(docx_parse::field_run_digest(&complex))
 }
 
@@ -9842,6 +9868,8 @@ fn seed_lowered(
         }
     }
     read.comment_writes = CommentWrites::watch(document);
+    let field_source = (index.as_ref())
+        .and_then(|index| index.field_source_of(document, &structure.seeded_content));
     if let Some(index) = index {
         document.retain_source(SourcePackage::Ready(Arc::new(index)));
     }
@@ -9853,6 +9881,7 @@ fn seed_lowered(
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
             preview_shape_sources,
+            field_source,
         },
         0,
     );
@@ -10054,6 +10083,7 @@ pub(crate) fn replica_source(
             peer_patch_table_styles: OnceLock::new(),
             patch_paragraph_styles: OnceLock::new(),
             preview_shape_sources: None,
+            field_source: None,
         },
         index,
         referenced_fonts.into_iter().collect(),
@@ -10116,7 +10146,10 @@ fn lower_package(
         root: "body".to_owned(),
         paragraphs: Vec::new(),
         opaque_sequences: Vec::new(),
-        source: SourceStructure::default(),
+        source: SourceStructure {
+            patch_table_styles_read: true,
+            ..SourceStructure::default()
+        },
         provenance: Provenance::default(),
         locators: HashMap::from([("body".to_owned(), vec![Step::Body])]),
     };

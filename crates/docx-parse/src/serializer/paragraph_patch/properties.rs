@@ -1398,9 +1398,10 @@ fn sparse_fragment(
                 _ => return Ok(None),
             }
         }
-        let formatting =
-            serde_json::from_value::<crate::formatting::TextFormatting>(Value::Object(fields))
-                .map_err(|error| conflict(error.to_string()))?;
+        let formatting = crate::json::read_model_tree::<crate::formatting::TextFormatting>(
+            &Value::Object(fields),
+        )
+        .map_err(|error| conflict(error.to_string()))?;
         super::super::run::serialize_text_formatting(Some(&formatting))
     } else {
         match child {
@@ -1464,9 +1465,10 @@ fn sparse_fragment(
             }
             _ => return Ok(None),
         }
-        let formatting =
-            serde_json::from_value::<crate::formatting::ParagraphFormatting>(Value::Object(fields))
-                .map_err(|error| conflict(error.to_string()))?;
+        let formatting = crate::json::read_model_tree::<crate::formatting::ParagraphFormatting>(
+            &Value::Object(fields),
+        )
+        .map_err(|error| conflict(error.to_string()))?;
         super::super::paragraph::serialize_paragraph_formatting(
             Some(&formatting),
             None,

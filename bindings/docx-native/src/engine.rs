@@ -1963,6 +1963,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "replace_places_json")]
+    pub fn replace_places_json(&self, env: Env, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .replace_places_json(&request)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_host_update")]
     pub fn apply_host_update(&self, env: Env, update: Uint8Array) -> Result<()> {
         let _call = EngineCall::new(env);
@@ -2484,6 +2492,23 @@ impl EditSession {
             .and_then(|bytes| byte_result(env, bytes))
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "encode_sticky_selection")]
+    pub fn encode_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor_para: String,
+        anchor_offset: u32,
+        head_para: String,
+        head_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .encode_sticky_selection(&story, &anchor_para, anchor_offset, &head_para, head_offset)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "encoded_selection")]
     pub fn encoded_selection(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -2709,6 +2734,22 @@ impl EditSession {
         Ok(self.document(env)?.content_locked(&story))
     }
 
+    #[napi(catch_unwind, js_name = "paragraph_parts")]
+    pub fn paragraph_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .paragraph_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "open_parts")]
     pub fn open_parts(
         &self,
@@ -2771,6 +2812,35 @@ impl EditSession {
                 &para_id,
                 offset,
                 &payload_json,
+                author_name,
+                author_date,
+            )
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "insert_equation")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        omml: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_equation(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &omml,
                 author_name,
                 author_date,
             )
@@ -3076,6 +3146,14 @@ impl EditSession {
         self.document(env)?
             .merge_cells(&range_json)
             .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "mark_selection_emptied")]
+    pub fn mark_selection_emptied(&self, env: Env) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?.mark_selection_emptied();
+        Ok(())
     }
 
     #[napi(catch_unwind, js_name = "merge_paragraphs")]
@@ -3472,6 +3550,23 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document_unclocked(env)?
             .resolve_sticky_position(&story, &position)
+            .map_err(|error| map_error(env, error))
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "resolve_sticky_selection")]
+    pub fn resolve_sticky_selection(
+        &self,
+        env: Env,
+        story: String,
+        anchor: Uint8Array,
+        head: Uint8Array,
+        age: u32,
+        clock: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .resolve_sticky_selection(&story, &anchor, &head, age, clock)
             .map_err(|error| map_error(env, error))
     }
 
@@ -4984,6 +5079,18 @@ pub fn write_docx_s13_wasm_with_warnings(
 ) -> Result<Uint8Array> {
     let _call = EngineCall::function(env);
     docx_engine::write_docx_s13_wasm_with_warnings(&request_json, &original_docx)
+        .map_err(|error| map_error(env, error))
+        .and_then(|bytes| byte_result(env, bytes))
+}
+
+#[napi(catch_unwind, js_name = "write_docx_s13_message")]
+pub fn write_docx_s13_message(
+    env: Env,
+    message: Uint8Array,
+    original_docx: Uint8Array,
+) -> Result<Uint8Array> {
+    let _call = EngineCall::function(env);
+    docx_engine::write_docx_s13_message(&message, &original_docx)
         .map_err(|error| map_error(env, error))
         .and_then(|bytes| byte_result(env, bytes))
 }

@@ -4844,7 +4844,7 @@ fn body_sections<T: ReadTxn>(
                 .filter(|value| fits(json_len(value)))
                 .and_then(|value| serde_json::to_value(value).ok())
                 .and_then(|value| {
-                    serde_json::from_value::<docx_parse::SectionProperties>(value).ok()
+                    docx_parse::json::read_model_tree::<docx_parse::SectionProperties>(&value).ok()
                 });
             let start = properties
                 .as_ref()
@@ -4857,10 +4857,9 @@ fn body_sections<T: ReadTxn>(
             });
         }
     }
-    let last = views
-        .doc()
-        .final_section_properties()
-        .and_then(|value| serde_json::from_value::<docx_parse::SectionProperties>(value).ok());
+    let last = views.doc().final_section_properties().and_then(|value| {
+        docx_parse::json::read_model_tree::<docx_parse::SectionProperties>(&value).ok()
+    });
     sections.push(Section {
         end: None,
         start: last

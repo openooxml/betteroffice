@@ -76,13 +76,13 @@ for (const ids of [true, false]) {
       text('Two ') + citation('(Poe, 2022)', POE),
       text('Last paragraph.')
     );
-    const all = [DOE, DOE, ROE, ROE, POE, POE].flatMap(read);
+    const fields = [DOE, DOE, ROE, ROE, POE, POE], own = fields.flatMap(held), all = fields.flatMap(read);
 
     for (const path of SAVE_PATHS) {
       test(`stays when a letter is typed in another paragraph, ${path}`, async () => {
         const saved = documentXml(await save(path, source, typeIn('Plain')));
         expect(saved).toContain('PXlain');
-        expect(held(saved)).toEqual(all);
+        expect(held(saved)).toEqual(own);
       });
     }
 
@@ -105,12 +105,12 @@ for (const ids of [true, false]) {
     test('stays through further saves of the same session, and after an undo', async () => {
       const session = await open(source);
       typeIn('Plain')(session);
-      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
       typeIn('Another')(session);
-      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
       // Without any edit left the opened file is saved as it was, line ends included.
       expect(session.undo()).toBe(true);
-      expect(read(documentXml((await saveYrsDocx(session)).bytes))).toEqual(all);
+      expect(held(documentXml((await saveYrsDocx(session)).bytes))).toEqual(own);
     });
 
     test('no longer makes the next save write every paragraph', async () => {
@@ -123,7 +123,7 @@ for (const ids of [true, false]) {
       expect(twice.replace('LYast', 'Last')).toBe(documentXml(once.bytes));
     });
 
-    test('stays for the one who opened the file, and is alike for everyone who joined', async () => {
+    test('stays in a shared document, whoever saves it', async () => {
       const opener = await open(source);
       const join = async () => {
         const session = await createYrsSession();
@@ -136,12 +136,9 @@ for (const ids of [true, false]) {
       typeIn('One')(early);
       typeIn('Last')(early);
       opener.applyUpdate(early.encodeStateAsUpdate(opener.encodeStateVector()));
-      const [first, ...others] = await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)));
-      expect(read(documentXml(first!.bytes))).toEqual(all);
-      for (const other of others) {
-        expect(documentXml(other.bytes)).toBe(documentXml(others[0]!.bytes));
-        expect(held(documentXml(other.bytes))).toEqual([POE, POE].flatMap(read));
-        expect(JSON.stringify(other.structureDropped)).toContain('w:fldData');
+      for (const { bytes, structureDropped } of await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)))) {
+        expect(read(documentXml(bytes))).toEqual(all);
+        expect(JSON.stringify(structureDropped ?? [])).not.toContain('w:fldData');
       }
     });
 
@@ -150,7 +147,7 @@ for (const ids of [true, false]) {
       const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('Two'))!;
       session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 5 } });
       const { bytes, structureDropped } = await saveYrsDocx(session);
-      expect(held(documentXml(bytes))).toEqual([DOE, DOE, ROE, ROE].flatMap(read));
+      expect(held(documentXml(bytes))).toEqual([DOE, DOE, ROE, ROE].flatMap(held));
       expect(structureDropped?.some(({ dropped }) => dropped.includes('w:fldData')) ?? false).toBe(false);
     });
   });
@@ -350,7 +347,7 @@ describe('a save that does not know what was edited', () => {
   });
 });
 
-// Every line that can stay is kept as written: with Windows line ends the text is written whole.
+// Every line that can stay is kept as written.
 describe('two citations that read the same and hold other data', () => {
   const [DOE, ROE, POE] = [data('doe', '\n'), data('roe', '\n'), data('poe', '\n')];
   const simple = (shown: string, held: string) => `<w:fldSimple w:instr=" ADDIN EN.CITE ">${held}${text(shown)}</w:fldSimple>`;
@@ -449,7 +446,7 @@ describe('two citations that read the same and hold other data', () => {
       expect(xml.split('>(1)<')).toHaveLength(2);
       expect(read(xml)).toEqual(read(upper ? ROE : DOE));
     });
-    test(`a guest who comes late saves the ${form} one left ${upper ? 'without the data of the one deleted before it' : 'with its data when the one behind it is gone'}`, async () => {
+    test(`a guest who comes late saves the ${form} one left with its data when the one ${upper ? 'before' : 'behind'} it is gone`, async () => {
       const source = documentOf(true, text('Shown by ') + cite('(1)', DOE), text('Also in ') + cite('(1)', ROE), text('Last'));
       const opener = await open(source);
       const [first, second] = opener.paragraphs('body');
@@ -464,8 +461,7 @@ describe('two citations that read the same and hold other data', () => {
       typeIn('Last')(guest);
       const xml = documentXml(new Uint8Array((await saveYrsDocx(guest, { updateModifiedDate: false })).bytes));
       expect(xml.split('>(1)<')).toHaveLength(2);
-      if (upper) expect(read(xml)).toEqual([]);
-      else expect(read(xml)).toEqual(read(DOE));
+      expect(read(xml)).toEqual(read(upper ? ROE : DOE));
     });
   }
   // A copied line shows its first data at its first like citation, whoever stands there now.

@@ -43,7 +43,7 @@ fn document_with_body(body: &str, header: &str) -> Document {
     document_with_parts(body, header, &[])
 }
 
-fn document_with_parts(body: &str, header: &str, extra: &[(&str, &str)]) -> Document {
+pub(super) fn document_with_parts(body: &str, header: &str, extra: &[(&str, &str)]) -> Document {
     let mut parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
@@ -177,7 +177,7 @@ fn negative_run_spacing_keeps_the_pdf_line_at_measured_positions() {
 }
 
 #[cfg(feature = "raster")]
-fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
+pub(super) fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
     document
         .with_pdf_display_list(options, |list, aliases, report, navigation| {
             document
@@ -188,7 +188,7 @@ fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
 }
 
 #[cfg(feature = "raster")]
-fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
+pub(super) fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
         _ => None,
@@ -1001,13 +1001,7 @@ fn words_are_told_with_the_breaks_tabs_and_line_ends_between_them() {
     let tagged = model(&document_with_body(&body, ""), &PdfOptions::default());
     let words = tagged.structure.as_ref().unwrap().elements.iter();
     let words: Vec<_> = words.filter_map(|part| part.words.as_deref()).collect();
-    let expected = [
-        "שלום\nעולם\tקרא",
-        "שלום",
-        "\nעולם",
-        "\nLatin",
-        "\nLondon\tEngland",
-    ];
+    let expected = ["שלום\nעולם\tקרא", "שלום", "\nעולם", "\nLatin", "\nLondon\t"];
     assert_eq!(words[..5], expected);
     assert!(!words.iter().any(|words| words.contains("wrap")));
     let blocks = tagged.structure.as_ref().unwrap().kids.iter();
@@ -1017,6 +1011,37 @@ fn words_are_told_with_the_breaks_tabs_and_line_ends_between_them() {
     assert_eq!(blocks[2], "Main Street London England");
     assert_eq!(blocks[3..5], [latin, long]);
     assert_eq!(blocks[5], [long; 3].concat());
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn a_short_number_carries_the_gap_before_its_long_paragraph() {
+    let run = |text: &str, properties: &str| {
+        format!(r#"<w:r><w:rPr>{properties}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let tab = "<w:r><w:tab/></w:r>";
+    let long = "The seller delivers the goods. ".repeat(40);
+    let trimmed = long.trim_end();
+    let body = format!(
+        "<w:p>{}{tab}{}{}{}</w:p><w:p>{}{tab}{}</w:p>",
+        run("1.1", ""),
+        run(&long, ""),
+        run("All of them. ", "<w:b/>"),
+        run(trimmed, ""),
+        run(trimmed, ""),
+        run("13", ""),
+    );
+    let tagged = model(&document_with_body(&body, ""), &PdfOptions::default());
+    let structure = tagged.structure.as_ref().unwrap();
+    let words = structure.elements.iter();
+    let words: Vec<_> = words.filter_map(|part| part.words.as_deref()).collect();
+    assert_eq!(words, ["1.1\t", "\t13"]);
+    let blocks = structure.kids.iter();
+    let blocks: Vec<_> = blocks
+        .map(|&id| single_spaced(&told(&tagged, id)))
+        .collect();
+    let first = format!("1.1 {long}All of them. {trimmed}");
+    assert_eq!(blocks, [first, format!("{trimmed} 13")]);
 }
 
 #[cfg(feature = "raster")]

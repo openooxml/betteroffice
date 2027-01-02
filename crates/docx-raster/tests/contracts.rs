@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use docx_layout::display_list::{DisplayList, Primitive, build_display_list_json};
+use docx_layout::display_list::{DisplayList, Primitive, build_display_list_value_with_fonts};
 use docx_raster::{
     FontChains, GlyphCache, ImageCache, ImageMap, ImageScope, MAX_IMAGE_PIXELS,
     MAX_PAGE_IMAGE_PIXELS, RenderResources, render_page, render_page_cached, render_png,
@@ -1858,10 +1858,11 @@ fn an_unresolvable_image_reference_is_skipped_not_an_error() {
 const CAP_8192_BY_4096: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAIAAAABAACAIAAABVq/hcAAAAC0lEQVR4nGNgQAUAABAAATm9j2UAAAAASUVORK5CYII=";
 const CAP_4096_BY_8192: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAEAAAACAACAIAAADVohYSAAAAC0lEQVR4nGNgQAUAABAAATm9j2UAAAAASUVORK5CYII=";
 
-/// The page budget is spent across the whole render, so an image that arrives
-/// after it is gone is skipped however cheap it is on its own.
+/// The page budget is spent across the whole render. A JPEG or PNG that arrives
+/// after it is gone is paid from a second, smaller kind of decode; the two that
+/// claimed the budget stay out.
 #[test]
-fn a_page_stops_decoding_once_its_pixel_budget_is_spent() {
+fn a_page_draws_a_small_picture_once_its_pixel_budget_is_spent() {
     const { assert!(MAX_IMAGE_PIXELS * 2 == MAX_PAGE_IMAGE_PIXELS) };
     let (fonts, chains) = (FontStore::new(), FontChains::new());
     let images = ImageMap::from([("\u{1f}rIdSmall".to_string(), solid_png(8, 8))]);
@@ -1876,8 +1877,8 @@ fn a_page_stops_decoding_once_its_pixel_budget_is_spent() {
         ],
     );
     let rendered = render_page(&list, 0, &resources).expect("render");
-    assert_eq!(rendered.skipped_images, 3);
-    assert_eq!(pixel(&rendered.bytes, 10, 10), [242, 242, 242, 255]);
+    assert_eq!(rendered.skipped_images, 2);
+    assert_eq!(pixel(&rendered.bytes, 10, 10), [0x11, 0x66, 0xcc, 255]);
 }
 
 /// `ImageMap` shipped documented and keyed by bare relationship id, and a
@@ -2089,8 +2090,7 @@ fn a_thick_diagonal_border_stays_in_its_cell_on_every_page() {
             "options": {},
             "layout": { "pages": pages }
         });
-        let json = build_display_list_json(&input.to_string()).unwrap();
-        let scene: DisplayList = serde_json::from_str(&json).unwrap();
+        let scene = build_display_list_value_with_fonts(&input.to_string(), &fonts).unwrap();
         (0..scene.pages.len())
             .map(|page| {
                 let page = render_page(&scene, page, &resources).unwrap();

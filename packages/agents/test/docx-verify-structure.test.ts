@@ -110,6 +110,23 @@ test('lost drawings, relationships and dangling references are reported', async 
   expect(media.lost).toContainEqual(expect.objectContaining({ kind: 'relationship', name: 'rIdImage target media/image1.png missing' }));
 });
 
+test('a header that is not in the file is a loss as long as the session holds its text, and none once somebody removed it', async () => {
+  const saved = await source(), name = 'word/header1.xml';
+  const bytes = await mutate(saved, async zip => {
+    zip.file(name, `<w:hdr xmlns:w="${W}"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>`);
+    await rewrite('[Content_Types].xml', xml => xml.replace('</Types>', `<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`))(zip);
+    await rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `<Relationship Id="rIdHeader" Type="${R}/header" Target="header1.xml"/></Relationships>`))(zip);
+    await rewrite('word/document.xml', xml => xml.replace('<w:sectPr>', '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>'))(zip);
+  });
+  const held = counts(undefined, {}, { [name]: part({ paragraphs: 1 }) }), missing = expect.objectContaining({ kind: 'part', name });
+  for (const [before, after] of [[held, held], [counts(), counts()]]) {
+    const report = await compareDocxStructure(bytes, saved, before, after);
+    expect(report.ok).toBe(false);
+    expect(report.lost).toContainEqual(missing);
+  }
+  expect(await compareDocxStructure(bytes, saved, held, counts())).toMatchObject({ ok: true, lost: [] });
+});
+
 test('protected elements lost without a structural edit are losses, after one they are listed for review', async () => {
   const bytes = await source();
   const saved = await mutate(bytes, rewrite('word/document.xml', xml => xml.replace('<w:bookmarkStart w:id="0" w:name="_Ref1"/>', '').replace('<w:bookmarkEnd w:id="0"/>', '')));
@@ -276,14 +293,36 @@ test('model counts include fields nested in content controls', () => {
   expect(docxModelCounts(session)).toMatchObject({ comments: 0, parts: { 'word/document.xml': { paragraphs: 1, controls: 2, drawings: 1, fields: { PAGE: 1, DATE: 1 } } } });
 });
 
+/** How many elements the searches and loops over arrays visit while `work` runs: the same on every machine. */
+async function visited(work: () => Promise<unknown>): Promise<number> {
+  const array = Array.prototype as unknown as Record<PropertyKey, (...args: unknown[]) => unknown>;
+  const names = ['find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'filter', 'map', 'flatMap', 'forEach', 'reduce', 'includes', 'indexOf', 'lastIndexOf'];
+  const kept = [...names, Symbol.iterator].map((name) => [name, array[name]!] as const);
+  let count = 0;
+  for (const [name, original] of kept) {
+    array[name] = typeof name === 'symbol' ? function* (this: unknown[]) { for (let at = 0; at < this.length; at += 1) { count += 1; yield this[at]; } }
+      : /ncludes|ndexOf/.test(name) ? function (this: unknown[], ...args) { count += this.length; return original.apply(this, args); }
+      : function (this: unknown[], call, ...args) {
+        return original.call(this, function (this: unknown, ...of: unknown[]) { count += 1; return (call as (...of: unknown[]) => unknown).apply(this, of); }, ...args);
+      };
+  }
+  try { await work(); } finally { for (const [name, original] of kept) array[name] = original; }
+  return count;
+}
+
 test('many relationships compare in linear time', async () => {
-  const links = Array.from({ length: 50_000 }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
-  const body = Array.from({ length: 50_000 }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
-  const bytes = await mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
-  const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
-  expect(report).toMatchObject({ ok: true, relationships: { source: 50_003, saved: 50_003 } });
-  expect(report.ms).toBeLessThan(10_000);
-}, 60_000);
+  const work = async (count: number) => {
+    const links = Array.from({ length: count }, (_, index) => `<Relationship Id="rIdL${index}" Type="${R}/hyperlink" Target="https://example.com/${index}" TargetMode="External"/>`).join('');
+    const body = Array.from({ length: count }, (_, index) => `<w:hyperlink r:id="rIdL${index}"><w:r><w:t>${index}</w:t></w:r></w:hyperlink>`).join('');
+    const bytes = await mutate(await source(`<w:p>${body}</w:p>`), rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `${links}</Relationships>`)));
+    return visited(async () => {
+      const report = await compareDocxStructure(bytes, bytes, counts({}, { paragraphs: 1, drawings: 0 }), counts({}, { paragraphs: 1, drawings: 0 }));
+      expect(report).toMatchObject({ ok: true, relationships: { source: count + 3, saved: count + 3 } });
+    });
+  };
+  const [small, large] = [await work(1_000), await work(4_000)];
+  expect(large / small).toBeLessThan(5);
+});
 
 test('office_verify reports a clean structure after agent edits', async () => {
   const doc = await open(await source());
@@ -349,3 +388,19 @@ test('structure check cost on a large document', async () => {
   expect(warm.structure!.ok).toBe(true);
   console.log(`VERIFY-COST paragraphs=4000 plain=${plainMs.toFixed(0)}ms structure-first=${checkedMs.toFixed(0)}ms structure-warm=${warmMs.toFixed(0)}ms compare=${warm.structure!.ms}ms`);
 }, 120_000);
+
+test('the lines of a control that holds text alone may be saved as one paragraph', async () => {
+  const held = (kind: string, lines: string) => `<w:sdt><w:sdtPr>${kind}</w:sdtPr><w:sdtContent>${lines}</w:sdtContent></w:sdt><w:p/>`;
+  const two = '<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>';
+  const one = '<w:p><w:r><w:t>One</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Two</w:t></w:r></w:p>';
+  const model = (paragraphs: number) => counts({}, { paragraphs, drawings: 0, controls: 1 });
+  const lost = async (kind: string, lines: [string, string], paragraphs: [number, number]) => {
+    const [from, to] = await Promise.all(lines.map(line => source(held(kind, line))));
+    return (await compareDocxStructure(from!, to!, model(paragraphs[0]), model(paragraphs[1]))).lost;
+  };
+  const single = '<w:p><w:r><w:t>One</w:t></w:r></w:p>';
+  expect(await lost('<w:text/>', [two, one], [3, 3])).toEqual([]);
+  expect(await lost('<w:text/>', [single, one], [2, 3])).toEqual([]);
+  expect(await lost('', [two, one], [3, 3])).toHaveLength(1);
+  expect(await lost('<w:text/>', [two, single], [3, 3])).toHaveLength(1);
+});

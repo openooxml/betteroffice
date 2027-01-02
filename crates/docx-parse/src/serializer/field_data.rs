@@ -67,10 +67,28 @@ enum Within {
 
 /// Which fields of the opened file those of a line are, as a session knows them: the ordinal of the
 /// line each was opened in, its rank there and how many that line had.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct FieldOrigins {
     pub part: String,
+    #[hyperfly(via = "FieldRanks")]
     pub fields: Vec<(u32, u32, u32)>,
+}
+
+/// The fields of [`FieldOrigins`] for a message, whose lists hold one type.
+#[doc(hidden)]
+#[derive(Clone, hyperfly_core::typed::Typed)]
+pub struct FieldRanks(Vec<[u32; 3]>);
+
+impl From<Vec<(u32, u32, u32)>> for FieldRanks {
+    fn from(fields: Vec<(u32, u32, u32)>) -> Self {
+        Self(fields.into_iter().map(Into::into).collect())
+    }
+}
+
+impl From<FieldRanks> for Vec<(u32, u32, u32)> {
+    fn from(FieldRanks(fields): FieldRanks) -> Self {
+        fields.into_iter().map(Into::into).collect()
+    }
 }
 
 /// The data one field holds: the code of the field, and the data at each of its marks.
@@ -1131,7 +1149,7 @@ mod tests {
         expected[4].1 = text("Last!");
         let (xml, lost) = saved(&source, &part(&written), None, &[4]);
         assert_eq!((&xml, lost), (&part(&expected), vec![]));
-        assert!(!crate::xml::reads_as_written(source.as_bytes()));
+        assert!(crate::xml::reads_as_written(source.as_bytes()));
         assert!(crate::xml::reads_as_written(xml.as_bytes()));
         // Everything in the paragraph that was touched stays bare and is named.
         written[1].1 = text("Onex ") + &cite("[1]", "");

@@ -11,7 +11,9 @@ use crate::block::{BlockContent, StoryParser};
 use crate::paragraph::{Paragraph, ParagraphContent};
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_javascript_integer_prefix, parse_xml};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+crate::json::only!(Paragraphs, OneParagraph, Paragraph);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub id: f64,
@@ -20,6 +22,7 @@ pub struct Comment {
     pub initials: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    #[hyperfly(via = "Paragraphs")]
     pub content: Vec<Paragraph>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<f64>,

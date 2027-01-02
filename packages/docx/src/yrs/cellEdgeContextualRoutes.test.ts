@@ -327,7 +327,7 @@ const cases: [string, string, number[], number[][], boolean?][] = [
   ['insert', '', [0], [kept], true],
   ['Enter', row(spaced), [0], [[0, 48], [16, 0]]],
   ['Enter', row(spaced), [0], [[0, 48], kept], true],
-  ['attributes', row(plain), [0], [kept]],
+  ['attributes', row(plain), [0], [trimmed]],
   ['restyle', row(spaced), [0], [kept]],
   ['restyle', row(spaced), [0], [kept], true],
   ['restyle to Normal', row(plain.replace('Normal', 'ListParagraph')), [0], [kept]],
@@ -335,8 +335,7 @@ const cases: [string, string, number[], number[][], boolean?][] = [
 ];
 
 for (const [name, rows, expectedRows, edges, inherited = false] of cases) {
-  const title = name === 'attributes' ? 'known_limit_contextual_attribute_on_existing_paragraph'
-    : name === 'Enter' && inherited ? 'known_limit_enter_at_end_of_direct_contextual_cell_with_inherited_spacing'
+  const title = name === 'Enter' && inherited ? 'known_limit_enter_at_end_of_direct_contextual_cell_with_inherited_spacing'
     : `bytes, parsed, worker and cell stories agree before and after an edit: ${name}${inherited ? ' (inherited)' : ''}`;
   test(title, async () => {
     startWorker ??= await residentWorkerFactory();
@@ -444,14 +443,12 @@ for (const [name, rows, expectedRows, edges, inherited = false] of cases) {
             session.splitParagraph({ story, ...range.end });
           } else if (name === 'restyle to Normal') {
             session.applyParagraphStyle(range, 'Normal');
-            expect(session.yrsBlocksForStory(story)[0]).toMatchObject({
-              attrs: { styleId: 'Normal', contextualSpacing: true },
-            });
+            const { attrs } = session.yrsBlocksForStory(story)[0] as { attrs: Record<string, unknown> };
+            // A session that was only given the parsed document knows no styles: what the one before gave stays.
+            expect([attrs.styleId, attrs.contextualSpacing]).toEqual(['Normal', session === main ? undefined : true]);
           } else if (name === 'restyle') {
             expect(checkCells(session)).toEqual([trimmed]);
             session.applyParagraphStyle(range, 'Other');
-          } else if (name === 'attributes' && session === main) {
-            main.setParagraphAttr(paraId, 'contextualSpacing', true);
           } else {
             session.setParagraphAttrs(range, {
               ...(name === 'insert' ? { spaceBefore: 240, spaceAfter: 720 } : {}),
@@ -519,14 +516,12 @@ for (const [name, rows, expectedRows, edges, inherited = false] of cases) {
           try {
             const savedHost = reopened.openDocx(saved, true).document;
             expectCellSpacing(reopened, expected);
-            const patchedAttribute = name === 'attributes' && saved === fromBytes;
-            expect(checkCells(reopened)).toEqual(patchedAttribute ? [trimmed] : edges);
+            expect(checkCells(reopened)).toEqual(edges);
             const savedInputs = layoutInputs(reopened, savedHost);
             reopened.layoutDocumentWithRegionsRetainedJson(savedInputs.input);
             const frame = applyFrameDelta(null, decodeFrameDelta(reopened.buildDisplayListFrame(savedInputs.extras, 0)));
             const pages = frameGeometry(frame, expectedRows);
-            if (patchedAttribute) expect(pages[0]!.rows[0]!.height).toBeLessThan(twipsToPixels(720));
-            else expect(pages).toEqual(frameGeometry(initial, expectedRows));
+            expect(pages).toEqual(frameGeometry(initial, expectedRows));
           } finally {
             reopened.destroy();
           }
@@ -544,3 +539,18 @@ for (const [name, rows, expectedRows, edges, inherited = false] of cases) {
     }
   }, 30_000);
 }
+
+test('known_limit_contextual_attribute_set_by_its_name_alone', async () => {
+  const session = await createYrsSession();
+  const reopened = await createYrsSession();
+  try {
+    session.openDocx(contextualTable(row(plain)), true);
+    session.setParagraphAttr(session.paragraphs('body:t0:r0c0')[0]!.paraId, 'contextualSpacing', true);
+    expect(checkCells(session)).toEqual([kept]);
+    reopened.openDocx((await saveYrsDocx(session)).bytes, true);
+    expect(checkCells(reopened)).toEqual([trimmed]);
+  } finally {
+    session.destroy();
+    reopened.destroy();
+  }
+});

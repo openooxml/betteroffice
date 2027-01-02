@@ -533,6 +533,30 @@ fn a_png_without_its_closing_chunk_is_drawn_without_a_raster_helper() {
     assert!(output.warnings.is_empty(), "{:?}", output.warnings);
 }
 
+#[test]
+fn a_page_shows_every_photo_of_twelve_megapixels() {
+    let photos: Vec<_> = (0..8)
+        .map(|index| {
+            let (width, height) = (4000, 3000 + index);
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::One);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![0; (width / 8 * height) as usize])
+                .unwrap();
+            described(image(&inline_picture("image/png", &bytes), 10.0, 10.0))
+        })
+        .collect();
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(photos), &mut resources).unwrap();
+    let shown = page.ops.iter().filter(|op| matches!(op, Op::Image { .. }));
+    assert_eq!(shown.count(), 8);
+    assert!(resources.warnings.is_empty());
+}
+
 struct SvgStub;
 
 impl super::PictureRaster for SvgStub {
@@ -1550,6 +1574,143 @@ fn a_tab_beside_a_picture_is_told_on_its_own_side() {
     assert_eq!(told(6, 7, "\t"), ["Price\t[$]10"]);
     assert_eq!(told(5, 7, "\t"), ["Price[$]\t10"]);
     assert_eq!(told(6, 8, "\t\t"), ["Price\t[$]\t10"]);
+}
+
+/// The words that elements of `pages` carry.
+#[cfg(feature = "base-latin")]
+fn carried_words(pages: Vec<Vec<serde_json::Value>>) -> Vec<String> {
+    let mut painter = super::PdfPainter::new(None, None, None);
+    let (fonts, chains) = Default::default();
+    for (index, page) in pages.into_iter().enumerate() {
+        painter
+            .paint_page(&display_page(page), index as u32, &fonts, &chains)
+            .unwrap();
+    }
+    let elements = painter.finish().0.structure.unwrap().elements;
+    elements.into_iter().filter_map(|part| part.words).collect()
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn the_shorter_of_two_plain_texts_carries_the_gap_and_others_as_they_did() {
+    let text = |text: &str, start: i64, x: f64, marks: &str| {
+        let mut word = in_block(glyph_word(text, start, x), "p");
+        if !marks.is_empty() {
+            word["separatorBefore"] = json!(marks);
+        }
+        word
+    };
+    let picture = |name: &str, start: i64| {
+        let picture = json!({
+            "kind": "image", "relId": inline_picture("image/png", &png_pixel()), "altText": name,
+            "x": 20, "y": 1, "w": 5, "h": 5, "docStart": start, "docEnd": start + 1,
+        });
+        in_block(picture, "p")
+    };
+    let without_place = |mut part: serde_json::Value| {
+        part.as_object_mut().unwrap().remove("docStart");
+        part.as_object_mut().unwrap().remove("docEnd");
+        part
+    };
+    let linked = |mut part: serde_json::Value| {
+        part["href"] = json!("https://example.com/");
+        part
+    };
+    let german = |mut part: serde_json::Value| {
+        part["lang"] = json!("de");
+        part
+    };
+    let raised = |mut part: serde_json::Value| {
+        part["glyphs"][0]["y"] = json!(6);
+        part
+    };
+    let line = [
+        text("1", 0, 1.0, ""),
+        text("Title", 2, 20.0, "\t"),
+        text("13", 8, 50.0, "\t"),
+    ];
+    assert_eq!(told_paragraphs(vec![line.to_vec()]), ["1\tTitle\t13"]);
+    assert_eq!(carried_words(vec![line.to_vec()]), ["1\t", "\t13"]);
+
+    let bilingual = [
+        text("hello", 8, 1.0, "\n"),
+        german(text("Welt", 13, 16.0, "")),
+    ];
+    let pages = vec![line[..2].to_vec(), bilingual.to_vec()];
+    assert_eq!(told_paragraphs(pages), ["1\tTitle\nhelloWelt"]);
+
+    let mut decorative = picture("", 1);
+    decorative["decorative"] = json!(true);
+    let first = || text("A", 0, 1.0, "");
+    let told = [
+        vec![
+            vec![first()],
+            vec![picture("X", 1), text("B", 3, 40.0, "\t")],
+        ],
+        vec![vec![
+            first(),
+            picture("X", 2),
+            without_place(picture("Y", 3)),
+            text("B", 4, 40.0, "\t"),
+        ]],
+        vec![
+            vec![first(), decorative, picture("X", 2)],
+            vec![text("B", 4, 1.0, "\n")],
+        ],
+        vec![
+            vec![first()],
+            vec![without_place(picture("X", 1))],
+            vec![text("B", 3, 1.0, "\t")],
+        ],
+        vec![
+            [first(), picture("X", 1), text("B", 3, 40.0, "\t")]
+                .map(without_place)
+                .to_vec(),
+        ],
+    ];
+    assert_eq!(
+        told.map(|pages| told_paragraphs(pages).concat()),
+        ["A[X]\tB", "A\t[X][Y]B", "A[X]\nB", "A[X]\tB", "A[X]\tB"]
+    );
+
+    let power = [
+        text("1", 0, 1.0, ""),
+        linked(text("m", 2, 20.0, "\t")),
+        linked(raised(text("2", 3, 23.0, ""))),
+    ];
+    let caption = [
+        linked(picture("Logo", 0)),
+        linked(text("Go", 2, 30.0, "\t")),
+        text("Details", 5, 50.0, "\t"),
+    ];
+    let cell = power.clone().map(without_place);
+    let pages = vec![power[..2].to_vec(), vec![without_place(power[2].clone())]];
+    for pages in [vec![power.to_vec()], vec![cell.to_vec()], pages] {
+        assert_eq!(carried_words(pages), ["\tm2"]);
+    }
+    assert_eq!(carried_words(vec![caption.to_vec()]), ["\tDetails"]);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn a_tab_between_a_number_and_a_picture_is_told_by_the_number() {
+    let picture = json!({
+        "kind": "image", "relId": inline_picture("image/png", &png_pixel()), "altText": "$",
+        "x": 20, "y": 1, "w": 5, "h": 5, "docStart": 2, "docEnd": 3,
+    });
+    let mut text = glyph_word("Price", 3, 40.0);
+    text["separatorBefore"] = json!("\t");
+    let number = json!({"listMarker": true, "fragmentDocStart": 0});
+    let mut marker = glyph_word("1", 0, 1.0);
+    for key in ["docStart", "docEnd", "lineIndex"] {
+        marker.as_object_mut().unwrap().remove(key);
+    }
+    marker
+        .as_object_mut()
+        .unwrap()
+        .extend(number.as_object().unwrap().clone());
+    let line = [marker, picture, text].map(|part| in_block(part, "p"));
+    assert_eq!(told_paragraphs(vec![line.to_vec()]), ["1\t[$]Price"]);
 }
 
 #[cfg(feature = "base-latin")]

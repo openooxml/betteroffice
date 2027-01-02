@@ -82,8 +82,8 @@ function connection(initial = ['active', 'target']) {
   const metadata = spyOn(wasm, 'presentationMetadata').mockImplementation(() => ({
     size: { width: 100, height: 80 }, slides: ids.map((id, index) => ({ id, index, name: id, layoutPartPath: null })),
   }));
-  const layout = spyOn(wasm, 'presentationDisplayListJson').mockImplementation(() => JSON.stringify({
-    width: 100, height: 80, primitives: [], families: [...registered],
+  const layout = spyOn(wasm, 'presentationDisplayList').mockImplementation(() => ({
+    contractVersion: 2, width: 100, height: 80, primitives: [], families: [...registered],
   }));
   const coverage = spyOn(requests, 'presentationEnableBrowserCoverageFallback').mockImplementation(() => {});
   const collect = spyOn(requests, 'presentationRequestedFontFaces').mockImplementation((_, id) =>

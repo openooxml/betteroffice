@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectPngRule, expectPngTracking, pngPixels } from '../raster-pixels';
+import { deckSnapshot } from '../engine-parity/pptxDeck';
+import { runCommand } from '../engine-parity/pptxEdits';
 
 const raw = require('./index.js') as typeof import('./index.js');
 const fixture = readFileSync(new URL('../../apps/demo/public/betteroffice-demo.pptx', import.meta.url));
@@ -85,6 +88,51 @@ test('native pptx PNG rejects a slide with a picture it cannot draw', async () =
   }
 });
 
+/** A PNG of one color. */
+function solidPng(width: number, height: number, color: number[]): Uint8Array {
+  const chunk = (kind: string, data: Uint8Array) => {
+    const body = Buffer.concat([Buffer.from(kind), data]);
+    const [length, checksum] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([1, 3], 8);
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    chunk('PLTE', Buffer.from(color)), chunk('IDAT', deflateSync(Buffer.alloc((1 + Math.ceil(width / 8)) * height))), chunk('IEND', Buffer.alloc(0))]));
+}
+
+test('native pptx PNG draws every one of eight photos of 12 megapixels', async () => {
+  const colors = Array.from({ length: 8 }, (_, index) => [index * 30, 200 - index * 20, 90 + index * 10]);
+  const zip = await JSZip.loadAsync(bytes());
+  const [path, links] = ['ppt/slides/slide1.xml', 'ppt/slides/_rels/slide1.xml.rels'];
+  const slide = await zip.file(path)!.async('string');
+  const picture = (index: number) => `<p:pic><p:nvPicPr><p:cNvPr id="${index + 2}" name="Photo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>` +
+    `<p:blipFill><a:blip r:embed="photo${index}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${index * 952_500}" y="0"/>` +
+    '<a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  zip.file(path, slide.replace(/(<\/p:grpSpPr>)[\s\S]*(<\/p:spTree>)/, `$1${colors.map((_, index) => picture(index)).join('')}$2`));
+  const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
+  zip.file(links, (await zip.file(links)!.async('string')).replace('</Relationships>',
+    `${colors.map((_, index) => `<Relationship Id="photo${index}" Type="${type}" Target="../media/photo${index}.png"/>`).join('')}</Relationships>`));
+  for (const [index, color] of colors.entries()) zip.file(`ppt/media/photo${index}.png`, solidPng(4000, 3000, color));
+  const document = raw.PptxDocument.openCollaborative(await zip.generateAsync({ type: 'uint8array' }), 413);
+  const renderer = new raw.PptxRenderer();
+  try {
+    const font = new Uint8Array(readFileSync(new URL('../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
+    renderer.registerFont('Arial', false, false, font);
+    const png = slidePng(renderer, document, 0, 1);
+    const width = Buffer.from(png).readUInt32BE(16);
+    const pixels = pngPixels(png);
+    expect(colors.map((_, index) => [...pixels.subarray((50 * width + index * 100 + 50) * 4).subarray(0, 3)])).toEqual(colors);
+  } finally {
+    renderer.free();
+    document.free();
+  }
+});
+
 test('native pptx PNG draws a slide whose picture has no image to draw', async () => {
   const zip = await JSZip.loadAsync(bytes());
   const slide = await zip.file('ppt/slides/slide1.xml')!.async('string');
@@ -107,11 +155,11 @@ test('native pptx PNG requires registered fonts for slide text', () => {
   const document = raw.PptxDocument.openCollaborative(bytes(), 402);
   const renderer = new raw.PptxRenderer();
   try {
-    const slideId = (JSON.parse(document.snapshotJson()) as { slides: { id: string }[] }).slides[0].id;
-    document.addTextBoxJson(JSON.stringify({ slideId, draft: {
+    const slideId = (JSON.parse(deckSnapshot(document)) as { slides: { id: string }[] }).slides[0].id;
+    runCommand(document, 'addTextBox', { slideId, draft: {
       name: 'PNG text', rect: { x: 100000, y: 100000, width: 3000000, height: 1000000 },
       text: 'Registered face required', style: { fontFamily: 'Arial', fontSizePt: 18, color: '#000000' },
-    } }));
+    } });
     const error = caughtValue(() => slidePng(renderer, document, 0, 1));
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toStartWith('png-font-unavailable:');

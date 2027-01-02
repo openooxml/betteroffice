@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
+use ooxml_drawingml::json::{from_text, to_text};
 use serde_json::Value;
 use yrs::branch::{Branch, BranchID, BranchPtr};
 use yrs::types::Attrs;
@@ -99,7 +100,7 @@ pub(crate) fn unrecovered_attribute(doc: &Doc, snapshot: &DeckSnapshot) -> Optio
         .map(SourceProperty::keys)
         .find(|(pending_key, ..)| match meta.get(&txn, pending_key) {
             Some(Out::Any(Any::String(json))) => {
-                serde_json::from_str::<Unresolved>(&json).map_or(true, |stories| {
+                from_text::<Unresolved>(&json).map_or(true, |stories| {
                     stories
                         .iter()
                         .filter(|(id, _)| live.contains_key(id.as_str()))
@@ -137,9 +138,9 @@ pub(crate) fn import_source(
             .and_then(|meta| meta.get(&txn, pending_key))
         {
             Some(Out::Any(Any::Bool(true))) => Pending::All,
-            Some(Out::Any(Any::String(json))) => Pending::Only(
-                serde_json::from_str(&json).map_err(|error| EditError::Json(error.to_string()))?,
-            ),
+            Some(Out::Any(Any::String(json))) => {
+                Pending::Only(from_text(&json).map_err(EditError::Json)?)
+            }
             _ => return Ok(()),
         }
     };
@@ -206,9 +207,7 @@ pub(crate) fn import_source(
     if unresolved.is_empty() {
         meta.remove(&mut txn, pending_key);
     } else {
-        let json = serde_json::to_string(&unresolved)
-            .map_err(|error| EditError::Json(error.to_string()))?;
-        meta.insert(&mut txn, pending_key, json);
+        meta.insert(&mut txn, pending_key, to_text(&unresolved));
     }
     Ok(())
 }
@@ -977,10 +976,7 @@ fn link_tokens(
             }));
         }
         if fields.iter().any(Option::is_some) {
-            empty.insert(
-                format!("para:{key}:{index}"),
-                serde_json::to_string(&fields).unwrap(),
-            );
+            empty.insert(format!("para:{key}:{index}"), to_text(&fields));
         }
         tokens.push(LinkToken {
             token: Token::Paragraph(index),
@@ -1236,6 +1232,42 @@ mod strike_tests {
                 DeckSession::open_from_update_with_source(&persisted, &bytes, 6432).unwrap();
             assert_eq!(reopened.encode_state_as_update_v1(), persisted);
             assert_eq!(reopened.save().unwrap(), bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    #[test]
+    fn stored_character_ids_match_serde() {
+        for text in [
+            "{}",
+            r#"{"z":[],"a":[[2,5],[1,3],[2,5]]}"#,
+            r#"{"\u05d0\n\"":[[18446744073709551615,4294967295],[0,0]]}"#,
+            r#"{"a":[[2,1]],"\u0061":[[3,4]]}"#,
+        ] {
+            let ids: Unresolved = serde_json::from_str(text).unwrap();
+            assert_eq!(from_text::<Unresolved>(text).unwrap(), ids);
+            let stored = to_text(&ids);
+            assert_eq!(stored, serde_json::to_string(&ids).unwrap());
+            assert_eq!(serde_json::from_str::<Unresolved>(&stored).unwrap(), ids);
+        }
+        for text in [
+            "true",
+            "[]",
+            r#"{"a":null}"#,
+            r#"{"a":[[1]]}"#,
+            r#"{"a":[[1,2,3]]}"#,
+            r#"{"a":[[18446744073709551616,0]]}"#,
+            r#"{"a":[[0,4294967296]]}"#,
+            r#"{"a":[[-0,1]]}"#,
+            r#"{"a":[[1,2.0]]}"#,
+            r#"{"a":[[1,2]]}x"#,
+        ] {
+            assert!(serde_json::from_str::<Unresolved>(text).is_err());
+            assert!(from_text::<Unresolved>(text).is_err(), "{text}");
         }
     }
 }

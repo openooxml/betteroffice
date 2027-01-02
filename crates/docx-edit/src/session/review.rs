@@ -21,6 +21,7 @@ impl EditSessionCore {
         date: &str,
         body_json: &str,
     ) -> EngineResult<String> {
+        self.forget_emptied();
         let ranges = comment_ranges(self.engine.doc(), ranges_json)?;
         let body = Any::from_json(body_json).map_err(EngineError::message)?;
         let comment_id = self
@@ -94,6 +95,7 @@ impl EditSessionCore {
     /// suggesting mode. Errors on an empty range and on a `revisionId` that
     /// matches nothing.
     pub fn accept_change(&self, target_json: &str) -> EngineResult<String> {
+        self.forget_emptied();
         let target = parse_change_target(self.engine.doc(), target_json)?;
         let ctx = EditCtx::local(String::new(), String::new());
         let receipt = self
@@ -111,6 +113,7 @@ impl EditSessionCore {
     /// `pPrChange` restores the paragraph's previous properties. Same target,
     /// receipt and error contract.
     pub fn reject_change(&self, target_json: &str) -> EngineResult<String> {
+        self.forget_emptied();
         let target = parse_change_target(self.engine.doc(), target_json)?;
         let ctx = EditCtx::local(String::new(), String::new());
         let receipt = self

@@ -1401,6 +1401,21 @@ impl EditingDoc {
         self.metadata.lock().unwrap().clone()
     }
 
+    /// The styles of `source` in `story`, with what the style of the table gives where it is a cell:
+    /// also in a session that joined another.
+    pub(crate) fn styles_in<'a>(
+        &self,
+        source: &'a seed::SourceMetadata,
+        story: &str,
+    ) -> std::borrow::Cow<'a, seed::StyleResolver> {
+        if source.lacks_table_styles(story)
+            && let Some(index) = self.source_index()
+        {
+            source.prepare_patch_table_styles(story, &index);
+        }
+        source.story_styles(story)
+    }
+
     /// [`Self::rebase_comment_writes`] after loading the state of another session.
     pub(crate) fn rebase_loaded_comment_writes(&self, written: HashSet<(String, Option<String>)>) {
         self.rebase_comment_writes(written);
@@ -2243,6 +2258,13 @@ impl EditingDoc {
         self.refuse_locked(&txn, &story_id)
             .map_err(|_| EditError::LockedSdt)?;
         identity::promote(self, &mut txn, &pilcrow);
+        if key == "pStyle"
+            && let Some(source) = self.source_metadata()
+        {
+            let previous = ops::paragraph::paragraph_formatting(&pilcrow, &txn);
+            let styles = self.styles_in(&source, &story_id);
+            ops::paragraph::follow_style(&mut txn, &pilcrow, &previous, Some(&value), &styles);
+        }
         pilcrow.insert(&mut txn, key, value);
         Ok(())
     }
@@ -2777,6 +2799,12 @@ impl EditingDoc {
             &state_vector,
             max_chunk_bytes,
         ))
+    }
+
+    /// Whether this session joined a document that `client` filled, from a file it holds itself.
+    pub(crate) fn joined_as_seeded(&self, client: u64) -> bool {
+        let clients = self.joined_seed_clients.get();
+        client >= SEED_CLIENT_START && clients.is_some_and(|clients| clients.contains_key(&client))
     }
 
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
@@ -4182,11 +4210,21 @@ mod tests {
             StoryRange::new(HEADER, 0, 4),
         ];
         for peer_first in [false, true] {
-            for (left, right) in [(&moves[0], &moves[1]), (&moves[0], &moves[0])] {
+            for (left, right, struck) in [
+                (&moves[0], &moves[1], false),
+                (&moves[0], &moves[1], true),
+                (&moves[0], &moves[0], false),
+            ] {
                 let doc = EditingDoc::new(808);
                 let peer = referenced(&doc);
                 doc.set_comment_ranges("1", std::slice::from_ref(left))
                     .unwrap();
+                if struck {
+                    let at = reference_offsets(&doc, "body")[0];
+                    let reference = StoryRange::new("body", at, at + 1);
+                    doc.delete_range(&local("Ada").suggesting(), reference)
+                        .unwrap();
+                }
                 peer.set_comment_ranges("1", std::slice::from_ref(right))
                     .unwrap();
                 let (first, second) = if peer_first {

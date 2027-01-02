@@ -677,7 +677,7 @@ fn a_line_deleted_by_a_peer_beside_a_like_citation_is_taken_and_edited_on() {
     let xml = document_xml(&document.save().unwrap());
     assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
     assert!(xml.contains("Epsilon plain later"), "{xml}");
-    assert!(!xml.contains("fldData"), "{xml}");
+    assert!(xml.contains("QkJC") && !xml.contains("QUFB"), "{xml}");
 }
 
 #[test]
@@ -1568,7 +1568,7 @@ fn a_cell_is_edited_beside_a_line_that_took_over_a_like_citation() {
         if !cell_first {
             let saved = parts(&document.save().unwrap());
             let xml = String::from_utf8(saved["word/document.xml"].clone()).unwrap();
-            assert!(!xml.contains("fldData"), "{xml}");
+            assert!(xml.contains("QkJC") && !xml.contains("QUFB"), "{xml}");
             edit(&mut document, in_cell);
         }
         let saved = parts(&document.save().unwrap());

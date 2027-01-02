@@ -914,7 +914,7 @@ impl VisualLine<'_> {
 enum LineOwner<'a> {
     Para(&'a str),
     BlockKey(&'a str),
-    BlockId(&'a Number),
+    BlockId(u64),
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -934,7 +934,7 @@ fn line_key(attrs: &DocAttrs, column_index: usize) -> Option<LineKey<'_>> {
     } else if let Some(block_key) = attrs.block_key.as_deref() {
         LineOwner::BlockKey(block_key)
     } else {
-        LineOwner::BlockId(attrs.block_id.as_ref()?)
+        LineOwner::BlockId(attrs.block_id?.key())
     };
     Some(LineKey {
         column_index,
@@ -1984,8 +1984,7 @@ fn text_fill_none(attrs: &DocAttrs) -> bool {
     attrs
         .modern_effects
         .as_deref()
-        .and_then(|effects| effects.pointer("/textFill/kind"))
-        .and_then(Value::as_str)
+        .and_then(|effects| effects.fill_kind())
         == Some("none")
 }
 
@@ -2805,7 +2804,7 @@ struct RectOwner<'a> {
     line_index: Option<u64>,
     para_id: Option<&'a str>,
     block_key: Option<&'a str>,
-    block_id: Option<&'a Number>,
+    block_id: Option<crate::display_list::BlockNumber>,
     doc_start: i64,
     doc_end: i64,
 }
@@ -2842,7 +2841,7 @@ fn rect_owner<'a>(hit: &TextHit<'a>) -> RectOwner<'a> {
         line_index: attrs.line_index,
         para_id: attrs.para_id.as_deref(),
         block_key: attrs.block_key.as_deref(),
-        block_id: attrs.block_id.as_ref(),
+        block_id: attrs.block_id,
         doc_start: hit.doc_start,
         doc_end: hit.doc_end,
     }

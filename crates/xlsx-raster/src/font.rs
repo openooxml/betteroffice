@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
+use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
+use ooxml_text::shape::{ShapeContext, shape_in_context};
 use ooxml_text::{FontId, FontStore, ShapeDirection, ShapedGlyph};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
@@ -17,9 +19,9 @@ use xlsx_render::{Align, NumberFormatLayout, Rect as DlRect, TextValign};
 
 use crate::fmath;
 
-// synthetic bold nudges a second glyph pass right; synthetic italic shears.
-pub(crate) const BOLD_OFFSET_PX: f32 = 0.35;
 pub(crate) const ITALIC_SHEAR: f32 = 0.21;
+/// How far aside a letter that cannot be widened is painted a second time.
+const BOLD_ASIDE_PX: f32 = 0.35;
 
 pub(crate) const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
 
@@ -286,10 +288,16 @@ fn paint_text_with_face(pixmap: &mut Pixmap, run: &TextRun, face: RunFace<'_>) {
     let ascent = face.ascender() as f32 * scale;
     let descent = face.descender() as f32 * scale;
     let run_width = total as f32 * scale;
-    let fully_inside = pen >= run.clip.x
-        && pen + run_width <= run.clip.x + run.clip.w
-        && run.y - ascent >= run.clip.y
-        && run.y - descent <= run.clip.y + run.clip.h;
+    // Made bold, the outlines reach past the letters' own box.
+    let reach = if run.bold {
+        run.font_size_pt * PX_PER_PT * EMBOLDEN_EM_PER_SIDE
+    } else {
+        0.0
+    };
+    let fully_inside = pen - reach >= run.clip.x
+        && pen + run_width + reach <= run.clip.x + run.clip.w
+        && run.y - ascent - reach >= run.clip.y
+        && run.y - descent + reach <= run.clip.y + run.clip.h;
 
     if fully_inside {
         paint_run(
@@ -409,7 +417,7 @@ impl TextTarget for Pixmap {
         };
         let mut cache = face.cache.borrow_mut();
         for (pos, x, y) in positions {
-            let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) else {
+            let Some((path, aside)) = glyph_path(face, &mut cache, pos.glyph_id, run.bold) else {
                 continue;
             };
             let transform = match rotation {
@@ -424,16 +432,10 @@ impl TextTarget for Pixmap {
                 ),
             };
             self.fill_path(path, paint, FillRule::Winding, transform, None);
-            if run.bold {
-                let bold = match rotation {
-                    None => transform.post_translate(BOLD_OFFSET_PX, 0.0),
-                    Some(t) => Transform {
-                        tx: transform.tx + t.cos * BOLD_OFFSET_PX,
-                        ty: transform.ty + t.sin * BOLD_OFFSET_PX,
-                        ..transform
-                    },
-                };
-                self.fill_path(path, paint, FillRule::Winding, bold, None);
+            if aside > 0.0 {
+                let (cos, sin) = rotation.map_or((1.0, 0.0), |t| (t.cos, t.sin));
+                let second = transform.post_translate(cos * aside, sin * aside);
+                self.fill_path(path, paint, FillRule::Winding, second, None);
             }
         }
     }
@@ -673,7 +675,7 @@ fn paint_rotated_text_with_face(
         let glyphs = shape(face, segment);
         let mut pen = 0.0_f32;
         for pos in &glyphs {
-            if let Some(path) = glyph_path(face, &mut cache, pos.glyph_id) {
+            if let Some((path, aside)) = glyph_path(face, &mut cache, pos.glyph_id, run.bold) {
                 let tx0 = segment_offset + pen + pos.x_offset * scale - run_width / 2.0;
                 let ty0 = -pos.y_offset * scale - center_y_local;
                 let e = cos * tx0 - sin * ty0 + cx - ox;
@@ -687,16 +689,9 @@ fn paint_rotated_text_with_face(
                     f,
                 );
                 scratch.fill_path(path, &paint, FillRule::Winding, transform, None);
-                if run.bold {
-                    let bold = Transform::from_row(
-                        cos * scale,
-                        sin * scale,
-                        cos * shear + sin * scale,
-                        sin * shear - cos * scale,
-                        e + cos * BOLD_OFFSET_PX,
-                        f + sin * BOLD_OFFSET_PX,
-                    );
-                    scratch.fill_path(path, &paint, FillRule::Winding, bold, None);
+                if aside > 0.0 {
+                    let second = transform.post_translate(cos * aside, sin * aside);
+                    scratch.fill_path(path, &paint, FillRule::Winding, second, None);
                 }
             }
             pen += pos.x_advance * scale;
@@ -792,18 +787,18 @@ pub fn paint_stacked_text(pixmap: &mut Pixmap, run: &TextRun, cell: &DlRect, val
 /// `text` shaped at the face's units per em, so advances and offsets come
 /// back as exact font units.
 pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
-    shape_towards(face, text, ShapeDirection::Auto)
+    shape_towards(face, text, ShapeDirection::Auto, ShapeContext::default())
 }
 
-/// [`shape`] for a piece of a line whose writing direction is known.
+/// [`shape`] for a piece of a line whose writing direction is known, and the letters it joins with.
 pub(crate) fn shape_towards(
     face: RunFace<'_>,
     text: &str,
     direction: ShapeDirection,
+    around: ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
-    let size = face.units_per_em() as f32;
-    ooxml_text::shape_with_direction(face.store, face.id, text, size, &[], direction)
-        .unwrap_or_default()
+    let (store, size) = (face.store, face.units_per_em() as f32);
+    shape_in_context(store, face.id, text, size, &[], direction, None, around).unwrap_or_default()
 }
 
 /// The summed advances of `glyphs`, in font units, added as integers.
@@ -818,17 +813,38 @@ pub(crate) fn glyph_path<'a>(
     face: RunFace<'_>,
     cache: &'a mut GlyphCache,
     glyph_id: u32,
-) -> Option<&'a tiny_skia::Path> {
-    let CachedGlyph { path, .. } = cache
-        .lookup(
+    made_bold: bool,
+) -> Option<(&'a tiny_skia::Path, f32)> {
+    let cached = if made_bold {
+        cache.lookup_emboldened(
             face.store,
             face.id,
             glyph_id,
             || u16::try_from(glyph_id).map_err(|error| error.to_string()),
             |cmds| Ok(ooxml_raster::outline_path(cmds)),
         )
-        .ok()?;
-    path.as_ref()
+    } else {
+        cache.lookup(
+            face.store,
+            face.id,
+            glyph_id,
+            || u16::try_from(glyph_id).map_err(|error| error.to_string()),
+            |cmds| Ok(ooxml_raster::outline_path(cmds)),
+        )
+    }
+    .ok()?;
+    ink(cached, made_bold)
+}
+
+/// The outline a letter is filled with, and how far aside it is filled once more.
+fn ink(cached: &CachedGlyph, made_bold: bool) -> Option<(&tiny_skia::Path, f32)> {
+    match &cached.bold_path {
+        Some(widened) if made_bold => Some((widened, 0.0)),
+        _ => {
+            let aside = if made_bold { BOLD_ASIDE_PX } else { 0.0 };
+            cached.path.as_ref().map(|path| (path, aside))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -864,6 +880,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: true,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             paint_text(&mut pixels, &run);
         }
@@ -900,6 +918,8 @@ mod tests {
                     strike: false,
                     highlight: Some(Color::from_rgba8(252, 216, 32, 127)),
                     dashed_underline: false,
+                    #[cfg(feature = "fonts")]
+                    rtl: false,
                 };
                 let mut pixels = Pixmap::new(80, 48).unwrap();
                 if rotated {
@@ -979,6 +999,8 @@ mod tests {
                 strike: flags & 16 != 0,
                 highlight: (flags & 32 != 0).then_some(Color::from_rgba8(252, 216, 32, 127)),
                 dashed_underline: flags & 64 != 0,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             let valign = [TextValign::Top, TextValign::Center, TextValign::Bottom][i / 3 % 3];
             let angle = [-34.5, 45.0, 90.0][i / 9 % 3];
@@ -1022,6 +1044,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels(size, &run, &cell, 45.0, TextValign::Top, false);
         }
@@ -1058,6 +1082,8 @@ mod tests {
                 strike: false,
                 highlight: None,
                 dashed_underline: false,
+                #[cfg(feature = "fonts")]
+                rtl: false,
             };
             check_text_pixels((80, 48), &run, &cell, 90.0, TextValign::Top, true);
         }
@@ -1237,14 +1263,43 @@ mod tests {
         assert_eq!(with(&[(b"hhea", 6, 0), (b"OS/2", 0, 6)]), (1950, 0));
     }
 
+    #[test]
+    fn a_letter_that_cannot_be_widened_is_painted_a_second_time_aside() {
+        with_embedded(|font| {
+            let glyph = shape(font, "a")[0].glyph_id;
+            let built = std::cell::Cell::new(0);
+            let cached = |cache: &mut GlyphCache, refuses: bool| {
+                built.set(0);
+                let build = |cmds: &[ooxml_text::PathCmd]| {
+                    built.set(built.get() + 1);
+                    match refuses && built.get() == 2 {
+                        true => Err("too large".to_owned()),
+                        false => Ok(ooxml_raster::outline_path(cmds)),
+                    }
+                };
+                let cached =
+                    cache.lookup_emboldened(font.store, font.id, glyph, || Ok(glyph as u16), build);
+                let cached = cached.unwrap();
+                let (path, aside) = ink(cached, true).unwrap();
+                (Some(path) == cached.path.as_ref(), aside)
+            };
+            let widened = cached(&mut GlyphCache::default(), false);
+            assert_eq!(widened, (false, 0.0));
+            let refused = cached(&mut GlyphCache::default(), true);
+            assert_eq!(refused, (true, BOLD_ASIDE_PX));
+        });
+    }
+
     /// A glyph's outline is built once and then served from the cache.
     #[test]
     fn glyph_outlines_are_cached() {
         with_embedded(|font| {
             let glyphs = shape(font, "aa");
             let mut cache = font.cache.borrow_mut();
-            let first = glyph_path(font, &mut cache, glyphs[0].glyph_id).cloned();
-            let again = glyph_path(font, &mut cache, glyphs[1].glyph_id).cloned();
+            let first = glyph_path(font, &mut cache, glyphs[0].glyph_id, false)
+                .map(|(path, _)| path.clone());
+            let again = glyph_path(font, &mut cache, glyphs[1].glyph_id, false)
+                .map(|(path, _)| path.clone());
             assert!(first.is_some());
             assert_eq!(first, again);
         });
@@ -1286,6 +1341,6 @@ mod native;
 #[cfg(feature = "fonts")]
 pub use native::FontStack;
 #[cfg(feature = "fonts")]
-pub(crate) use native::{FontFace, measure_text_with_fonts};
+pub(crate) use native::{FontFace, InLine, measure_piece, measure_text_with_fonts, paint_piece};
 #[cfg(feature = "fonts")]
 pub use native::{TextRun, paint_rotated_text, paint_stacked_text, paint_text};

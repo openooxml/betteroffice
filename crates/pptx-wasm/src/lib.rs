@@ -110,26 +110,32 @@ impl PptxRenderer {
         self.inner.save_bytes(document.session()).map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = layoutSlideJson)]
-    pub fn layout_slide_json(
+    #[wasm_bindgen(js_name = layoutSlideMessage)]
+    pub fn layout_slide_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_slide_json(document.session(), slide_index)
+            .layout_slide_message(document.session(), slide_index)
             .map_err(js_error)
     }
 
-    /// `layoutSlideJson` for an export: hit testing keeps the slide it had.
-    #[wasm_bindgen(js_name = exportSlideJson)]
-    pub fn export_slide_json(
+    /// The pictures on the slide laid out last, by the names `mediaBytes` takes.
+    #[wasm_bindgen(js_name = shownPictures)]
+    pub fn shown_pictures(&self) -> Vec<String> {
+        self.inner.shown_pictures()
+    }
+
+    /// `layoutSlideMessage` for an export: hit testing keeps the slide it had.
+    #[wasm_bindgen(js_name = exportSlideMessage)]
+    pub fn export_slide_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .export_slide_json(document.session(), slide_index)
+            .export_slide_message(document.session(), slide_index)
             .map_err(js_error)
     }
 
@@ -140,33 +146,32 @@ impl PptxRenderer {
     }
 
     /// Requested faces with optional script coverage buckets, before layout.
-    #[wasm_bindgen(js_name = requestedFontFacesJson)]
-    pub fn requested_font_faces_json(
+    #[wasm_bindgen(js_name = requestedFontFacesMessage)]
+    pub fn requested_font_faces_message(
         &self,
         document: &PptxDocument,
         slide_id: Option<String>,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .requested_font_faces_json(document.session(), slide_id.as_deref())
+            .requested_font_faces_message(document.session(), slide_id.as_deref())
             .map_err(js_error)
     }
 
-    /// `layoutSlideJson` with its stages timed, returned as
-    /// `{"layout": ..., "profile": {"scopeMs", "layoutMs", "serializeMs"}}`.
-    #[wasm_bindgen(js_name = layoutSlideProfiledJson)]
-    pub fn layout_slide_profiled_json(
+    /// The message of `layoutSlideMessage` with the times of its stages.
+    #[wasm_bindgen(js_name = layoutSlideProfiledMessage)]
+    pub fn layout_slide_profiled_message(
         &mut self,
         document: &PptxDocument,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_slide_profiled_json(document.session(), slide_index, &mut performance_now)
+            .layout_slide_profiled_message(document.session(), slide_index, &mut performance_now)
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = hitTestJson)]
-    pub fn hit_test_json(&self, x: f32, y: f32) -> Result<String, JsValue> {
-        self.inner.hit_test_json(x, y).map_err(js_error)
+    #[wasm_bindgen(js_name = hitTestMessage)]
+    pub fn hit_test_message(&self, x: f32, y: f32) -> Result<Vec<u8>, JsValue> {
+        self.inner.hit_test_message(x, y).map_err(js_error)
     }
 
     #[wasm_bindgen(js_name = setActiveSlide)]
@@ -174,13 +179,13 @@ impl PptxRenderer {
         self.inner.set_active_slide(document.session(), id, key)
     }
 
-    #[wasm_bindgen(js_name = snapshotWithLayoutKeysJson)]
-    pub fn snapshot_with_layout_keys_json(
+    #[wasm_bindgen(js_name = snapshotWithLayoutKeysMessage)]
+    pub fn snapshot_with_layout_keys_message(
         &mut self,
         document: &PptxDocument,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .snapshot_with_layout_keys_json(document.session())
+            .snapshot_with_layout_keys_message(document.session())
             .map_err(js_error)
     }
 
@@ -195,28 +200,28 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = hitTestSlideJson)]
-    pub fn hit_test_slide_json(
+    #[wasm_bindgen(js_name = hitTestSlideMessage)]
+    pub fn hit_test_slide_message(
         &mut self,
         document: &PptxDocument,
         id: &str,
         x: f32,
         y: f32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .hit_test_slide_json(document.session(), id, x, y)
+            .hit_test_slide_message(document.session(), id, x, y)
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = layoutProposalSlideJson)]
-    pub fn layout_proposal_slide_json(
+    #[wasm_bindgen(js_name = layoutProposalSlideMessage)]
+    pub fn layout_proposal_slide_message(
         &self,
         document: &PptxDocument,
         id: &str,
         slide_index: u32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.inner
-            .layout_proposal_slide_json(document.session(), id, slide_index)
+            .layout_proposal_slide_message(document.session(), id, slide_index)
             .map_err(js_error)
     }
 
@@ -244,12 +249,12 @@ impl PptxRenderer {
             .map_err(js_error)
     }
 
-    #[wasm_bindgen(js_name = previewShapeRectJson)]
-    pub fn preview_shape_rect_json(
+    #[wasm_bindgen(js_name = previewShapeRectMessage)]
+    pub fn preview_shape_rect_message(
         &self,
         document: &PptxDocument,
         #[wasm_bindgen(unchecked_param_type = "ShapeRectPreviewRequest")] request: &JsValue,
-    ) -> Result<String, JsValue> {
+    ) -> Result<Vec<u8>, JsValue> {
         let field = |name: &str| {
             js_sys::Reflect::get(request, &JsValue::from_str(name)).map_err(|_| {
                 JsValue::from(JsError::new("shape rectangle preview request is invalid"))
@@ -288,7 +293,7 @@ impl PptxRenderer {
             height: number("height")?,
         };
         self.inner
-            .preview_shape_rect_json(document.session(), &slide_id, &shape_id, rect)
+            .preview_shape_rect_message(document.session(), &slide_id, &shape_id, rect)
             .map_err(js_error)
     }
 
@@ -389,19 +394,6 @@ pub fn render_pptx_markdown_json(content: &str, options: &str) -> Result<String,
     #[cfg(not(feature = "oneshot"))]
     {
         let _ = (content, options);
-        Err(JsValue::from_str(EDITOR_CORE_UNAVAILABLE))
-    }
-}
-
-#[wasm_bindgen(js_name = compileSlideJson)]
-pub fn compile_slide_json(slide_json: &str) -> Result<String, JsValue> {
-    #[cfg(feature = "oneshot")]
-    {
-        pptx_engine::compile_slide_json(slide_json).map_err(js_error)
-    }
-    #[cfg(not(feature = "oneshot"))]
-    {
-        let _ = slide_json;
         Err(JsValue::from_str(EDITOR_CORE_UNAVAILABLE))
     }
 }

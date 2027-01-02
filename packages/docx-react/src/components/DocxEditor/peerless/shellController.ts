@@ -2,7 +2,7 @@ import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
 import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
 import { en } from '@betteroffice/docx-i18n/en';
 import type { LocaleStrings } from '@betteroffice/docx-i18n';
-import { shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
+import { equationRefusal, shapeRefusal, WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
@@ -212,7 +212,7 @@ export function createPeerlessShellController(initial: Options) {
     fontRevision = 0; fontFamilies = []; metadata = null; defaultText = undefined; revisions = null; firstPainted = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
-    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null;
+    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); replacedPlaces.clear(); appliedBatches.clear(); commentList = null;
     snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null };
     closeReadyDocument();
     publish();
@@ -263,7 +263,7 @@ export function createPeerlessShellController(initial: Options) {
       mode: mode(), modeControl: options.mode ? options.onModeChange ? 'host' : 'fixed' : 'internal',
       sidebarOpen: options.commentsSidebar?.open ?? false, sidebarControl: options.commentsSidebar?.control ?? 'fixed', zoom: options.zoom, zoomWhileOpening: true, footnotes: true, tableGridlines: options.tableGridlines === true, canOpen: options.showFileOpen !== false, canReportIssue: options.showHelpMenu !== false,
       bodyStory: (view?.workerSelection?.focus.story ?? 'body') === 'body' || view?.workerSelection?.focus.story.startsWith('body:') === true, pendingInput: false,
-      supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'insertShape', 'setShape', 'tableAction',
+      supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'insertShape', 'insertEquation', 'setShape', 'tableAction',
         'insertPageBreak', 'insertFootnote', 'deleteFootnote', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
       tableActions: new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
@@ -498,7 +498,7 @@ export function createPeerlessShellController(initial: Options) {
     if (!outcome.declined && (outcome.status === 'applied' || outcome.status === 'noop')) return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
       : outcome.reason === 'unknown-revision' ? 'revision-not-found' : outcome.reason === 'changed-revision' ? 'target-changed'
-      : shapeRefusal(outcome.reason) ? 'invalid-arguments' : 'command-failed';
+      : shapeRefusal(outcome.reason) || equationRefusal(outcome.reason) ? 'invalid-arguments' : 'command-failed';
     return { result: { ok: false, failure: { code, message: outcome.reason ?? 'Worker command failed.' } }, seq: outcome.seq };
   };
   const settleCommand = async (current: PeerlessEditSessionBinding, held: PeerlessAdmissionResult): Promise<DocxCommandResult> =>
@@ -825,6 +825,7 @@ export function createPeerlessShellController(initial: Options) {
         const { id: shape, ...change } = args as DocxCommandArgs['setShape'];
         return submit({ kind: 'setShape', payload: { ...(shape === undefined ? {} : { id: shape }), change } });
       }
+      if (id === 'insertEquation') return submit({ kind: 'insertEquation', payload: { omml: (args as DocxCommandArgs['insertEquation']).omml } });
       if (id === 'insertFootnote' || id === 'deleteFootnote') return submit({ kind: id, payload: {} });
       if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} }).then((result) => {
         if (!result.ok && result.failure.message === 'unsupported-section-end') options.onSectionEndRefused?.();
@@ -898,6 +899,7 @@ export function createPeerlessShellController(initial: Options) {
   const pageNumberResults = new Map<number, { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' }>();
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
+  const replacedPlaces = new Map<number, number>();
   let commentTail: Promise<unknown> = Promise.resolve();
   /** The version of the opened document, whose comments the page shows until the worker gives a list. */
   let openedVersion: number | undefined;
@@ -1044,6 +1046,13 @@ export function createPeerlessShellController(initial: Options) {
     });
     commentTail = pending.catch(() => null);
     return pending;
+  };
+  /** Resolves how many of the places were replaced, or null when the document changed before. */
+  const replaceMatches = async (payload: Extract<PeerlessInputIntent, { kind: 'replaceMatches' }>['payload']): Promise<number | null> => {
+    const { result, seq } = await settleTicket(ready(), ready().commands.submit({ kind: 'replaceMatches', payload }, { fence: true }));
+    const places = seq === undefined ? undefined : replacedPlaces.get(seq);
+    if (seq !== undefined) replacedPlaces.delete(seq);
+    return result.ok ? places ?? 0 : result.failure.message === 'stale-version' ? null : 0;
   };
   const commentTicket = async (current: PeerlessEditSessionBinding, intent: PeerlessInputIntent) => {
     const { result, seq } = await settleTicket(current, current.commands.submit(intent, { fence: true }));
@@ -1553,7 +1562,10 @@ export function createPeerlessShellController(initial: Options) {
     }
     return result;
   };
+  let openText: (() => Promise<void>) | null = null;
   const save = async (mode: 'manual' | 'autosave') => {
+    // An automatic save leaves the text somebody is typing in a field where it is.
+    if (mode === 'manual') await openText?.();
     const current = await flushComments();
     let info: DocxEditorSaveInfo | undefined;
     const result = await options.save?.(report => { info = report; });
@@ -1703,8 +1715,10 @@ export function createPeerlessShellController(initial: Options) {
     get: (target, member) => member in target ? Reflect.get(target, member) : Reflect.get(syncRef, member),
   });
   return {
-    commands, ref, read, readAt, query, applyQuery, submit, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
+    commands, ref, read, readAt, query, applyQuery, submit, replaceMatches, navigateCell, environment, applyEdits, reviewSnapshot, describedReview, revealReviewTarget, goToChange, markedRevision,
     autosave: () => save('autosave'),
+    /** Has `write` write the text that stands in an open field ahead of each manual save, until the returned function is called. */
+    onManualSave: (write: () => Promise<void>) => { openText = write; return () => { if (openText === write) openText = null; }; },
     replyToComment, setCommentDone, removeComment, beginComment, comment,
     displayComments,
     commentComposer(open: boolean) {
@@ -1817,6 +1831,10 @@ export function createPeerlessShellController(initial: Options) {
           pageNumberResults.set(view.editState.pageNumbers.seq, view.editState.pageNumbers.result);
           if (pageNumberResults.size > 256) pageNumberResults.delete(pageNumberResults.keys().next().value!);
         }
+        if (view.editState?.replaced) {
+          replacedPlaces.set(view.editState.replaced.seq, view.editState.replaced.places);
+          if (replacedPlaces.size > 256) replacedPlaces.delete(replacedPlaces.keys().next().value!);
+        }
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
@@ -1873,7 +1891,7 @@ export function createPeerlessShellController(initial: Options) {
       reset('empty');
     },
     dispose() {
-      resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear();
+      resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); replacedPlaces.clear(); appliedBatches.clear();
       closed = true; closeReadyDocument(); publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear();
     },
   };

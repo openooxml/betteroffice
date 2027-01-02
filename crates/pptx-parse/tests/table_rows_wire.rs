@@ -1,13 +1,16 @@
 use ooxml_drawingml::{ColorValue, ShapeFill, ShapeOutline};
 use pptx_parse::{
-    GraphicFrameData, RunProperties, Table, TableCell, TableCellBorders, TableRow, TextBody,
-    TextParagraph, TextRun,
+    GraphicFrameData, PictureCrop, PictureFill, RunProperties, Table, TableCell, TableCellBorders,
+    TableRow, TextBody, TextParagraph, TextRun,
 };
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use serde_json::Value;
+
+#[path = "support/described.rs"]
+mod described;
 
 const EMU_PER_POINT: f64 = 12_700.0;
 
@@ -68,6 +71,17 @@ fn fill() -> impl Strategy<Value = ShapeFill> {
     ]
 }
 
+fn picture() -> impl Strategy<Value = PictureFill> {
+    (option::of(Just("rId1")), 0..3_i32).prop_map(|(relationship, left)| PictureFill {
+        relationship_id: relationship.map(str::to_owned),
+        crop: PictureCrop {
+            left,
+            ..PictureCrop::default()
+        },
+        ..PictureFill::default()
+    })
+}
+
 fn border() -> impl Strategy<Value = ShapeOutline> {
     prop_oneof![
         Just(ShapeOutline::default()),
@@ -124,17 +138,18 @@ fn any_cell() -> impl Strategy<Value = TableCell> {
         1..=3_u32,
         any::<bool>(),
         option::of(fill()),
+        option::of(picture()),
         borders(),
     )
         .prop_map(
-            |(text, grid_span, row_span, merged, fill, borders)| TableCell {
+            |(text, grid_span, row_span, merged, fill, picture_fill, borders)| TableCell {
                 text,
                 grid_span,
                 row_span,
                 merged,
                 fill,
+                picture_fill,
                 borders,
-                ..TableCell::default()
             },
         )
 }
@@ -159,6 +174,7 @@ enum Beyond {
     RowSpan(u32),
     Merged,
     Fill(Box<ShapeFill>),
+    Picture(Box<PictureFill>),
     Borders(Box<TableCellBorders>),
 }
 
@@ -169,6 +185,7 @@ fn beyond() -> impl Strategy<Value = Beyond> {
         (2..=3_u32).prop_map(Beyond::RowSpan),
         Just(Beyond::Merged),
         fill().prop_map(|fill| Beyond::Fill(Box::new(fill))),
+        picture().prop_map(|picture| Beyond::Picture(Box::new(picture))),
         one_border().prop_map(|borders| Beyond::Borders(Box::new(borders))),
     ]
 }
@@ -188,6 +205,7 @@ fn decorated_row() -> impl Strategy<Value = TableRow> {
                 Beyond::RowSpan(span) => cell.row_span = span,
                 Beyond::Merged => cell.merged = true,
                 Beyond::Fill(fill) => cell.fill = Some(*fill),
+                Beyond::Picture(picture) => cell.picture_fill = Some(*picture),
                 Beyond::Borders(borders) => cell.borders = *borders,
             }
             cells.insert(at.index(cells.len() + 1), cell);
@@ -214,6 +232,7 @@ proptest! {
     #[test]
     fn table_rows_survive_the_stored_json(rows in vec(row(), 0..4)) {
         let data = frame(rows);
+        described::assert_described(&data);
         let json = serde_json::to_string(&data).unwrap();
         prop_assert_eq!(serde_json::from_str::<GraphicFrameData>(&json).unwrap(), data);
     }
@@ -234,6 +253,7 @@ proptest! {
         for (encoded, row) in wire.iter().zip(&texts) {
             prop_assert_eq!(encoded, &serde_json::to_value(row).unwrap());
         }
+        described::assert_described(&data);
         prop_assert_eq!(serde_json::from_str::<GraphicFrameData>(&json).unwrap(), data);
     }
 
@@ -246,6 +266,7 @@ proptest! {
         let at = before.len();
         let rows: Vec<_> = before.into_iter().chain([decorated]).chain(after).collect();
         let data = frame(rows);
+        described::assert_described(&data);
         let json = serde_json::to_string(&data).unwrap();
         let wire = wire_rows(&json);
         prop_assert!(wire[at].get("cells").is_some(), "decorated row lost its cells object: {}", json);

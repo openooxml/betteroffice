@@ -136,22 +136,33 @@ impl PptxDocument {
         self.inner.client_id()
     }
 
-    #[wasm_bindgen(js_name = snapshotJson)]
-    pub fn snapshot_json(&self) -> Result<String, JsValue> {
-        self.inner.snapshot_json().map_err(to_js)
+    /// The deck as a Hyperfly message.
+    #[cfg(feature = "messages")]
+    #[wasm_bindgen(js_name = snapshotMessage)]
+    pub fn snapshot_message(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.snapshot_message().map_err(to_js)
     }
 
+    /// The deck with only this slide and without unsaved picture texts.
+    #[cfg(feature = "messages")]
     #[doc(hidden)]
-    #[wasm_bindgen(js_name = changeSnapshotJson, skip_typescript)]
-    pub fn change_snapshot_json(&self, slide_id: Option<String>) -> Result<String, JsValue> {
-        self.inner
-            .change_snapshot_json(slide_id.as_deref())
-            .map_err(to_js)
+    #[wasm_bindgen(js_name = slideSnapshotMessage)]
+    pub fn slide_snapshot_message(&self, slide_id: &str) -> Result<Vec<u8>, JsValue> {
+        self.inner.slide_snapshot_message(slide_id).map_err(to_js)
     }
 
-    #[wasm_bindgen(js_name = sessionMetadataJson)]
-    pub fn session_metadata_json(&self) -> Result<String, JsValue> {
-        self.inner.session_metadata_json().map_err(to_js)
+    /// The deck as a change to the one this was asked for last.
+    #[cfg(feature = "messages")]
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = changeMessage)]
+    pub fn change_message(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.change_message().map_err(to_js)
+    }
+
+    #[cfg(feature = "messages")]
+    #[wasm_bindgen(js_name = sessionMetadataMessage)]
+    pub fn session_metadata_message(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.session_metadata_message().map_err(to_js)
     }
 
     // Version-checked host edits. Requests and results are JSON; policy outcomes come back as
@@ -222,26 +233,78 @@ impl PptxDocument {
         self.inner.search_text_json(args).map_err(to_js)
     }
 
-    #[wasm_bindgen(js_name = storyJson)]
-    pub fn story_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.story_json(args).map_err(to_js)
+    /// The position of a caret as text; later edits, undo and remote updates move it.
+    #[wasm_bindgen(js_name = anchorCaret)]
+    pub fn anchor_caret(&self, story_id: &str, index: u32) -> Result<String, JsValue> {
+        self.inner.anchor_caret(story_id, index).map_err(to_js)
     }
 
-    #[wasm_bindgen(js_name = storyFormattingJson)]
-    pub fn story_formatting_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.story_formatting_json(args).map_err(to_js)
+    /// The offset of a position from `anchorCaret`, or nothing once its story is gone.
+    #[wasm_bindgen(js_name = resolveCaret)]
+    pub fn resolve_caret(&self, story_id: &str, position: &str) -> Result<Option<u32>, JsValue> {
+        self.inner.resolve_caret(story_id, position).map_err(to_js)
     }
 
-    /// Anchors a caret offset so that later edits, undo and remote updates move it.
-    #[wasm_bindgen(js_name = anchorCaretJson)]
-    pub fn anchor_caret_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.anchor_caret_json(args).map_err(to_js)
+    /// The first and the last unit of a range and the state it was made in, or `seen` for a range
+    /// that is anchored anew.
+    #[wasm_bindgen(js_name = anchorRange)]
+    pub fn anchor_range(
+        &self,
+        story_id: &str,
+        from: u32,
+        to: u32,
+        seen: Option<String>,
+    ) -> Result<Vec<String>, JsValue> {
+        self.inner
+            .anchor_range(story_id, from, to, seen)
+            .map(Vec::from)
+            .map_err(to_js)
     }
 
-    /// The current offset of an anchor from `anchorCaretJson`, or `null` once its story is gone.
-    #[wasm_bindgen(js_name = resolveCaretAnchorJson)]
-    pub fn resolve_caret_anchor_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.resolve_caret_anchor_json(args).map_err(to_js)
+    /// Where a range from `anchorRange` stands. Its ends meet where nothing of it is left. `within`
+    /// is the range between the two places it was made from, as they stand now.
+    #[wasm_bindgen(js_name = resolveRange)]
+    pub fn resolve_range(
+        &self,
+        story_id: &str,
+        first: &str,
+        last: &str,
+        seen: &str,
+        within: Option<Vec<u32>>,
+    ) -> Result<Option<Vec<u32>>, JsValue> {
+        let within = within.and_then(|ends| Some((*ends.first()?, *ends.get(1)?)));
+        self.inner
+            .resolve_range(story_id, [first, last], seen, within)
+            .map(|range| range.map(|(from, to)| vec![from, to]))
+            .map_err(to_js)
+    }
+
+    /// The units of a story by their ids, as client, clock and length of each run.
+    #[wasm_bindgen(js_name = anchorUnits)]
+    pub fn anchor_units(&self, story_id: &str) -> Result<Option<Vec<f64>>, JsValue> {
+        let flat = |(client, clock, length)| [client as f64, f64::from(clock), f64::from(length)];
+        self.inner
+            .anchor_units(story_id, 0)
+            .map(|runs| runs.map(|runs| runs.into_iter().flat_map(flat).collect()))
+            .map_err(to_js)
+    }
+
+    /// The offset of each of these units, and -1 for one that is gone.
+    #[wasm_bindgen(js_name = resolveUnits)]
+    pub fn resolve_units(&self, story_id: &str, units: &[f64], places: &[f64]) -> Vec<f64> {
+        let (runs, _) = units.as_chunks::<3>();
+        let runs: Vec<_> = runs
+            .iter()
+            .map(|&[client, clock, length]| (client as u64, clock as u32, length as u32))
+            .collect();
+        let places = places
+            .iter()
+            .map(|place| (*place >= 0.0).then_some(*place as u32));
+        let found = self.inner.resolve_units(story_id, &runs, places);
+        found
+            .into_iter()
+            .map(|place| place.map_or(-1.0, f64::from))
+            .collect()
     }
 
     #[wasm_bindgen(js_name = mediaBytes)]
@@ -282,9 +345,11 @@ impl PptxDocument {
         self.inner.set_collaborative().map_err(to_js)
     }
 
-    #[wasm_bindgen(js_name = applyUpdateJson)]
-    pub fn apply_update_json(&self, update: &[u8]) -> Result<String, JsValue> {
-        self.inner.apply_update_json(update).map_err(to_js)
+    /// Applies a colleague's update and answers with the deck after it as a Hyperfly message.
+    #[cfg(feature = "messages")]
+    #[wasm_bindgen(js_name = applyUpdateMessage)]
+    pub fn apply_update_message(&self, update: &[u8]) -> Result<Vec<u8>, JsValue> {
+        self.inner.apply_update_message(update).map_err(to_js)
     }
 
     #[doc(hidden)]
@@ -308,264 +373,17 @@ impl PptxDocument {
         self.inner.drain_update_event()
     }
 
-    #[wasm_bindgen(js_name = insertTextJson)]
-    pub fn insert_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertTextProfiledJson)]
-    pub fn insert_text_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_text_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTextJson)]
-    pub fn delete_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTextProfiledJson)]
-    pub fn delete_text_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_text_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = formatTextJson)]
-    pub fn format_text_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.format_text_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setParagraphBulletJson)]
-    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_paragraph_bullet_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setParagraphAlignmentJson)]
-    pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_paragraph_alignment_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addCommentJson)]
-    pub fn add_comment_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_comment_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = replyToCommentJson)]
-    pub fn reply_to_comment_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.reply_to_comment_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setCommentPositionJson)]
-    pub fn set_comment_position_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_comment_position_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setCommentStatusJson)]
-    pub fn set_comment_status_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_comment_status_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = removeCommentJson)]
-    pub fn remove_comment_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.remove_comment_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setCommentFlavorJson)]
-    pub fn set_comment_flavor_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_comment_flavor_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = commentsJson)]
-    pub fn comments_json(&self) -> Result<String, JsValue> {
-        self.inner.comments_json().map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertParagraphBreakJson)]
-    pub fn insert_paragraph_break_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_paragraph_break_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setStoryParagraphsJson)]
-    pub fn set_story_paragraphs_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_story_paragraphs_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertTableRowJson)]
-    pub fn insert_table_row_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_table_row_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = checkTableEditJson)]
-    pub fn check_table_edit_json(&self, args: &str) -> Result<(), JsValue> {
-        self.inner.check_table_edit_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTableRowJson)]
-    pub fn delete_table_row_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_table_row_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertTableColumnJson)]
-    pub fn insert_table_column_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_table_column_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteTableColumnJson)]
-    pub fn delete_table_column_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_table_column_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertSlideJson)]
-    pub fn insert_slide_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_slide_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = duplicateSlideJson)]
-    pub fn duplicate_slide_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.duplicate_slide_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = insertSlideProfiledJson)]
-    pub fn insert_slide_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.insert_slide_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = deleteSlideJson)]
-    pub fn delete_slide_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.delete_slide_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setSlideLayoutJson)]
-    pub fn set_slide_layout_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_slide_layout_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setSlideNotesJson)]
-    pub fn set_slide_notes_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_slide_notes_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setSlideSizeJson)]
-    pub fn set_slide_size_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_slide_size_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setSlideHiddenJson)]
-    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_slide_hidden_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setSlideTransitionJson)]
-    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_slide_transition_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = moveSlideJson)]
-    pub fn move_slide_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.move_slide_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addTextBoxJson)]
-    pub fn add_text_box_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_text_box_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addTextBoxProfiledJson)]
-    pub fn add_text_box_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_text_box_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addShapeJson)]
-    pub fn add_shape_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_shape_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addLineJson)]
-    pub fn add_line_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_line_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addPictureJson)]
-    pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_picture_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = addTableJson)]
-    pub fn add_table_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.add_table_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = groupShapesJson)]
-    pub fn group_shapes_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.group_shapes_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = ungroupShapesJson)]
-    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.ungroup_shapes_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = removeShapeJson)]
-    pub fn remove_shape_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.remove_shape_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = bringShapeToFrontJson)]
-    pub fn bring_shape_to_front_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.bring_shape_to_front_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = sendShapeToBackJson)]
-    pub fn send_shape_to_back_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.send_shape_to_back_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = bringShapeForwardJson)]
-    pub fn bring_shape_forward_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.bring_shape_forward_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = sendShapeBackwardJson)]
-    pub fn send_shape_backward_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.send_shape_backward_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = moveShapeJson)]
-    pub fn move_shape_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.move_shape_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = moveShapeProfiledJson)]
-    pub fn move_shape_profiled_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.move_shape_profiled_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = resizeShapeJson)]
-    pub fn resize_shape_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.resize_shape_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setShapeRectJson)]
-    pub fn set_shape_rect_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_shape_rect_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setShapeFillJson)]
-    pub fn set_shape_fill_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_shape_fill_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setShapeStrokeJson)]
-    pub fn set_shape_stroke_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_shape_stroke_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setShapeAdjustJson)]
-    pub fn set_shape_adjust_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_shape_adjust_json(args).map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = setShapeRotationJson)]
-    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, JsValue> {
-        self.inner.set_shape_rotation_json(args).map_err(to_js)
+    /// Runs the command of a Hyperfly message and answers with its receipt as another.
+    #[cfg(feature = "messages")]
+    #[wasm_bindgen(js_name = commandMessage)]
+    pub fn command_message(
+        &self,
+        message: &[u8],
+        profiled: Option<bool>,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .command_message(message, profiled.unwrap_or_default())
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = undoCaptureMode)]
@@ -581,33 +399,6 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = addUndoBoundary)]
     pub fn add_undo_boundary(&self) {
         self.inner.add_undo_boundary()
-    }
-
-    #[wasm_bindgen(js_name = undoJson)]
-    pub fn undo_json(&self) -> Result<String, JsValue> {
-        self.inner.undo_json().map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = undoReceiptJson)]
-    pub fn undo_receipt_json(&self) -> Result<String, JsValue> {
-        self.inner.undo_receipt_json().map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = redoReceiptJson)]
-    pub fn redo_receipt_json(&self) -> Result<String, JsValue> {
-        self.inner.redo_receipt_json().map_err(to_js)
-    }
-
-    /// `undoJson` timed at its undo, snapshot and serialize boundaries, as
-    /// `{"receipt": ..., "profile": {"undoMs", "snapshotMs", "serializeMs"}}`.
-    #[wasm_bindgen(js_name = undoProfiledJson)]
-    pub fn undo_profiled_json(&self) -> Result<String, JsValue> {
-        self.inner.undo_profiled_json().map_err(to_js)
-    }
-
-    #[wasm_bindgen(js_name = redoJson)]
-    pub fn redo_json(&self) -> Result<String, JsValue> {
-        self.inner.redo_json().map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = canUndo)]

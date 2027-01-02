@@ -10,9 +10,9 @@ import {
   type EditorSaveRecord,
 } from './editorSave';
 import type { YrsSession } from './index';
+import { restoreSavedListIds, savedListIds } from './listDefinitionSave';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import { headerFooterStory, workerSavedSessions } from './sessionInternals';
-import { shareWrittenFiles } from './writtenFiles';
 import { wrapOpenedEditSession } from './yrsSessionFacade';
 import type { EditSession } from './wasm/index';
 import { yrsToDocument } from './yrsToDocument';
@@ -20,6 +20,10 @@ import { yrsToDocument } from './yrsToDocument';
 /** Earlier saves of the worker's document and the projection the next one starts from. @internal */
 export interface ResidentSaveRecord extends EditorSaveRecord {
   base?: Document;
+  /** The ids the last save gave to created lists. */
+  listIds?: object;
+  /** An app's document left out a header, footer or note: later saves go on from the last file. */
+  partial?: boolean;
 }
 
 /** Changed stories whose header, footer or note no save has listed since. */
@@ -86,7 +90,7 @@ export async function saveResidentDocument(
   if (yieldSave) await yieldSave();
   const opened = wrapOpenedEditSession(raw, clientId, source, hostJson);
   if (fieldsInChangesSessions.has(raw)) fieldsInChangesSessions.add(opened.session);
-  shareWrittenFiles(raw, opened.session);
+  if (record.listIds) restoreSavedListIds(opened.session, record.listIds);
   if (yieldSave) await yieldSave();
   const base = record.base ?? opened.session.materializeDocx();
   engineProgress();
@@ -110,6 +114,7 @@ export async function saveResidentDocument(
   const changed = options?.storyIds ?? new Set([...pending.stories.map(dirtyProjectionStory), ...unwritten]);
   unwrittenStories.set(record, keepPartsLeftOut(projected, base, opened.host.document, opened.session).filter(story => changed.has(story)));
   record.base = projected;
+  record.listIds = savedListIds(opened.session);
   pending.clear();
   return buffer;
 }

@@ -268,6 +268,7 @@ fn rewrite(request: &mut S13SaveRequest) {
         ordinal: 1,
         code: PatchErrorCode::UnsupportedStructure,
         detail: "restyle: paragraph".to_owned(),
+        front: None,
     }];
 }
 
@@ -768,6 +769,8 @@ fn edit_grid(request: &mut S13SaveRequest) {
         ordinal: 2,
         before: state(4000),
         after: state(5000),
+        whole: false,
+        row_plan: false,
     });
 }
 

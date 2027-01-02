@@ -416,6 +416,7 @@ impl SnapshotGraphBuilder {
                             columns,
                             style: Vec::new(),
                             created: table.created.clone(),
+                            filtered: table.filtered,
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));

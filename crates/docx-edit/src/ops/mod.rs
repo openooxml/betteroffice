@@ -779,21 +779,6 @@ pub(crate) fn past_leading_blocks_indexed<T: ReadTxn>(
     index
 }
 
-/// Whether the paragraph mark before `index` has to stay when a plain edit takes it: a block stands
-/// there that is not open itself, or a page or column break, which no line can hold.
-pub(crate) fn needs_mark_before<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
-    let chunks = snapshot_range(story, txn, index, index.saturating_add(1));
-    let Some(block) = chunks.first().filter(|chunk| chunk.is_block_embed(txn)) else {
-        return false;
-    };
-    matches!(&block.kind, ChunkKind::Embed(Some(map)) if matches!(
-        map_string(map, txn, KIND_KEY).as_deref(),
-        Some("pageBreak" | "columnBreak")
-    )) || block
-        .block_revisions(txn)
-        .is_none_or(|revisions| revisions.iter().all(Option::is_none))
-}
-
 pub(crate) fn inherit_block_revisions(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
@@ -857,25 +842,153 @@ pub(crate) fn capture_pilcrow<T: ReadTxn>(map: &MapRef, txn: &T) -> (String, Vec
     (para_id, props)
 }
 
-/// Replaces a pilcrow's ID and properties with the donor's.
+const SECTION_KEYS: [&str; 3] = ["sectPr", "_sectionProperties", "sectionBreakType"];
+
+fn has_section_mark(map: &MapRef, txn: &impl ReadTxn) -> bool {
+    SECTION_KEYS
+        .iter()
+        .any(|key| !matches!(map.get(txn, key), None | Some(Out::Any(Any::Null))))
+}
+
+/// Whether a paragraph with these properties closes a section.
+pub(crate) fn closes_section(properties: &BTreeMap<String, Any>) -> bool {
+    SECTION_KEYS
+        .iter()
+        .any(|key| !matches!(properties.get(*key), None | Some(Any::Null)))
+}
+
+pub(crate) fn section_or_identity(key: &str) -> bool {
+    SECTION_KEYS.contains(&key) || crate::is_identity_key(key)
+}
+
+/// Whether both properties close the same section, or none.
+pub(crate) fn same_section(was: &BTreeMap<String, Any>, now: &BTreeMap<String, Any>) -> bool {
+    SECTION_KEYS
+        .iter()
+        .all(|key| was.get(*key) == now.get(*key))
+}
+
+/// Whether a `pPrChange` record altered the section, which otherwise it only recorded.
+fn alters_section(change: &Any) -> bool {
+    let Any::Map(change) = change else {
+        return false;
+    };
+    let [previous, current] = ["previousFormatting", "currentFormatting"].map(|name| {
+        let Some(Any::Map(formatting)) = change.get(name) else {
+            return [None; 3];
+        };
+        SECTION_KEYS.map(|key| formatting.get(key))
+    });
+    previous != current
+}
+
+impl crate::EditingDoc {
+    /// See [`SourceIndex::keeps_section_ends`](crate::identity::SourceIndex::keeps_section_ends);
+    /// a session without its file does not.
+    pub(crate) fn keeps_section_ends(&self) -> bool {
+        self.source_index()
+            .is_some_and(|source| source.keeps_section_ends())
+    }
+
+    /// Whether the paragraph `key`, whose `mark` stands at `end`, can be split at `at` in front of
+    /// the section's end it holds. Its text and the paragraph keep their source where nothing but
+    /// tables and content controls stands before `at` and something behind it. The save writes a
+    /// first part with text, or an empty line, anew: the file must hold only text there then, with
+    /// settings the save writes back, and no comment, bookmark or kept element may touch the text.
+    pub(crate) fn splits_section_end<T: ReadTxn>(
+        &self,
+        txn: &T,
+        (story_id, story): (&str, &TextRef),
+        (key, mark): (&str, &MapRef),
+        (at, end): (u32, u32),
+    ) -> bool {
+        if !self.keeps_section_ends()
+            || matches!(
+                mark.get(txn, "pageBreakBeforeRun"),
+                Some(Out::Any(Any::Bool(true)))
+            )
+        {
+            return false;
+        }
+        let mut start = end;
+        let (mut front, mut text) = (true, true);
+        for chunk in snapshot_range(story, txn, 0, end).iter().rev() {
+            match &chunk.kind {
+                ChunkKind::Pilcrow(_) => break,
+                ChunkKind::Embed(Some(map))
+                    if matches!(
+                        map_string(map, txn, KIND_KEY).as_deref(),
+                        Some("table" | "blockSdt")
+                    ) => {}
+                kind => {
+                    front &= chunk.start >= at;
+                    text &= matches!(kind, ChunkKind::Text(_));
+                }
+            }
+            start = chunk.start;
+        }
+        let bookmarked = matches!(
+            mark.get(txn, bookmarks::BOOKMARKS),
+            Some(Out::Any(Any::Array(bookmarks))) if !bookmarks.is_empty()
+        );
+        let comments = crate::canonical::story_comment_anchors(txn, story_id);
+        let mut comments = comments.values().flatten();
+        let mut kept = self.resolve_raw_marks_in(txn).into_iter();
+        let untouched = !bookmarked
+            && !comments.any(|&(from, to)| from <= end && to > start)
+            && !kept.any(|kept| kept.story == story_id && (start..=end).contains(&kept.offset));
+        let known = || {
+            self.source_index()
+                .is_some_and(|source| source.holds_only_text(key))
+        };
+        if front {
+            at < end || known()
+        } else {
+            text && untouched && known()
+        }
+    }
+}
+
+/// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a
+/// survivor that closes a section keeps both the section and its own identity, by which the save
+/// finds the section's end in the file, where
+/// [`SourceIndex::keeps_joined_ends`](crate::identity::SourceIndex::keeps_joined_ends). The two met
+/// at `joint`, which also says whether the donor lost text with its mark.
 pub(crate) fn adopt_pilcrow(
+    doc: &crate::EditingDoc,
     txn: &mut TransactionMut<'_>,
+    joint: (&TextRef, u32, bool),
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
     preserve: &[&str],
 ) {
+    let keeps = has_section_mark(survivor, txn)
+        && doc
+            .source_index()
+            .is_some_and(|source| source.keeps_joined_ends())
+        && !donor_props
+            .iter()
+            .any(|(key, value)| SECTION_KEYS.contains(&key.as_str()) && *value != Any::Null);
+    let kept = |key: &str| keeps && (SECTION_KEYS.contains(&key) || crate::is_identity_key(key));
     let existing: Vec<String> = survivor
         .iter(txn)
-        .filter(|(key, _)| *key != KIND_KEY && !preserve.contains(key))
+        .filter(|(key, _)| *key != KIND_KEY && !preserve.contains(key) && !kept(key))
         .map(|(key, _)| key.to_string())
         .collect();
     for key in existing {
         survivor.remove(txn, &key);
     }
-    survivor.insert(txn, PARA_ID, donor_para_id);
+    if let Some(line) = crate::map_string(survivor, txn, PARA_ID).filter(|_| keeps) {
+        doc.mark_joined(txn, line, donor_para_id, joint);
+    }
+    if !keeps {
+        survivor.insert(txn, PARA_ID, donor_para_id);
+    }
     for (key, value) in donor_props {
-        survivor.insert(txn, key.clone(), value.clone());
+        if !kept(key) {
+            survivor.insert(txn, key.clone(), value.clone());
+        }
     }
 }
 

@@ -13,7 +13,7 @@ pub const PARAGRAPH_PATCH_WRITER_VERSION: u32 = 1;
 
 /// A changed source paragraph's edit script. Offsets are half-open UTF-16 offsets into the
 /// seeded paragraph's inline units, excluding its pilcrow; every atom occupies one unit.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParagraphPatchV1 {
     pub ordinal: u32,
@@ -32,12 +32,32 @@ pub struct ParagraphPatchV1 {
     pub result_sha256: String,
     #[serde(default, skip_serializing_if = "InheritanceStateV1::is_current")]
     pub inheritance: InheritanceStateV1,
+    /// The removed paragraph that was joined with this one, which closes a section: the edits
+    /// apply to its source, which then takes the section's end.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
+}
+
+impl ParagraphPatchV1 {
+    /// Whether it writes the paragraph in front as it stands in the source, whatever that holds:
+    /// nobody edited it since it was joined.
+    pub(crate) fn takes_front_as_it_is(&self) -> bool {
+        self.front.is_some()
+            && self.control_text.is_none()
+            && self.atom_edits.is_empty()
+            && self.text_edits.is_empty()
+            && self.run_edits.is_empty()
+            && self.para_deltas.is_empty()
+    }
 }
 
 /// Whether the inherited values a patch carries are known to match the styles the paragraph
 /// takes now. Where they are not, a changed run property keeps its explicit value instead of
 /// being removed in favour of the inherited one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum InheritanceStateV1 {
     #[default]
@@ -51,7 +71,7 @@ impl InheritanceStateV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SeedV1 {
     pub units: Vec<UnitV1>,
@@ -61,7 +81,7 @@ pub struct SeedV1 {
     pub inherit: InheritanceV1,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InheritanceV1 {
     pub paragraph: Attrs,
@@ -69,7 +89,7 @@ pub struct InheritanceV1 {
     pub paragraph_mark: Attrs,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -89,14 +109,14 @@ pub enum UnitV1 {
 }
 
 /// A changed shape: the atom at `at` in the seed gets `payload`, which holds its new XML.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AtomEditV1 {
     pub at: u32,
     pub payload: Attrs,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextEditV1 {
     pub from: u32,
@@ -105,7 +125,7 @@ pub struct TextEditV1 {
     pub donor: DonorV1,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InsertedTextV1 {
     pub text: String,
@@ -113,14 +133,14 @@ pub struct InsertedTextV1 {
     pub inherit: Attrs,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum DonorV1 {
     At { at: u32 },
     Pilcrow,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunEditV1 {
     pub from: u32,
@@ -130,7 +150,7 @@ pub struct RunEditV1 {
     pub inherit: Attrs,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AttrDeltaV1 {
     pub path: Vec<String>,
@@ -138,7 +158,7 @@ pub struct AttrDeltaV1 {
     pub after: SlotV1,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SlotV1 {
     Missing,
@@ -146,15 +166,22 @@ pub enum SlotV1 {
 }
 
 /// A changed source paragraph the producer could not express as a patch.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LegacyParagraphV1 {
     pub ordinal: u32,
     pub code: PatchErrorCode,
     pub detail: String,
+    /// See [`ParagraphPatchV1::front`]; this one is written from the model, with the field
+    /// characters that paragraph holds.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, hyperfly_core::typed::Typed,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PatchErrorCode {
     MissingSource,

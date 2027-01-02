@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fontPreflight, preloadPreflightWasm, initWasm, openPresentation } from '../index';
 import { fontPreflightFixture } from './__fixtures__/fontPreflight';
 import { preflightWasmState } from './preflight';
-import { engineKind, PptxDocument, PptxRenderer } from './engine';
+import { deckSnapshot, engineKind, PptxDocument, PptxRenderer, requestedFontFaces } from './engine';
 
 test.skipIf(engineKind === 'native')('opening an engine leaves preflight unloaded until requested', async () => {
   const fetch = spyOn(globalThis, 'fetch');
@@ -22,8 +22,8 @@ test.skipIf(engineKind === 'native')('opening an engine leaves preflight unloade
       const doc = PptxDocument.openCollaborative(bytes, 94602);
       const renderer = new PptxRenderer();
       try {
-        const engine = JSON.parse(renderer.requestedFontFacesJson(doc, (JSON.parse(doc.snapshotJson()) as { slides: { id: string }[] }).slides[0]!.id)) as { faces: typeof result.faces };
-        expect(engine.faces.map((face) => ({ ...face, scripts: face.scripts ?? [] }))).toEqual(result.faces);
+        const faces = requestedFontFaces(renderer, doc, deckSnapshot(doc).slides[0]!.id);
+        expect(faces.map((face) => ({ ...face, scripts: face.scripts ?? [] }))).toEqual(result.faces);
       } finally {
         renderer.free();
         doc.free();

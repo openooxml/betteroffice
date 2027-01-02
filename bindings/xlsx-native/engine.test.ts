@@ -1,5 +1,6 @@
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/xlsx/src/wasm/generated/preflight/xlsx_preflight.js';
 import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/fontPreflight';
+import { linkedElsewhere } from '../../packages/xlsx/src/wasm/__fixtures__/linkedWorkbook';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -665,6 +666,20 @@ describe('xlsx native engine parity', () => {
     } finally {
       wasmDoc.free();
       nativeDoc.free();
+    }
+  });
+
+  test('the linked workbook opens on both engines whatever its name', async () => {
+    const linked = await linkedElsewhere(new Uint8Array(fixture));
+    const docs = [WasmDocument.open(linked.slice()), native.XlsxDocument.open(linked.slice()), native.XlsxDocument.open(new Uint8Array(fixture))] as EngineDocument[];
+    try {
+      const sheets = docs.map((doc) => withoutVersion(doc.sheetInfoJson()));
+      expect(sheets[1]).toBe(sheets[2]);
+      expect(sheets[0]).toBe(sheets[2]);
+      const saved = docs.map((doc) => { doc.editCellJson(JSON.stringify({ sheet: 0, row: 30, col: 1, input: 'typed' })); return new Uint8Array(doc.saveBytes()); });
+      expect(saved[1]).toEqual(saved[0]!);
+    } finally {
+      for (const doc of docs) doc.free();
     }
   });
 

@@ -142,7 +142,7 @@ impl CellPlace {
 }
 
 /// The table, row and column in the name of the clip of an outermost cell.
-fn cell_of_clip(id: &str) -> Option<(&str, u64, u64)> {
+pub(super) fn cell_of_clip(id: &str) -> Option<(&str, u64, u64)> {
     let (rest, column) = id.strip_prefix("clip-")?.rsplit_once("-c")?;
     let (table, row) = rest.rsplit_once("-r")?;
     Some((table, row.parse().ok()?, column.parse().ok()?))
@@ -242,6 +242,15 @@ impl Piece {
             content: Content::Cell,
             place: TextPlace::default(),
         })
+    }
+
+    /// Takes the text out of the piece, which leaves the cell it stands in.
+    pub(super) fn leave(&mut self) -> Option<LinkPart> {
+        self.ops = 0..0;
+        self.owner = None;
+        self.content = Content::Cell;
+        self.place = TextPlace::default();
+        self.link.take()
     }
 
     /// The cell of the outermost table that the piece stands in.
@@ -391,6 +400,8 @@ pub(super) struct Tree {
     /// Those whose operation is added at the end.
     later: Vec<(u32, usize)>,
     last_texts: HashMap<u32, LastText>,
+    /// The paragraphs that hold a picture or chart on a page so far.
+    pictured: HashSet<Owner>,
 }
 
 /// The text of a paragraph that was read last.
@@ -406,6 +417,12 @@ struct LastText {
     /// Whether they end here, so that text drawn as it is read does not go on in it.
     is_closed: bool,
     ends_blank: bool,
+    /// Whether it is ordinary text: see `Tree::plain_words`.
+    is_plain: bool,
+    /// What its kid says, where it is plain and no element carries its words.
+    said: String,
+    /// Whether an element is to carry its words if what follows is not plain.
+    is_owed: bool,
 }
 
 /// How many operations may stand between two parts of a text that are one.
@@ -489,6 +506,10 @@ impl PieceText<'_> {
     fn words(&self) -> String {
         self.0.iter().map(|run| run.text.as_str()).collect()
     }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|run| run.text.len()).sum()
+    }
 }
 
 impl Tree {
@@ -512,6 +533,7 @@ impl Tree {
             .collect();
         let mut undescribed = 0;
         let in_text = stand_in_text(&pieces);
+        self.pictured.extend(pictured(&pieces, &in_text));
         let mut last_block = None;
         for (piece, in_text) in pieces.into_iter().zip(in_text) {
             let Piece {
@@ -528,6 +550,9 @@ impl Tree {
                 Content::Cell => {}
                 Content::Text { lang, is_neutral } => {
                     let next = self.structure.elements.len();
+                    let is_alone = owner
+                        .as_ref()
+                        .is_some_and(|owner| !self.pictured.contains(owner));
                     let block = self.block(home, owner, lang.as_deref(), navigation);
                     if is_neutral {
                         if block as usize == next {
@@ -553,32 +578,60 @@ impl Tree {
                         };
                     let text = between.text(ops.clone());
                     let gap = self.gap(block, page, &place, &text);
-                    let gap = self.end_before_pictures(block, page, gap, &foreign, between);
-                    let last = self.last_texts.get(&block);
-                    let goes_on = last.is_some_and(|last| {
-                        !last.is_closed
-                            && last.words.is_some()
-                            && last.words == self.last_element(holder)
-                    });
-                    let is_after_marker =
-                        last.is_some_and(|last| last.place.is_marker && last.words.is_some());
                     let is_foreign = foreign.range(ops.clone()).next().is_some();
-                    let is_told = place.is_marker && !text.ends_blank()
-                        || text.is_reversed()
-                        || (!is_foreign && (goes_on || !gap.is_empty() && !is_after_marker));
-                    let words = if is_told {
-                        Some(self.words(holder, &gap, &text.words()))
+                    let mut is_plain = is_alone
+                        && link.is_none()
+                        && !place.is_marker
+                        && place.start.is_some()
+                        && place.end.is_some()
+                        && !is_foreign
+                        && !text.is_reversed();
+                    let is_after_plain = self
+                        .last_texts
+                        .get(&block)
+                        .is_some_and(|last| last.is_plain);
+                    let (words, is_owed) = if is_plain && is_after_plain {
+                        self.plain_words(block, holder, &gap, &text)
                     } else {
-                        self.end_words(block, &gap);
-                        None
+                        self.settle(block);
+                        let gap = self.end_before_pictures(block, page, gap, &foreign, between);
+                        let last = self.last_texts.get(&block);
+                        let goes_on = last.is_some_and(|last| {
+                            !last.is_closed
+                                && last.words.is_some()
+                                && last.words == self.last_element(holder)
+                        });
+                        let is_after_marker =
+                            last.is_some_and(|last| last.place.is_marker && last.words.is_some());
+                        let is_told = place.is_marker && !text.ends_blank()
+                            || text.is_reversed()
+                            || (!is_foreign && (goes_on || !gap.is_empty() && !is_after_marker));
+                        let words = if is_told {
+                            Some(self.words(holder, &gap, &text.words()))
+                        } else {
+                            self.end_words(block, &gap);
+                            None
+                        };
+                        (words, false)
                     };
                     let holder = words.unwrap_or(holder);
                     self.content(holder, page, ops, between);
                     let kids = self.structure.elements[holder as usize].kids.len();
+                    let at = (holder, kids - 1);
+                    let joined = self.last_texts.remove(&block);
+                    let joined = joined.filter(|last| last.at == at && words.is_none());
+                    is_plain &= joined.as_ref().is_none_or(|last| last.is_plain);
+                    let mut said = joined.map_or_else(String::new, |last| last.said);
+                    if is_plain && words.is_none() {
+                        said.push_str(&text.words());
+                    }
                     let last = LastText {
                         page,
                         words,
-                        at: (holder, kids - 1),
+                        at,
+                        is_plain,
+                        said,
+                        is_owed,
                         pictures: None,
                         is_closed: text.is_reversed() || place.is_marker,
                         ends_blank: text.ends_blank(),
@@ -995,15 +1048,75 @@ impl Tree {
         if foreign.range(ops.clone()).next().is_some() {
             return false;
         }
-        let span = self.element(Role::Span);
-        let element = &mut self.structure.elements[span as usize];
-        element.words = Some(between.text(ops.clone()).words());
-        element.kids.push(Kid::Content { page, ops });
-        self.structure.elements[holder as usize].kids[at] = Kid::Element(ElementId(span));
-        if let Some(last) = self.last_texts.get_mut(&block) {
-            last.words = Some(span);
-        }
+        self.carry_last(block, between.text(ops).words());
         true
+    }
+
+    /// Lets an element carry `words`, which the last text of a paragraph draws.
+    fn carry_last(&mut self, block: u32, words: String) {
+        let span = self.element(Role::Span);
+        let Some(last) = self.last_texts.get_mut(&block) else {
+            return;
+        };
+        last.words = Some(span);
+        last.is_owed = false;
+        let (holder, at) = last.at;
+        let elements = &mut self.structure.elements;
+        let drawn = std::mem::replace(
+            &mut elements[holder as usize].kids[at],
+            Kid::Element(ElementId(span)),
+        );
+        let element = &mut elements[span as usize];
+        element.words = Some(words);
+        element.kids.push(drawn);
+    }
+
+    /// Lets an element carry the words it is to carry before text that is not plain.
+    fn settle(&mut self, block: u32) {
+        if let Some(last) = self.last_texts.get_mut(&block)
+            && last.is_owed
+        {
+            let words = std::mem::take(&mut last.said);
+            self.carry_last(block, words);
+        }
+    }
+
+    /// The element that carries the words of a plain text behind a plain one, if one does, and
+    /// whether one is to do so if what follows is not plain. Plain is text with a place in the
+    /// document, in one language and from left to right, that stands in no link and in a paragraph
+    /// without pictures. Words that an element carries stand twice in the file, so the shorter of
+    /// two texts tells the gap between them, and not all that follows it.
+    fn plain_words(
+        &mut self,
+        block: u32,
+        holder: u32,
+        gap: &str,
+        text: &PieceText<'_>,
+    ) -> (Option<u32>, bool) {
+        let Some(last) = self.last_texts.get_mut(&block) else {
+            return (None, false);
+        };
+        let kids = &self.structure.elements[holder as usize].kids;
+        let is_next = match last.words {
+            Some(words) => matches!(kids.last(), Some(Kid::Element(ElementId(id))) if *id == words),
+            None => last.at == (holder, kids.len().wrapping_sub(1)),
+        };
+        if gap.is_empty() {
+            let is_cut = !last.ends_blank && !text.begins_blank();
+            if is_next && is_cut && last.words.is_some() {
+                return (Some(self.words(holder, gap, &text.words())), false);
+            }
+            return (None, is_next && (last.is_owed || last.words.is_some()));
+        }
+        if last.words.is_none() && last.said.len() > text.len() {
+            return (Some(self.words(holder, gap, &text.words())), false);
+        }
+        if last.words.is_none() {
+            let words = std::mem::take(&mut last.said);
+            self.carry_last(block, words);
+        }
+        self.end_words(block, gap);
+        (None, true)
     }
 
     /// The element that carries words as they are read: the last one of `around` while they go on.
@@ -1071,6 +1184,23 @@ fn move_rests(rows: &mut BTreeMap<u64, BTreeMap<u64, Cell>>) {
             cells.insert(column, cell);
         }
     }
+}
+
+/// The paragraphs that hold a picture or chart.
+fn pictured(pieces: &[Piece], in_text: &[bool]) -> Vec<Owner> {
+    let mut found = Vec::new();
+    let mut text = None;
+    for (piece, &in_text) in pieces.iter().zip(in_text) {
+        match piece.content {
+            Content::Text { .. } => text = piece.owner.as_ref(),
+            Content::Figure { .. } | Content::Chart { .. } => {
+                let around = text.filter(|_| in_text);
+                found.extend(piece.owner.iter().chain(around).cloned());
+            }
+            Content::Cell => {}
+        }
+    }
+    found
 }
 
 /// Which pieces stand between two texts of one paragraph, such as a chart in its line.

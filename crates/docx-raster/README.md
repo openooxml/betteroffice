@@ -28,7 +28,11 @@ it. A wave, a dash pattern and a shape's geometry are all charged from the
 length they expand a path over, before the expansion allocates. Images are
 charged both `MAX_IMAGE_PIXELS`/`MAX_PAGE_IMAGE_PIXELS` and
 `MAX_IMAGE_BYTES`/`MAX_PAGE_IMAGE_BYTES`, and a `data:` payload is bounded at
-`MAX_DATA_URL_BYTES` before base64 expands it.
+`MAX_DATA_URL_BYTES` before base64 expands it. A gray or RGB JPEG or a PNG that
+is not interlaced is decoded at a smaller size when it is past
+`MAX_IMAGE_PIXELS` or the page has no room left for it as it is, and its pixels
+are charged beside the others', up to
+`ooxml_raster::downscale::MAX_PAGE_REDUCED_PIXELS`.
 
 A surface the page holds is charged its high-water mark rather than once per
 use, since one clip surface and one crop-mask cache are alive at a time. The

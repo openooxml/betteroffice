@@ -63,7 +63,7 @@ import type {
   DocxParagraphSavePlan,
 } from './paragraphIdentity';
 import { decodeS9Envelope, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
-import { decodeEncodedSelection } from './encodedSelection';
+import { decodeEncodedSelection, encodeStickySelection, resolveStickySelection } from './encodedSelection';
 import type { CollaborationTextInsertion, CollaborationUpdateOrigin } from '../collaboration/types';
 import { shapeJson, type DocxShapeProperties } from './shapeDraft';
 import type { DocxListStoriesResult } from './stories';
@@ -410,6 +410,7 @@ export function wrapSession(
       ? {
           anchor: { ...value.anchor },
           head: { ...value.head },
+          ...(value.emptied ? { emptied: value.emptied } : {}),
         }
       : null;
 
@@ -442,6 +443,13 @@ export function wrapSession(
 
   const markDirty = (stories: 'all' | string | Iterable<string>): void => {
     noteYrsStoriesDirty(facade, stories);
+  };
+
+  /** Called after a change, marks the cells and controls that it reached. A place holds none, so that nothing is looked up. */
+  const storiesReached = ({ start, end }: YrsStoryRange): (() => void) => {
+    if (start.paraId === end.paraId && start.offset === end.offset) return () => {};
+    const since = facade.storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+    return () => markDirty(facade.storiesChangedSince(since).stories);
   };
 
   const markReceiptStories = <T extends YrsTableReceipt>(receipt: T): T => {
@@ -996,6 +1004,8 @@ export function wrapSession(
       story: loc.story,
       encoded: session.encode_sticky_position(loc.story, loc.paraId, loc.offset),
     }),
+    encodeStickySelection: (anchor, head) => encodeStickySelection(session, anchor, head),
+    resolveStickySelection: (kept) => resolveStickySelection(session, kept),
     resolveStickyPosition: (position) => {
       try {
         return JSON.parse(
@@ -1013,6 +1023,10 @@ export function wrapSession(
         head: { ...head },
       };
       recordYrsSelectionCause(facade, undefined, cachedSelection);
+    },
+    markSelectionEmptied: () => {
+      session.mark_selection_emptied();
+      cachedSelection = undefined;
     },
     selection: () => {
       if (cachedSelection !== undefined) return cloneSelection(cachedSelection);
@@ -1297,6 +1311,13 @@ export function wrapSession(
         json, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
+    insertEquation: (range, omml, suggesting) => {
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_equation(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        omml, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
     deleteRange: (range, suggesting) => {
       ensureUndo(range.story);
       return mutate(
@@ -1426,6 +1447,7 @@ export function wrapSession(
     },
     applyParagraphStyle: (range, styleId, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.apply_paragraph_style(
           range.story,
@@ -1438,9 +1460,11 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     setParagraphAttrs: (range, attrs, suggesting) => {
       ensureUndo(range.story);
+      const reached = storiesReached(range);
       mutate(() =>
         session.set_paragraph_attrs(
           range.story,
@@ -1453,6 +1477,7 @@ export function wrapSession(
           suggesting?.date
         )
       );
+      reached();
     },
     insertImage: (at, image, suggesting) => {
       ensureUndo(at.story);
@@ -1648,6 +1673,7 @@ export function wrapSession(
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    paragraphParts: ({ story, start, end }) => JSON.parse(session.paragraph_parts(story, start.paraId, start.offset, end.paraId, end.offset)),
     openParts: ({ story, start, end }) =>
       JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),

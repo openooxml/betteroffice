@@ -4,6 +4,7 @@
 //! the delete set travels alone, so the last update completes the sync.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ops::Range;
 
 use yrs::block::{
     BLOCK_GC_REF_NUMBER, BLOCK_ITEM_ANY_REF_NUMBER, BLOCK_ITEM_BINARY_REF_NUMBER,
@@ -200,6 +201,24 @@ fn parse(diff: &[u8]) -> Result<(Vec<Section>, DeleteSet), SplitError> {
         return Err(SplitError::Malformed);
     }
     Ok((sections, delete_set))
+}
+
+/// The clocks of what `txn` has beyond `known`, in the pieces it was written in, by client. The units
+/// of a piece stand side by side; where one is deleted or something is written between two, it is
+/// two pieces.
+pub(crate) fn pieces_since<T: ReadTxn>(
+    txn: &T,
+    known: &StateVector,
+) -> HashMap<ClientID, Vec<Range<u32>>> {
+    let Ok((sections, _)) = parse(&crate::deterministic::encode_diff_v1(txn, known)) else {
+        return HashMap::new();
+    };
+    let clocks = |piece: &Struct| piece.clock..piece.clock + piece.len;
+    let of = |section: Section| {
+        let pieces = section.structs.iter().map(clocks).collect();
+        (ClientID::new(section.client), pieces)
+    };
+    sections.into_iter().map(of).collect()
 }
 
 /// Emits every struct once, in an order where each struct's origins and parent are either

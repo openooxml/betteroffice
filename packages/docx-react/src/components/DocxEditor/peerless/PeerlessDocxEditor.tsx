@@ -57,7 +57,7 @@ import { reviewPlacementMatches } from './workerReview';
 import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevisions';
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
-import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
+import { clipboardAnswer, copyWorkerSelection, createClipboardPrefetch, holdsClipboardCapture, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
 import { hasOversizedPicture } from '../internals/pictureSize';
 import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
@@ -1234,26 +1234,33 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         readCapture: () => current.clipboard!.read(),
         writeNative: (capture) => {
           const input = host.current?.querySelector('.paged-editor__input');
-          if (!data || active.current !== current || document.activeElement !== input || !navigator.userActivation?.isActive ||
-            current.clipboard?.take() !== capture) return false;
+          if (active.current !== current || document.activeElement !== input || !navigator.userActivation?.isActive ||
+            (!queuedCut && (!data || current.clipboard?.take() !== capture))) return false;
           const replay = { capture, written: false };
           clipboardReplay.current = replay;
+          // A copy handler of the page may put other words there, and a cut deletes only what the clipboard has.
+          let intact = !cut;
+          const check = (event: ClipboardEvent) => { intact = holdsClipboardCapture(event.clipboardData, capture); };
+          if (cut) window.addEventListener('copy', check);
           let completed = false;
-          try { completed = document.execCommand('copy'); } catch {} finally { clipboardReplay.current = null; }
-          return completed && replay.written;
+          try { completed = document.execCommand('copy'); } catch {} finally {
+            clipboardReplay.current = null;
+            window.removeEventListener('copy', check);
+          }
+          return completed && replay.written && intact;
         },
         readSelection: (selection) => controller.read({ kind: 'rawSelectionInfo', selection }),
         readClipboardSlice: async (selection, cells) => {
           const request = { kind: 'clipboardSlice' as const, selection, cells };
           return queuedCut ? (await read<'clipboardSlice'>(request)).value : controller.read(request);
         },
-        write: (text) => navigator.clipboard.writeText(text),
+        write: (text) => clipboardAnswer(navigator.clipboard.writeText(text)),
         writeSlice: async (text, html) => {
           if (typeof ClipboardItem === 'undefined' || !navigator.clipboard.write) throw new Error('ClipboardItem unavailable');
-          await navigator.clipboard.write([new ClipboardItem({
+          await clipboardAnswer(navigator.clipboard.write([new ClipboardItem({
             'text/plain': new Blob([text], { type: 'text/plain' }),
             'text/html': new Blob([html], { type: 'text/html' }),
-          })]);
+          })]));
         } });
       if (copied) { if (cut) props.onCut?.(); else props.onCopy?.(); }
     } catch (error) {
@@ -1261,6 +1268,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
     }
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
+  const clipboardReady = useCallback(() => !!active.current?.clipboard?.take(), []);
   const notifyPasteRefused = useCallback((message?: string) => { toast(message ?? t('editor.pasteFailed')); }, [t]);
   const refuseOversizedPaste = useCallback((fragment: DocxClipboardFragment) => {
     if (!props.collaboration || !hasOversizedPicture(fragment)) return false;
@@ -1652,7 +1660,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         onFindNext={() => { search.host.searchNext(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onFindPrevious={() => { search.host.searchPrevious(); return search.getSnapshot().result?.matches[search.getSnapshot().result!.currentIndex] ?? null; }}
         onReplace={(text) => search.replace(text).then(count => count > 0).catch((error) => { reportRecoverableError(error); return false; })}
-        onReplaceAll={async (query, text, options) => { try { await search.find(query, options); return await search.replace(text, true); }
+        onReplaceAll={async (query, text, options) => { try { return await search.replaceAll(query, options, text); }
           catch (error) { reportRecoverableError(error instanceof Error ? error : new Error(String(error))); return 0; } }} /></>} fileInputs={<><input ref={fileIO.imageInput} type="file" accept="image/*" hidden data-testid="docx-image-input" onChange={fileIO.imageChange} /><input ref={fileIO.input} type="file" accept=".docx" hidden data-testid="docx-file-input" onChange={fileIO.change} /></>}
       loadingIndicator={opening && (!shellState.previewPainted || typingPaused) ? <>
         {!shellState.previewPainted && (loadingIndicator ?? <DefaultLoadingIndicator />)}
@@ -1704,7 +1712,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         : <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
-          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
+          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} clipboardReady={clipboardReady} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
           pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>
             {partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} />

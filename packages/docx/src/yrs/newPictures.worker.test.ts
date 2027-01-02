@@ -29,7 +29,7 @@ const DRAWING = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlform
 const paragraph = (id: number, text: string, more = '') => `<w:p w14:paraId="0000000${id}"><w:r><w:t>${text}</w:t></w:r>${more}</w:p>`;
 
 /** Text and a header in `header`; `logo` are the relationships of a header that shows a picture, `with` adds a table, a note or a comment no text names. */
-function documentBytes({ header = 'header1.xml', logo, with: more, names = NAMES }: { header?: string; logo?: string; with?: 'Cell' | 'Note' | 'Comment'; names?: string } = {}): Uint8Array {
+function documentBytes({ header = 'header1.xml', logo, with: more, names = NAMES }: { header?: string; logo?: string; with?: 'Cell' | 'Note' | 'Comment' | 'Passage'; names?: string } = {}): Uint8Array {
   const comment = more === 'Comment', note = more === 'Note';
   const part = posix.join('word', header), type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
@@ -40,7 +40,7 @@ function documentBytes({ header = 'header1.xml', logo, with: more, names = NAMES
     ...logo === undefined ? [] : [[posix.join(posix.dirname(part), '_rels', `${posix.basename(part)}.rels`), toBytes(logo)], ['word/media/logo.png', new Uint8Array(picture(9))]] as const,
     ...comment ? [['word/comments.xml', toBytes(`<w:comments ${NAMES}><w:comment w:id="0" w:author="Reader" w:date="2026-01-01T00:00:00Z">${paragraph(6, 'Remark')}</w:comment></w:comments>`)]] as const : [],
     ...note ? [['word/footnotes.xml', toBytes(`<w:footnotes ${NAMES}><w:footnote w:type="separator" w:id="-1"><w:p w14:paraId="00000007"><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p w14:paraId="00000008"><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id="1">${paragraph(2, 'Note')}</w:footnote></w:footnotes>`)]] as const : [],
-    ['word/document.xml', toBytes(`<w:document ${names}><w:body>${paragraph(3, 'Text', note ? '<w:r><w:footnoteReference w:id="1"/></w:r>' : '')}${more === 'Cell' ? `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>${paragraph(4, 'Cell')}</w:tc></w:tr></w:tbl>` : ''}${paragraph(5, 'Tail')}<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`)],
+    ['word/document.xml', toBytes(`<w:document ${names}><w:body>${paragraph(3, 'Text', note ? '<w:r><w:footnoteReference w:id="1"/></w:r>' : more === 'Passage' ? '<w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>open</w:t></w:r><w:permEnd w:id="1"/>' : '')}${more === 'Cell' ? `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>${paragraph(4, 'Cell')}</w:tc></w:tr></w:tbl>` : ''}${paragraph(5, 'Tail')}<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`)],
   ])));
 }
 
@@ -54,7 +54,7 @@ async function openPage(bytes = documentBytes()) {
     throw new Error(`No paragraph ${text}`);
   };
   return {
-    client, engine,
+    client, engine, at,
     insert(text: string, last: number) {
       engine.addUndoBoundary();
       engine.insertImage(at(text), { src: `data:image/png;base64,${picture(last).toString('base64')}`, alt: 'picture', width: 40, height: 20 });
@@ -104,6 +104,20 @@ for (const place of ['Text', 'Cell', 'Header', 'Note'] as const) for (const chan
     } finally { page.client.destroy(); }
   }, TIMEOUT);
 
+for (const margins of [false, true])
+  test(`a picture put into a header stays when a letter beside a passage${margins ? ' and then the margins are' : ' is'} taken back after a save`, async () => {
+    const page = await openPage(documentBytes({ with: 'Passage' }));
+    try {
+      page.insert('Header', 1);
+      page.margins(2000);
+      page.engine.addUndoBoundary();
+      page.engine.insertText(page.at('Text'), 'x');
+      for (let count = 0; count < 2; count += 1) expect(await page.save()).toMatchObject({ header: [1] });
+      for (let undone = 0; undone < (margins ? 2 : 1); undone += 1) expect(page.engine.undo()).toBe(true);
+      for (let count = 0; count < 3; count += 1) expect(await page.save()).toMatchObject({ header: [1] });
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+
 test('every save holds a new picture whose id the save gives to a part it adds for comments', async () => {
   const page = await openPage(documentBytes({ with: 'Comment' }));
   try {
@@ -143,7 +157,7 @@ test('after a save that failed once its file was written, the next one shows the
     page.insert('Header', 2);
     expect(await page.save()).toMatchObject({ header: [2] });
     page.margins(2500);
-    const failing = spyOn(EditSession.prototype, 'written_paragraph_ids').mockImplementationOnce(() => { throw new Error('Injected failure'); });
+    const failing = spyOn(EditSession.prototype, 'written_paragraph_ids').mockImplementation(() => { throw new Error('Injected failure'); });
     await expect(page.save()).rejects.toThrow('Injected failure');
     failing.mockRestore();
     expect(page.engine.undo()).toBe(true);
