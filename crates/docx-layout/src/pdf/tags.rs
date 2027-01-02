@@ -142,7 +142,7 @@ impl CellPlace {
 }
 
 /// The table, row and column in the name of the clip of an outermost cell.
-fn cell_of_clip(id: &str) -> Option<(&str, u64, u64)> {
+pub(super) fn cell_of_clip(id: &str) -> Option<(&str, u64, u64)> {
     let (rest, column) = id.strip_prefix("clip-")?.rsplit_once("-c")?;
     let (table, row) = rest.rsplit_once("-r")?;
     Some((table, row.parse().ok()?, column.parse().ok()?))
@@ -242,6 +242,15 @@ impl Piece {
             content: Content::Cell,
             place: TextPlace::default(),
         })
+    }
+
+    /// Takes the text out of the piece, which leaves the cell it stands in.
+    pub(super) fn leave(&mut self) -> Option<LinkPart> {
+        self.ops = 0..0;
+        self.owner = None;
+        self.content = Content::Cell;
+        self.place = TextPlace::default();
+        self.link.take()
     }
 
     /// The cell of the outermost table that the piece stands in.

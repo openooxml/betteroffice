@@ -280,9 +280,7 @@ impl Painter<'_, '_> {
 
     fn text_clip(&mut self, slot: Option<&ClipRect>, visible: BoxPx) -> Result<BoxPx> {
         let Some(slot) = slot else { return Ok(visible) };
-        let x = optional(slot.x.as_ref(), 0.0)?;
-        let width = optional(slot.w.as_ref(), 0.0)?.max(0.0);
-        let frame = BoxPx::new(x, visible.y, width, visible.h)?.intersect(visible);
+        let frame = in_slot(slot, visible)?;
         self.ops.push(clip(frame.path()));
         Ok(frame)
     }
@@ -576,6 +574,24 @@ fn drop_soft_hyphens(clusters: Vec<Cluster>, run_text: String) -> (Vec<Cluster>,
         })
         .collect();
     (clusters, text)
+}
+
+/// What a horizontal slot leaves of what is visible.
+pub(super) fn in_slot(slot: &ClipRect, visible: BoxPx) -> Result<BoxPx> {
+    let x = optional(slot.x.as_ref(), 0.0)?;
+    let width = optional(slot.w.as_ref(), 0.0)?.max(0.0);
+    Ok(BoxPx::new(x, visible.y, width, visible.h)?.intersect(visible))
+}
+
+pub(super) fn has_letters(text: &str) -> bool {
+    blanks(text) < text.chars().count()
+}
+
+/// How many characters of it show nothing.
+pub(super) fn blanks(text: &str) -> usize {
+    let characters = text.chars();
+    let blanks = characters.filter(|one| one.is_whitespace() || is_default_ignorable(*one));
+    blanks.count()
 }
 
 fn dark_ink(color: &str, opacity: f32) -> bool {
