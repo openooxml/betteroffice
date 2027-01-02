@@ -25,4 +25,9 @@ hashbrown = "0.17"
 libm.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 libm.workspace = true
+
+[[bench]]
+name = "recalc"
+harness = false
