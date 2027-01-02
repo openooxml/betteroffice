@@ -773,22 +773,29 @@ fn a_boundary_inside_a_ligature_combining_mark_or_surrogate_pair_paints_all_the_
 #[test]
 fn pieces_of_right_to_left_text_stand_in_the_order_they_are_seen() {
     let fonts = fonts();
-    let run = |start: u32, end: u32, level: u8, style: &str| {
-        format!(r#"{{"start":{start},"end":{end},"bidiLevel":{level}{style}}}"#)
+    let run = |start, end, level| xlsx_render::TextRun {
+        start,
+        end,
+        bidi_level: Some(level),
+        ..Default::default()
     };
-    let red_run = |start, end, level| run(start, end, level, r##","color":"#ff0000""##);
     let width = |part: &str| measure(&fonts, "Calibri", false, part);
     for (align, x) in [("left", 10.0), ("right", 150.0)] {
         let whole = "ab אבג cd";
-        let with = [
-            run(0, 3, 0, ""),
-            run(3, 4, 1, ""),
-            red_run(4, 5, 1),
-            run(5, 6, 1, ""),
-            run(6, 9, 0, ""),
+        let mut painted = text(json!({ "text": whole, "x": x, "align": align }));
+        let DrawCmd::Text { runs, .. } = &mut painted else {
+            unreachable!()
+        };
+        *runs = vec![
+            run(0, 3, 0),
+            run(3, 4, 1),
+            xlsx_render::TextRun {
+                color: Some("#ff0000".into()),
+                ..run(4, 5, 1)
+            },
+            run(5, 6, 1),
+            run(6, 9, 0),
         ];
-        let with: Vec<&str> = with.iter().map(String::as_str).collect();
-        let painted = rich(json!({ "text": whole, "x": x, "align": align }), &with);
         let seen = [
             ("ab ", false),
             ("ג", false),

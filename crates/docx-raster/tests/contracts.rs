@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use docx_layout::display_list::{DisplayList, Primitive, build_display_list_json};
+use docx_layout::display_list::{DisplayList, Primitive, build_display_list_value_with_fonts};
 use docx_raster::{
     FontChains, GlyphCache, ImageCache, ImageMap, ImageScope, MAX_IMAGE_PIXELS,
     MAX_PAGE_IMAGE_PIXELS, RenderResources, render_page, render_page_cached, render_png,
@@ -2090,8 +2090,7 @@ fn a_thick_diagonal_border_stays_in_its_cell_on_every_page() {
             "options": {},
             "layout": { "pages": pages }
         });
-        let json = build_display_list_json(&input.to_string()).unwrap();
-        let scene: DisplayList = serde_json::from_str(&json).unwrap();
+        let scene = build_display_list_value_with_fonts(&input.to_string(), &fonts).unwrap();
         (0..scene.pages.len())
             .map(|page| {
                 let page = render_page(&scene, page, &resources).unwrap();

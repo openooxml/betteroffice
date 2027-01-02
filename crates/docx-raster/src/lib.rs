@@ -4316,11 +4316,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!((end.width, end.length), (2.0, 6.0));
-        let commands: Vec<ShapePathCommand> = serde_json::from_value(json!([
-            {"type": "move", "x": 0, "y": 0},
-            {"type": "line", "x": 10, "y": 0}
-        ]))
-        .unwrap();
+        let commands = [
+            ShapePathCommand::Move {
+                x: 0.into(),
+                y: 0.into(),
+            },
+            ShapePathCommand::Line {
+                x: 10.into(),
+                y: 0.into(),
+            },
+        ];
         let [start, next, previous, tip] = path_endpoints(&commands).unwrap().unwrap();
         assert_eq!((start, next), ((0.0, 0.0), (10.0, 0.0)));
         let (path, open) = line_end_path(&end, tip, previous, 2.0).unwrap();
@@ -4340,33 +4345,36 @@ mod tests {
 
     #[test]
     fn connector_line_ends_follow_the_first_and_last_nonzero_tangents() {
-        for (preset, commands, expected) in [
-            (
-                "bentConnector2",
-                json!([
-                    {"type": "move", "x": 0, "y": 0},
-                    {"type": "line", "x": 100, "y": 0},
-                    {"type": "line", "x": 100, "y": 0}
-                ]),
-                [(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)],
-            ),
-            (
-                "curvedConnector2",
-                json!([
-                    {"type": "move", "x": 0, "y": 0},
-                    {"type": "cubic", "cp1x": 50, "cp1y": 0, "cp2x": 100, "cp2y": 40,
-                        "x": 100, "y": 80}
-                ]),
-                [(0.0, 0.0), (50.0, 0.0), (100.0, 40.0), (100.0, 80.0)],
-            ),
-        ] {
-            let commands: Vec<ShapePathCommand> = serde_json::from_value(commands).unwrap();
-            assert_eq!(
-                path_endpoints(&commands).unwrap(),
-                Some(expected),
-                "{preset}"
-            );
-        }
+        let start = ShapePathCommand::Move {
+            x: 0.into(),
+            y: 0.into(),
+        };
+        let corner = ShapePathCommand::Line {
+            x: 100.into(),
+            y: 0.into(),
+        };
+        let bent = [start.clone(), corner.clone(), corner];
+        assert_eq!(
+            path_endpoints(&bent).unwrap(),
+            Some([(0.0, 0.0), (100.0, 0.0), (0.0, 0.0), (100.0, 0.0)]),
+            "bentConnector2"
+        );
+        let curved = [
+            start,
+            ShapePathCommand::Cubic {
+                cp1x: 50.into(),
+                cp1y: 0.into(),
+                cp2x: 100.into(),
+                cp2y: 40.into(),
+                x: 100.into(),
+                y: 80.into(),
+            },
+        ];
+        assert_eq!(
+            path_endpoints(&curved).unwrap(),
+            Some([(0.0, 0.0), (50.0, 0.0), (100.0, 40.0), (100.0, 80.0)]),
+            "curvedConnector2"
+        );
     }
 
     fn picture_scene(references: &[&str]) -> DisplayList {
