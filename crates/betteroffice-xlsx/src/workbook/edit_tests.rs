@@ -1997,3 +1997,55 @@ fn active_sheet_follows_remove_before_and_rename_batch() {
         SheetId(0),
     );
 }
+
+#[test]
+fn a_remote_edit_costs_the_same_while_other_updates_wait() {
+    let open = |client| Workbook::open_collaborative(&workbook_bytes(), client).unwrap();
+    let edit = |workbook: &mut Workbook, at: &str, input: &str| {
+        let before = workbook.encode_state_vector_v1();
+        workbook
+            .edit_cell(SheetId(0), r(at), input, options())
+            .unwrap();
+        workbook.encode_diff_v1(&before).unwrap()
+    };
+    let (mut early, mut other, mut receiver) = (open(11), open(12), open(13));
+    let mut tries = |update: &[u8], applies: bool| {
+        let before = local_hydrations();
+        let result = receiver.apply_update_v1(update, options()).unwrap();
+        assert_eq!(result.applied, applies);
+        local_hydrations() - before
+    };
+    let missing = edit(&mut early, "H9", "0");
+    let alone = tries(&edit(&mut other, "H10", "1"), true);
+    for input in 1..=30 {
+        tries(&edit(&mut early, "H9", &input.to_string()), false);
+    }
+    assert_eq!(tries(&edit(&mut other, "H10", "2"), true), alone);
+    assert_eq!(tries(&missing, true), 2 * alone);
+    assert!(receiver.pending_remote_updates.is_empty());
+    assert_eq!(receiver.cell(SheetId(0), r("H9")).unwrap().input, "30");
+
+    let mut early = open(14);
+    let edits: Vec<_> = (0..9)
+        .map(|input| edit(&mut early, "H11", &input.to_string()))
+        .collect();
+    let mut later = open(15);
+    for update in &edits {
+        later.apply_update_v1(update, options()).unwrap();
+    }
+    let follows = edit(&mut later, "H11", "last");
+    let mut receiver = open(16);
+    assert!(
+        !receiver
+            .apply_update_v1(&follows, options())
+            .unwrap()
+            .applied
+    );
+    for (index, update) in edits.iter().enumerate() {
+        let before = local_hydrations();
+        assert!(receiver.apply_update_v1(update, options()).unwrap().applied);
+        let is_last = usize::from(index == edits.len() - 1);
+        assert_eq!(local_hydrations() - before, alone * (1 + is_last));
+    }
+    assert_eq!(receiver.cell(SheetId(0), r("H11")).unwrap().input, "last");
+}
