@@ -1,5 +1,85 @@
 # @betteroffice/python-xlsx
 
+## 0.6.0
+
+### Minor Changes
+
+- 1f39e6f: PDFs of presentations and workbooks and PNGs of sheets include photos of 48 megapixels and more; PNGs and PDFs of documents and PNGs of slides include progressive 48-megapixel photos. Sheet PNGs report pictures left out: `onDiagnostic`, `skipped_images`. **Breaking:** Rust's workbook `RenderedPng` gains a field.
+- d98a5b6: Adds built-in `Workbook.export_pdf()` with sheet selection by name or index and hidden sheets skipped by default. It returns a `PdfExport` with bytes, page locations and `PdfWarning` entries.
+- e8aaf2d: `apply_ops` inserts, moves, resizes and removes pictures on a sheet: `AddPictureOp`, `SetPictureAnchorOp` and `RemovePictureOp`.
+- e0f7bab: **New:** Copy and paste inside a workbook keeps formats and merged cells. The new `applyEdits` step `copyRange` copies a range, also to another sheet; `expect.sourceInputs` states what its source must still show. **Breaking:** `expect.cells` is optional, and Rust's `StepGuard` gains `source_inputs`.
+- 402deef: **New:** Add, change and remove data validation with `addDataValidation` and `removeDataValidation`: lists, number, date, time and text length limits, custom formulas and messages. `dataValidations` and `readDataValidations` list a sheet's rules.
+- 833a9fd: Worksheets show text boxes, shapes, lines, equations, check boxes, option buttons, box and whisker charts and pictures placed in cells. `SheetPicture` in `xlsx-model` now holds a `PictureContent`; `media()` returns the image part.
+- bb12cd0: **New:** The async `XlsxEditor` accepts `formulaLocale` to type and show formulas in another language, starting with Dutch (`nl`); files keep English. `localizeFormula` and `delocalizeFormula` (Rust, Python: `localize_formula`, `delocalize_formula`) translate formulas. **Breaking:** Rust's `FormatConventions` gains `formula_locale`.
+- 4ccbf86: **Breaking:** `betteroffice-xlsx-parse`, `betteroffice-xlsx` and the crates that use them build for 64-bit x86, 64-bit ARM and WebAssembly with SIMD only. On another processor the build stops and says so, also when `pip` builds `betteroffice-xlsx` itself because no wheel fits.
+- f0f3c58: Rows inserted into a table take the formulas of its columns when the rows around them hold the same one.
+
+### Patch Changes
+
+- 1c01768: Automatic x axes of scatter charts start at zero as in Office. In workbooks and presentations, scatter charts whose x values are text draw their points, and a chart title without text shows the name of the only series, at Office's larger title size.
+- a3414dd: Line, scatter, radar and area charts of a workbook show an empty cell the way the file says: as a gap, joined over, or as zero; a line passes over `#N/A`. **Breaking:** Rust's `ChartSpace`, `ChartSeries`, `PlotChart` and `PlotSeries` gain fields.
+- 3bfc577: Pie slices, doughnut slices and bubbles now honor hidden and solid outlines, including point overrides, and stay hollow where they have no fill. Rust callers constructing `ChartPoint` or `PlotPoint` can set the new `line` field to `None` to inherit the series outline.
+- 1669ff7: Printed Excel pages and PDF exports give columns without a width of their own the default width that the sheet sets in `baseColWidth`.
+- c4a3dac: PNG and PDF exports in Rust, Python and Node draw 'Segoe UI', 'Segoe UI Light', 'Segoe UI Semilight' and 'Segoe UI Semibold' each in its own weight when one workbook uses several of them.
+- 3edf15b: Find and replace in a workbook finds a Greek word in capitals and in small letters also where it ends in sigma.
+- 4f1f613: Each package brings the licence notice of Hyperfly, a library its engine is built with.
+- 4cb7e36: `OR`, `AND` and `XOR` check every value of a list, as in `OR(A1={"x","y"})` and `OR(ISNUMBER(SEARCH({"north","south"},A1)))`; `INDEX` picks from a list inside any call. `SEARCH`, `LOWER`, `PROPER`, `TEXTBEFORE`, `TEXTAFTER` and `TEXTSPLIT` treat a Greek sigma as Excel does.
+- a555faa: PNGs of documents, slides and sheets show pages with many photos of 12 megapixels, and in documents and slides photos of 108 and 200 megapixels.
+- f445bc5: Arabic and Persian text in PDF exports can now be copied and searched in its reading order in Chrome and other viewers.
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- aa9a613: Excel workbooks whose main part has another name open, also beside a workbook that nothing links. An edited workbook is saved with the names Excel uses.
+- 7313eed: `AGGREGATE` calculates functions 18 and 19, `PERCENTILE.EXC` and `QUARTILE.EXC`. They gave `#VALUE!` before. A missing or surplus argument of functions 14 to 19 is `#VALUE!` with every option, and so is an error as the percentile or quartile.
+- 888eff1: `PRICE`, `YIELD`, `DURATION`, `MDURATION`, `ODDLPRICE` and `ODDLYIELD` give Excel's values on the actual/360 and actual/365 day counts (basis 2 and 3). `PRICE` takes simple interest when one coupon is left, as Excel does.
+- 5062bbb: Editing a sheet with a color scale over many rows is faster.
+- df92864: A chart follows its cells after one between two others was cleared. Before, it kept the values stored in the file.
+- 7bf0145: `=`, `<>`, `<`, `<=`, `>` and `>=` compare two numbers at fifteen significant digits, as Excel does: `=0.1*3=0.3` is `TRUE`.
+- 1c0f1c3: Conditions in `COUNTIF`, `SUMIF` and their relatives find the cells Excel finds: `TRUE` is not 1, `">0"` counts numbers only, `""` also finds an empty text from a formula, and dates such as `">=7/31/2023"` are read.
+- 0f21817: `COUNTIF`, `SUMIF`, the `...IFS` and the database functions read Dutch conditions such as `">0,5"`, `"WAAR"` and `">31-7-2023"` in workbooks saved by a Dutch Excel, and with `formulaLocale="nl"`.
+- 875cda3: `HOUR`, `TEXT` and other functions read the time of a date written as text, such as `7/18/2011 7:45`; `TIME` takes whole parts, a time below 0 is `#NUM!`, and `DATEDIF` with `"yd"` counts as Excel does.
+- 888eff1: `DDB`, and `VDB` from the start of a period on, give the last digits Excel stores: `=VDB(24000,3000,10,1,2)` is 3840.
+- f5c9292: As soon as a filter is on, that of the sheet or of a table, totals such as `SUBTOTAL(9,Sales[Amount])` leave out every hidden row of the sheet, as in Excel. In Rust `Table` says whether it is filtered.
+- 0f324ec: `FORMULATEXT` shows a formula as you type it, without the prefixes a file stores, and `MONTH("January"&0)` is 1, as in Excel.
+- 1c0f1c3: `GCD` and `LCM` read numbers and dates written as text in cells, and `LCM(4,E1)` with a blank E1 is 4, as in Excel.
+- 295cfb6: People can work together in a workbook with hundreds of thousands of filled cells.
+- 888eff1: `DB` gives the last digits Excel stores.
+- 78b2fed: A formula whose range begins or ends in a name of its own `LET` or `LAMBDA`, such as `=LET(last,B2,SUM(A1:last))`, is read when it is typed.
+- b25fd0a: Text boxes linked to a cell and pictures of a range follow their cells when rows and columns are inserted or deleted and when a sheet is renamed. A link whose cells are deleted becomes `#REF!`.
+- 5520a20: Rows and columns can be inserted and deleted, and cells moved, in a workbook whose formulas read another workbook without quotes, such as `[1]Budget!A1`. The link stays as it is written.
+- cdcdb36: Bold text in a sheet has its full weight in PNG and PDF exports at every size, also where its font has no bold face.
+- 158dad4: Markdown exports of a workbook show a line break inside a cell as `<br>`, like those of Word and PowerPoint, instead of a space, except at the end of a cell.
+- e50eaba: Handing over a workbook's state is refused when inserted or deleted rows or columns have moved or resized a table a formula calculates with: save the file and share that. In Rust, use `try_encode_state_as_update_v1`, which returns this error; `encode_state_as_update_v1` panics.
+- cea1f7f: A text that spells a fraction or a time too large for a number is no number in a formula: it gives `#VALUE!`.
+- 39363ef: `(-8)^(1/3)` and `POWER(-8,1/3)` are -2, `HYPGEOM.DIST` answers for a number of successes that cannot occur, and `TEXT(-0.001,"0.00")` is `0.00`, as in Excel.
+- 1c0f1c3: An argument left out of `AVERAGE`, `MIN`, `COUNT`, `MEDIAN`, `STDEV` and similar functions counts as 0, as in Excel: `AVERAGE(1,)` is 0.5.
+- 47d0c73: Large workbooks open faster, because the cells of a sheet are read only once.
+- 491563e: Large workbooks open faster, most of all when a sheet has a filter.
+- 02d9f6c: Workbooks open faster, because ordinary rows of a sheet are read in a quicker way.
+- d2a6ee7: Large workbooks with conditional formatting or a filter open faster.
+- e9de1cc: Large workbooks without conditional formatting open faster.
+- 49a4f74: Formulas read a text with many percent signs, such as `5%%`, in one pass. The results stay the same.
+- 703a3d0: A JPEG photo inserted through the engine stands upright in the sheet and in the saved file, as the camera noted it. A width or height given for it is that of the upright photo. A lying box given for a standing photo is exchanged.
+- 2a3c42e: After undo, or when a workbook is recovered, cells show the pictures they had, and the saved file holds the pictures the screen shows. Undo also brings back formatting inside a cell's text.
+- 030525c: In a workbook that is not shared, a cell that holds a picture keeps it in the saved file when the cell is formatted.
+- 2a3c42e: A cut, a move by program and a sort of the agents leave cells with a picture where they are and say so. `CellEdit.isPicture` tells which cells hold one.
+- eda1ecc: A workbook whose structure is locked keeps its sheets: adding, deleting, moving and renaming them is refused with a message, for people and for programs. An agent's `applyEdits` batch can write through the lock with `protectedSheets: "allow"`.
+- aa135ba: PNG and PDF exports of worksheets set Hebrew and Arabic words in reading order, also inside an English cell and beside numbers.
+- a22cb9d: Cells that begin with Hebrew or Arabic stand at the right and read from right to left, on the sheet and in PNG and PDF, and a cell's reading order is followed. The display list names what a cell sets itself: `readingOrder`, `explicitAlign`.
+- 413fd7b: Pictures that are mirrored or turned by 90, 180 or 270 degrees can be resized in a sheet.
+- 914fe48: Rows and columns can be inserted and deleted above a picture or shape set to "Don't move or size with cells". It stays on its cells, as a chart with that setting does.
+- ca47de2: Rows and columns can be inserted and deleted on a sheet with form controls such as check boxes, buttons, drop-downs, lists and scroll bars. The controls move with their cells, and their linked cells and lists follow.
+- dcabfa7: A conditional format or a data validation on several areas reads its formula from the top left corner around all of them, in whatever order the file lists the areas.
+- 15e96b9: Saving an edited workbook is faster, above all with many rows.
+- c178184: Freezing fewer rows or columns than before, or none, no longer leaves selections of panes that are gone in the saved file. Excel reported such a file as damaged.
+- d810ce1: Cells with Hebrew or Arabic text show the bold, colored and resized words in it, on the screen, in PNG and in PDF. A text run of the display list carries the level of its writing direction in `bidiLevel`.
+- e50eaba: Tables follow rows and columns inserted or deleted around them, and rows changed inside them. An edit that would add or remove a table column, its header or its last row is refused with a message.
+- 625c4c3: Pictures that were turned or mirrored in Excel are drawn that way, in the editor and in PNG and PDF exports. In Rust, `PictureContent::Image` and `DrawCmd::Image` have a `turn`.
+- ceb1978: An error typed or pasted into a cell, such as `#N/A` or `#REF!`, is that error and no longer a text. An apostrophe in front keeps it a text.
+- 58dddbc: Undo and redo now restore values and formulas even when an array formula has filled their cells in the meantime.
+- 402e049: Updates of a shared workbook that arrive before an earlier one are taken in together once it has come.
+- 1c0f1c3: `INT`, `TRUNC`, `ROUNDDOWN` and `ROUNDUP` take a calculated number at fifteen digits before they cut it, as Excel does. The minutes from 7:45 to 8:34, `INT((B1-A1)*1440)`, are 49.
+- 1c0f1c3: `WORKDAY` from a Saturday or Sunday ends on a working day, also after whole weeks, and `WORKDAY` and `NETWORKDAYS` read holidays written as text.
+- 39363ef: `VLOOKUP`, `HLOOKUP` and `XMATCH` search a table written as a list in braces, as in `VLOOKUP(2,{1,"a";2,"b"},2,FALSE)`.
+
 ## 0.5.1
 
 ### Patch Changes

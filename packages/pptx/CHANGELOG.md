@@ -1,5 +1,78 @@
 # @betteroffice/pptx
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- ee8af4a: In the default DOCX, XLSX and PPTX editors, `onError` tells an app when the engine could not be loaded in the worker: the error has the `reason` `engine-load-failed`.
+- 30a55ea: The browser engines now use SIMD instructions. The editors need Safari 16.4, Chrome or Edge 101, Firefox 125 or newer, and in an older browser they say so.
+- 1481092: **New:** `groupShapes` and `ungroupShapes` (Python `group_shapes` and `ungroup_shapes`) group shapes on a PowerPoint slide and take a group apart again, without moving anything. Edit batches and proposals accept both, in decks that are not shared.
+- 431c8be: **New:** `setSlideHidden` and Python `set_slide_hidden` leave a slide out of the slide show or put it back in, outside shared sessions. Batches and proposals accept it; an agent's review says `hidden` or `shown`. The slide show passes over hidden slides.
+- 7e97b08: **New:** `addTable` and Python `add_table` insert a table on a PowerPoint slide from a `TableDraft` with rows, columns, position, size and optional cell texts, in the deck's default table style. Edit batches and proposals accept it too. It works outside shared sessions.
+- 1f49caa: **New:** `setParagraphBullet` and Python `set_paragraph_bullet` number or bullet paragraphs in a presentation, or remove their marker. A list can start at any number.
+- 10172f9: **New:** `setSlideSize` and Python `set_slide_size` change the width and height of every slide, such as 4:3 or A4. Edit batches accept it too, with the new target `deck`. Shapes keep their position and size. It works outside shared sessions.
+- ad9feda: **New:** `setSlideTransition` and Python `set_slide_transition` set or remove the cut, fade, push, wipe or split transition of one or more slides, with its duration and advance timing. Edit batches and proposals accept it too. It works outside shared sessions.
+
+### Patch Changes
+
+- 1c01768: Automatic x axes of scatter charts start at zero as in Office. In workbooks and presentations, scatter charts whose x values are text draw their points, and a chart title without text shows the name of the only series, at Office's larger title size.
+- 3bfc577: Pie slices, doughnut slices and bubbles now honor hidden and solid outlines, including point overrides, and stay hollow where they have no fill. Rust callers constructing `ChartPoint` or `PlotPoint` can set the new `line` field to `None` to inherit the series outline.
+- 4f1f613: Each package brings the licence notice of Hyperfly, a library its engine is built with.
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- c958606: Adding text boxes, shapes, lines, pictures and tables, and changing table rows and columns reach the presentation engine in a compact binary form instead of JSON. Arguments are held to their types: a wrong one is named with what it has to be.
+- 7cf4a38: Bullets and list numbers no longer overlap the first word when a slide leaves too little room for them. The first line wraps with the marker in place.
+- a669330: Edited presentations whose parts begin with a byte order mark are saved with every other byte in place, and presentations that use another prefix than `r` for their relationships open.
+- 1ce3fe7: At a line break inside a paragraph, End, Home and a click put the caret on the line it is shown on. Two line breaks in a row, or one in an empty paragraph, show every line they open.
+- 6e2b8ce: Tab and Shift+Tab into a table cell select all of its text when a slide number in it is shown with more digits than the file holds.
+- 10c7360: Typing in a long presentation is faster while an app listens with `onChange`: the worker sends only the slides that changed.
+- 91b033f: In presentations, a click into text right behind an undo or a colleague's change places the caret there, and what is typed next goes in.
+- 4df2c1c: When several people edit a presentation, the changes of a colleague arrive faster, most of all in decks with many pictures.
+- 18a44c2: A click on a bullet or number in slide text with columns puts the cursor into its own line, no longer into the column beside it.
+- b6228a2: A new comment in a presentation shows its own author when the file is opened again, also where the file still lists the authors of deleted comments.
+- 109eae9: Comments and replies added to a presentation after it was saved and opened again are all kept, each with its own ID, in a shared presentation too.
+- 278e866: The deck a presentation shows, one of its slides and what changed in it since the last edit come from the presentation engine in a compact binary form instead of JSON.
+- 14182fe: A new colour for outlined text, a new bullet in place of a picture and the first slide of an empty presentation are saved in the order of the file format.
+- 7d7c8d1: Typing and quickly pressing End in a large presentation no longer stops editing when the text has a slide number that shows more digits than the file holds.
+- 83facca: Text in front of the caret keeps its language, highlight, outline and shadow in the saved presentation when you press Enter.
+- e55a63f: The full PowerPoint engine for the browser is a smaller download.
+- 5a22296: Where a pointer hits a slide and which fonts a slide needs now reach the editor from the presentation engine in a compact binary form instead of JSON.
+- 51c6d8d: Pasting many lines at the cursor in a slide is fast and no longer ends the editing session. Enter no longer gets slower with the number of slides.
+- 278e866: The deck with the keys of its slides' layouts comes from the presentation engine in a compact binary form instead of JSON.
+- 0eaa415: Typing in a long presentation is faster.
+- 7b522eb: A text size given to a line break inside a paragraph is kept in the saved PowerPoint file, so the line below it stays in its place.
+- 416b201: Lines on a slide keep their own indent, line spacing and bullet on screen when a line is added, removed or moved above them. List markers and alignments that were turned off no longer come back on the slide.
+- d212010: A saved presentation keeps the links in front of the caret when a line is split with Enter.
+- e237806: A bullet on a slide written with several characters draws only the first, as in PowerPoint.
+- f185fbd: A bullet or list number takes the characters its own font lacks from a font that has them, in PNG and PDF exports of slides and in the editor.
+- 8e438f2: Messages of the presentation engine are read and written by code prepared ahead of time, so none of it is made when a presentation opens.
+- 6f9321f: Presentations with very deeply nested groups can be inspected in the browser.
+- 8e438f2: Typing into a presentation asks the presentation engine one question fewer for each letter, and the formatting of the texts on the first slide is asked for right behind the opening.
+- 278e866: Single stories, comments and checks of table edits come from the presentation engine in a compact binary form instead of JSON, and the places of carets and selections as plain values.
+- 8f93d9a: Slides with Arabic, Hebrew, Thai and other text with marks are drawn as in PowerPoint in PDF and PNG exports. In lines that mix writing directions, the editor places words, numbers, brackets and spaces as PowerPoint does.
+- 788d2d4: A PowerPoint presentation is recovered in seconds after the editor stopped, also after long typing: its changes are applied in one step.
+- f85cb8f: The PowerPoint editor saves a long presentation faster from the second time on.
+- c0cd118: Selecting, moving and resizing a shape or picture is faster in long presentations.
+- c1a4744: In shared presentations, a selection keeps to the letters that were selected: what someone else types right beside it is neither deleted, replaced nor formatted with it.
+- c958606: Moving, resizing, restyling, reordering, grouping and removing shapes reach the presentation engine in a compact binary form instead of JSON. A call with a wrong argument, such as a fraction for a position, names the argument and what it has to be.
+- 41d1f4d: A shared presentation in which an undo in an earlier version left a shape without position or size opens again, with the shape where it was. Everybody in it needs this version.
+- c958606: Adding, moving and removing slides, changing slide notes, size, visibility, layouts and transitions, and working with comments reach the presentation engine in a compact binary form instead of JSON. A call with a wrong argument names the argument and what it has to be.
+- acad3cc: A link to a slide goes to that slide again, not to a copy of it that stands before it.
+- 4230c18: In browsers, drawn slides reach the editor from the presentation engine in a compact binary form instead of JSON. A number of such a slide that is not finite is 0.
+- 47d771d: The WebAssembly of the PowerPoint editor is smaller.
+- 18313ed: PowerPoint tables show the background of their table style behind the cells. **Breaking:** in Rust, `TableStyle` gains the field `table_bg`; struct literals set it.
+- cb2008c: Typing, deleting, formatting, bullets, alignment and whole paragraphs reach the presentation engine in a compact binary form instead of JSON. A call with a wrong argument, such as a fraction for a position, names the argument and what it has to be.
+- 0c9f8c6: A paste that would give a text on a slide more than 20,000 paragraphs is refused, and the editing session goes on.
+- d1f7df7: In shared presentations, what someone else types between a selection and a program's text beside it is neither deleted nor replaced with it. When they write right behind a selection and then delete it, a letter typed into it goes to one place.
+- 1117e5c: After an edit the engine reads a slide once, and a slide without changes is handed over again without being read.
+- 278e866: Undo, redo and the updates of other people in a presentation answer with the deck in a compact binary form instead of JSON.
+- 8f694ba: Undo and redo in PowerPoint are faster in long presentations: they look up the fonts of the slides they changed.
+- f5ad084: In the viewer, slides reach the page as the presentation engine wrote them. Serve the page and its worker from the same version of the package.
+- ee85d75: An edit placed between the two halves of an emoji takes the whole emoji, as in the Word editor.
+- Updated dependencies [d4cd98a]
+- Updated dependencies [4ccbf86]
+  - @betteroffice/fonts@0.7.0
+
 ## 0.8.1
 
 ### Patch Changes

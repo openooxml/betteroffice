@@ -1,5 +1,160 @@
 # @betteroffice/docx-native
 
+## 0.9.0
+
+### Minor Changes
+
+- a2fe4a4: `compareDocx` and `compare_docx` now list the fonts of both files in the redline by default.
+- d9fd3e1: `compareDocx` and `compare_docx` now track whole body paragraphs by default. Paragraph moves and replacements appear as deletions and insertions in `changes`.
+- c96829b: **New:** The `insertEquation` command puts an Office Math (OMML) equation at the caret or in place of the selection, inline or as a display equation. OMML that is not valid is refused. **Breaking:** `LocaleStrings` gains the required key `commands.insertEquation`.
+- dd85edc: **Breaking:** Writes into the locked contents of a content control are refused with `locked-target` (`EditError` in Python, `PROTECTED_CONTENT` for agents). Formatting a larger selection changes its open text and counts the locked paragraphs in `keptUnchanged`.
+- 0d28c39: **Breaking:** Calls that change a table in a content control with locked contents return an error, and Tab in its last cell adds no row.
+- 1ccd113: Alignment, style, lists, indents and line spacing reach table cells and content controls in a selection.
+- fedcf35: PDFs of Word documents have working cross-references and contents entries, and headings as bookmarks. PDFs made in Node name the document's language.
+- e181b5d: PDFs of Word documents carry their structure: headings, paragraphs, tables, pictures with their descriptions and links, in reading order. `tagged: false` (`tagged=False` in Python) leaves this out. The warning `alt_text_missing` names the page of each picture without alternative text.
+- 20fff4e: **New:** The `insertShape` command puts a shape, line or text box in a Word document. `setShape` changes the size, position, wrapping, fill and outline of an existing one, and `readShape` on the editor ref reads them. New shapes work in shared documents too.
+- ccd7915: While tracking changes, the DOCX editor can now delete a table as a suggestion that marks every row as deleted.
+- b3d669e: "Auto-fit to contents" in the table menu now fits the columns of the current table to what its cells hold, within the text width, and saves automatic table and cell widths.
+- 278199b: **New:** `setTableHeaderRows` and the `toggleHeaderRow` table action repeat a table's first rows at the top of every page it runs onto. Both editors enable the menu item that was greyed out before. Table commands of the worker-based editor respect content controls that lock their contents.
+- 79d50c5: Table rows take an exact, minimum or automatic height and can stay on one page, and columns take a width in Table Properties. Rows and columns can also be made equal. `tableAction` adds `rowCantSplit`, `columnWidth` and `distributeRows`. **Breaking:** `LocaleStrings` gains seven required keys.
+- d1be6dc: The table menu sorts rows by the current column, and a dialog by up to three columns as text, numbers or dates (`tableAction` types `sortTable` and `openTableSort`). **Breaking:** `LocaleStrings` gains required keys for the menu, the dialog and refused sorts.
+- 7928d55: **Breaking:** A deletion over a content control that is locked against deletion is refused whole with `locked-target`, as in Word, at every depth and for table rows, columns and tables. The text around it is kept.
+
+### Patch Changes
+
+- 1c01768: Automatic x axes of scatter charts start at zero as in Office. In workbooks and presentations, scatter charts whose x values are text draw their points, and a chart title without text shows the name of the only series, at Office's larger title size.
+- 3bfc577: Pie slices, doughnut slices and bubbles now honor hidden and solid outlines, including point overrides, and stay hollow where they have no fill. Rust callers constructing `ChartPoint` or `PlotPoint` can set the new `line` field to `None` to inherit the series outline.
+- 6089395: A page number, reference or link that holds a tracked change keeps it in its field when somebody types in the same line.
+- 5a77a37: Text that a colleague types right behind a word you have selected stays when you delete, replace or format the selection.
+- c39dade: EndNote citations keep their data when a table of contents begins in their line.
+- f03ce76: EndNote citations in DOCX paragraphs you do not edit now keep their data when you save, also after you accept or reject a change. The save report names `w:fldData` too.
+- b1409bd: EndNote citations keep their data in lines you edit, split, join or accept changes in, also beside citations that read the same.
+- 829de23: EndNote citations keep their data in lines you edit in a shared document, also when somebody who joined it saves.
+- 3425875: Multi-column DOCX sections now fill columns in order on the last page. A continuous section break still balances the columns above it when the section fits on one page.
+- afecfac: A comment, a bookmark or a picture in a content control that holds text alone, such as the title of a cover page, is saved around the control, and so is a link on all of its text.
+- 1533958: A comment that starts or ends between two paragraphs keeps its place when a table is edited: a cell shaded, merged or split, a row or column resized, added or deleted, or a table in or behind the comment deleted.
+- d4cd98a: When a font is missing, DOCX layout and rendering use the alternate names in the document's font table, then Calibri or Cambria for condensed faces. Supplied faces and metric-compatible stand-ins stay, and Aptos Narrow uses a supplied Calibri.
+- e94e939: A table of contents stays one list in the saved file when somebody adds a line above its first entry or a table inside it, so Word updates it in place.
+- d3b39bd: A cross-reference, caption number or page number inserted with Track Changes stays a field when the insertion is accepted, and in most cases when words beside it or letters of it are deleted.
+- 907e120: Accepting or rejecting a suggestion in a DOCX line with a field, and typing in a line with a comment, no longer rewrites the rest of the text: other lines keep hidden data such as smart tags.
+- aad29c6: The DOCX editing engine for browsers is smaller.
+- f1b3255: The DOCX engine files for browsers, for editing and for reading, are smaller.
+- 495d718: The browser engine of the Word editor and the module that reads documents are each 0.9 MB smaller to unpack and at least 0.2 MB smaller as a compressed download.
+- 81fea7f: In a Word document that everybody may edit, joining a line with the last line of a section keeps the section's page size, margins, headers and page numbers. When you work alone, Enter in that line of text keeps one section break, at its end.
+- d16a1c3: Different odd and even pages are saved in the document's settings, where Word reads them, instead of inside a section.
+- a2aa83b: DOCX exports to PNG and PDF now show Word text watermarks on the pages where their headers apply.
+- 7779ceb: The card of a tracked field shows exactly what the field shows, also with hidden text, content controls and thousands of fields inside it.
+- 65f6560: When you type in a line of a shared document, the saved file keeps more of the links and fields inside its tracked changes.
+- b5724b9: A passage that only some people may edit keeps the words typed inside its line when a column is added to a table, and an untouched one stays when a table is edited beside a comment that ends between two paragraphs.
+- d1e3220: A first-line or hanging indent you set is saved in a line that has an open formatting suggestion or a list turned off.
+- efe24c2: In Word tables, turned text no longer widens an automatic column by its length, also after "Auto-fit to contents". A table inside a turned cell is fitted along the height of its row.
+- ca470d6: Opening a large DOCX document usually needs less memory for a moment: the header is put in front of the finished page data in the same buffer where there is room.
+- e786f9c: Scrolling a long Word document is faster in the browser.
+- 96c7619: Adding an item to a repeating section with a group of shapes gives the copied group a drawing number of its own when the document is saved, so both groups keep their texts when the file is changed again.
+- 9e44c3f: A group of shapes keeps its texts when one of its text boxes holds only a content control, only a table or nothing, and a change such as a new table column writes the text of the document anew.
+- a2aa83b: Only the visible watermarks of DOCX headers are painted: hidden ones stay hidden, and WordArt in a letterhead is not taken for a watermark.
+- 2bdbce0: Equations, fields and words in tracked changes stay beside the words of a line joined to another one. A table of contents put in with Track Changes on stays one when somebody else's word in its first or last entry is accepted.
+- 0ce845f: Saving a Word document keeps a plain text box that was not edited as the file had it, with the copy for older apps, also beside comments, footnotes, suggestions or nested tables. A repeated text box gets its own drawing number.
+- 2bda57c: A pasted table with tracked cells is drawn with its marks. **Breaking:** In `betteroffice-docx-layout`, revision marks, `modern_effects`, `inline_sdt_widget` and `leader_glyphs` are structs, the marks, widgets and leaders refuse malformed input, and `SdtGroup::properties` is gone.
+- 54f9a22: When you delete a line with an EndNote citation, the save checks whose data belongs to a citation in the line beside it that reads the same.
+- 94cf25c: The end of a line right before a suggested table or content control stays in place when you type, paste or press Delete over it from within the line, and text typed over a suggested table goes to the line behind it.
+- eef3b27: Adding a line break or a picture to a contents entry, or formatting a line with a page number, leaves the other lines of the file as they were. Typing into text just formatted keeps smart tags and bookmarks in its line.
+- 421d182: What a style gives a paragraph stays with the style when the file is saved: spacing, alignment, borders, shading and more, everything but its indents, also in lists, table cells and content controls. Change the style, and the paragraph follows.
+- 84f1c7a: In left-to-right DOCX paragraphs, list numbers that follow Hebrew or Arabic letters now appear to their right, as in Word.
+- cf9636f: In a protected document, the words beside a passage that everyone may edit stay locked when you type, delete, format or break a line there and save it, and the passage keeps all of its own words.
+- 801db99: Tracked rows of a table that stands alone in a content control now appear in the list of changes with every other change of the document. Accept all takes them with the text in their cells, and the worker-based editor goes to the row.
+- 41f1a6a: What a tracked change holds beside its text stays in the file of a shared document however many lines are typed or pasted into it.
+- c7fb6d4: A comment that ends in a table cell under a merged one keeps its place and its length when its first line is edited.
+- e64615e: `compareDocx` runs on the calling thread in the native engine, so the engine's memory limit covers it.
+- cea5a3e: Repeated saves of Word documents take less work.
+- f7afca3: A table column now makes room for a fixed-width table inside one of its cells, and an inner table wider than its cell narrows to fit.
+- 511cd1b: A new web link on suggested text or in the result of a field in a DOCX file keeps its address when the document is saved.
+- eb406ec: The number of a footnote or endnote keeps its style and other formatting in the file when its line or the whole text is written anew, as after a picture is put in.
+- ab205d5: The DOCX browser engine is smaller, and the error text for an unreadable layout value now reads like the one for the same mistake in JSON.
+- 7cd9dac: The browser engine of the Word editor is 190 KB smaller to unpack and 45 KB smaller as a compressed download.
+- 43fcb87: Accepting or rejecting a change with a linked or nested field keeps the smart tags of the other lines in more documents, also where the last line holds a page break.
+- 2f7a0a6: A footnote or endnote with a mark of its own, such as a star, has no number beside it in the file when its line or the whole text is written anew.
+- eee9272: Diagonal lines in DOCX table cells are now painted, and saving keeps them when the borders or shading of the cell change. **Breaking:** `CellBorders` in `betteroffice-docx-layout` gains two public fields.
+- 92c21ed: Paragraphs that set contextual spacing or leave out line numbers are written with their settings in the order of the Word file format.
+- 5246b05: In a protected document, a passage that everyone may edit keeps its first and last word when a line is split in two with Enter.
+- f371e0f: In a protected document, a passage that everyone may edit stays in its place when its line also holds an emoji, ruby text or a control in a link, or an emoji or ruby text in a tracked change.
+- ddc5c8c: In a protected document, a passage that everyone may edit keeps its place beside an equation in a tracked change also in a table cell, header or footnote where lines were added.
+- 534ff6d: Passages that only some people may edit now stay in a table with merged cells when a row of a table inside it is deleted.
+- 629a13b: In protected documents, the passages that may be edited keep their place when lines are joined.
+- 8b3289d: In a protected document, the words beside a passage that everyone may edit stay locked when you edit a line that also holds an equation, a field or a link in a tracked change.
+- 585431c: Word PDF exports now embed only the glyphs they use from supported CID-keyed CFF fonts by default. This reduces file sizes for documents with Chinese, Japanese or Korean text.
+- 1bb3ff5: After a picture is put or text is pasted into selected table cells, Backspace and Delete act at the caret, as after typed text.
+- 5ecb013: A picture watermark stays in the saved file, as Word drew it, when you edit its line of the header.
+- a8809b2: Typing beside pictures in a Word document does less work after every letter.
+- 0bb3194: `applyRawOps` keeps an emoji whole: a place between its two halves moves behind it, and a range takes all of it.
+- 338ef1f: In a document that several people edit at once, a table, a page break or a content control always stands in front of the text of its line.
+- ad0003d: The page number or date of a last line you rejected stays out of the saved file when you press Enter in that line afterwards.
+- b84fbf6: When you reject a suggested last line in a shared document, or accept its deletion, the saved file leaves out the page number or date in it as well.
+- 21a2ebd: When a DOCX line with a page number, a date or a cross-reference is removed, by a decision or by deleting it, more saves take out just that line and leave the section ends, bookmarks and comments of the others as they are.
+- 1c5da93: "Replace All" in the DOCX editor replaces up to 10,000 matches at once, as one undo step, and goes through tracked changes as Word does. The dialog counts the matches in locked text, which stay as they are. **Breaking:** `LocaleStrings` gains one required key.
+- 81dfced: A reply to a comment keeps its place in the text of the saved Word file when its line was edited before the same save.
+- 225a12c: Inside DOCX fields, page numbers and dates now keep their digits in reading order. Numbers also appear on the correct side of Hebrew and Arabic text within the same field.
+- ca482ce: Native saves now accept a plain text change in one paragraph before the comments or in the paragraph that ends a section, whose break stays, and a comparison of documents with comments where nothing is lost.
+- 11f6386: A document that ends with a table can be saved after somebody typed in the empty line behind the table, or pressed Enter there, and took it back.
+- b29bc73: Saving a document with edits in thousands of table cells takes seconds, also with passages that only some people may edit.
+- 421d182: Paragraph settings you change are in the saved file: keep with next and keep lines together turned on or off, borders, shading, outline level, line numbers and hyphenation, also beside an open formatting suggestion.
+- 658777c: Small capitals in DOCX documents are drawn in the font of the page and at their own size, on screen, in PDFs and in page images. Apps that paint glyph runs themselves take `smallCapsScale` percent of `size` where it is set.
+- ee8dbf7: When a table row continues on the next page, the text of an exported PDF no longer holds the line at the page break on both pages.
+- 80c9cc6: Tables show their left and right lines also when a file names them "start" and "end", as Strict Open XML files do, and a save keeps these lines when a cell's look changes.
+- a5eb6fa: Files that Word saved as "Strict Open XML Document" show their headers, footers and charts, and a chart in such a file is no longer replaced by an empty picture when the file is saved.
+- aab1c70: Files that Word saved as "Strict Open XML Document" show the line spacing, indents, tabs and column widths the file gives. These measures carry a unit there, such as 12.95pt, and a save after any edit no longer shrinks them to a twentieth.
+- 69cd4b3: Text boxes in files that Word saved as "Strict Open XML Document" keep their text when the file is saved.
+- 1d05ae1: An equation inside somebody's tracked change stays with the words around it when the change is decided and the line is then suggested for deletion: rejecting that brings it back, accepting takes it away.
+- f78bf73: A suggested Enter leaves the change another person suggested on the end of the paragraph where it is, also when the Enter is accepted or rejected.
+- 5645dee: An equation you suggest deleting stays in the saved file as a suggested deletion, as in Word. Whoever opens the file can accept or reject it.
+- 7760c66: DOCX text after a right, center or decimal tab stop at or past the edge of the text stays on its line and ends at that edge, as in Word. Page numbers after a tab in headers and footers keep their place on every page.
+- 1d08c9d: In the worker-based DOCX editor, the table menu now sets the vertical alignment and no-wrap of all selected cells, and Table Properties sets each of their margins; `setTableProperties` takes them as `cells`. Turning no-wrap off also overrides the table style, and saved files keep it.
+- b51253f: In the worker-based DOCX editor, Table Properties now sets a table's indent from the left margin and its title and description for screen readers. `setTableProperties` takes them as `indent`, `caption` and `description`. **Breaking:** `LocaleStrings` gains four required keys.
+- 06f7235: Cells merged over whole table rows stay merged after saving and opening the document again.
+- 28946a2: Inserting or deleting a column in a DOCX table with a fixed total width now changes that total with it, as Word does, so the other columns keep their width. A column width set in a merged cell applies to each of its columns.
+- 6c4d5d7: Text boxes in suggestions, moves and links of Word documents are shown. A numbered line with a text box in it counts once, so the numbers after it are right.
+- e7f8515: A content control that holds text alone, such as plain text, a date, a choice or a check box, is saved as one paragraph, with a line break where a new line starts.
+- 4d5527e: `structureDropped` covers the marks of passages that only some people may edit.
+- 6ba9d30: The card of a tracked change, and the list of revisions, show the words of a link, a cross-reference or a page number in it.
+- 9b1d667: A table of contents that Word put in with Track Changes on stays one in the saved file when somebody types in one of its entries.
+- e0c8b11: Page numbers, references, dates, caption numbers and links that Word put in with Track Changes on stay fields in the saved file when somebody edits their line or types in what they show.
+- 60e88d5: In table cells with turned text, a click puts the caret at the letter under the pointer. The caret and the selection follow the turned lines, and the up and down keys move between them.
+- 6e16d04: Saving a DOCX after typing beside a field, in a paragraph with a simple field, or a character that repeats its neighbour now rewrites only that text. The rest of the paragraph keeps its source, including field data and formatting the editor does not know.
+- 84f1c7a: Hebrew and Arabic text in chart titles, watermarks, equations and list labels now reads from right to left in PNG and PDF output.
+- 75111af: After an Undo in a shared document with a comment that starts or ends at an emoji, everybody and the stored document keep every letter in its place. Undo after joined lines gives the lines their settings back for everybody.
+- 3a1cfa4: In shared Word documents, a comment stays on its words for everybody when their deletion is undone.
+- 8ed0e8a: In shared Word documents, undoing joined lines keeps their settings for everybody even when Redo was pressed in between with nothing to redo.
+- 94daab8: In Word documents, undoing after Delete was held over several line ends gives each line back with its heading, alignment and spacing for everybody in the document. Each Undo brings back one line.
+- dccf890: In shared Word documents, Redo after two people have worked on the same line keeps one document for everybody.
+- 58660e2: In a document without editing restrictions, an equation in a link stays in the file when its line is edited, and for one person alone also an equation or deletion inside another tracked change, until the changes beside it are decided.
+- 63ed97e: Edits keep emoji, ruby text and content controls in links, and equations, links, controls and bookmarks in simple fields, also in another line that has a comment.
+- 72d92f0: A Word header is saved with its text watermark once, as the file draws it, after you type in the header and with `repackDocx` and `createDocx`. Changing or removing a watermark made with Word's Watermark command replaces or removes that drawing.
+- 2253c20: Typing in one line of a Word document with EndNote citations leaves the other lines as Word wrote them.
+- 1afd085: A tracked equation from Word is in the list of changes, and accepting or rejecting it decides it.
+- fc0ce4e: PDFs of documents show the photos of a page with many or very large ones, as PDFs of presentations do. A JPEG of 48 megapixels takes a third of the space it took.
+- 4f1f613: Each package brings the licence notice of Hyperfly, a library its engine is built with.
+- 1f39e6f: PDFs of presentations and workbooks and PNGs of sheets include photos of 48 megapixels and more; PNGs and PDFs of documents and PNGs of slides include progressive 48-megapixel photos. Sheet PNGs report pictures left out: `onDiagnostic`, `skipped_images`. **Breaking:** Rust's workbook `RenderedPng` gains a field.
+- 418f9ec: A new picture, link, comment or note in a document gets a number that nothing else in it names, so each link leads to its own part. A picture is never written with a link to anything but a picture.
+- a555faa: PNGs of documents, slides and sheets show pages with many photos of 12 megapixels, and in documents and slides photos of 108 and 200 megapixels.
+- 06f7235: In tables with cells merged downwards, a new column width, row height or cell color no longer makes the saved file replace the lower cells' own borders and settings with the upper cell's. A bottom line under a merged cell stays, for example.
+- df13414: A new table takes the document's Table Grid style where it has a plain one, as new blank documents now do, so its cells get the margins and single line spacing of that style instead of tall rows with text against the border.
+- 1926fdb: In DOCX files, Hebrew vowel points now sit under their letters and stacked accents above them, as in Word.
+- f445bc5: Arabic and Persian text in PDF exports can now be copied and searched in its reading order in Chrome and other viewers.
+- 84f1c7a: Hebrew text in PDF exports can now be copied and searched in its reading order in Chrome and other viewers.
+- 65591a5: Word documents whose default language is a number code, such as 0409, and documents with a link over several lines now export as PDF.
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- 418f9ec: Documents save new pictures in content controls and new pictures that are links, in the text, tables, headers and notes, also where the main part has another name. A picture with only a web address is left out and named in the save's report.
+- 418f9ec: Documents save with a picture however its `data:` address is written: in capitals, with parameters or percent signs, or without base64 padding. One without readable bytes is left out and named in the save's report.
+- 90af3d1: Saving after a column, merge, split, width, table property, row order or table deletion change now rewrites only that table. Editable ranges, custom XML and revision ids elsewhere in the part keep their source bytes.
+- 231ef26: A DOCX save keeps XML comments, processing instructions and elements of other namespaces, also in an edited paragraph, and reports the ones it can't keep. Unedited paragraphs beside them stay byte for byte. The text of a CDATA section is read as text.
+- e9d55b3: Word documents whose styles, lists, theme, settings, notes or comments are stored under other part names open with all of them. An edited document is saved with the names Word uses.
+- Updated dependencies [d4cd98a]
+- Updated dependencies [4ccbf86]
+  - @betteroffice/fonts@0.7.0
+  - @betteroffice/fonts-cjk@0.7.0
+  - @betteroffice/fonts-intl@0.7.0
+  - @betteroffice/fonts-latin@0.7.0
+
 ## 0.8.1
 
 ### Patch Changes

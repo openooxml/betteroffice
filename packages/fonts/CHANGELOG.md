@@ -1,5 +1,16 @@
 # @betteroffice/fonts
 
+## 0.7.0
+
+### Minor Changes
+
+- 4ccbf86: The font decoder of `@betteroffice/fonts` now uses SIMD instructions, as the engines do. It needs Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
+### Patch Changes
+
+- d4cd98a: When a font is missing, DOCX layout and rendering use the alternate names in the document's font table, then Calibri or Cambria for condensed faces. Supplied faces and metric-compatible stand-ins stay, and Aptos Narrow uses a supplied Calibri.
+  - @betteroffice/fonts-latin@0.7.0
+
 ## 0.6.2
 
 ### Patch Changes

@@ -1,5 +1,280 @@
 # @betteroffice/docx-react
 
+## 0.9.0
+
+### Minor Changes
+
+- c296ebc: When sharing ends, `ended` on the provider and in `onStatus` tells apps whether to call `connect()` again or reload the page. By default, the DOCX, XLSX and PPTX editors show a message above the document with a button for that action.
+- 66642d1: **New:** The `cellTextDirection` table action and `textDirection` in the cells of the `setTableProperties` command turn the text of the selected table cells to read upwards or downwards, or back to horizontal.
+- c2f058e: **New:** The `insertFootnote` and `deleteFootnote` commands of the worker-based DOCX editor add a footnote at the caret and delete one. A footnote whose number is deleted from the text is left out when saving.
+- c96829b: **New:** The `insertEquation` command puts an Office Math (OMML) equation at the caret or in place of the selection, inline or as a display equation. OMML that is not valid is refused. **Breaking:** `LocaleStrings` gains the required key `commands.insertEquation`.
+- dd85edc: **Breaking:** Writes into the locked contents of a content control are refused with `locked-target` (`EditError` in Python, `PROTECTED_CONTENT` for agents). Formatting a larger selection changes its open text and counts the locked paragraphs in `keptUnchanged`.
+- 0d28c39: **Breaking:** Calls that change a table in a content control with locked contents return an error, and Tab in its last cell adds no row.
+- e29b233: When the Word editor restarts its worker and a change cannot be restored, it says so in a notice. **Breaking:** `LocaleStrings` gains the required key `errors.changesNotRestored`.
+- 1ccd113: Alignment, style, lists, indents and line spacing reach table cells and content controls in a selection.
+- 1c5da93: "Replace All" in the DOCX editor replaces up to 10,000 matches at once, as one undo step, and goes through tracked changes as Word does. The dialog counts the matches in locked text, which stay as they are. **Breaking:** `LocaleStrings` gains one required key.
+- 20fff4e: **Breaking:** `ParagraphPatchV1` in `betteroffice-docx-parse` gains the field `atom_edits`; set it to an empty list to keep the previous result. `DocxEditorRef` implementers must add `readShape`. `LocaleStrings` gains two required keys under `commands`.
+- 20fff4e: **New:** The `insertShape` command puts a shape, line or text box in a Word document. `setShape` changes the size, position, wrapping, fill and outline of an existing one, and `readShape` on the editor ref reads them. New shapes work in shared documents too.
+- ccd7915: While tracking changes, the DOCX editor can now delete a table as a suggestion that marks every row as deleted.
+- b3d669e: "Auto-fit to contents" in the table menu now fits the columns of the current table to what its cells hold, within the text width, and saves automatic table and cell widths.
+- 1d08c9d: In the worker-based DOCX editor, the table menu now sets the vertical alignment and no-wrap of all selected cells, and Table Properties sets each of their margins; `setTableProperties` takes them as `cells`. Turning no-wrap off also overrides the table style, and saved files keep it.
+- eee9272: The table border menu of the worker-based DOCX editor now draws and removes diagonal lines in cells, and `setCellBorders` takes `tl2br` and `tr2bl`. **Breaking:** `LocaleStrings` gains two required keys under `table.borders`.
+- 278199b: **New:** `setTableHeaderRows` and the `toggleHeaderRow` table action repeat a table's first rows at the top of every page it runs onto. Both editors enable the menu item that was greyed out before. Table commands of the worker-based editor respect content controls that lock their contents.
+- b51253f: In the worker-based DOCX editor, Table Properties now sets a table's indent from the left margin and its title and description for screen readers. `setTableProperties` takes them as `indent`, `caption` and `description`. **Breaking:** `LocaleStrings` gains four required keys.
+- 3e92853: In the DOCX editor, clicking beside a table row or on its top border now selects the row or column; dragging selects several. The table menu selects them too, and `selectTableCells` takes an optional `cells` range. **Breaking:** `LocaleStrings` gains two required keys under `table`.
+- 79d50c5: Table rows take an exact, minimum or automatic height and can stay on one page, and columns take a width in Table Properties. Rows and columns can also be made equal. `tableAction` adds `rowCantSplit`, `columnWidth` and `distributeRows`. **Breaking:** `LocaleStrings` gains seven required keys.
+- d1be6dc: The table menu sorts rows by the current column, and a dialog by up to three columns as text, numbers or dates (`tableAction` types `sortTable` and `openTableSort`). **Breaking:** `LocaleStrings` gains required keys for the menu, the dialog and refused sorts.
+- 7928d55: **Breaking:** A deletion over a content control that is locked against deletion is refused whole with `locked-target`, as in Word, at every depth and for table rows, columns and tables. The text around it is kept.
+- ee8af4a: In the default DOCX, XLSX and PPTX editors, `onError` tells an app when the engine could not be loaded in the worker: the error has the `reason` `engine-load-failed`.
+- 30a55ea: The browser engines now use SIMD instructions. The editors need Safari 16.4, Chrome or Edge 101, Firefox 125 or newer, and in an older browser they say so.
+- 2d80a0c: All three React editors take a `File`, `Blob`, `ArrayBuffer`, `Uint8Array` or `null` as `file`, and `onError` says in `info.recoverable` whether the editor keeps working. In Word, `documentBuffer` and `documentName` are deprecated: use `file` and `fileName`.
+- 2d80a0c: The three React editors share more of one API: `ref` and `onReady` with a cleanup function, `collaboration.presence`, `flushPendingInput()`, `version()`, `clearSelection()`, `readPositionAtPoint()`, `proposeChanges()` and `readProposals()` work the same way in Word, Excel and PowerPoint. `PptxEditor` also gets `renderPng()`, `mediaBytes()` and the types `PptxProposalRequest` and `PptxProposalResult`.
+
+### Patch Changes
+
+- 27aee01: The button 'Accept all' no longer stops partway when one change takes another one along, such as the rows of a deleted table.
+- 741ce58: The font size button and Accept all include the text they show in their accessible names. The header and footer regions of each page are named with its page number.
+- 308b6f9: The keyboard stays with the text when you click the card of a comment or tracked change, so you can go on typing. After you accept, reject or resolve on a card, you can type or undo at once.
+- 9df30d8: In a shared document, deleting or resolving a comment stops when somebody changes its words or answers it at the same moment, and the page shows the new version.
+- 5a77a37: Text that a colleague types right behind a word you have selected stays when you delete, replace or format the selection.
+- b94b2a3: Clicks in the Word editor are answered sooner, most of all in empty paragraphs and in long documents.
+- aef88ca: Right after you accept or reject a change you can format or use the arrow keys at once: each works where the caret stands, and what you type next follows.
+- 546e582: Ctrl+X right behind another key cuts the chosen words, and what is typed or clicked behind it stays in order. Undo takes the cut back as one step.
+- 5c8cc04: Ctrl+Home and Ctrl+End go from a table cell or a content control to the start and the end of the document, and in a header, footer or note to its own edges.
+- 81fea7f: In a Word document that everybody may edit, joining a line with the last line of a section keeps the section's page size, margins, headers and page numbers. When you work alone, Enter in that line of text keeps one section break, at its end.
+- 9e02129: Closing Find can now select the words it shows even when something you typed right before has moved them.
+- efe24c2: In Word tables, turned text no longer widens an automatic column by its length, also after "Auto-fit to contents". A table inside a turned cell is fitted along the height of its row.
+- 06de2a3: A reply that only the app's own list of comments holds gets a number of its own, also when several people reply at the same moment.
+- 44a70e6: In the in-page DOCX editor, adding a row or column with the "+" beside a table, and its table properties, now go through the same checks as the other table commands. The "+" stays with its cell while the text above changes.
+- be783c3: The toolbar of the worker-based DOCX editor shows the document's font and size while the caret is in a table inserted there, and the paragraph's font while it is after a field.
+- 0ce845f: Saving a Word document keeps a plain text box that was not edited as the file had it, with the copy for older apps, also beside comments, footnotes, suggestions or nested tables. A repeated text box gets its own drawing number.
+- 9289fbe: Keys, clicks and pastes right after a picture was dropped on locked words do what they do without the drop, and the picture stays.
+- 94cf25c: The end of a line right before a suggested table or content control stays in place when you type, paste or press Delete over it from within the line, and text typed over a suggested table goes to the line behind it.
+- 2280b7d: A suggested change of a whole line, such as its style, alignment, indent, list or spacing, or an inserted or deleted line break, has a card beside the line. The card names the change, and it can be accepted or rejected there.
+- 801db99: Tracked rows of a table that stands alone in a content control now appear in the list of changes with every other change of the document. Accept all takes them with the text in their cells, and the worker-based editor goes to the row.
+- f9a93f9: Bullets, numbering and indents over thousands of lines are applied in one piece, in the time of one change.
+- e29b233: When the Word editor has to restart its worker, edits since the last checkpoint come back in their place: typed words, formatting, links, comments, decided changes, headers, pictures, check boxes and what programs changed.
+- 511cd1b: A new web link on suggested text or in the result of a field in a DOCX file keeps its address when the document is saved.
+- 3a8f05a: A new install shows each notice of the Word editor, such as "Link copied", only in the editor it belongs to.
+- 8194850: The open card of a tracked change stays open when a change before it is accepted or rejected, also by somebody else.
+- 90fe522: Accept and reject in the toolbar decide the selected tracked change, and only that one. In the worker-based editor they then go on to the next, as Word does. Next and previous stop at every change.
+- dee9ac0: In shared documents, accepting or rejecting a tracked change, and going to the next or previous one, works while others type. A change somebody has just typed into is refused with a notice until the new words show; apps get `target-changed`.
+- 146fe1a: The ruler shows the hanging indent of an opened document as a hanging indent, the same way as one that you set.
+- 17b885b: In a document with text boxes, Enter or pasted lines in front of a picture, a field, an equation or a content control in the last line of a section show a notice and leave the line as it is.
+- b135777: In a document with text boxes, a page break in front of a picture, a field, an equation or a content control in the last line of a section shows a notice and leaves the line as it is.
+- cd6878d: In the default editor, Shift+Tab in a plain paragraph no longer moves the keyboard out of the document, where the next letters were lost. Escape, then Tab or Shift+Tab, leaves it, and screen readers now say so when the document gets the focus.
+- c4facc8: The toolbar buttons no longer move when the caret goes into text with a longer font name. The font box keeps one width, cuts a long name off with dots and shows the full name as a tooltip.
+- b84fb92: The borders of a table that ends its content control can be dragged like those of any other table.
+- b61b4e3: Table Properties in the DOCX editor takes a table width typed with a decimal and rounds it to a whole number, as it does with the indent.
+- 60e88d5: In table cells with turned text, a click puts the caret at the letter under the pointer. The caret and the selection follow the turned lines, and the up and down keys move between them.
+- 25eb5eb: The text of a plain-text content control inside a line is typed in a field that a click on it opens.
+- 9336b69: What is clicked and typed right after a key, a format or a paste that a content control's lock refuses stays in the document.
+- d0ad147: Text typed right after accepting or rejecting a tracked change is no longer lost while the change is being decided.
+- 1afd085: A tracked equation from Word is in the list of changes, and accepting or rejecting it decides it.
+- 418f9ec: A new picture, link, comment or note in a document gets a number that nothing else in it names, so each link leads to its own part. A picture is never written with a link to anything but a picture.
+- 2c104d2: Photos in DOCX, PPTX and XLSX files are shown the way Word and Excel show them, on screen and in PNG and PDF exports: turned by the rotation that the file gives the picture.
+- 418f9ec: Documents save new pictures in content controls and new pictures that are links, in the text, tables, headers and notes, also where the main part has another name. A picture with only a web address is left out and named in the save's report.
+- 2ef153a: `DocxEditor`, `XlsxEditor` and `PptxEditor` keep the open document, with everything typed into it, while a React `Suspense` boundary around them shows its fallback. Autosave goes on meanwhile.
+- 418f9ec: Documents save with a picture however its `data:` address is written: in capitals, with parameters or percent signs, or without base64 padding. One without readable bytes is left out and named in the save's report.
+- 01dc2ea: The vertical ruler shows beside every page in view, with the margins of that page's section, instead of only beside the first page.
+- Updated dependencies [1c01768]
+- Updated dependencies [3bfc577]
+- Updated dependencies [c296ebc]
+- Updated dependencies [8a0e5ca]
+- Updated dependencies [5bb1fa6]
+- Updated dependencies [c4ba5de]
+- Updated dependencies [fe917a3]
+- Updated dependencies [93032a0]
+- Updated dependencies [0778e57]
+- Updated dependencies [1d08c9d]
+- Updated dependencies [66642d1]
+- Updated dependencies [6089395]
+- Updated dependencies [93032a0]
+- Updated dependencies [5a77a37]
+- Updated dependencies [c39dade]
+- Updated dependencies [f03ce76]
+- Updated dependencies [b1409bd]
+- Updated dependencies [829de23]
+- Updated dependencies [2d80a0c]
+- Updated dependencies [3425875]
+- Updated dependencies [afecfac]
+- Updated dependencies [1533958]
+- Updated dependencies [d8a1238]
+- Updated dependencies [a2fe4a4]
+- Updated dependencies [d9fd3e1]
+- Updated dependencies [d4cd98a]
+- Updated dependencies [e94e939]
+- Updated dependencies [e622b3b]
+- Updated dependencies [546e582]
+- Updated dependencies [d3b39bd]
+- Updated dependencies [907e120]
+- Updated dependencies [a26b5f1]
+- Updated dependencies [ef44bc3]
+- Updated dependencies [5c8cc04]
+- Updated dependencies [cea5a3e]
+- Updated dependencies [64cdc97]
+- Updated dependencies [aad29c6]
+- Updated dependencies [f1b3255]
+- Updated dependencies [5651bc9]
+- Updated dependencies [ab784db]
+- Updated dependencies [495d718]
+- Updated dependencies [81fea7f]
+- Updated dependencies [d16a1c3]
+- Updated dependencies [7779ceb]
+- Updated dependencies [408bbec]
+- Updated dependencies [65f6560]
+- Updated dependencies [b5724b9]
+- Updated dependencies [9e02129]
+- Updated dependencies [d1e3220]
+- Updated dependencies [efe24c2]
+- Updated dependencies [c2f058e]
+- Updated dependencies [ca470d6]
+- Updated dependencies [e786f9c]
+- Updated dependencies [96c7619]
+- Updated dependencies [9e44c3f]
+- Updated dependencies [d3a0a60]
+- Updated dependencies [d3a0a60]
+- Updated dependencies [d3a0a60]
+- Updated dependencies [ae499eb]
+- Updated dependencies [a2aa83b]
+- Updated dependencies [c96829b]
+- Updated dependencies [be783c3]
+- Updated dependencies [2bdbce0]
+- Updated dependencies [0ce845f]
+- Updated dependencies [9289fbe]
+- Updated dependencies [2bda57c]
+- Updated dependencies [54f9a22]
+- Updated dependencies [94cf25c]
+- Updated dependencies [2280b7d]
+- Updated dependencies [eef3b27]
+- Updated dependencies [421d182]
+- Updated dependencies [84f1c7a]
+- Updated dependencies [dd85edc]
+- Updated dependencies [741ce58]
+- Updated dependencies [0d28c39]
+- Updated dependencies [cf9636f]
+- Updated dependencies [801db99]
+- Updated dependencies [f9a93f9]
+- Updated dependencies [7e91421]
+- Updated dependencies [e29b233]
+- Updated dependencies [41f1a6a]
+- Updated dependencies [fb95a17]
+- Updated dependencies [c7fb6d4]
+- Updated dependencies [f7afca3]
+- Updated dependencies [511cd1b]
+- Updated dependencies [eb406ec]
+- Updated dependencies [ab205d5]
+- Updated dependencies [7cd9dac]
+- Updated dependencies [43fcb87]
+- Updated dependencies [2f7a0a6]
+- Updated dependencies [6b8943f]
+- Updated dependencies [eee9272]
+- Updated dependencies [1ccd113]
+- Updated dependencies [92c21ed]
+- Updated dependencies [79c13f3]
+- Updated dependencies [5246b05]
+- Updated dependencies [f371e0f]
+- Updated dependencies [ddc5c8c]
+- Updated dependencies [534ff6d]
+- Updated dependencies [629a13b]
+- Updated dependencies [8b3289d]
+- Updated dependencies [e181b5d]
+- Updated dependencies [1bb3ff5]
+- Updated dependencies [5ecb013]
+- Updated dependencies [a8809b2]
+- Updated dependencies [18aa759]
+- Updated dependencies [99abe8b]
+- Updated dependencies [0bb3194]
+- Updated dependencies [338ef1f]
+- Updated dependencies [ad0003d]
+- Updated dependencies [b84fbf6]
+- Updated dependencies [21a2ebd]
+- Updated dependencies [1c5da93]
+- Updated dependencies [81dfced]
+- Updated dependencies [90fe522]
+- Updated dependencies [dee9ac0]
+- Updated dependencies [225a12c]
+- Updated dependencies [11f6386]
+- Updated dependencies [b29bc73]
+- Updated dependencies [fd1dda6]
+- Updated dependencies [17b885b]
+- Updated dependencies [b135777]
+- Updated dependencies [b48497d]
+- Updated dependencies [0ef9a11]
+- Updated dependencies [421d182]
+- Updated dependencies [20fff4e]
+- Updated dependencies [20fff4e]
+- Updated dependencies [cd6878d]
+- Updated dependencies [658777c]
+- Updated dependencies [ee8dbf7]
+- Updated dependencies [80c9cc6]
+- Updated dependencies [a5eb6fa]
+- Updated dependencies [aab1c70]
+- Updated dependencies [69cd4b3]
+- Updated dependencies [1d05ae1]
+- Updated dependencies [f78bf73]
+- Updated dependencies [5645dee]
+- Updated dependencies [9ef6d6e]
+- Updated dependencies [ccd7915]
+- Updated dependencies [7760c66]
+- Updated dependencies [b3d669e]
+- Updated dependencies [1d08c9d]
+- Updated dependencies [eee9272]
+- Updated dependencies [b84fb92]
+- Updated dependencies [278199b]
+- Updated dependencies [b51253f]
+- Updated dependencies [06f7235]
+- Updated dependencies [3e92853]
+- Updated dependencies [79d50c5]
+- Updated dependencies [75edc50]
+- Updated dependencies [d1be6dc]
+- Updated dependencies [28946a2]
+- Updated dependencies [6c4d5d7]
+- Updated dependencies [e7f8515]
+- Updated dependencies [4d5527e]
+- Updated dependencies [6ba9d30]
+- Updated dependencies [93032a0]
+- Updated dependencies [9b1d667]
+- Updated dependencies [e0c8b11]
+- Updated dependencies [60e88d5]
+- Updated dependencies [25eb5eb]
+- Updated dependencies [9336b69]
+- Updated dependencies [6e16d04]
+- Updated dependencies [7928d55]
+- Updated dependencies [75111af]
+- Updated dependencies [3a1cfa4]
+- Updated dependencies [8ed0e8a]
+- Updated dependencies [94daab8]
+- Updated dependencies [dccf890]
+- Updated dependencies [58660e2]
+- Updated dependencies [63ed97e]
+- Updated dependencies [fd1dda6]
+- Updated dependencies [fd1dda6]
+- Updated dependencies [fd1dda6]
+- Updated dependencies [72d92f0]
+- Updated dependencies [b7ab263]
+- Updated dependencies [b0b19ef]
+- Updated dependencies [2253c20]
+- Updated dependencies [1afd085]
+- Updated dependencies [f28957c]
+- Updated dependencies [30a55ea]
+- Updated dependencies [418f9ec]
+- Updated dependencies [6f0cdf3]
+- Updated dependencies [833a9fd]
+- Updated dependencies [06f7235]
+- Updated dependencies [df13414]
+- Updated dependencies [1926fdb]
+- Updated dependencies [2c104d2]
+- Updated dependencies [418f9ec]
+- Updated dependencies [418f9ec]
+- Updated dependencies [4ccbf86]
+- Updated dependencies [90af3d1]
+- Updated dependencies [231ef26]
+- Updated dependencies [e9d55b3]
+  - @betteroffice/docx@0.9.0
+  - @betteroffice/docx-i18n@0.9.0
+  - @betteroffice/fonts@0.7.0
+
 ## 0.8.1
 
 ### Patch Changes

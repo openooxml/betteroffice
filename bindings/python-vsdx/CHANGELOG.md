@@ -1,5 +1,11 @@
 # @betteroffice/python-vsdx
 
+## 0.1.3
+
+### Patch Changes
+
+- 4f1f613: Each package brings the licence notice of Hyperfly, a library its engine is built with.
+
 ## 0.1.2
 
 ### Patch Changes
