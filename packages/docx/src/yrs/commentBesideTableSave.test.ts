@@ -128,13 +128,14 @@ test('a comment whose move into a cell was undone stands where it did after a ta
   expect(outside(xml)).toStartWith(outside(PLACES[0]![1]));
 });
 
-async function besidePassage(read: (saved: string) => unknown) {
+async function besidePassage(read: (saved: string) => unknown, before?: (session: YrsSession) => unknown) {
   const passage = paragraph(`${text('Locked ')}<w:permStart w:id="5" w:edGrp="everyone"/>${text('mine')}<w:permEnd w:id="5"/>`);
   const found: [command: string, value: unknown][] = [];
   for (const [command, run] of COMMANDS) {
     const session = await createYrsSession({ clientId: 7 });
     sessions.push(session);
     session.openDocx(makeDocx(passage + PLACES[0]![1]), true);
+    before?.(session);
     run(session);
     const parts = unzipContainer(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
     found.push([command, read(new TextDecoder().decode(parts['word/document.xml']))]);
@@ -143,11 +144,33 @@ async function besidePassage(read: (saved: string) => unknown) {
 }
 const every = (value: unknown) => COMMANDS.map(([command]): [string, unknown] => [command, value]);
 
-test('a document with a passage only some may edit is written anew after a table command', async () => {
-  expect(await besidePassage((saved) => saved.includes('<w:proofErr'))).toEqual(every(false));
+test('a passage only some may edit holds the same words after a table command', async () => {
+  expect(await besidePassage((saved) => inner(/<w:permStart .*?(?=<w:permEnd )/s.exec(saved)?.[0] ?? ''))).toEqual(every('mine'));
 });
 
-test('a passage only some may edit opens no other words after a table command', async () => {
-  const words = await besidePassage((saved) => inner(/<w:permStart .*?(?=<w:permEnd )/s.exec(saved)?.[0] ?? ''));
+test('a locked line joined into a passage cannot be edited after a table command', async () => {
+  const words = await besidePassage((saved) => inner(/<w:permStart .*?(?=<w:permEnd )/s.exec(saved)?.[0] ?? ''), (session) => {
+    const [line, next] = session.paragraphs('body');
+    session.deleteRange({ story: 'body', start: { paraId: line!.paraId, offset: line!.text.length }, end: { paraId: next!.paraId, offset: 0 } });
+  });
   expect(words.filter(([, opened]) => opened !== 'mine' && opened !== '')).toEqual([]);
+});
+
+test('a line added to a passage of two lines stays in it when an inner table gets a row', async () => {
+  const cell = (content: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${content}</w:tc>`;
+  const grid = (content: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${content}</w:tr></w:tbl>`;
+  const session = await createYrsSession({ clientId: 7 });
+  sessions.push(session);
+  const passage = paragraph(`<w:permStart w:id="5" w:edGrp="everyone"/>${text('uno')}`) + paragraph(`${text('dos')}<w:permEnd w:id="5"/>`);
+  session.openDocx(makeDocx(paragraph(`${text('One ')}${START}${text('two')}`) + END + NOTED + grid(cell(grid(cell(paragraph(text('in')))) + '<w:p/>')) + passage), true);
+  const line = (session.paragraphs('body') as { paraId: string; text: string }[]).find((item) => item.text === 'uno')!;
+  const { length } = session.paragraphSpans('body').find((span) => span.paraId === line.paraId)!;
+  session.splitParagraph({ story: 'body', paraId: line.paraId, offset: length });
+  const added = (session.paragraphs('body') as { paraId: string; text: string }[]);
+  session.insertText({ story: 'body', paraId: added[added.findIndex((item) => item.text === 'uno') + 1]!.paraId, offset: 0 }, 'more');
+  const inner = session.storyIds().find((id) => /:t0:[^:]*:t0:/.test(id))!;
+  session.insertRow({ story: inner.replace(/:t0:[^:]*$/, ''), tableIndex: 0, row: 0, column: 0 }, 'below');
+  const parts = unzipContainer(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
+  const xml = new TextDecoder().decode(parts['word/document.xml']);
+  expect(/<w:permStart .*?(?=<w:permEnd )/s.exec(xml)?.[0].split('</w:p>').map((part) => part.replace(/<[^>]+>/g, ''))).toEqual(['uno', 'more', 'dos']);
 });
