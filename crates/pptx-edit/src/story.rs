@@ -5,6 +5,8 @@ use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 #[cfg(feature = "engine")]
 use yrs::In;
+#[cfg(feature = "engine")]
+use yrs::StateVector;
 use yrs::branch::{Branch, BranchPtr};
 use yrs::types::Attrs;
 #[cfg(feature = "engine")]
@@ -605,6 +607,68 @@ impl DeckSession {
             story_id: story_id.to_owned(),
             position,
         })
+    }
+
+    /// The first and the last unit of `from..to`, each as a place that stays with it.
+    #[cfg(feature = "engine")]
+    pub(crate) fn range_ends(
+        &self,
+        story_id: &str,
+        from: u32,
+        to: u32,
+    ) -> EditResult<[StickyIndex; 2]> {
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id)?;
+        let length = final_pilcrow_index(&story, &txn)?;
+        let index = from.max(to);
+        let end = |at, assoc| {
+            story
+                .sticky_index(&txn, at, assoc)
+                .filter(|_| from < to && to <= length)
+                .ok_or(EditError::OutOfBounds { index, length })
+        };
+        Ok([end(from, Assoc::After)?, end(to, Assoc::Before)?])
+    }
+
+    /// What stands of a range that had these `ends` when the document was at `seen`. Where the
+    /// first or the last unit is gone, what others have put in its place since is not part of it.
+    /// What this session has put right beside it is, as far as `within` reaches.
+    #[cfg(feature = "engine")]
+    pub(crate) fn standing_range(
+        &self,
+        story_id: &str,
+        ends: [StickyIndex; 2],
+        seen: &StateVector,
+        within: (u32, u32),
+    ) -> Option<(u32, u32)> {
+        let [from, to] = ends.map(|position| {
+            self.resolve_caret_anchor(&CaretAnchor {
+                story_id: story_id.to_owned(),
+                position,
+            })
+        });
+        let (mut from, mut to) = (from?, to?);
+        let txn = self.doc.transact();
+        let story = story_ref(&txn, story_id).ok()?;
+        let put_since = |index, own| {
+            let unit = story.sticky_index(&txn, index, Assoc::After);
+            unit.as_ref().and_then(StickyIndex::id).is_some_and(|id| {
+                (id.client.get() == self.client_id) == own && id.clock >= seen.get(&id.client)
+            })
+        };
+        while from < to && put_since(from, false) {
+            from += 1;
+        }
+        while from < to && put_since(to - 1, false) {
+            to -= 1;
+        }
+        while from > within.0 && put_since(from - 1, true) {
+            from -= 1;
+        }
+        while to < within.1 && put_since(to, true) {
+            to += 1;
+        }
+        Some((from, to))
     }
 
     pub fn resolve_caret_anchor(&self, anchor: &CaretAnchor) -> Option<u32> {

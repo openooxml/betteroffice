@@ -149,6 +149,10 @@ export function registerPresentationCommandHandlers(
     selection: PresentationCommandSelection;
     anchor: PptxCaretAnchor;
     focus: PptxCaretAnchor;
+    /** A range by its first and its last letter, and the state of the document it was chosen in, which tells what others have put there since. */
+    letters?: { storyId: string; first: string; last: string; seen: string };
+    /** A caret where others have taken out all that was selected: the first key that would delete it finds nothing. */
+    spent?: boolean;
   };
   type DirectMutationError = { name: string; message: string; type?: 'type' | 'range' | 'syntax'; cause?: string };
   type Admission =
@@ -270,7 +274,11 @@ export function registerPresentationCommandHandlers(
   const storedMarks: TextStyle = {};
   const draftStyles = new Map<string, TextStyleSnapshot>();
   let lastEditState: PresentationCommandEditState | undefined;
-  let composition: { id: string; selection: PresentationCommandSelection; committed: boolean } | undefined;
+  let composition: { id: string; selection: PresentationCommandSelection; committed: boolean; kept: AnchoredSelection } | undefined;
+  /** What is kept of the present selection: a range stays as it was chosen, whatever others change. */
+  let kept: AnchoredSelection | null = null;
+  /** What is kept of the selection that the command at hand names. */
+  let named: AnchoredSelection | null = null;
   let typing: { target: string; group: string; time: number; kind: string; position: number } | undefined;
   let initialUpdate = false;
   let historyThroughSeq = 0;
@@ -766,11 +774,34 @@ export function registerPresentationCommandHandlers(
       focus: opened.anchorCaret(value.storyId, value.focus) };
   }
 
+  /**
+   * Keeps the present selection: a range by its own letters, without what others have put beside them since it was chosen (`was`).
+   * Once others have taken them all out, it is a caret like any other that is `spent`.
+   */
+  function keep(value: PresentationCommandSelection, was: AnchoredSelection | null): AnchoredSelection {
+    const kept = anchor(value), context = presentationContexts.get(presentation());
+    if (emptied(was)) kept.spent = true;
+    else if (context && value.kind === undefined && value.anchor !== value.focus) kept.letters = context.jsonWasmCall(() => context.doc.anchorCaretJson(
+      JSON.stringify({ storyId: value.storyId, index: Math.min(value.anchor, value.focus), to: Math.max(value.anchor, value.focus), seen: was?.letters?.seen })));
+    return kept;
+  }
+
+  function emptied(value: AnchoredSelection | null): boolean {
+    const now = value?.letters ? resolve(value) : null;
+    return now ? now.anchor === now.focus : value?.spent === true;
+  }
+
   function resolve(value: AnchoredSelection): PresentationCommandSelection | null {
-    const opened = presentation();
-    const anchor = opened.resolveCaretAnchor(value.anchor);
-    const focus = opened.resolveCaretAnchor(value.focus);
+    const opened = presentation(), context = presentationContexts.get(opened), { letters } = value;
+    let anchor = opened.resolveCaretAnchor(value.anchor), focus = opened.resolveCaretAnchor(value.focus);
     if (anchor === null || focus === null) return null;
+    if (letters && context) {
+      const within = [Math.min(anchor, focus), Math.max(anchor, focus)];
+      const range: [number, number] | null = context.jsonWasmCall(() => context.doc.resolveCaretAnchorJson(JSON.stringify({ ...letters, within })));
+      if (!range) return null;
+      if (range[0] === range[1]) anchor = focus;
+      else [anchor, focus] = value.selection.anchor < value.selection.focus ? range : [range[1], range[0]];
+    }
     const result = { ...value.selection, anchor, focus };
     if (anchor !== value.selection.anchor || focus !== value.selection.focus) delete result.goalX;
     return result;
@@ -1096,6 +1127,7 @@ export function registerPresentationCommandHandlers(
   }
 
   function admit(command: PresentationCommandEnvelope): Admission | PresentationCommandRefusalReason {
+    named = null;
     const remote = command.kind === 'collabPipe' || command.kind === 'applyRemoteUpdate';
     if (!command.basis || command.basis.epoch !== documentEpoch ||
       !remote && (typeof command.basis.version !== 'string' || command.basis.version.length === 0)) return 'stale-basis';
@@ -1374,8 +1406,8 @@ export function registerPresentationCommandHandlers(
       else if (reference.source === 'afterSeq') {
         if (reference.seq !== command.afterSeq) return 'invalid-payload';
         if (!selections.has(reference.seq)) return 'stale-basis';
-        const previous = selections.get(reference.seq);
-        at = previous ? resolve(previous) : null;
+        named = selections.get(reference.seq) ?? null;
+        at = named && resolve(named);
       } else return 'invalid-payload';
     }
     const extension = at;
@@ -1417,6 +1449,8 @@ export function registerPresentationCommandHandlers(
     if (!boundary(story.text, at.anchor) || !boundary(story.text, at.focus)) return 'invalid-offset';
     if (at.kind !== undefined && at.kind !== 'shape') return 'invalid-payload';
     if (at.kind === 'shape') at = { ...at, anchor: 0, focus: story.text.length };
+    if (!point && reference?.source === 'confirmed' && selection && at.kind === selection.kind && storyKey(at) === storyKey(selection) &&
+      at.anchor === selection.anchor && at.focus === selection.focus) named = kept;
     if (at.affinity !== 'upstream' && at.affinity !== 'downstream') return 'invalid-payload';
     if (at.goalX !== undefined && !Number.isFinite(at.goalX)) return 'invalid-payload';
     if (command.kind === 'setSelection') return { kind: 'selection', selection: { ...at } };
@@ -1537,10 +1571,12 @@ export function registerPresentationCommandHandlers(
         break;
       case 'deleteBackward':
       case 'deleteForward': {
-        const count = command.payload.count ?? 1;
+        let count = command.payload.count ?? 1;
         if (command.payload.unit !== 'codePoint' || !Number.isSafeInteger(count) || count < 1) {
           return 'invalid-payload';
         }
+        // Others have taken out all that was selected: nothing is left for the first key, and a caret stays.
+        if (start === end && emptied(named) && --count === 0) return { kind: 'selection', selection: { ...at } };
         if (start === end) {
           for (let index = 0; index < count; index += 1) {
             if (command.kind === 'deleteBackward') {
@@ -1675,8 +1711,8 @@ export function registerPresentationCommandHandlers(
     recovering &&= admitted.kind === 'remote' && admitted.journal === true;
     if (admitted.kind === 'noop') return false;
     if (admitted.kind === 'remote') {
-      const selected = selection ? anchor(selection) : null;
-      const composed = composition ? anchor(composition.selection) : null;
+      const selected = kept = selection && keep(selection, kept);
+      const composed = composition && keep(composition.selection, composition.kept);
       const retained = new Map(selections);
       if (!admitted.pipe) { pointerRange = undefined; closeTyping(); }
       const before = opened.version();
@@ -1694,7 +1730,7 @@ export function registerPresentationCommandHandlers(
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
       if (composition && composed) {
         const next = resolve(composed);
-        if (next && target(next)) composition = { ...composition, selection: next }; else composition = undefined;
+        if (next && target(next)) composition = { ...composition, selection: next, kept: composed }; else composition = undefined;
       }
       objectSelection = null;
       clearMarks();
@@ -1758,6 +1794,7 @@ export function registerPresentationCommandHandlers(
       if (layoutSlideId !== undefined) metadataVersion = after;
       if (admitted.method === 'insertSlide' || admitted.method === 'duplicateSlide') activeSlideId = (admitted.result as { slideId: string }).slideId;
       selection = selected ? resolve(selected) : null;
+      if (!kept?.spent) kept = null;
       if (selection && (!target(selection) || selection.slideId !== activeSlideId)) selection = null;
       objectSelection = object && object.slideId === activeSlideId ? selectedObject(object.slideId, object.shapeId) : null;
       clearMarks();
@@ -1788,6 +1825,7 @@ export function registerPresentationCommandHandlers(
         slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
+      if (!kept?.spent) kept = null;
       objectSelection = null;
       clearMarks();
       return true;
@@ -1864,7 +1902,7 @@ export function registerPresentationCommandHandlers(
       if (marksAt(admitted.selection) !== storedMarks) clearMarks();
       selection = admitted.selection;
       activeSlideId = selection.slideId;
-      composition = { id: admitted.id, selection: { ...selection }, committed: false };
+      composition = { id: admitted.id, selection: { ...selection }, committed: false, kept: named ?? anchor(selection) };
       return false;
     }
     if (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet') {
@@ -1980,7 +2018,7 @@ export function registerPresentationCommandHandlers(
       if (text === undefined) return refuse('bad-target');
       if (!boundary(text, next.anchor) || !boundary(text, next.focus)) return refuse('invalid-offset');
     }
-    const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
+    const previous = { version, selection, kept, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
         ? presentation().listProposals().length : undefined };
@@ -2028,7 +2066,11 @@ export function registerPresentationCommandHandlers(
         records.set(command.seq, mutation);
         storyMutations.set(story, records);
       }
-      selections.set(command.seq, selection ? anchor(selection) : null);
+      if (['format', 'alignment', 'bullet', 'compositionStart'].includes(admitted.kind)) kept = named;
+      else if (!['remote', 'invoke', 'batch', 'noop', 'observer', 'mode', 'font', 'compositionEnd'].includes(admitted.kind) &&
+        !(command.kind === 'compositionCommit' && command.payload.text === '')) kept = null;
+      kept = selection && keep(selection, kept);
+      selections.set(command.seq, kept);
       trim();
       const dirtySlideIds = admitted.kind === 'font' ? [...revisions.keys()] : admitted.kind === 'batch' && admitted.result?.ok
         ? admitted.result.changedSlides : historyDirtySlideIds ?? (committed && activeSlideId !== null ? [activeSlideId] : []);
@@ -2065,6 +2107,7 @@ export function registerPresentationCommandHandlers(
       if (version !== previous.version) versions.delete(version);
       version = previous.version;
       selection = previous.selection;
+      kept = previous.kept;
       objectSelection = previous.objectSelection;
       artworkFrame = previous.artworkFrame;
       activeSlideId = previous.activeSlideId;
