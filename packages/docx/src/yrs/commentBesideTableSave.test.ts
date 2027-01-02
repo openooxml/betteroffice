@@ -174,3 +174,39 @@ test('a line added to a passage of two lines stays in it when an inner table get
   const xml = new TextDecoder().decode(parts['word/document.xml']);
   expect(/<w:permStart .*?(?=<w:permEnd )/s.exec(xml)?.[0].split('</w:p>').map((part) => part.replace(/<[^>]+>/g, ''))).toEqual(['uno', 'more', 'dos']);
 });
+
+const W14 = ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+const numbered = (body: string) => body.split('<w:p>').map((part, index) => (index ? `<w:p w14:paraId="1000000${index}">` : '') + part).join('');
+const PASSAGE = ['<w:permStart w:id="5" w:edGrp="everyone"/>', '<w:permEnd w:id="5"/>'] as const;
+/** A passage only some may edit from the first line to the end of the first cell: its end stands beside the line of that cell. */
+const endingInCell = (body: string) => paragraph(PASSAGE[0] + text('uno')) + body.replace(paragraph(text('a0')), (line) => line + PASSAGE[1]);
+
+/** What a save names as left out after `edit`, and whether the passage is still in the file. */
+async function toldAfter(body: string, edit: (session: YrsSession) => unknown) {
+  const session = await createYrsSession({ clientId: 7 });
+  sessions.push(session);
+  session.openDocx(makeDocx(numbered(body), COMMENT, W14), true);
+  edit(session);
+  const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });
+  const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))['word/document.xml']);
+  return { held: xml.includes('<w:permStart '), told: structureDropped?.flatMap(({ dropped }) => dropped) };
+}
+const shade = (session: YrsSession) => session.setCellShading({ anchor: at(0, 0), head: at(0, 0) }, 'FFCC00');
+
+for (const [beside, body] of [['a comment that ends between two paragraphs', PLACES[0]![1]], ['nothing else', table() + paragraph(text('After'))]] as const) {
+  test(`a save beside ${beside} names the marks of a passage that went with the shading of its cell`, async () => {
+    expect(await toldAfter(endingInCell(body), shade)).toEqual({ held: false, told: ['w:permStart', 'w:permEnd'] });
+  });
+  test(`a save beside ${beside} names nothing of a passage that stays when a cell is shaded`, async () => {
+    const { held, told } = await toldAfter(paragraph(PASSAGE[0] + text('uno') + PASSAGE[1]) + body, (session) => {
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 2 }, 'X');
+      shade(session);
+    });
+    expect({ held, told }).toEqual({ held: true, told: undefined });
+  });
+}
+
+test('a save names nothing of a table somebody deleted with the passage in it', async () => {
+  const body = (table() + paragraph(text('After'))).replace(paragraph(text('a0')), (line) => PASSAGE[0] + line + PASSAGE[1]);
+  expect(await toldAfter(body, (session) => session.deleteTable({ story: 'body', tableIndex: 0 }))).toEqual({ held: false, told: undefined });
+});

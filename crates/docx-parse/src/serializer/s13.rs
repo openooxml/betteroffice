@@ -2667,15 +2667,21 @@ impl StoryParts<'_> {
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
-                if part
-                    .table_patches
-                    .iter()
-                    .any(|patch| !patch.after.is_null() && !super::table_splice::keeps_cells(patch))
-                {
+                let xml = written.xml;
+                let cells_change = (part.table_patches.iter()).any(|patch| {
+                    !patch.after.is_null() && !super::table_splice::keeps_cells(patch)
+                });
+                // A passage only some may edit can go from a table that keeps its cells. One that somebody
+                // deleted takes its own along.
+                let tables_stay = (part.table_patches.iter()).all(|patch| !patch.after.is_null());
+                let marks_went = source.is_some_and(|source| {
+                    !super::splice::dropped_passage_marks(source, &xml).is_empty()
+                });
+                if cells_change || tables_stay && marks_went {
                     let touched = self.edited(path, part);
-                    self.report_dropped(package, path, &written.xml, &touched, context);
+                    self.report_dropped(package, path, &xml, &touched, context);
                 }
-                Ok(written.xml)
+                Ok(xml)
             }
             Ok(written)
                 if !strict
