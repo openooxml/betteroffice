@@ -34,7 +34,8 @@ import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, residentSectionPropertiesAt } from './residentSections';
 import { paragraphTabStops, planTabStopRemoval, type TabStops } from './tabStops';
-import { holdsUnlistedParagraphs, splitMovesSectionEnd } from './sectionEndSplit';
+import { fieldsInChangesSessions } from './fieldsInChanges';
+import { holdsUnlistedParagraphs, splitMovesSectionEnd, splitsInFront } from './sectionEndSplit';
 import { validFontEnvironment } from './residentFontEnvironment';
 import { resolveReservations, retainReservationOwners, validReservationsPayload } from './reservations';
 import { isAnchoredImagePayload, resolveResidentObject } from './residentObjectGeometry';
@@ -1209,13 +1210,22 @@ export function preflightDocxCommand(
   if (command.kind === 'replacePasteFragment' && state.lastPaste?.only !== undefined && state.lastPaste.only !== command.payload.suggesting?.name &&
     state.lastPaste.version === engine.proposalEngine.version()) return refuse('locked-target');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
+  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' &&
     (command.kind === 'paragraphBreak' || command.kind === 'insertPageBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
     const { story, start, end } = resolved.range;
-    const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
-    const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    const splits = command.kind !== 'insertPageBreak' || start.offset > leadingBlockCount(segments);
-    if (splits && splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
+    const spans = engine.geometryReader.paragraphSpans(story);
+    const segmentsOf = (paraId: string) => {
+      const index = spans.findIndex((span) => span.paraId === paraId);
+      return index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
+    };
+    const segments = segmentsOf(end.paraId);
+    // A selection from an earlier line joins what is left of both, and the section's end stays.
+    const joined = start.paraId !== end.paraId;
+    const from = joined ? 0 : start.offset;
+    const suggested = command.payload.suggesting !== undefined;
+    const splits = command.kind !== 'insertPageBreak' || start.offset > leadingBlockCount(joined ? segmentsOf(start.paraId) : segments);
+    const kept = command.kind === 'paragraphBreak' && !joined && start.offset === end.offset && fieldsInChangesSessions.has(engine) && splitsInFront(segments, end.offset);
+    if (splits && !kept && !(joined && suggested) && splitMovesSectionEnd(segments, from, end.offset, suggested,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
@@ -1967,6 +1977,8 @@ function applyPreparedDocxCommand(
       }
       const receipt = engine.deleteRange(range, command.payload.suggesting);
       if (!receipt.range) throw new Error('Delete receipt lacks range');
+      if (state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId)
+        state.storedMarks = { ...state.storedMarks, paraId: receipt.range.start.paraId };
       if (state.storedMarks && (state.storedMarks.story !== receipt.range.story ||
         state.storedMarks.paraId !== receipt.range.start.paraId)) state.storedMarks = null;
       const advance = command.kind === 'deleteForward' && command.payload.suggesting !== undefined &&

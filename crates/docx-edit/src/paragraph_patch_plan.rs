@@ -73,6 +73,7 @@ impl PatchContext<'_> {
             ordinal: self.ordinal,
             code,
             detail: detail.into(),
+            front: None,
         }
     }
 
@@ -1648,6 +1649,31 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
         ordinal,
         code: PatchErrorCode::AmbiguousAlignment,
         detail: "ambiguous: unproven edit provenance".to_owned(),
+        front: None,
+    }
+}
+
+/// A paragraph nobody edited, whose source another one takes, whatever it holds.
+pub(crate) fn unchanged_paragraph(ordinal: u32, session_key: &str) -> ParagraphPatchV1 {
+    ParagraphPatchV1 {
+        ordinal,
+        session_key: session_key.to_owned(),
+        seed: SeedV1 {
+            units: Vec::new(),
+            properties: Attrs::new(),
+            unit_sha256: String::new(),
+            inherit: InheritanceV1::default(),
+        },
+        control_text: None,
+        atom_edits: Vec::new(),
+        text_edits: Vec::new(),
+        run_edits: Vec::new(),
+        para_deltas: Vec::new(),
+        para_inherit: Attrs::new(),
+        mark_inherit: Attrs::new(),
+        result_sha256: String::new(),
+        inheritance: InheritanceStateV1::Unknown,
+        front: None,
     }
 }
 
@@ -1657,6 +1683,7 @@ pub(crate) fn modelled_paragraph(ordinal: u32) -> LegacyParagraphV1 {
         ordinal,
         code: PatchErrorCode::UnsupportedStructure,
         detail: "unusual: only the model reads its source".to_owned(),
+        front: None,
     }
 }
 
@@ -2079,7 +2106,7 @@ pub(crate) fn settle(legacy: &mut LegacyParagraphV1, alone: bool) {
 }
 
 /// Whether a save writes the whole part from the model for this refusal.
-fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
+pub(crate) fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
     ["marker:", "key:pageBreak", "key:columnBreak"]
         .iter()
         .any(|reason| legacy.detail.starts_with(reason))
@@ -2674,6 +2701,7 @@ fn plan_paragraph_inner(
         } else {
             result_sha256(&units(&replay), &result_properties)
         },
+        front: None,
         inheritance: if context.metadata.is_some() && !context.stale_inheritance {
             InheritanceStateV1::Current
         } else {

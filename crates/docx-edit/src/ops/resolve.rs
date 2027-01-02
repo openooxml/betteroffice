@@ -231,8 +231,14 @@ fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, An
 /// Rewinds a pilcrow to the `previousFormatting` a `pPrChange` captured:
 /// properties the change introduced are removed, then the previous values are
 /// written back. Introducing `numPr` also clears the derived list attributes.
-/// Schema-managed keys are never touched.
-fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, change: &Any) {
+/// Schema-managed keys are never touched, nor, where [`EditingDoc::keeps_section_ends`], is a
+/// section the change only recorded: Enter may have left it with the other half since.
+fn restore_paragraph_properties(
+    doc: &EditingDoc,
+    txn: &mut TransactionMut<'_>,
+    map: &MapRef,
+    change: &Any,
+) {
     let previous = property_map(change, "previousFormatting");
     let current = property_map(change, "currentFormatting");
     if let Some(current) = current {
@@ -260,9 +266,11 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
             }
         }
     }
+    let restores_section = !doc.keeps_section_ends() || super::alters_section(change);
     if let Some(previous) = previous {
         for (key, value) in previous {
-            if !crate::is_identity_key(key)
+            if (restores_section || !super::SECTION_KEYS.contains(&key.as_str()))
+                && !crate::is_identity_key(key)
                 && !matches!(key.as_str(), PPR_INS | PPR_DEL | PPR_CHANGE)
             {
                 map.insert(txn, key.clone(), value.clone());
@@ -282,6 +290,7 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
 /// consumed — rejecting restores their captured properties, accepting only
 /// drops them — and non-matching records stay for a later resolve.
 fn resolve_paragraph_property_changes(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     mode: ResolveMode,
@@ -298,7 +307,7 @@ fn resolve_paragraph_property_changes(
         if active_stamp(Some(change.clone()), filter).is_some() {
             record(resolved, Some(&change));
             if mode == ResolveMode::Reject {
-                restore_paragraph_properties(txn, map, &change);
+                restore_paragraph_properties(doc, txn, map, &change);
             }
         } else {
             remaining.push(change);
@@ -726,7 +735,7 @@ fn resolve_story(
         }
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
-                resolve_paragraph_property_changes(txn, map, mode, filter, resolved);
+                resolve_paragraph_property_changes(doc, txn, map, mode, filter, resolved);
                 // A suggested split/merge stamps BOTH the pilcrow unit's text attr and the
                 // pPr marker; either signal (matching the filter) selects the mark.
                 let ppr_ins = active_stamp(map_stamp(map, txn, PPR_INS), filter);
@@ -753,6 +762,7 @@ fn resolve_story(
                             record(resolved, attr_ins.as_ref());
                         }
                     }
+                    doc.mark_deleted_mark(txn, map);
                     remove_units(txn, story, chunk.start, 1, &chunks, After::Changed);
                     changes.push(Change::Remove {
                         from: chunk.start,

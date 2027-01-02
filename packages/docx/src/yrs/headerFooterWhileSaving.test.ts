@@ -82,19 +82,19 @@ const own = { 'Section zero': undefined, 'Section two': 'rIdOwn' } as Record<str
 // All leave as many sections as before.
 for (const [name, gone, change, after] of [
   ['a new section in front while the last goes', 'Section two', engine => {
-    const [, , intro, , middle, two] = ids(engine);
+    const [, , intro, , middle, , tail] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
-    cut(engine, middle!, 6, two!, 11);
+    cut(engine, middle!, 6, tail!, 0);
   }, [['Section zero', undefined], ['Intro', NEW], ['Section one', NEW]]],
   ['a new section without a header in front while the last goes', 'Section two', engine => {
-    const [start, , , , middle, two] = ids(engine);
+    const [start, , , , middle, , tail] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: start!, offset: 2 }, 'nextPage');
-    cut(engine, middle!, 6, two!, 11);
+    cut(engine, middle!, 6, tail!, 0);
   }, [['St', undefined], ['Section zero', undefined], ['Section one', NEW]]],
   ['a new section behind while the first goes', 'Section zero', engine => {
-    const [start, zero, , , , , tail] = ids(engine);
+    const [start, , intro, , , , tail] = ids(engine);
     engine.insertSectionBreak({ story: 'body', paraId: tail!, offset: 2 }, 'nextPage');
-    cut(engine, start!, 5, zero!, 12);
+    cut(engine, start!, 5, intro!, 0);
   }, [['Section one', NEW], ['Section two', 'rIdOwn'], ['Ta', 'rIdOwn']]],
 ] as [string, string, Change, [string, string | undefined][]][]) test(`${name}, and every section keeps its header while the page saves`, async () => {
   const { pauses } = await saveWith({});
@@ -107,6 +107,20 @@ for (const [name, gone, change, after] of [
     expect([turn, shown(second.text('word/document.xml'))]).toEqual([turn, after]);
   }
   expect(before).toBeGreaterThan(0);
+}, TIMEOUT);
+
+// The last line of a section keeps the section when it is joined with the line in front of it.
+for (const [name, text, change] of [
+  ['joined with the line in front of it', 'IntroSection one', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 5, one!, 0); }],
+  ['joined over a selection', 'Intion one', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 3, one!, 4); }],
+  ['emptied from the line in front of it', 'Intro', engine => { const [, , intro, one] = ids(engine); cut(engine, intro!, 5, one!, 11); }],
+] as [string, string, Change][]) for (const before of [true, false]) test(`a new header stays with its section when the last line of that section is ${name}${before ? '' : ' while the page saves'}`, async () => {
+  const { pauses } = await saveWith({}), header = (xml: string) => shown(xml).map(([line, id]) => [line === 'Section one' ? text : line, id]);
+  for (let turn = 0; turn < (before ? 1 : pauses); turn++) {
+    const { first, second } = before ? await saveWith({}, change) : await saveWith({ [turn]: change });
+    for (const file of [first, second]) expect([turn, header(file.text('word/document.xml')), unheld(file)]).toEqual([turn, [['Section zero', undefined], [text, NEW], ['Section two', 'rIdOwn']], []]);
+    expect(closing(second.text('word/document.xml'))[text]).toEqual([NEW]);
+  }
 }, TIMEOUT);
 
 test('a footnote added while the page saves leaves the new header in its section', async () => {

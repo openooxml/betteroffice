@@ -4364,6 +4364,18 @@ function storyBlockKeys(blocks: readonly BlockContent[], storyId: string): Array
   });
 }
 
+function splitFronts(keys: Iterable<string | undefined>): Map<string, string> {
+  const fronts = new Map<string, string>();
+  for (const key of keys) {
+    if (!key) continue;
+    for (let at = key.indexOf('~'); at >= 0; at = key.indexOf('~', at + 1)) {
+      const source = key.slice(0, at);
+      if (!fronts.has(source)) fronts.set(source, key);
+    }
+  }
+  return fronts;
+}
+
 function projectedBookmarkPositions(blocks: readonly BlockContent[]): Map<string, Partial<Record<BookmarkKind, number>>> {
   const positions = new Map<string, Partial<Record<BookmarkKind, number>>>();
   const visited = new WeakSet<object>();
@@ -4419,7 +4431,9 @@ export function restoreBlockBookmarks(
   if (!base.some(isBlockBookmark)) return projected;
   const keys = storyBlockKeys(base, storyId);
   const live = new Map<string, number>();
-  storyBlockKeys(projected, storyId).forEach((key, index) => {
+  const projectedKeys = storyBlockKeys(projected, storyId);
+  const fronts = splitFronts(projectedKeys);
+  projectedKeys.forEach((key, index) => {
     if (key !== undefined) live.set(key, index);
   });
   const nextPositions = new Array<number | undefined>(base.length);
@@ -4427,7 +4441,7 @@ export function restoreBlockBookmarks(
   for (let index = base.length - 1; index >= 0; index -= 1) {
     nextPositions[index] = next;
     const key = keys[index];
-    const position = key === undefined ? undefined : live.get(key);
+    const position = key === undefined ? undefined : live.get(fronts.get(key) ?? key);
     if (position !== undefined) next = position;
   }
   const present = projectedBookmarkPositions(projected);
@@ -4451,7 +4465,7 @@ export function restoreBlockBookmarks(
       boundaries.push(boundary);
     }
     const key = keys[index];
-    const position = key === undefined ? undefined : live.get(key);
+    const position = key === undefined ? undefined : live.get(key) ?? live.get(fronts.get(key) ?? '');
     if (position !== undefined) previous = position;
   }
   for (const [id, pair] of pairs) {
@@ -4518,18 +4532,24 @@ function restoreTextBoxBookmarks(content: ParagraphContent[], base: readonly Par
   }
 }
 
-function restoreRawBlocks(projected: BlockContent[], base: readonly BlockContent[], storyId: string): BlockContent[] {
+function restoreRawBlocks(
+  projected: BlockContent[], base: readonly BlockContent[], storyId: string, fronts: ReadonlyMap<string, string>
+): BlockContent[] {
   projected = restoreBlockBookmarks(projected, base, storyId);
+  const keys = fronts.size ? storyBlockKeys(base, storyId) : [];
   let offset = 0;
   for (let index = 0; index < base.length; index += 1) {
     const block = base[index]!;
     if (!isRawXml(block) || isBlockBookmark(block)) continue;
-    const following = base.slice(index + 1).find((candidate) =>
-      candidate.type === 'paragraph' && candidate.paraId && projected.some((entry) =>
-        entry.type === 'paragraph' && entry.paraId === candidate.paraId));
-    const anchor = following?.type === 'paragraph'
-      ? projected.findIndex((entry) => entry.type === 'paragraph' && entry.paraId === following.paraId)
-      : -1;
+    let anchor = -1;
+    for (let next = index + 1; next < base.length && anchor < 0; next += 1) {
+      const candidate = base[next]!;
+      if (candidate.type !== 'paragraph') continue;
+      const first = fronts.get(keys[next]?.slice(1) ?? '');
+      if (!first && !candidate.paraId) continue;
+      anchor = projected.findIndex(entry => entry.type === 'paragraph' &&
+        (first ? projectedSessionKey(entry) === first : entry.paraId === candidate.paraId));
+    }
     const position = anchor >= 0 ? anchor : Math.min(index + offset, projected.length);
     projected.splice(position, 0, block);
     offset = Math.max(0, position - index);
@@ -4648,7 +4668,8 @@ function keptSpan(
   payload: Attrs | undefined,
   owner: number,
   blocks: readonly BlockContent[],
-  keys: ReadonlyArray<string | undefined>
+  keys: ReadonlyArray<string | undefined>,
+  fronts: ReadonlyMap<string, string>
 ): FieldBlockSpan {
   const code = parsedBlockCount(field.structuredCode);
   const result = parsedBlockCount(field.structuredResult);
@@ -4658,7 +4679,7 @@ function keptSpan(
   let end = owner;
   for (const id of recorded) {
     while (index < blocks.length && isRawXml(blocks[index]!)) index += 1;
-    if (index >= blocks.length || keys[index] !== id) {
+    if (index >= blocks.length || keys[index] !== (fronts.get(id) ?? id)) {
       const kept = end - owner;
       return { code: Math.min(code, kept), result: Math.max(0, kept - code) };
     }
@@ -4882,6 +4903,7 @@ function withKeptBlockCounts(
 ): BlockContent[] {
   if (payloads.size === 0) return blocks;
   const keys = storyBlockKeys(blocks, storyId).map((key) => key?.slice(1));
+  const fronts = splitFronts(keys);
   let changed = false;
   const next = blocks.map((block, owner) => {
     const key = keys[owner];
@@ -4891,7 +4913,7 @@ function withKeptBlockCounts(
     const replacements = new Map(
       fields.map((field, index) => {
         const payload = fields.length === embeds.length ? embeds[index] : undefined;
-        return [field, withBlockCounts(field, keptSpan(field, payload, owner, blocks, keys))] as const;
+        return [field, withBlockCounts(field, keptSpan(field, payload, owner, blocks, keys, fronts))] as const;
       })
     );
     const content = replaceFields(block.content, replacements);
@@ -6126,6 +6148,7 @@ class SaveContext {
         } else closing = undefined;
       }
     }
+    const fronts = splitFronts(trailingByParagraph.keys());
     let items: InlineItem[] = [];
     let paragraphStart = 0;
     let inlineStart = 0;
@@ -6444,7 +6467,7 @@ class SaveContext {
         blocks.push({ type: 'paragraph', content: pendingBreaks });
       }
     }
-    const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId);
+    const restored = restoreRawBlocks(blocks, baseBlocks ?? [], storyId, fronts);
     const projected = withKeptBlockCounts(
       baseBlocks && hasSpanningFieldProjection ? restoreSpanningPageReferences(restored, baseBlocks, storyId) : restored,
       storyId,

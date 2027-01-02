@@ -98,6 +98,8 @@ pub use s13::{
 pub use sdt::{serialize_block_content, serialize_block_sdt};
 pub use section::serialize_section_properties;
 #[doc(hidden)]
+pub use section_patch::{holds_content, holds_part_of_a_field};
+#[doc(hidden)]
 pub use splice::{LineBreak, breaks_of_line, holds_break, holds_counted_marks};
 pub use table::{
     serialize_table, serialize_table_cell, serialize_table_cell_formatting,

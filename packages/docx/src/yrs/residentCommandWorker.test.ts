@@ -17,6 +17,7 @@ import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx } from './index';
 import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
@@ -120,9 +121,11 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed' | 'notes
   /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
   korean?: boolean;
   /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
-  dotum?: boolean } = {}) {
+  dotum?: boolean;
+  /** Opens the file as the editor does for one person. */
+  alone?: true } = {}) {
   const worker = (options.factory ?? startWorker)(8301);
-  const client = options.source || options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
+  const client = options.source || options.collaboration || options.alone ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
   try {
     const bytes = syntheticDocument(options.headersFooters, options.notes, options.controls, options.bodyXml, options.sectPr, options.commentsXml ?? options.comments, options.commentsExtendedXml, options.imageMedia, options.headerXml);
     if (client instanceof DocxSourceWorkerClient) {
@@ -130,7 +133,7 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed' | 'notes
         await parseDocx(bytes, { preloadFonts: false, parseNotes: options.source !== 'notes unread' });
       if (parsed && options.source === 'without its file') delete parsed.originalBuffer;
       const source = parsed ? { document: parsed } : { bytes };
-      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}) });
+      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}), ...(options.alone ? { fieldsInChanges: true } : {}) });
     } else await client.open(bytes, { generation: 'd1-command-worker' });
     const engine = worker.sessions[0]!;
     if (options.propertyImages || options.objects) engine.applyRawOps('body', [1, 2].map(index => ({
@@ -5395,6 +5398,8 @@ test('page breaks land past leading blocks on both session kinds', async () => {
   } finally { remote.destroy(); client.destroy(); }
 }, TIMEOUT);
 
+const alone = test.skipIf(!readFieldsInChanges);
+
 test('a legacy page break inside a paragraph splits it before the break', async () => {
   const { client, engine } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const remote = await createYrsSession({ clientId: 8313 });
@@ -5842,6 +5847,52 @@ function savedSectionMargins(bytes: ArrayBuffer): [string, string | null, number
 
 const sectionStarts = (engine: Awaited<ReturnType<typeof openWorker>>['engine']) => engine.sectionProperties().sections
   .map(({ properties }): [string | null, number | null] => [properties.sectionStart ?? null, properties.marginLeft ?? null]);
+
+const endingSection = {
+  alone: true as const,
+  bodyXml: sectionParagraph(1, 'Ending', sectionXml('nextPage', 1800)) + sectionParagraph(2, 'Tail'),
+  sectPr: '<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="10500" w:h="15840"/><w:pgMar w:left="2100"/></w:sectPr>',
+};
+
+alone('Enter in a closing paragraph keeps two pages and Backspace restores the same sections and margins', async () => {
+  const { client, engine, point } = await openWorker({ ...endingSection, prepare(engine) {
+    const paraId = engine.paragraphs('body')[0]!.paraId;
+    engine.setSectionMargins(paraId, { marginLeft: 2400 });
+    return { story: 'body', paraId, offset: 3 };
+  } });
+  try {
+    const before = engine.sectionProperties().sections;
+    const split = await client.edit(intent(1, 0, 'paragraphBreak', {}));
+    expect(split.selection!.focus).toMatchObject({ paraId: point.paraId, offset: 0 });
+    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['End', 'ing', 'Tail']);
+    expect(engine.sectionProperties().sections).toEqual(before);
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta((await client.requestFullFrame()).frame!.payload.frame));
+    expect(pageTexts(frame)).toEqual(['Ending', 'Tail']);
+    expect(savedSectionMargins((await client.save({ comments: [] })).bytes)).toEqual([
+      ['ing', 'nextPage', 2400], ['', 'nextPage', 2100],
+    ]);
+    const joined = await client.edit(intent(2, split.version, 'deleteBackward', {}));
+    expect(joined.selection!.focus).toMatchObject(point);
+    expect(engine.paragraphs('body').map(p => p.text)).toEqual(['Ending', 'Tail']);
+    expect(engine.sectionProperties().sections).toEqual(before);
+    expect(savedSectionMargins((await client.save({ comments: [] })).bytes)).toEqual([
+      ['Ending', 'nextPage', 2400], ['', 'nextPage', 2100],
+    ]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+alone('the scroll position stays on the first half when Enter splits a section end', async () => {
+  const { client, engine, point } = await openWorker(endingSection);
+  try {
+    const viewport = engine.encodeStickyPosition({ ...point, offset: 1 });
+    const at = { ...point, offset: 3 };
+    await client.edit(intent(1, 0, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
+    const first = engine.paragraphs('body')[0]!;
+    expect(first.text).toBe('End');
+    expect(first.paraId).not.toBe(point.paraId);
+    expect(engine.resolveStickyPosition(viewport)).toEqual({ story: 'body', paraId: first.paraId, offset: 1 });
+  } finally { client.destroy(); }
+}, TIMEOUT);
 
 test('a remote section boundary shift keeps every section its own properties through a local break', async () => {
   const bodyXml = sectionParagraph(1, 'FirstMore', sectionXml('continuous', 1800)) + sectionParagraph(2, 'Second', sectionXml('nextPage', 2800)) +

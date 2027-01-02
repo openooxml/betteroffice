@@ -144,6 +144,20 @@ impl NamespaceScopes {
     }
 }
 
+/// The kinds of reasons for which a paragraph is written from the model, which a save counts.
+/// `key` and `table` also say which one.
+pub(super) const REASONS: [&str; 9] = [
+    "restyle",
+    "field",
+    "tc",
+    "drawing",
+    "sdt",
+    "math",
+    "hyperlink",
+    "marker",
+    "ambiguous",
+];
+
 pub(super) struct Failure {
     code: PatchErrorCode,
     detail: String,
@@ -153,20 +167,9 @@ impl Failure {
     fn new(code: PatchErrorCode, detail: impl Into<String>) -> Self {
         let mut detail = detail.into();
         if code.is_unsupported()
-            && ![
-                "restyle:",
-                "field:",
-                "tc:",
-                "drawing:",
-                "sdt:",
-                "math:",
-                "key:",
-                "hyperlink:",
-                "marker:",
-                "ambiguous:",
-            ]
-            .iter()
-            .any(|prefix| detail.starts_with(prefix))
+            && !detail
+                .split_once(':')
+                .is_some_and(|(kind, _)| kind == "key" || REASONS.contains(&kind))
         {
             detail = format!("ambiguous: {detail}");
         }

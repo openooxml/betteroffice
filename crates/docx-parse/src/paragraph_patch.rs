@@ -32,6 +32,24 @@ pub struct ParagraphPatchV1 {
     pub result_sha256: String,
     #[serde(default, skip_serializing_if = "InheritanceStateV1::is_current")]
     pub inheritance: InheritanceStateV1,
+    /// The removed paragraph that was joined with this one, which closes a section: the edits
+    /// apply to its source, which then takes the section's end.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
+}
+
+impl ParagraphPatchV1 {
+    /// Whether it writes the paragraph in front as it stands in the source, whatever that holds:
+    /// nobody edited it since it was joined.
+    pub(crate) fn takes_front_as_it_is(&self) -> bool {
+        self.front.is_some()
+            && self.control_text.is_none()
+            && self.atom_edits.is_empty()
+            && self.text_edits.is_empty()
+            && self.run_edits.is_empty()
+            && self.para_deltas.is_empty()
+    }
 }
 
 /// Whether the inherited values a patch carries are known to match the styles the paragraph
@@ -152,6 +170,11 @@ pub struct LegacyParagraphV1 {
     pub ordinal: u32,
     pub code: PatchErrorCode,
     pub detail: String,
+    /// See [`ParagraphPatchV1::front`]; this one is written from the model, with the field
+    /// characters that paragraph holds.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

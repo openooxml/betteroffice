@@ -318,3 +318,26 @@ for (const [kind, prefix] of [['footnote', 'fn'], ['endnote', 'en']] as const) {
     }
   });
 }
+
+it('writes a paragraph from the model for a reason of a kind the writer does not know', async () => {
+  const session = await createYrsSession();
+  const diagnostic = spyOn(console, 'debug').mockImplementation(() => {});
+  try {
+    session.seedFromDocx(bodySource('<w:p><w:r><w:t>Words</w:t></w:r></w:p><w:p w:rsidR="00AA00AA"><w:r><w:t>Neighbour</w:t></w:r></w:p>'));
+    session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'Edited ');
+    const plan = session.paragraphSavePlan.bind(session);
+    const planned = spyOn(session, 'paragraphSavePlan').mockImplementation(() => {
+      const made = plan();
+      return { ...made, splicedParts: made.splicedParts!.map(part => ({
+        ...part, paragraphPatches: [], legacyParagraphs: [{ ordinal: 0, code: 'UNSUPPORTED_STRUCTURE' as const, detail: 'unheard: of this' }],
+      })) };
+    });
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await saveYrsDocx(session)).bytes))['word/document.xml']!);
+    expect(planned).toHaveBeenCalled();
+    expect(xml.replaceAll(/<[^>]*>/g, '')).toBe('Edited WordsNeighbour');
+    expect(xml).toContain('<w:p w:rsidR="00AA00AA"><w:r><w:t>Neighbour</w:t></w:r></w:p>');
+  } finally {
+    diagnostic.mockRestore();
+    session.destroy();
+  }
+});

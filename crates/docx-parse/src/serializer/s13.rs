@@ -2283,21 +2283,52 @@ fn patched_paragraphs(
                 "source part is missing",
             )
         })?;
-        let span = occurrences
-            .as_ref()
-            .and_then(|occurrences| occurrences.get(patch.ordinal as usize))
-            .and_then(|occurrence| super::splice::paragraph_span(source, occurrence))
-            .ok_or_else(|| {
-                error(
-                    patch.ordinal,
-                    PatchErrorCode::MissingSource,
-                    "source paragraph is missing",
-                )
-            })?;
+        let span = |ordinal: u32| {
+            occurrences
+                .as_ref()
+                .and_then(|occurrences| occurrences.get(ordinal as usize))
+                .and_then(|occurrence| super::splice::paragraph_span(source, occurrence))
+                .ok_or_else(|| {
+                    error(
+                        ordinal,
+                        PatchErrorCode::MissingSource,
+                        "source paragraph is missing",
+                    )
+                })
+        };
+        let own = span(patch.ordinal)?;
+        let span = span(patch.front.unwrap_or(patch.ordinal))?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
         patch_context.keeps_picture = context.keeps_picture;
-        match patch_paragraph_v1(&source[span], patch, &patch_context) {
+        let result = if patch.takes_front_as_it_is() {
+            Ok(source[span].to_owned())
+        } else {
+            patch_paragraph_v1(&source[span], patch, &patch_context)
+        };
+        match result {
+            Ok(xml) if patch.front.is_some() => {
+                let around = scopes.context(&part.part, own.start).namespaces;
+                let line = super::section_patch::Line {
+                    xml: &xml,
+                    around: &patch_context.namespaces,
+                };
+                let own = super::section_patch::Line {
+                    xml: &source[own],
+                    around: &around,
+                };
+                match super::section_patch::with_section_end(&line, &own) {
+                    Some(xml) => {
+                        patched.insert(patch.ordinal, xml);
+                    }
+                    None => count_replace(
+                        context,
+                        &part.part,
+                        patch.ordinal,
+                        "ambiguous: the section's end cannot be put into the joined line",
+                    )?,
+                }
+            }
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
             }
@@ -2339,13 +2370,13 @@ fn count_replace(
     let reason = match kind {
         // No patch failed.
         "unusual" => return Ok(()),
-        "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
-        | "ambiguous" => kind.to_owned(),
+        kind if super::paragraph_patch::REASONS.contains(&kind) => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {
             let name = rest.split([':', ' ']).next().unwrap_or_default();
             format!("{kind}:{name}")
         }
-        _ => {
+        // A test shall hear of it. A document is saved for any reason.
+        _ if cfg!(debug_assertions) => {
             return Err(paragraph_patch_save_error(
                 part,
                 Some(ordinal),
@@ -2353,6 +2384,7 @@ fn count_replace(
                 "replacement reason has no supported kind prefix",
             ));
         }
+        _ => "ambiguous".to_owned(),
     };
     context.count_paragraph_replace(&reason);
     Ok(())
@@ -2902,13 +2934,31 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
-        for told in part.breaks.iter().flat_map(|told| &told.lines) {
-            // One whose breaks the patch moved is written from the model.
-            if let Some(line) = patched.remove(&told.0)
-                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
-            {
-                patched.insert(told.0, line);
+        let fronts = super::splice::fronts(part);
+        let told = part.breaks.iter().flat_map(|told| &told.lines);
+        let told: BTreeMap<u32, _> = told.map(|(at, gone, ahead)| (*at, (gone, ahead))).collect();
+        let edited: Vec<u32> = patched.keys().copied().collect();
+        for at in edited.into_iter().filter(|_| !told.is_empty()) {
+            // Those that are gone are of the source it is written from.
+            let source = fronts.get(&at).unwrap_or(&at);
+            let gone = told
+                .get(source)
+                .map_or_else(Vec::new, |(gone, _)| (*gone).clone());
+            let ahead = told
+                .get(&at)
+                .map_or_else(Vec::new, |(_, ahead)| (*ahead).clone());
+            if gone.is_empty() && ahead.is_empty() {
+                continue;
             }
+            // One whose breaks the patch moved is written from the model.
+            if let Some(line) = patched.remove(&at)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, &(at, gone, ahead))
+            {
+                patched.insert(at, line);
+            }
+        }
+        if let (Some(source), Some(told), false) = (source, &part.breaks, fronts.is_empty()) {
+            super::splice::close_with_own_breaks(source, &told.lines, &fronts, &mut patched);
         }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
@@ -2982,12 +3032,14 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
+        written.fronts = super::splice::fronts(part);
         // The whole text once more, for when the short save is refused.
         let record_whole = |context: &mut SerializerContext, before| {
             *context = before;
             context.field_spans.whole = true;
             let (mut whole, written) = record(context)?;
             if let Some(mut written) = written {
+                written.fronts = super::splice::fronts(part);
                 let mut unused = BTreeMap::new();
                 super::permissions::keep(source, part, &mut written, &mut whole, &mut unused);
                 super::paragraph_settings::keep(source, &mut written, &mut whole);

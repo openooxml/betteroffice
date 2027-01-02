@@ -20,6 +20,7 @@ use yrs::{
 use crate::identity::{GENERATION, SESSION};
 use crate::op::ParaBounds;
 use crate::ops::{Chunk, ChunkKind, IndexedStory};
+use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{EditError, EditResult, EditingDoc, PARA_ID, STORIES, UpdateOrigin};
 
 const OCCURRENCE_BYTES: usize = 8 * 1024;
@@ -163,6 +164,22 @@ pub(crate) struct Provenance {
     bytes: usize,
     overflowed: bool,
     outgoing: Option<Outgoing>,
+    /// The pilcrows this session deleted without the next one taking their settings, as when a
+    /// program deletes a whole paragraph, with the key of theirs. One without words reads like one
+    /// that was joined with the next, and nothing in the document tells them apart.
+    deleted: BTreeMap<(u64, u32), String>,
+    /// By the key of a paragraph that closes a section, the one joined with it last.
+    joined: BTreeMap<String, Joined>,
+}
+
+/// A paragraph that was joined with the one behind it.
+#[derive(Clone)]
+struct Joined {
+    key: String,
+    /// Behind the last of its text.
+    met: StickyIndex,
+    /// Whether it showed nothing.
+    empty: bool,
 }
 
 #[derive(Clone)]
@@ -1828,14 +1845,55 @@ impl EditingDoc {
         let to = from.max(to);
         let ranges = crate::op::para_bounds(story, txn);
         let mut proof = lock_provenance(&self.provenance);
+        if !proof.deleted.is_empty() {
+            let keys = overlapping(&ranges, from, to).map(|bounds| bounds.para_id.as_str());
+            let keys: HashSet<&str> = keys.collect();
+            proof
+                .deleted
+                .retain(|_, deleted| !keys.contains(deleted.as_str()));
+        }
         for bounds in overlapping(&ranges, from, to) {
             proof.mark(bounds.para_id.clone());
         }
     }
 
+    /// Keeps that the paragraphs from `from` to `to` are deleted as a whole.
+    pub(crate) fn mark_deleted_whole(
+        &self,
+        txn: &impl ReadTxn,
+        story: &TextRef,
+        from: u32,
+        to: u32,
+    ) {
+        for chunk in crate::ops::snapshot_range(story, txn, from, to) {
+            if let crate::ops::ChunkKind::Pilcrow(mark) = &chunk.kind {
+                self.mark_deleted_mark(txn, mark);
+            }
+        }
+    }
+
+    /// Keeps that the pilcrow `mark` goes without the next one taking its settings.
+    pub(crate) fn mark_deleted_mark(&self, txn: &impl ReadTxn, mark: &MapRef) {
+        if let BranchID::Nested(id) = AsRef::<Branch>::as_ref(mark).id() {
+            let UnitId(client, clock) = id.into();
+            let key = crate::map_string(mark, txn, PARA_ID).unwrap_or_default();
+            let mut proof = lock_provenance(&self.provenance);
+            proof.deleted.insert((client, clock), key);
+        }
+    }
+
+    /// Whether this session deleted the pilcrow `mark` so that the next one kept its settings.
+    pub(crate) fn deleted_mark(&self, mark: ID) -> bool {
+        let UnitId(client, clock) = mark.into();
+        let proof = lock_provenance(&self.provenance);
+        proof.deleted.contains_key(&(client, clock))
+    }
+
     pub(crate) fn mark_provenance_key(&self, txn: &impl ReadTxn, key: &str) {
         if self.source_metadata().is_some() && generation(txn).is_some() {
-            lock_provenance(&self.provenance).mark(key.to_owned());
+            let mut proof = lock_provenance(&self.provenance);
+            proof.deleted.retain(|_, deleted| deleted != key);
+            proof.mark(key.to_owned());
         }
     }
 
@@ -1862,6 +1920,73 @@ impl EditingDoc {
         *stage.metadata.lock().unwrap() = Some(source);
         *lock_provenance(&stage.provenance) = self.provenance_snapshot();
         true
+    }
+
+    /// Keeps that the paragraph `key` was joined with `line`, which closes a section, and that the
+    /// two met at `at`. One that went with all it showed is not kept.
+    pub(crate) fn mark_joined<T: ReadTxn>(
+        &self,
+        txn: &T,
+        line: String,
+        key: &str,
+        (story, at, cut): (&TextRef, u32, bool),
+    ) {
+        let empty = !crate::ops::paragraph_content_before(story, txn, at);
+        if empty && cut {
+            return;
+        }
+        if let Some(met) = sticky_index(story, txn, at, Assoc::Before) {
+            let key = key.to_owned();
+            let mut proof = lock_provenance(&self.provenance);
+            proof.joined.insert(line, Joined { key, met, empty });
+        }
+    }
+
+    /// The key of the first part where `line`, which ends at `end`, is parted at `at`: that of the
+    /// paragraph joined with it last, where some of its text is still there, or where it showed
+    /// nothing and the part is as empty. `new` where all that `line` shows is such text and stays
+    /// behind. None where the two met in another line by now, as after an undo, where a paragraph
+    /// has that key, or where `line` shows nothing of its own and holds what the document does not
+    /// tell.
+    pub(crate) fn parted_front<T: ReadTxn>(
+        &self,
+        txn: &T,
+        line: &str,
+        (story, at, end): (&TextRef, u32, u32),
+        new: &str,
+    ) -> Option<String> {
+        let joined = lock_provenance(&self.provenance)
+            .joined
+            .get(line)
+            .cloned()?;
+        let met = sticky_offset(&joined.met, txn)?.index;
+        let here = crate::next_pilcrow(story, txn, met).is_some_and(|(mark, _)| mark == end);
+        let shows = |at| crate::ops::paragraph_content_before(story, txn, at);
+        let (left, own) = if joined.empty {
+            (!shows(at), at)
+        } else {
+            (shows(met), met)
+        };
+        let bare = own == end;
+        if !here
+            || !left
+            || bare && !self.source_index()?.holds_only_text(line)
+            || crate::identity::paragraph_key_counts(txn).contains_key(&joined.key)
+        {
+            return None;
+        }
+        let stays_behind = bare && !joined.empty && !shows(at);
+        Some(if stays_behind {
+            new.to_owned()
+        } else {
+            joined.key
+        })
+    }
+
+    /// Keeps which paragraphs a batch deleted as a whole.
+    pub(crate) fn adopt_deleted(&self, stage: &Self) {
+        let deleted = lock_provenance(&stage.provenance).deleted.clone();
+        lock_provenance(&self.provenance).deleted.extend(deleted);
     }
 
     pub(crate) fn adopt_staged_provenance(&self, stage: &Self) {

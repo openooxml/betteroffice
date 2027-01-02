@@ -253,6 +253,9 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
+    /// By each paragraph joined with removed ones in front of it, the one whose text it begins
+    /// with: it holds the field characters of both.
+    pub(super) fronts: BTreeMap<u32, u32>,
     /// The empty paragraph written for each table cell without content and every paragraph of a
     /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,

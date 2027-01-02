@@ -329,6 +329,42 @@ pub(super) fn line_with_told_breaks(line: &str, (_, gone, ahead): &ToldBreaks) -
     source_with_told_breaks(line, &[(0, gone.clone(), ahead.clone())])
 }
 
+/// Gives each of the `patched` paragraphs that is written from the one in front of it, as `fronts`
+/// says, the breaks that close it in `source`, but for those `told` names as gone. One that has
+/// another break there too is written from the model.
+pub(super) fn close_with_own_breaks(
+    source: &str,
+    told: &[ToldBreaks],
+    fronts: &BTreeMap<u32, u32>,
+    patched: &mut BTreeMap<u32, String>,
+) {
+    let occurrences = paragraph_occurrences(source).unwrap_or_default();
+    for joined in fronts.keys() {
+        let Some(line) = patched.remove(joined) else {
+            continue;
+        };
+        let gone = told.iter().filter(|(at, ..)| at == joined);
+        let gone: Vec<u32> = gone.flat_map(|(_, gone, _)| gone.clone()).collect();
+        let closed = || {
+            let span = paragraph_span(source, occurrences.get(*joined as usize)?)?;
+            let (breaks, _) = breaks_of_line(&source[span])?;
+            let left = (0u32..).zip(breaks).filter(|(at, _)| !gone.contains(at));
+            let runs = left.map(|(_, of)| of.closes.then(|| break_run(of.page)));
+            let runs = runs.collect::<Option<String>>()?;
+            Some(format!("{}{runs}</w:p>", line.strip_suffix("</w:p>")?))
+        };
+        if let Some(line) = closed() {
+            patched.insert(*joined, line);
+        }
+    }
+}
+
+/// A run that holds nothing but a page break, or a column break.
+fn break_run(page: bool) -> String {
+    let kind = if page { "page" } else { "column" };
+    format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
+}
+
 /// `source` without the breaks that `told` names as gone from a paragraph, by their number in it,
 /// and with new ones in front of its content, each a page break or not. Nothing else of the
 /// paragraph changes. `None` when one does not stand where it is said to.
@@ -353,11 +389,7 @@ fn source_with_told_breaks(source: &str, told: &[ToldBreaks]) -> Option<String> 
             continue;
         }
         let at = content_start(paragraph)?;
-        let runs = ahead.iter().map(|page| {
-            let kind = if *page { "page" } else { "column" };
-            format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
-        });
-        let runs: String = runs.collect();
+        let runs: String = ahead.iter().map(|page| break_run(*page)).collect();
         let content = if at.is_empty() {
             runs
         } else {
@@ -1017,9 +1049,16 @@ struct Edges<'s> {
     field_after: bool,
 }
 
+/// Whether a paragraph can go right in front of another, as the first part of one that holds a
+/// section's end does. With several people in the document the part is written whole instead.
+fn splits_section_ends() -> bool {
+    crate::xml::reads_fields_in_changes()
+}
+
 impl Edges<'_> {
     /// Whether a paragraph goes in at `anchor` exactly where the model has it: with only a
-    /// paragraph, a table, the section or the edge of its story or cell on the far side.
+    /// paragraph, a table, the section or the edge of its story or cell on the far side, or a
+    /// bookmark's tag in front of the first part of a line that holds a section's end.
     fn admit(&self, anchor: S13SpliceAnchor) -> bool {
         match anchor {
             S13SpliceAnchor::After(_) if self.field_after => false,
@@ -1029,8 +1068,14 @@ impl Edges<'_> {
                 None => false,
             },
             S13SpliceAnchor::Before(_) => match self.before {
-                Some((name, false)) => PARENTS.contains(&name),
-                Some((name, true)) => name == "w:tcPr",
+                Some((name, false)) => {
+                    PARENTS.contains(&name)
+                        || (splits_section_ends()
+                            && matches!(name, "w:bookmarkStart" | "w:bookmarkEnd"))
+                }
+                Some((name, true)) => {
+                    name == "w:tcPr" || (splits_section_ends() && matches!(name, "w:p" | "w:tbl"))
+                }
                 None => false,
             },
         }
@@ -3929,9 +3974,19 @@ fn keeps_unusual_spots(
     patched: &BTreeMap<u32, String>,
 ) -> bool {
     let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
-    !patched.keys().any(|ordinal| spots.needs_model(*ordinal))
+    // A paragraph joined with the one behind it is written there, from its own source, and what
+    // stands beside it stays where it is.
+    let fronts = fronts(part);
+    let joined: BTreeSet<&u32> = fronts.values().collect();
+    let removed = part.removed.iter().filter(|at| !joined.contains(at));
+    let source = |at: &u32| fronts.get(at).copied().unwrap_or(*at);
+    let copied = part.paragraph_patches.iter();
+    let copied = copied.filter(|patch| patch.takes_front_as_it_is());
+    let copied: BTreeSet<u32> = copied.map(|patch| patch.ordinal).collect();
+    let mut edited = patched.keys().filter(|at| !copied.contains(at));
+    !edited.any(|at| spots.needs_model(source(at)))
         && spots.admits(
-            anchors.chain(part.removed.iter().copied()),
+            anchors.chain(removed.copied()),
             part.table_patches.iter().any(|table| !table.row_plan),
         )
 }
@@ -4153,9 +4208,22 @@ fn splice_story_part_inner(
     let refused: BTreeSet<u32> = (part.legacy_paragraphs.iter().map(|entry| entry.ordinal))
         .chain(part.paragraph_patches.iter().map(|entry| entry.ordinal))
         .collect();
+    // A line that holds other field characters than its source does, those of the removed one it
+    // begins with.
+    let took_over = |joined: &u32, front: &u32| {
+        let held = [front, joined].map(|ordinal| Some(&source[spans.get(ordinal)?.clone()]));
+        let ([Some(front), Some(own)], Some(xml)) = (held, written.get(joined)) else {
+            return false;
+        };
+        !keeps_field_characters(own, xml) && keeps_field_characters(&[front, own].concat(), xml)
+    };
+    let fronts: BTreeMap<u32, u32> = (recorded.fronts.iter())
+        .filter(|(joined, front)| took_over(joined, front))
+        .map(|(&joined, &front)| (front, joined))
+        .collect();
     let goes_alone = |ordinal: &u32| {
         let paragraph = &source[spans[ordinal].clone()];
-        if recorded.moved_field_ends.contains(ordinal) {
+        if recorded.moved_field_ends.contains(ordinal) || fronts.contains_key(ordinal) {
             simple(&without_field_characters(paragraph, false, false)?)
         } else if options.field_data {
             let data = !paragraph.contains("fldData");
@@ -4178,6 +4246,7 @@ fn splice_story_part_inner(
                     && changed.contains(ordinal)
                     && !patched.contains_key(ordinal);
                 if recorded.carried_field_ends.contains(ordinal)
+                    || fronts.values().any(|joined| joined == ordinal)
                     || (recorded.paired_fields.contains(ordinal)
                         && keeps_field_characters(paragraph, xml))
                 {
@@ -4357,7 +4426,8 @@ fn splice_story_part_inner(
         let range = span(ordinal)?;
         let patched =
             changed_comment_ranges(&source[range.clone()], &written[&ordinal], &unloaded)?;
-        edits.push((range, 0, patched));
+        let rank = if splits_section_ends() { 2 } else { 0 };
+        edits.push((range, rank, patched));
     }
     let structural = rows.inserted.union(&tables.inserted).copied().collect();
     let offsets = insertion_offsets(
@@ -4734,6 +4804,15 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
+/// By each paragraph of `part` joined with removed ones in front of it, the one it begins with.
+pub(super) fn fronts(part: &S13SplicedPart) -> BTreeMap<u32, u32> {
+    let patched = (part.paragraph_patches.iter()).map(|patch| (patch.ordinal, patch.front));
+    let written = (part.legacy_paragraphs.iter()).map(|line| (line.ordinal, line.front));
+    (patched.chain(written))
+        .filter_map(|(joined, front)| Some((joined, front?)))
+        .collect()
+}
+
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
 /// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
@@ -4910,9 +4989,21 @@ pub(crate) fn replace_story_part(
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
     }
+    let mut together = Vec::new();
+    for (&joined, &front) in &recorded.fronts {
+        let (front, joined) = (span(front)?, span(joined)?);
+        let both = [&source[front.clone()], &source[joined.clone()]].concat();
+        if (edits.iter())
+            .any(|(range, _, xml)| *range == joined && keeps_field_characters(&both, xml))
+        {
+            together.extend([front, joined]);
+        }
+    }
     let changed_boundaries: Vec<_> = edits
         .iter()
-        .filter(|(range, _, xml)| !keeps_field_characters(&source[range.clone()], xml))
+        .filter(|(range, _, xml)| {
+            !together.contains(range) && !keeps_field_characters(&source[range.clone()], xml)
+        })
         .map(|(range, _, _)| range)
         .collect();
     if !changed_boundaries.is_empty()
@@ -5681,6 +5772,25 @@ mod tests {
         assignments: &[(u32, &str)],
         (before, after): (&str, &str),
     ) -> Option<String> {
+        splice_beside(
+            source,
+            written,
+            edit,
+            assignments,
+            (before, after),
+            no_comments(),
+        )
+    }
+
+    /// As [`splice_written`], in a save with `comments`.
+    fn splice_beside(
+        source: &str,
+        written: &[(Option<u32>, &str)],
+        edit: Edit,
+        assignments: &[(u32, &str)],
+        (before, after): (&str, &str),
+        comments: SavedComments,
+    ) -> Option<String> {
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in written {
             match ordinal {
@@ -5721,7 +5831,7 @@ mod tests {
             &assignments,
             &BTreeMap::new(),
             &mut Vec::new(),
-            no_comments(),
+            comments,
         )
     }
 
@@ -7954,6 +8064,75 @@ mod tests {
                 ..Edit::default()
             },
         );
+    }
+
+    #[test]
+    fn insertions_from_both_sides_of_a_gap_keep_their_order() {
+        crate::xml::read_fields_in_changes(true);
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        let behind = "<w:p><w:r><w:t>behind A</w:t></w:r></w:p>";
+        let before = "<w:p><w:r><w:t>before B</w:t></w:r></w:p>";
+        let edit = Edit {
+            inserted: &[S13SpliceAnchor::After(0), S13SpliceAnchor::Before(1)],
+            ..Edit::default()
+        };
+        let written = [
+            (Some(0), first),
+            (None, behind),
+            (None, before),
+            (Some(1), second),
+        ];
+        assert_eq!(
+            splice_written(
+                &body(&format!("{first}\n{second}")),
+                &written,
+                edit,
+                &[],
+                ("", "")
+            ),
+            Some(body(&format!("{first}{behind}\n{before}{second}")))
+        );
+    }
+
+    #[test]
+    fn a_paragraph_goes_in_front_of_one_that_loses_a_comment_in_the_same_save() {
+        crate::xml::read_fields_in_changes(true);
+        let text = "<w:r><w:t>B</w:t></w:r>";
+        let range = |kind: &str| format!("<w:{kind} w:id=\"1\"/>");
+        let [start, end] = ["commentRangeStart", "commentRangeEnd"].map(range);
+        let reference = range("commentReference");
+        let noted = format!("<w:p>{start}{text}{end}<w:r>{reference}</w:r></w:p>");
+        let plain = format!("<w:p>{text}</w:p>");
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let comments = SavedComments {
+            deleted: &HashSet::from(["1".to_owned()]),
+            held: &CommentKeys::new(),
+            rewritten_outside_changes: None,
+        };
+        for front in ["", first] {
+            let ordinal = u32::from(!front.is_empty());
+            let mut written = vec![(None, new), (Some(ordinal), plain.as_str())];
+            if !front.is_empty() {
+                written.insert(0, (Some(0), front));
+            }
+            let edit = Edit {
+                inserted: &[S13SpliceAnchor::Before(ordinal)],
+                ..Edit::default()
+            };
+            assert_eq!(
+                splice_beside(
+                    &body(&format!("{front}{noted}")),
+                    &written,
+                    edit,
+                    &[],
+                    ("", ""),
+                    comments
+                ),
+                Some(body(&format!("{front}{new}{plain}")))
+            );
+        }
     }
 
     #[test]

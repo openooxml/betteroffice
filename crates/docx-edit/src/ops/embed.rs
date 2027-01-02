@@ -503,7 +503,7 @@ impl EditingDoc {
                 None,
                 revision_id.clone(),
             )?;
-            vec![split.second_para_id]
+            vec![split.into_new_id()]
         } else {
             Vec::new()
         };

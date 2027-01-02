@@ -513,8 +513,10 @@ fn suggest_delete(
 
 /// Plain-mode delete with the R6 survival rule: when the range removes pilcrows, the surviving
 /// paragraph adopts the FIRST affected paragraph's pPr + paraId. The story's final pilcrow is
-/// never removed (Word keeps the last paragraph mark); content around it still is.
+/// never removed (Word keeps the last paragraph mark); content around it still is. When only the
+/// survivor closes a section, it keeps its section and paraId.
 pub(crate) fn plain_delete(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     start: u32,
@@ -588,7 +590,9 @@ pub(crate) fn plain_delete(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
+            let cut = pilcrows_in_range[0].0 > start;
+            let joint = (story, start, cut);
+            adopt_pilcrow(doc, txn, joint, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }
@@ -894,7 +898,7 @@ impl EditingDoc {
             }
             (range.end - outcome.removed, outcome)
         } else {
-            let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
+            let outcome = plain_delete(self, txn, &story, range.start, range.end, &chunks, false);
             (range.start, outcome)
         };
         if let Some(carry) = carry {
@@ -1213,8 +1217,16 @@ impl EditingDoc {
                 }
                 changes = outcome.changes;
             } else {
-                changes =
-                    plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
+                changes = plain_delete(
+                    self,
+                    txn,
+                    &story,
+                    range.start,
+                    range.end,
+                    &chunks,
+                    total > 0,
+                )
+                .changes;
             }
         }
         let removed = before_len - story.len(txn);
@@ -1396,6 +1408,7 @@ impl EditingDoc {
                 changes = outcome.changes;
             } else {
                 changes = plain_delete(
+                    self,
                     txn,
                     &story,
                     range.start,
