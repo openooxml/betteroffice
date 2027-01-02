@@ -257,6 +257,12 @@
       "id": 122511645,
       "signed_at": "2026-12-29T09:24:15Z",
       "pull_request_no": 3706
+    },
+    {
+      "name": "azarenkovg",
+      "id": 269681485,
+      "signed_at": "2027-01-02T14:43:10Z",
+      "pull_request_no": 4127
     }
   ]
 }
