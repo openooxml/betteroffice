@@ -175,6 +175,11 @@ export interface DocxEditState {
     };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
+    /** How many places a `replaceMatches` command replaced. */
+    replaced?: {
+        seq: number;
+        places: number;
+    };
     activePart?: ResidentPartTarget | null;
     readOnly: boolean;
     review?: {

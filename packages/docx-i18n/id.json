@@ -187,6 +187,7 @@
       "findNextTitle": "Cari selanjutnya (Enter)",
       "matchCount": "{current} dari {total} hasil",
       "noResults": "Tidak ditemukan hasil",
+      "notChanged": "Hasil yang tidak dapat diubah: {count}",
       "replaceLabel": "Ganti",
       "replacePlaceholder": "Masukkan teks pengganti",
       "replaceAriaLabel": "Ganti teks",

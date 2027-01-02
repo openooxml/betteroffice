@@ -187,6 +187,7 @@
       "findNextTitle": "查找下一处(Enter)",
       "matchCount": "{current}/{total} 个匹配项",
       "noResults": "未找到结果",
+      "notChanged": "无法更改的匹配项：{count}",
       "replaceLabel": "替换为:",
       "replacePlaceholder": "输入用于替换的文本...",
       "replaceAriaLabel": "替换文本",

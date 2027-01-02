@@ -75,6 +75,7 @@ export declare class EditSession {
   add_comment(rangesJson: string, author: string, date: string, bodyJson: string): string
   add_undo_boundary(): void
   apply_edits_json(request: string): string
+  replace_places_json(request: string): string
   apply_host_update(update: Uint8Array): void
   apply_local_update(update: Uint8Array): void
   /** @internal */

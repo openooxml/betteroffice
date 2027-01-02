@@ -1746,16 +1746,16 @@ function applyPreparedDocxCommand(
     if (!command.payload.targets.length) return result('noop');
     engine.beginUndoCapture();
     const author = command.payload.suggesting;
-    const applied = engine.proposalEngine.applyEdits({
-      expectVersion: command.payload.expectVersion, history: 'separate',
-      steps: command.payload.targets.map(target => ({
-        op: 'replaceText', target: { kind: 'range', ...target }, text: command.payload.text,
-        ...(author ? { suggest: { author: author.name, date: author.date } } : {}),
-      })),
+    const applied = engine.proposalEngine.replacePlaces({
+      expectVersion: command.payload.expectVersion, text: command.payload.text,
+      targets: command.payload.targets.map(({ story, start, end, view }) => ({ story, start, end, view })),
+      ...(author ? { suggest: { author: author.name, date: author.date } } : {}),
     });
     if (!applied.ok) return { ...result('noop'), status: 'refused', reason: applied.failure.code };
     if (applied.applied) state.storedMarks = null;
-    return result(applied.applied ? 'applied' : 'noop');
+    const projected = result(applied.applied ? 'applied' : 'noop');
+    projected.editState!.replaced = { seq: command.seq, places: applied.replaced };
+    return projected;
   }
   if (command.kind === 'undo' || command.kind === 'redo' || undoesTyped) {
     const remaining = cancelledPreeditRedo.get(state);

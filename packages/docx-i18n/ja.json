@@ -187,6 +187,7 @@
       "findNextTitle": "次を検索 (Enter)",
       "matchCount": "{total} 件中 {current} 件目",
       "noResults": "検索結果がありません",
+      "notChanged": "変更できなかった一致: {count} 件",
       "replaceLabel": "置換:",
       "replacePlaceholder": "置換後のテキストを入力…",
       "replaceAriaLabel": "置換後のテキスト",

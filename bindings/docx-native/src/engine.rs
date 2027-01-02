@@ -1963,6 +1963,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "replace_places_json")]
+    pub fn replace_places_json(&self, env: Env, request: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .replace_places_json(&request)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "apply_host_update")]
     pub fn apply_host_update(&self, env: Env, update: Uint8Array) -> Result<()> {
         let _call = EngineCall::new(env);
