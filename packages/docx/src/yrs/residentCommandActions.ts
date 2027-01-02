@@ -29,7 +29,7 @@ import {
 } from './residentCommandTables';
 import { isLockedContentRefusal } from './lockedControls';
 import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
-import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
+import { validPartTarget, resolvePart, ensurePartDocument, partRefusal, removePartDocument, type DocxPartTarget } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, residentSectionPropertiesAt } from './residentSections';
@@ -435,6 +435,16 @@ const DOCX_COMMAND_POLICIES = {
   setReadOnly: { keys: ['readOnly'], exact: true },
   setRenderEnvironment: { keys: ['themeColors', 'showHiddenText', 'showTableGridlines', 'trackedChangeAppearance', 'reservations'], exact: true },
 } satisfies Record<DocxCommandKind, DocxCommandPolicy>;
+
+/**
+ * Whether a header or footer can be added beside other people. The list it goes into also holds the page setup of the last section, and of two
+ * writes at the same time one counts, so a section whose margins changed takes none.
+ */
+function partFitsBesideOthers(engine: DocxWorkerCommandEngine, { kind, section }: DocxPartTarget): boolean {
+  if (kind !== 'header' && kind !== 'footer') return true;
+  const named = engine.partDocument().package.document.sections?.find(({ id, properties }) => id === section || properties.sectionId === section)?.id;
+  return section === 'final' || named === undefined || engine.storesAddedReferences(named);
+}
 
 function commandPolicy(kind: string): DocxCommandPolicy | undefined {
   return Object.hasOwn(DOCX_COMMAND_POLICIES, kind) ? DOCX_COMMAND_POLICIES[kind as DocxCommandKind] : undefined;
@@ -966,7 +976,13 @@ export function preflightDocxCommand(
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
     if (readOnly && command.kind !== 'openPart') return refuse('read-only');
     if (command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
-    if (!resolvePart(engine, command.payload) && (command.kind !== 'ensurePart' || !ensurePartDocument(engine, command.payload))) return refuse('unknown-part');
+    const reason = partRefusal(engine, command.payload);
+    if (reason) return refuse(reason);
+    if (!resolvePart(engine, command.payload)) {
+      const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload, environment?.collaboration) : null;
+      const listOnly = environment?.collaboration || !engine.namesSection('final');
+      if (!added || listOnly && !partFitsBesideOthers(engine, command.payload)) return refuse('unknown-part');
+    }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
   if (propertyCommand(command.kind)) {
@@ -1462,7 +1478,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
 }
 
 const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertEquation', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
-  'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
+  'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak', 'ensurePart', 'removePart']);
 
 /** `own` with the change that turns `before` into `after`, so that the other stops of `own` stay. */
 function withTabStopChange(own: TabStops, before: TabStops, after: TabStops): TabStops {
@@ -1617,7 +1633,7 @@ function applyPreparedDocxCommand(
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
     if (command.kind === 'ensurePart' && !target) {
-      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload)!);
+      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload, environment?.collaboration)!);
       target = resolvePart(engine, command.payload);
     }
     if (command.kind === 'removePart') {

@@ -30,8 +30,8 @@ export declare const pptxEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     paragraphs: z.ZodArray<z.ZodObject<{
         bullet: z.ZodOptional<z.ZodBoolean>;
         alignment: z.ZodOptional<z.ZodEnum<{
-            ctr: "ctr";
             r: "r";
+            ctr: "ctr";
             l: "l";
             just: "just";
         }>>;
@@ -225,8 +225,8 @@ export declare const pptxBatchSchema: z.ZodObject<{
         paragraphs: z.ZodArray<z.ZodObject<{
             bullet: z.ZodOptional<z.ZodBoolean>;
             alignment: z.ZodOptional<z.ZodEnum<{
-                ctr: "ctr";
                 r: "r";
+                ctr: "ctr";
                 l: "l";
                 just: "just";
             }>>;
@@ -1091,9 +1091,9 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     start: z.ZodNumber;
     end: z.ZodNumber;
     alignment: z.ZodNullable<z.ZodEnum<{
+        r: "r";
         dist: "dist";
         ctr: "ctr";
-        r: "r";
         l: "l";
         just: "just";
         justLow: "justLow";
@@ -1136,9 +1136,9 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     storyId: z.ZodString;
     paragraphs: z.ZodArray<z.ZodObject<{
         alignment: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+            r: "r";
             dist: "dist";
             ctr: "ctr";
-            r: "r";
             l: "l";
             just: "just";
             justLow: "justLow";

@@ -1348,6 +1348,23 @@ pub(crate) fn dropped_from_story(source: &str, written: &str) -> Vec<String> {
         .collect()
 }
 
+/// The [`dropped_structure`] of a part or paragraph that a session save writes from the model, and
+/// its [`dropped_passage_marks`].
+pub(crate) fn dropped_from_model(source: &str, written: &str) -> Vec<&'static str> {
+    let mut dropped = dropped_structure(source, written);
+    dropped.extend(dropped_passage_marks(source, written));
+    dropped
+}
+
+/// The marks of passages that only some may edit of which `written` holds fewer than `source`.
+pub(crate) fn dropped_passage_marks(source: &str, written: &str) -> Vec<&'static str> {
+    const MARKS: [&str; 2] = ["w:permStart", "w:permEnd"];
+    if source == written || !MARKS.iter().any(|mark| source.contains(mark)) {
+        return Vec::new();
+    }
+    dropped_from_paragraph(&MARKS, source, written)
+}
+
 /// The `names` of elements a paragraph of such a part holds fewer of than its `source`.
 pub(crate) fn dropped_from_paragraph<'n>(
     names: &[&'n str],

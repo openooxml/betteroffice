@@ -589,7 +589,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   }
   if (!(error instanceof Error) || isEngineTrap(error)) return undefined;
   if (isTableHeaderRefusal(error.message)) return structuralRefusal(error.message);
-  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$)/.test(error.message)) {
+  if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$|the workbook's structure is protected against [a-z ]+$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
   const picture = method === 'addPicture' || method === 'movePicture' ||

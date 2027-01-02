@@ -2458,7 +2458,7 @@ for (const kind of ['header', 'footer'] as const) {
 }
 
 for (const kind of ['header', 'footer'] as const) for (const change of ['margins', 'margins and page width', 'margins and name']) {
-  test(`a first ${kind} is refused after the section's ${change} changed, and nothing else stops`, async () => {
+  test(`a first ${kind} is saved after the section's ${change} changed`, async () => {
     const { client, engine, initial } = await openWorker({
       bodyXml: '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>',
     });
@@ -2481,15 +2481,15 @@ for (const kind of ['header', 'footer'] as const) for (const change of ['margins
       }
       if (change.endsWith('width')) expect((await edit('setSectionProperties', { section, patch: { pageWidth: 10000 }, expectVersion })).status).toBe('applied');
       expect((await edit('setSectionMargins', { section, margins: { marginLeft: 2880 }, expectVersion })).status).toBe('applied');
-      const before = engine.proposalEngine.version();
-      expect(await edit('ensurePart', { kind, section: name, page: 0, expectVersion })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
-      expect(engine.proposalEngine.version()).toBe(before);
+      expect((await edit('ensurePart', { kind, section: name, page: 0, expectVersion })).status).toBe('applied');
       const at = { story: 'body', paraId: section!, offset: 3 };
       expect((await edit('insertText', { text: ' more', selection: { anchor: at, focus: at } })).status).toBe('applied');
       expect((await edit('ensurePart', { kind, section: untouched, page: 1, expectVersion })).status).toBe('applied');
       const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
       expect(xml).toContain('One more');
-      expect(xml).toContain('w:left="2880"');
+      const marks = xml.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)!;
+      expect(marks[0]).toContain('w:left="2880"');
+      expect(marks.map(mark => mark.split(`<w:${kind}Reference`).length - 1)).toEqual([1, 1]);
     } finally { client.destroy(); }
   }, TIMEOUT);
 }
@@ -2510,7 +2510,7 @@ test('the last section takes a first header although an earlier one with changed
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('a first header is accepted again once the margin change is undone', async () => {
+test('a first header is accepted once a margin change is undone', async () => {
   const { client, engine, initial } = await openWorker({
     bodyXml: '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>',
   });
@@ -2714,6 +2714,153 @@ test('removing a header from a section whose references were cleared leaves the 
 const PAGE_SETUP_SECTIONS = ((sectPr: string) => ({ sectPr, bodyXml: `${['One', 'Two'].map(text => `<w:p><w:pPr>${sectPr}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>` }))(
   '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>');
 
+for (const source of [undefined, 'bytes', 'parsed'] as const) for (const kind of ['header', 'footer'] as const) for (const target of [0, 1, 'final'] as const) {
+  test(`a first ${kind} of ${target === 'final' ? 'the last section' : `section ${target + 1} of 3`} is saved with its text: ${source ?? 'opened'}`, async () => {
+    const { client, engine, initial } = await openWorker({ source, ...PAGE_SETUP_SECTIONS });
+    try {
+      const section = target === 'final' ? 'final' : engine.paragraphs('body')[target]!.paraId;
+      const added = await client.edit(intent(1, 0, 'ensurePart', { kind, section, page: target === 'final' ? 2 : target, expectVersion: initial.frame.payload.documentVersion! }));
+      expect(added.outcomes[0]?.status).toBe('applied');
+      expect((await client.edit(intent(2, added.version, 'insertText', { text: 'Kept' }))).outcomes[0]?.status).toBe('applied');
+      const saved = (await client.save({ comments: [] })).bytes;
+      const files = unzipContainer(new Uint8Array(saved));
+      const text = (name: string) => new TextDecoder().decode(files[name]!);
+      const marks = text('word/document.xml').match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)!;
+      expect(marks.map(mark => mark.split(`<w:${kind}Reference`).length - 1)).toEqual([0, 1, 2].map(index => Number(index === (target === 'final' ? 2 : target))));
+      const [part, ...others] = Object.keys(files).filter(name => name.startsWith(`word/${kind}`));
+      expect(others).toEqual([]);
+      expect(text(part!)).toContain('Kept');
+      expect(text('[Content_Types].xml')).toContain(`PartName="/${part}"`);
+      expect(text('word/_rels/document.xml.rels')).toContain(part!.slice('word/'.length));
+      const reopened = await parseDocx(saved);
+      expect(reopened.package[`${kind}s`]!.size).toBe(1);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+const savedParts = async (client: ResidentEngineWorkerClient) => {
+  const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+  const text = (name: string) => new TextDecoder().decode(files[name]!);
+  return { files: Object.keys(files).filter(name => /^word\/(header|footer)/.test(name)), text,
+    marks: text('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)! };
+};
+
+for (const kind of ['header', 'footer'] as const) for (const target of [0, 'final'] as const) {
+  test(`a first page ${kind} without a page turns the first page on, undoes, redoes and goes: ${target}`, async () => {
+    const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
+    try {
+      const section = target === 'final' ? 'final' : engine.paragraphs('body')[target]!.paraId;
+      const at = target === 'final' ? 2 : target;
+      let version = 0, seq = 0;
+      const edit = async (command: string, payload: object = {}) => {
+        const receipt = await client.edit(intent(++seq, version, command, payload as never));
+        expect(receipt.outcomes[0]?.status).toBe('applied');
+        version = receipt.version;
+        return receipt;
+      };
+      const part = () => ({ kind, section, variant: 'first', expectVersion: engine.proposalEngine.version() });
+      const added = await edit('ensurePart', part());
+      expect(added.editState?.activePart).toMatchObject({ kind, section, page: at, variant: 'first' });
+      await edit('insertText', { text: 'Kept' });
+      const check = async (count: number) => {
+        const { marks, files, text } = await savedParts(client);
+        expect(marks.map(mark => mark.includes('<w:titlePg/>'))).toEqual([0, 1, 2].map(index => count > 0 && index === at));
+        expect(marks.map(mark => mark.split(`<w:${kind}Reference w:type="first"`).length - 1)).toEqual([0, 1, 2].map(index => index === at ? count : 0));
+        expect(files).toHaveLength(count);
+        if (count) expect(text(files[0]!)).toContain('Kept');
+      };
+      await check(1);
+      await edit('undo'); await edit('undo');
+      await check(0);
+      await edit('redo'); await edit('redo');
+      await check(1);
+      await edit('removePart', part());
+      const { marks, files, text } = await savedParts(client);
+      expect(files).toEqual([]);
+      expect(marks.join('')).not.toContain(`w:${kind}Reference`);
+      expect(text('[Content_Types].xml')).not.toContain(`/word/${kind}`);
+      expect(text('word/_rels/document.xml.rels')).not.toContain(kind);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+for (const kind of ['header', 'footer'] as const) for (const own of [false, true, undefined]) {
+  test(`a ${kind} from the file ${own ? 'with one reference' : own === false ? 'that later sections take over' : 'of one section'} is removed without a trace and undo brings it back`, async () => {
+    const id = kind === 'header' ? 'rIdHeader' : 'rIdFooter';
+    const { client, engine } = await openWorker({ headersFooters: true, ...own === undefined ? {} : { sectPr: '<w:sectPr/>',
+      bodyXml: `${own ? '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Zero</w:t></w:r></w:p>' : ''}<w:p><w:pPr><w:sectPr><w:${kind}Reference w:type="default" r:id="${id}"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>` } });
+    try {
+      const section = own ? engine.paragraphs('body')[1]!.paraId : 'final';
+      const removed = await client.edit(intent(1, 0, 'removePart', { kind, section, expectVersion: engine.proposalEngine.version() }));
+      expect(removed.outcomes[0]?.status).toBe('applied');
+      const gone = await savedParts(client);
+      expect(gone.marks.join('')).not.toContain(`w:${kind}Reference`);
+      expect(gone.files.filter(name => name.includes(kind))).toEqual([]);
+      expect(gone.text('word/_rels/document.xml.rels')).not.toContain(id);
+      expect(gone.text('[Content_Types].xml')).not.toContain(`/word/${kind}`);
+      expect((await client.edit(intent(2, removed.version, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+      const back = await savedParts(client);
+      expect(back.marks.join('').split(`w:${kind}Reference`)).toHaveLength(2);
+      expect(back.files.filter(name => name.includes(kind))).toHaveLength(1);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+test('a first page header that is there already leaves its section as it is', async () => {
+  const sectPr = '<w:sectPr><w:headerReference w:type="first" r:id="rIdHeader"/><w:formProt/><w:sectPrChange w:id="9" w:author="A" w:date="2025-03-04T05:06:07Z"><w:sectPr/></w:sectPrChange></w:sectPr>';
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr });
+  try {
+    for (const [index, at] of [{}, { page: 0 }].entries()) {
+      const target = { kind: 'header', section: 'final', variant: 'first', ...at, expectVersion: engine.proposalEngine.version() } as const;
+      expect((await client.edit(intent(index + 1, 0, 'ensurePart', target))).outcomes[0]?.status).toBe('noop');
+    }
+    expect((await savedParts(client)).text('word/document.xml')).toContain(sectPr);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a text that ends in a section break takes headers by their page, and its sections keep their page setup', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>',
+    bodyXml: ['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  try {
+    const [one, two] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    let version = 0, seq = 0;
+    const run = async (command: string, section: string, payload = {}) => {
+      const receipt = await client.edit(intent(++seq, version, command, { kind: 'header', section, ...payload, expectVersion: engine.proposalEngine.version() } as never));
+      version = receipt.version;
+      return receipt.outcomes[0];
+    };
+    for (const command of ['openPart', 'ensurePart', 'removePart']) for (const section of [one!, two!, 'final']) {
+      expect(await run(command, section)).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    }
+    expect((await run('ensurePart', one!, { variant: 'first', page: 0 }))?.status).toBe('applied');
+    const { marks } = await savedParts(client);
+    expect(marks).toHaveLength(3);
+    expect(marks.join('')).not.toContain('<w:titlePg');
+    expect(marks[2]).toContain('r:id="rIdHeader"');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const [name, back] of [['', false], [' and is taken back', true]] as const) test(`a first page header at the end of the text stays there once a section was put in front${name}`, async () => {
+  const { client, engine } = await openWorker({ bodyXml: '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>', sectPr: '<w:sectPr/>' });
+  try {
+    engine.insertSectionBreak({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 4 }, 'nextPage');
+    if (back) expect(engine.undo()).toBe(true);
+    const target = { kind: 'header', section: 'final', variant: 'first', expectVersion: engine.proposalEngine.version() } as const;
+    expect((await client.edit(intent(1, 0, 'ensurePart', target))).outcomes[0]?.status).toBe('applied');
+    const { marks } = await savedParts(client), at = (tag: string) => marks.map(mark => mark.includes(tag));
+    expect([marks.length, at('<w:headerReference w:type="first"').lastIndexOf(true), at('<w:titlePg').lastIndexOf(true)]).toEqual([back ? 2 : 3, back ? 1 : 2, back ? 1 : 2]);
+    expect([at('<w:headerReference').filter(Boolean).length, at('<w:titlePg').filter(Boolean).length]).toEqual([1, 1]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('an even page header is refused until the file sets even pages apart', async () => {
+  const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
+  try {
+    const refused = await client.edit(intent(1, 0, 'ensurePart', { kind: 'header', section: 'final', variant: 'even', expectVersion: engine.proposalEngine.version() }));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'inactive-variant' });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const source of ['bytes', 'parsed'] as const) for (const kind of ['header', 'footer'] as const) for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) {
   test(`a new ${kind} removed while a colleague changes page setup leaves no reference in either file: ${source}, ${Object.keys(patch)}`, async () => {
     const { client, engine, initial } = await openWorker({ source, ...PAGE_SETUP_SECTIONS });
@@ -2735,9 +2882,7 @@ for (const source of ['bytes', 'parsed'] as const) for (const kind of ['header',
       const fromColleague = colleague.encodeStateAsUpdate(engine.encodeStateVector());
       colleague.applyUpdate(engine.encodeStateAsUpdate(colleague.encodeStateVector()));
       engine.applyUpdate(fromColleague);
-      for (const [session, save] of [[engine, async () => (await client.save({ comments: [] })).bytes], [colleague, () => colleague.save(bytes.slice(), hostJson, undefined, [], { full: false })]] as const) {
-        const mark = session.paragraphs('body')[1]!.properties;
-        expect((mark.sectPr ?? mark._sectionProperties) as SectionProperties).toMatchObject({ [references]: [{ rId: id }] });
+      for (const save of [async () => (await client.save({ comments: [] })).bytes, () => colleague.save(bytes.slice(), hostJson, undefined, [], { full: false })]) {
         const files = unzipContainer(new Uint8Array(await save()));
         expect(new TextDecoder().decode(files['word/document.xml']!)).not.toContain(`w:${kind}Reference`);
         expect(Object.keys(files).filter(name => name.startsWith(`word/${kind}`))).toEqual([]);
@@ -2870,6 +3015,136 @@ for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) test(`a new heade
       expectVersion = receipt.frame!.payload.documentVersion!;
     }
     expect(new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!)).not.toContain('w:headerReference');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const kind of ['header', 'footer'] as const) for (const clientId of [8300, 8302]) {
+  test(`page setup by colleague ${clientId} at the same time as a first ${kind} is in both files, and so is the ${kind} the page shows`, async () => {
+    const { client, engine, initial } = await openWorker(PAGE_SETUP_SECTIONS);
+    const colleague = await createResidentEngineSession(undefined, clientId);
+    try {
+      const bytes = syntheticDocument(false, false, false, PAGE_SETUP_SECTIONS.bodyXml, PAGE_SETUP_SECTIONS.sectPr);
+      const hostJson = colleague.openSourceDocx(bytes.slice(), { state: engine.encodeState() });
+      const added = await client.edit(intent(1, 0, 'ensurePart', { kind, section: engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: initial.frame.payload.documentVersion! }));
+      expect(added.outcomes[0]?.status).toBe('applied');
+      const document = colleague.propertyDocument(), body = document.package.document;
+      colleague.setPropertyDocument({ ...document, package: { ...document.package, document: { ...body,
+        sections: body.sections!.map((section, index) => index ? section : { ...section, properties: { ...section.properties, pageWidth: 10000 } }) } } });
+      const mine = engine.encodeStateAsUpdate(colleague.encodeStateVector());
+      engine.applyUpdate(colleague.encodeStateAsUpdate(engine.encodeStateVector()));
+      colleague.applyUpdate(mine);
+      const shown = engine.sectionProperties().sections.map(({ properties }) => properties[`${kind}References`]?.length ?? 0);
+      if (clientId < 8301) expect(shown).toEqual([1, 0, 0]);
+      for (const save of [async () => (await client.save({ comments: [] })).bytes, () => colleague.save(bytes.slice(), hostJson, undefined, [], { full: false })]) {
+        const marks = new TextDecoder().decode(unzipContainer(new Uint8Array(await save()))['word/document.xml']!).match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)!;
+        expect(marks.map(mark => /w:w="(\d+)"/.exec(mark)?.[1])).toEqual(['10000', '12240', '12240']);
+        expect(marks.map(mark => mark.split(`<w:${kind}Reference`).length - 1)).toEqual(shown);
+      }
+    } finally { colleague.destroy(); client.destroy(); }
+  }, TIMEOUT);
+}
+
+for (const source of [undefined, 'bytes', 'parsed'] as const) test(`a header of an earlier section goes from the file with the page, also after a save, and comes back with undo: ${source ?? 'opened'}`, async () => {
+  const { client, engine } = await openWorker({ source, ...PAGE_SETUP_SECTIONS });
+  try {
+    const target = { kind: 'header', section: engine.paragraphs('body')[1]!.paraId, page: 1 };
+    let version = 0, seq = 0;
+    const edit = async (command: string, payload: object = {}) => {
+      const receipt = await client.edit(intent(++seq, version, command, payload as never));
+      expect(receipt.outcomes[0]?.status).toBe('applied');
+      version = receipt.version;
+    };
+    const named = async () => {
+      const { files, marks } = await savedParts(client);
+      return [files.length, ...marks.map(mark => mark.split('<w:headerReference').length - 1)];
+    };
+    await edit('ensurePart', { ...target, expectVersion: engine.proposalEngine.version() });
+    await edit('insertText', { text: 'Kept' });
+    expect(await named()).toEqual([1, 0, 1, 0]);
+    await edit('removePart', { ...target, expectVersion: engine.proposalEngine.version() });
+    expect(await named()).toEqual([0, 0, 0, 0]);
+    await edit('undo');
+    expect(await named()).toEqual([1, 0, 1, 0]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+/** Commands to a page, each at the version the last one left. */
+const commandsTo = (client: ResidentEngineWorkerClient, engine: ResidentEngineSession) => {
+  let version = 0, seq = 0;
+  return async (command: string, payload: object = {}) => {
+    const receipt = await client.edit(intent(++seq, version, command, { ...payload, ...command.endsWith('Part') ? { expectVersion: engine.proposalEngine.version() } : {} } as never));
+    expect([command, receipt.outcomes[0]?.status]).toEqual([command, 'applied']);
+    version = receipt.version;
+  };
+};
+const closedBy = (mark: string, ...texts: string[]) => texts.map(text => `<w:p><w:pPr>${mark}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+const line = (...texts: string[]) => texts.map(text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+
+test('a header that two sections of the file name goes from both as on the page, comes back with undo, and a new one stands in its section alone', async () => {
+  const reference = '<w:headerReference w:type="default" r:id="rIdHeader"/>';
+  for (const from of [0, 1]) {
+    const { client, engine } = await openWorker({ headersFooters: true, sectPr: '<w:sectPr/>', bodyXml: closedBy(`<w:sectPr>${reference}</w:sectPr>`, 'One', 'Two') + line('Tail') });
+    try {
+      const edit = commandsTo(client, engine), target = { kind: 'header', section: engine.paragraphs('body')[from]!.paraId, page: from };
+      const named = async () => { const { marks, files } = await savedParts(client); return [marks.map(mark => mark.includes(reference)), files.includes('word/header.xml')]; };
+      await edit('removePart', target);
+      expect(engine.propertyDocument().package.document.sections!.flatMap(({ properties }) => properties.headerReferences ?? [])).toEqual([]);
+      expect(await named()).toEqual([[false, false, false], false]);
+      await edit('undo');
+      expect(await named()).toEqual([[true, true, false], true]);
+      await edit('redo');
+      await edit('ensurePart', target);
+      await edit('insertText', { text: 'Mine' });
+      const { marks, files, text } = await savedParts(client);
+      expect(marks.map(mark => mark.split('<w:headerReference').length - 1)).toEqual([0, 1, 2].map(index => Number(index === from)));
+      expect(files.filter(name => name.startsWith('word/header')).map(name => text(name).replace(/<[^>]*>/g, '').trim())).toEqual(['Mine']);
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a header is gone from a file whose sections a section break of the editor made', async () => {
+  const before = await openWorker({ headersFooters: true, sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>', bodyXml: line('Start', 'Tail') });
+  let bytes: Uint8Array;
+  try {
+    const at = { story: 'body', paraId: before.engine.paragraphs('body')[0]!.paraId, offset: 5 };
+    await commandsTo(before.client, before.engine)('insertSectionBreak', { type: 'nextPage', selection: { anchor: at, focus: at } });
+    bytes = new Uint8Array((await before.client.save({ comments: [] })).bytes);
+  } finally { before.client.destroy(); }
+  const engine = await createResidentEngineSession(undefined, 9400);
+  try {
+    const hostJson = engine.openSourceDocx(bytes.slice(), {});
+    expect(engine.propertyDocument().package.document.sections!.map(({ properties }) => properties.headerReferences?.length)).toEqual([1, 1]);
+    const document = engine.partDocument(), { document: body, headers } = document.package, strip = <T extends SectionProperties>(properties: T): T => ({ ...properties, headerReferences: [] });
+    const [id] = [...headers!.keys()];
+    expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: new Map(), relationships: new Map([...document.package.relationships!].filter(([key]) => key !== id)),
+      document: { ...body, sections: body.sections!.map(section => ({ ...section, properties: strip(section.properties) })), finalSectionProperties: strip(body.finalSectionProperties ?? {}) } } }, [engine.partStory(id!)])).toBe(true);
+    const files = unzipContainer(new Uint8Array(await engine.save(bytes.slice(), hostJson, undefined, [], { full: false })));
+    expect(new TextDecoder().decode(files['word/document.xml'])).not.toContain('headerReference');
+    expect(Object.keys(files).filter(name => name.startsWith('word/header'))).toEqual([]);
+  } finally { engine.destroy(); }
+}, TIMEOUT);
+
+test('a header made on the last page goes into no other section after a section break was deleted', async () => {
+  const mark = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>';
+  const { client, engine } = await openWorker({ sectPr: mark, bodyXml: line('Start') + closedBy(mark, 'One') + line('Middle') + closedBy(mark, 'Two') + line('Tail') });
+  try {
+    const edit = commandsTo(client, engine), [start, , middle] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    await edit('deleteBackward', { selection: { anchor: { story: 'body', paraId: start!, offset: 5 }, focus: { story: 'body', paraId: middle!, offset: 0 } } });
+    await edit('ensurePart', { kind: 'header', section: engine.propertyDocument().package.document.sections![1]!.id, page: 1 });
+    expect((await savedParts(client)).marks[0]).toBe(mark);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('page setup by a program, which lists no headers, takes none out of the file', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true });
+  try {
+    expect(engine.proposalEngine.applyEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] })).toMatchObject({ ok: true });
+    const { marks, files } = await savedParts(client);
+    expect(marks[0]).toContain('w:w="15000"');
+    expect(marks[0]).toContain('r:id="rIdHeader"');
+    expect(marks[0]).toContain('r:id="rIdFooter"');
+    expect(files.sort()).toEqual(['word/footer.xml', 'word/header.xml']);
   } finally { client.destroy(); }
 }, TIMEOUT);
 

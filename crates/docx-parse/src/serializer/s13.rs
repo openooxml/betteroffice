@@ -55,8 +55,7 @@ use super::raw::{math_subtree, validate_raw_subtree, validate_replayed_fragment}
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
 use super::splice::{
-    changes_comment_references, dropped_by_formatting, dropped_structure, required_prefixes,
-    root_bindings,
+    changes_comment_references, dropped_by_formatting, required_prefixes, root_bindings,
 };
 use super::watermark::{is_text, names_picture_of, text_watermark_of};
 use super::xml_writer::escape_xml;
@@ -2630,8 +2629,9 @@ impl StoryParts<'_> {
     }
 
     /// Reports the structure a session save's whole write of `path` holds less of than its source,
-    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change. An
-    /// unplanned save has no such paragraphs: everything its write of the part lost is reported.
+    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change but for the
+    /// marks of passages only some may edit. An unplanned save has no such paragraphs: everything
+    /// its write of the part lost is reported.
     fn report_dropped(
         &self,
         package: &Package,
@@ -2651,7 +2651,7 @@ impl StoryParts<'_> {
         let from_story = if self.unplanned {
             super::splice::dropped_from_story(source, xml)
         } else {
-            dropped_names(dropped_structure(source, xml), source, xml)
+            dropped_names(super::splice::dropped_from_model(source, xml), source, xml)
         };
         if from_story.is_empty() {
             return;
@@ -2699,6 +2699,9 @@ impl StoryParts<'_> {
         let touched_set: HashSet<u32> = touched.iter().copied().collect();
         let mut inside_source = Vec::new();
         let mut inside_written = Vec::new();
+        // One that an edit moved to another line is still there.
+        let dropped_marks = super::splice::dropped_passage_marks(source, xml);
+        let mut edited_marks = Vec::new();
         let mut paragraphs = Vec::new();
         for occurrence in &occurrences {
             let Some(was) = super::splice::paragraph_span(source, occurrence) else {
@@ -2720,12 +2723,12 @@ impl StoryParts<'_> {
                 .and_then(|id| written.get(id).cloned())
                 .or(reassigned);
             let now = now.as_ref();
-            if touched_set.contains(&occurrence.ordinal) {
+            let touched = touched_set.contains(&occurrence.ordinal);
+            if touched {
                 inside_written.extend(now.cloned());
-                inside_source.push(was);
-                continue;
+                inside_source.push(was.clone());
             }
-            if now.is_none() && !identified {
+            if now.is_none() && (touched || !identified) {
                 continue;
             }
             if self.unplanned && para_id.as_ref().is_some_and(|id| repeated.contains(id)) {
@@ -2733,10 +2736,15 @@ impl StoryParts<'_> {
             }
             let was_xml = &source[was.clone()];
             let now_xml = now.map_or("", |now| &xml[now.clone()]);
-            let lost = if self.unplanned {
+            let lost = if touched {
+                let mut marks = super::splice::dropped_passage_marks(was_xml, now_xml);
+                marks.retain(|mark| dropped_marks.contains(mark));
+                edited_marks.extend(marks.iter().copied());
+                marks
+            } else if self.unplanned {
                 super::splice::dropped_from_paragraph(&reported, was_xml, now_xml)
             } else {
-                super::splice::dropped_structure(was_xml, now_xml)
+                super::splice::dropped_from_model(was_xml, now_xml)
             };
             if now.is_none() && text.is_empty() && lost == ["w:p"] {
                 inside_source.push(was);
@@ -2756,18 +2764,20 @@ impl StoryParts<'_> {
             from_story
         } else {
             inside_written.extend(unidentified.into_iter().map(|(_, span)| span));
-            let mut dropped: Vec<String> = super::splice::dropped_structure(
+            let mut dropped = super::splice::dropped_from_model(
                 &without_spans(source, inside_source),
                 &without_spans(xml, inside_written),
-            )
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-            if touched.is_empty() {
-                dropped.extend(super::splice::dropped_outside_paragraphs(source, xml));
-                dropped.dedup();
+            );
+            for mark in edited_marks {
+                if !dropped.contains(&mark) {
+                    dropped.push(mark);
+                }
             }
-            dropped
+            if touched.is_empty() {
+                dropped_names(dropped, source, xml)
+            } else {
+                dropped.into_iter().map(str::to_owned).collect()
+            }
         };
         if dropped.is_empty() {
             return;

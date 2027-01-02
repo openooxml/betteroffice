@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Este preenchimento não pode ser aplicado: ele alteraria células com links, notas ou regras. A pasta de trabalho não foi alterada.",
       "editUnsupportedCellPicture": "As células com imagens ficam onde estão.",
       "sheetProtected": "Esta célula está em uma planilha protegida.",
+      "structureProtected": "A estrutura da pasta de trabalho está protegida, portanto não é possível adicionar, excluir, mover ou renomear planilhas.",
       "hostRefused": "Esta edição não é permitida.",
       "tooManyToCheck": "Células demais para os plug-ins verificarem (limite {limit}).",
       "hostStarting": "O editor ainda está iniciando. Tente novamente em instantes.",
