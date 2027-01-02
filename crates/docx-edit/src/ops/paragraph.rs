@@ -43,8 +43,8 @@ use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bound
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
     Chunk, ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
-    adopt_pilcrow, block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before,
-    position_chunks, revision_id_in_range, snapshot_range, snapshot_ranges,
+    adopt_pilcrow, block_embed_at, capture_pilcrow, paragraph_content_before, position_chunks,
+    revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
     DEL, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, ParagraphId,
@@ -702,8 +702,7 @@ impl EditingDoc {
         let story = boundary.story.clone();
         let pilcrow_index = boundary.bounds.pilcrow;
         let needs_boundary = block_embed_at(&story, &txn, pilcrow_index + 1)
-            && paragraph_content_before(&story, &txn, pilcrow_index)
-            && needs_mark_before(&story, &txn, pilcrow_index + 1);
+            && paragraph_content_before(&story, &txn, pilcrow_index);
         let own_insert = ctx
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
@@ -719,7 +718,7 @@ impl EditingDoc {
                 .unwrap_or_else(|| self.next_id(&txn))
         });
 
-        // Ahead of a break that is itself suggested, the author's own split stays a suggestion.
+        // Ahead of a block that is itself suggested, the author's own split stays a suggestion.
         let waits = needs_boundary
             && own_insert.is_some()
             && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)

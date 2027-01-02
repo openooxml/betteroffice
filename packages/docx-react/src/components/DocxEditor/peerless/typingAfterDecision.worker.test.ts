@@ -22,12 +22,12 @@ beforeAll(async () => {
 }, 30_000);
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-const documentWith = (more = '') => new Uint8Array(rezipPartsToArrayBuffer(new Map([
+const documentOf = (body: string) => new Uint8Array(rezipPartsToArrayBuffer(new Map([
   ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')],
   ['_rels/.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')],
-  ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body><w:p>${run('Seed')}</w:p>` +
-    `<w:p>${run('One ')}<w:ins w:id="7" w:author="Ada">${run('first')}</w:ins></w:p><w:p>${run('Two ')}<w:ins w:id="8" w:author="Bea">${run('second')}</w:ins></w:p>${more}<w:sectPr/></w:body></w:document>`)],
+  ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${body}<w:sectPr/></w:body></w:document>`)],
 ])));
+const documentWith = (more = '') => documentOf(`<w:p>${run('Seed')}</w:p><w:p>${run('One ')}<w:ins w:id="7" w:author="Ada">${run('first')}</w:ins></w:p><w:p>${run('Two ')}<w:ins w:id="8" w:author="Bea">${run('second')}</w:ins></w:p>${more}`);
 
 const box = (id: number, tag: string, lock = '') => `<w:p><w:sdt><w:sdtPr><w:tag w:val="${tag}"/><w:id w:val="${id}"/>${lock}<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr>` +
   '<w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>';
@@ -113,6 +113,11 @@ async function openEditor(source = documentWith()) {
     cutInVain: () => admitIntent(admission, { kind: 'deleteForward', payload: {} }, { shiftDelete: { isCurrent: () => true, cut: async () => {} } }),
     /** A paste, or one that holds nothing the editor can take. */
     paste: (text?: string) => admitDeferredPaste(admission, { isCurrent: () => true, resolve: async () => text === undefined ? [] : [{ kind: 'insertText', payload: { text } }] }),
+    /** Chooses what its card and "Next change" do of the first change. */
+    chooseChange: () => {
+      const { story, start, end } = engine.geometryReader.listRevisions()[0]!.range;
+      return controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...start }, focus: { story, ...end } } } });
+    },
     /** A click in front of a line, where it is drawn now. */
     async clickAt(line: number) {
       const { paraId } = engine.paragraphs('body')[line]!, { layoutRevision } = initial.frame!.payload, frameEpoch = initial.frame!.revision;
@@ -260,6 +265,20 @@ test('what hangs on a refused selection is not typed because a decision stands i
     const sent = [editor.type('a'), editor.mark(), editor.decide('acceptRevision', '7'), editor.type('X')];
     expect(await Promise.all(sent)).toMatchObject([{ ok: true }, { ok: false }, { ok: false }, { ok: false }]);
     expect(editor.texts()).toEqual(['Seeda', 'One first', 'Two second']);
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('what is typed on a chosen suggested table goes behind the control there', async () => {
+  const cell = '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p/></w:tc>';
+  const editor = await openEditor(documentOf(`<w:p>${run('Seed')}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>` +
+    `<w:tr><w:trPr><w:ins w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:trPr>${cell}</w:tr></w:tbl>` +
+    `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent><w:p>${run('Box')}</w:p></w:sdtContent></w:sdt><w:p>${run('Last')}</w:p>`));
+  try {
+    const chosen = editor.chooseChange();
+    expect(await Promise.all(['a', 'b', 'c'].map(editor.type))).toEqual([executed, executed, executed]);
+    await chosen;
+    expect(editor.texts()).toEqual(['Seed', 'abcLast']);
+    expect(await editor.undo()).toEqual(executed);
   } finally { await editor.close(); }
 }, 20_000);
 

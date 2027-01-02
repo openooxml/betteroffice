@@ -23,14 +23,14 @@ import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
 import { resolveReservations, type DocxReservation } from './reservations';
 import type {
-  DocxCommandAck, DocxCommandEchoContext, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest, DocxEchoGlyphSet,
+  DocxCommandAck, DocxCommandSelection, DocxCommandEchoContext, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest, DocxEchoGlyphSet,
 } from './residentCommandProtocol';
 import type { GlyphRunPrimitive } from '../layout/render/displayList';
 import { indexEchoGlyphSet, placeEchoFaceGlyphs } from './residentEchoGlyphs';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import type { DocxTextRange } from './edits';
 import type { DocxReviewTarget } from './residentReview';
-import type { YrsContentControlValue } from './index';
+import type { YrsContentControlValue, YrsLoc } from './index';
 import type { SectionProperties } from '../types/document';
 import type { TextWatermark } from '../types/content/watermark';
 import type { LayoutBlock } from '../layout/pagination/types';
@@ -7918,3 +7918,190 @@ test('a suggested equation saves as an insertion beside the struck-out text', as
     expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><m:oMath [^>]*>(?:(?!<\/m:oMath>)[\s\S])*<w:ins /);
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+const BY_ADA = { name: 'Ada', date: '2026-01-02T00:00:00Z' };
+const BLOCK_INS = 'w:id="90" w:author="Ben" w:date="2026-01-01T00:00:00Z"';
+const blockLine = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const BLOCK_LINES = blockLine('Seed') + blockLine('Next');
+const BLOCK_CONTROL = `<w:sdt><w:sdtPr><w:id w:val="5"/><w:tag w:val="box"/></w:sdtPr><w:sdtContent>${blockLine('Box')}</w:sdtContent></w:sdt>`;
+const suggestedTable = (id: number) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:ins ${BLOCK_INS.replace('90', String(id))}/></w:trPr>` +
+  `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:ins ${BLOCK_INS.replace('90', String(id + 1))}><w:r><w:t>Cell</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl>`;
+const settledTable = suggestedTable(90).replace(/<w:trPr>.*?<\/w:trPr>/, '').replace(/<\/?w:ins[^>]*>/g, '');
+const BLOCK_BODIES = {
+  'a suggested table': BLOCK_LINES + suggestedTable(90) + blockLine('Last'),
+  'a suggested table and a control': BLOCK_LINES + suggestedTable(90) + BLOCK_CONTROL + blockLine('Last'),
+  'a control and a suggested table': BLOCK_LINES + BLOCK_CONTROL + suggestedTable(90) + blockLine('Last'),
+  'two suggested tables': BLOCK_LINES + suggestedTable(90) + blockLine('Mid') + suggestedTable(94) + blockLine('Last'),
+  'a passage over the line above': BLOCK_LINES.replace('<w:p><w:r><w:t>Next', '<w:p><w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Next').replace(/<\/w:p>$/, '<w:permEnd w:id="7"/></w:p>') + suggestedTable(90) + blockLine('Last'),
+};
+const BLOCK_KEYS = {
+  letter: ['insertText', { text: 'n' }], Delete: ['deleteForward', {}], Backspace: ['deleteBackward', {}], Enter: ['paragraphBreak', {}],
+  cut: ['replaceSelection', { text: '', cut: true }], 'Shift+Enter': ['lineBreak', {}], 'page break': ['insertPageBreak', {}],
+  paste: ['pasteFragment', { fragment: { paragraphs: [{ text: 'p' }] } }], 'paste of two lines': ['pasteFragment', { fragment: { paragraphs: [{ text: 'p' }, { text: 'q' }] } }],
+  picture: ['insertImage', { image: { src: positionPicture.src, widthEmu: 381000, heightEmu: 190500 } }],
+  equation: ['insertEquation', { omml: '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>' }],
+  table: ['insertTable', { rows: 1, columns: 1 }],
+} as const;
+
+/** The body as text: `/` ends a line, `#` is a block such as a table, `~` stands in the line. */
+const bodyText = (engine: ResidentEngineSession) => engine.storySegments('body').map((segment) => segment.kind === 'pilcrow' ? '/' : segment.kind === 'text' ? segment.text
+  : ['table', 'blockSdt', 'pageBreak', 'columnBreak'].includes(segment.embedKind) ? '#' : '~').join('');
+
+async function openBeside(bodyXml: string, collaboration: boolean) {
+  const opened = await openWorker({ bodyXml, ...(collaboration ? { collaboration } : { source: 'bytes' as const }) });
+  const { client, engine } = opened;
+  let seq = 0, version = 0;
+  const run = async (kind: string, payload: unknown, afterSeq?: number) => {
+    const ack = await client.edit({ ...intent(++seq, version, kind, payload as never), ...(afterSeq === undefined ? {} : { afterSeq }) });
+    version = ack.version;
+    // No line holds a block behind text.
+    expect(bodyText(engine)).not.toMatch(/[^/#]#/);
+    return { ...ack.outcomes.find((outcome) => outcome.seq === seq)!, selection: ack.selection! };
+  };
+  const at = ([index, offset]: [number, number]): YrsLoc => ({ story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[index]!.paraId, offset });
+  return { ...opened, run, at, choose: (selection: DocxCommandSelection) => run('select', { selection }), changes: () => engine.proposalEngine.listRevisions() };
+}
+
+/** What can be chosen: the line end in front of the first block, with Shift and an arrow, and each change as its card and "Next change" choose it. */
+async function choicesBeside(bodyXml: string): Promise<(DocxCommandSelection | 'line end')[]> {
+  const { client, changes } = await openBeside(bodyXml, false);
+  try {
+    const chosen: DocxCommandSelection[] = [];
+    for (const { revisionId } of changes()) {
+      const { value } = await client.documentRead({ kind: 'reviewTarget', target: { kind: 'revision', revisionId } });
+      const { story, start, end } = value!.ranges[0]!;
+      chosen.push({ anchor: { story, ...start }, focus: { story, ...end } });
+    }
+    return ['line end', ...chosen];
+  } finally { client.destroy(); }
+}
+
+for (const [body, bodyXml] of Object.entries(BLOCK_BODIES)) for (const collaboration of body.startsWith('a suggested table') ? [false, true] : [false]) {
+  test(`text typed, deleted or pasted over a line end or a change beside ${body} stays in a line of its own${collaboration ? ', in a shared document' : ''}`, async () => {
+    for (const choice of await choicesBeside(bodyXml)) for (const [key, [kind, payload]] of Object.entries(BLOCK_KEYS)) for (const author of kind === 'insertPageBreak' ? [undefined] : [undefined, BY_ADA]) {
+      const { client, engine, run, at, choose, changes } = await openBeside(bodyXml, collaboration);
+      const told = JSON.stringify([choice, key, author?.name]);
+      try {
+        const take = async () => {
+          if (choice !== 'line end') return choose(choice);
+          await choose({ anchor: at([1, 4]), focus: at([1, 4]) });
+          return run('navigate', { unit: 'character', direction: 'forward', extend: true });
+        };
+        await take();
+        const before = bodyText(engine);
+        const by = author ? { suggesting: author } : {};
+        const first = await run(kind, { ...payload, ...by });
+        if (kind === 'insertPageBreak' && first.status === 'refused') {
+          expect({ told, text: bodyText(engine) }).toEqual({ told, text: before });
+          continue;
+        }
+        expect({ told, status: first.status }).not.toMatchObject({ status: 'refused' });
+        const after = bodyText(engine);
+        if (after !== before) {
+          await run('undo', {});
+          expect({ told, text: bodyText(engine) }).toEqual({ told, text: before });
+          await take();
+          await run(kind, { ...payload, ...by });
+          expect({ told, text: bodyText(engine) }).toEqual({ told, text: after });
+        }
+        // What is typed right behind it lands.
+        expect({ told, status: (await run('insertText', { text: 'x', ...by })).status }).toEqual({ told, status: 'applied' });
+        expect(bodyText(engine)).toContain('x');
+        for (const decision of ['acceptRevision', 'rejectRevision']) {
+          const change = changes()[0];
+          if (change) await run(decision, { revisionId: change.revisionId, expectVersion: engine.proposalEngine.version() });
+        }
+        const saved = await parseDocx((await client.save({ comments: [] })).bytes);
+        expect(JSON.stringify(saved.package.document.content)).toContain('Seed');
+      } catch (error) {
+        throw new Error(`${told}: ${error instanceof Error ? error.message : String(error)}`);
+      } finally { client.destroy(); }
+    }
+  }, 240_000);
+}
+
+test('lines deleted right before a suggested table leave the sections that those before a settled one do', async () => {
+  const ends = '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>';
+  for (const [kind, payload, left] of [['deleteForward', {}, 'Seed/Ne/#Last/'], ['insertText', { text: 'n' }, 'Seed/Nen/#Last/']] as const) for (const closes of [0, 1, 2]) {
+    const sections: number[] = [];
+    for (const block of [settledTable, suggestedTable(90)]) {
+      const lines = ['Next', 'Mid', 'End'].map((text, index) => index === closes ? blockLine(text).replace('<w:p>', ends) : blockLine(text));
+      const { client, engine, run, at, choose } = await openBeside(blockLine('Seed') + lines.join('') + block + blockLine('Last'), false);
+      try {
+        await choose({ anchor: at([1, 2]), focus: at([4, 0]) });
+        expect((await run(kind, payload)).status).toBe('applied');
+        expect(bodyText(engine)).toBe(left);
+        const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
+        sections.push(xml.match(/<w:sectPr\b/g)!.length);
+      } finally { client.destroy(); }
+    }
+    // The one that closes in the last of the lines stays, as does the one whose line begins the joined one.
+    expect({ kind, closes, sections }).toEqual({ kind, closes, sections: closes === 1 ? [1, 1] : [2, 2] });
+  }
+}, 20_000);
+
+test.each([
+  ['a passage', '<w:permStart w:id="7" w:edGrp="everyone"/>', '<w:permEnd w:id="7"/>'],
+  ['a bookmark', '<w:bookmarkStart w:id="7" w:name="Here"/>', '<w:bookmarkEnd w:id="7"/>'],
+])('%s over two lines before a table does not reach behind it when both line ends are deleted', async (_name, begins, ends) => {
+  const saved: string[] = [];
+  for (const block of [settledTable, suggestedTable(90)]) {
+    const lines = blockLine('Next').replace('<w:r>', `${begins}<w:r>`) + blockLine('Mid').replace('</w:p>', `${ends}</w:p>`);
+    const { client, engine, run, at, choose } = await openBeside(blockLine('Seed') + lines + block + blockLine('Last'), false);
+    try {
+      await choose({ anchor: at([1, 2]), focus: at([3, 0]) });
+      await run('deleteForward', {});
+      expect(bodyText(engine)).toBe('Seed/Ne/#Last/');
+      const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
+      const [before, behind] = xml.split(/<w:tbl>.*<\/w:tbl>/s);
+      expect(before).toContain(begins.match(/^<[\w:]+/)![0]);
+      expect(behind).not.toContain(ends.match(/^<[\w:]+/)![0]);
+      saved.push(`${before}#${behind}`);
+    } finally { client.destroy(); }
+  }
+  expect(saved[1]).toBe(saved[0]!);
+}, 20_000);
+
+test('what somebody types into a line before a table while its line ends are deleted stays in front of the table', async () => {
+  for (const block of [settledTable, suggestedTable(90)]) {
+    const { client, engine, run, at, choose } = await openBeside(BLOCK_LINES + blockLine('Mid') + block + blockLine('Last'), true);
+    const other = await createYrsSession({ clientId: 8402 });
+    try {
+      other.loadState(engine.encodeState());
+      other.insertText({ ...at([2, 0]), offset: 1 }, 'XY');
+      await choose({ anchor: at([1, 2]), focus: at([3, 0]) });
+      await run('deleteForward', {});
+      await run('applyRemoteUpdate', { update: other.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer });
+      expect(bodyText(engine)).toBe('Seed/NeXY/#Last/');
+    } finally { client.destroy(); other.destroy(); }
+  }
+}, 20_000);
+
+test('Delete after the first of two tables was cut stops at the second one', async () => {
+  const { client, engine, run, at, choose } = await openBeside(BLOCK_LINES + settledTable + BLOCK_CONTROL + blockLine('Last'), false);
+  try {
+    await choose({ anchor: at([2, 0]), focus: at([2, 1]) });
+    const cut = await run('replaceSelection', { text: '', cut: true });
+    expect(cut.selection.focus).toMatchObject({ offset: 0 });
+    await run('deleteForward', {});
+    expect(bodyText(engine)).toBe('Seed/Next/#Last/');
+  } finally { client.destroy(); }
+}, 20_000);
+
+test('a letter over a line end or a suggested table leaves the blocks in their lines', async () => {
+  for (const [body, choice, author, left] of [
+    ['a suggested table', [[1, 4], [2, 0]], undefined, 'Seed/Nextn/#Last/'],
+    ['a suggested table', [[1, 2], [2, 0]], undefined, 'Seed/Nen/#Last/'],
+    ['a suggested table', [[2, 0], [2, 1]], undefined, 'Seed/Next/nLast/'],
+    ['a suggested table and a control', [[2, 0], [2, 1]], undefined, 'Seed/Next/#nLast/'],
+    ['a suggested table and a control', [[2, 0], [2, 1]], BY_ADA, 'Seed/Next/##nLast/'],
+    ['a control and a suggested table', [[2, 0], [2, 1]], undefined, 'Seed/Next/#nLast/'],
+  ] as const) {
+    const { client, engine, run, at, choose } = await openBeside(BLOCK_BODIES[body], false);
+    try {
+      await choose({ anchor: at([...choice[0]]), focus: at([...choice[1]]) });
+      await run('insertText', { text: 'n', ...(author ? { suggesting: author } : {}) });
+      expect({ body, choice, text: bodyText(engine) }).toEqual({ body, choice, text: left });
+    } finally { client.destroy(); }
+  }
+}, 240_000);
