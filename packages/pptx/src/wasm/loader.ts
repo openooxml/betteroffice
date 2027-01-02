@@ -19,6 +19,8 @@ import initWasmModule, {
   previewShapeRect,
   renderPptxMarkdownJson,
   rendererVersion,
+  runCommand,
+  runProfiledCommand,
 } from './engine';
 import type { InitInput } from './generated/pptx_wasm.js';
 import { wasmAssetUrl } from './asset';
@@ -543,9 +545,7 @@ export function presentationDeleteTextJoiningParagraphs(
 ): TextReceipt {
   const context = presentationContexts.get(handle);
   if (!context || context.peer) throw new Error('Presentation paragraph joining is unavailable');
-  return context.jsonWasmCall(() => context.doc.deleteTextJson(JSON.stringify({
-    storyId, start, end, allowParagraphJoin: true,
-  })), true);
+  return context.wasmCall(() => runCommand(context.doc, 'deleteText', { storyId, start, end, allowParagraphJoin: true }), true);
 }
 
 /** @internal */
@@ -555,9 +555,9 @@ export function presentationReplaceText(
 ): TextReceipt {
   const context = presentationContexts.get(handle);
   if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
-  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+  return context.wasmCall(() => runCommand(context.doc, 'insertText', {
     storyId, index: start, replaceEnd: end, text, colorChosen, style,
-  })), true);
+  }), true);
 }
 
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
@@ -1091,53 +1091,28 @@ function openPresentationInternal(
       }
     },
     insertText(storyId, index, text, style = {}): TextReceipt {
-      return jsonWasmCall(
-        () => doc.insertTextJson(JSON.stringify({ storyId, index, text, style })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'insertText', { storyId, index, text, style }), true);
     },
     insertTextProfiled(storyId, index, text, style = {}): Profiled<TextReceipt> {
-      return jsonWasmCall(
-        () => doc.insertTextProfiledJson(JSON.stringify({ storyId, index, text, style })),
-        true
-      );
+      return wasmCall(() => runProfiledCommand(doc, 'insertText', { storyId, index, text, style }), true);
     },
     deleteText(storyId, start, end): TextReceipt {
-      return jsonWasmCall(
-        () => doc.deleteTextJson(JSON.stringify({ storyId, start, end })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'deleteText', { storyId, start, end }), true);
     },
     deleteTextProfiled(storyId, start, end): Profiled<TextReceipt> {
-      return jsonWasmCall(
-        () => doc.deleteTextProfiledJson(JSON.stringify({ storyId, start, end })),
-        true
-      );
+      return wasmCall(() => runProfiledCommand(doc, 'deleteText', { storyId, start, end }), true);
     },
     formatText(storyId, start, end, patch): TextReceipt {
-      return jsonWasmCall(
-        () => doc.formatTextJson(JSON.stringify({ storyId, start, end, patch })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'formatText', { storyId, start, end, patch }), true);
     },
     insertParagraphBreak(storyId, index): TextReceipt {
-      return jsonWasmCall(
-        () => doc.insertParagraphBreakJson(JSON.stringify({ storyId, index })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'insertParagraphBreak', { storyId, index }), true);
     },
     setParagraphAlignment(storyId, start, end, alignment): TextReceipt {
-      return jsonWasmCall(
-        () =>
-          doc.setParagraphAlignmentJson(JSON.stringify({ storyId, start, end, alignment })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setParagraphAlignment', { storyId, start, end, alignment }), true);
     },
     setParagraphBullet(storyId, start, end, bullet): TextReceipt {
-      return jsonWasmCall(
-        () => doc.setParagraphBulletJson(JSON.stringify({ storyId, start, end, bullet })),
-        true
-      );
+      return wasmCall(() => runCommand(doc, 'setParagraphBullet', { storyId, start, end, bullet }), true);
     },
     insertTableRow(slideId, shapeId, index, position, cells): TableReceipt {
       return jsonWasmCall(() => doc.insertTableRowJson(JSON.stringify({ slideId, shapeId, index, position, cells })), true);
@@ -1169,7 +1144,7 @@ function openPresentationInternal(
       );
     },
     setStoryParagraphs(storyId, paragraphs): StorySnapshot {
-      return jsonWasmCall(() => doc.setStoryParagraphsJson(JSON.stringify({ storyId, paragraphs })), true);
+      return wasmCall(() => runCommand(doc, 'setStoryParagraphs', { storyId, paragraphs }), true);
     },
     duplicateSlide(slideId, toIndex): SlideReceipt {
       return jsonWasmCall(() => doc.duplicateSlideJson(JSON.stringify({ slideId, toIndex })), true);

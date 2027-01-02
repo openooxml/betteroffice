@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
+import type { CommandKind, Commands } from '../../packages/pptx/src/wasm/editMessages';
 import initWasm, * as wasmPptx from '../../packages/pptx/src/wasm/generated/pptx_wasm.js';
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/pptx/src/wasm/generated/preflight/pptx_preflight.js';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
@@ -25,6 +26,7 @@ import {
   type OneEngineOnly,
   type Row,
 } from './harness';
+import { runCommand } from './pptxEdits';
 import { exportSlide, hitTest, hitTestSlide, layoutProposalSlide, layoutSlide, previewShapeRect, requestedFontFaces } from './pptxMessages';
 
 type PptxEngine = typeof wasmPptx & { font_preflight: typeof wasmFontPreflight };
@@ -206,7 +208,7 @@ const ids = (doc: Doc, name: string) => {
 };
 const story = (doc: Doc) => shape(doc, 'Body').storyId;
 const seededComment = (doc: Doc) => snapshot(doc).comments![0]!.id;
-const insertText = (doc: Doc, text = 'Inserted ') => doc.insertTextJson(json({ storyId: story(doc), index: 0, text, style: {} }));
+const insertText = (doc: Doc, text = 'Inserted ') => runCommand(doc, 'insertText', { storyId: story(doc), index: 0, text, style: {} });
 const addComment = (doc: Doc) => (JSON.parse(doc.addCommentJson(json({
   slideId: slideId(doc, 0), author: 'Parity', initials: 'P', text: 'Added comment', created: DATE, xEmu: 31750, yEmu: 63500,
 }))) as { commentId: string }).commentId;
@@ -267,6 +269,10 @@ const decimalU64 = (path: string): MaskedPath => ({
     if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) > U64_MAX) throw new Error(`${JSON.stringify(value)} is not a decimal u64`);
     return 'u64';
   },
+});
+
+const command = <K extends CommandKind>(kind: K, args: (doc: Doc) => Commands[K][0]): Row<Pptx> => ({
+  method: 'runCommand', name: kind, mutates: true, call: ({ doc }) => runCommand(doc, kind, args(doc)),
 });
 
 const rows: Row<Pptx>[] = [
@@ -364,24 +370,18 @@ const rows: Row<Pptx>[] = [
   { method: 'PptxDocument.commentsJson', call: ({ doc }) => doc.commentsJson() },
   { method: 'PptxDocument.mediaBytes', call: ({ doc }) => doc.mediaBytes(shape(doc, 'Picture').mediaPartPath!) },
   { method: 'PptxDocument.metafileSvg', voidReason: 'a PNG is not a metafile, so there is no SVG', call: ({ doc }) => doc.metafileSvg(shape(doc, 'Picture').mediaPartPath!) },
-  { method: 'PptxDocument.insertTextJson', mutates: true, call: ({ doc }) => insertText(doc) },
-  { method: 'PptxDocument.deleteTextJson', mutates: true, call: ({ doc }) => doc.deleteTextJson(json({ storyId: story(doc), start: 0, end: 6 })) },
-  {
-    method: 'PptxDocument.formatTextJson',
-    mutates: true,
-    call: ({ doc }) => doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { bold: true, color: '#C00000', fontSizePt: 24 } })),
-  },
-  { method: 'PptxDocument.setParagraphAlignmentJson', mutates: true, call: ({ doc }) => doc.setParagraphAlignmentJson(json({ storyId: story(doc), start: 0, end: 5, alignment: 'ctr' })) },
-  { method: 'PptxDocument.setParagraphBulletJson', mutates: true, call: ({ doc }) => doc.setParagraphBulletJson(json({ storyId: story(doc), start: 0, end: 5, bullet: { type: 'autoNumber', scheme: 'arabicPeriod' } })) },
-  { method: 'PptxDocument.insertParagraphBreakJson', mutates: true, call: ({ doc }) => doc.insertParagraphBreakJson(json({ storyId: story(doc), index: 5 })) },
-  {
-    method: 'PptxDocument.setStoryParagraphsJson',
-    mutates: true,
-    call: ({ doc }) => doc.setStoryParagraphsJson(json({
-      storyId: story(doc),
-      paragraphs: [{ alignment: 'l', runs: [{ text: 'Replaced', style: { bold: true } }] }, { alignment: 'r', runs: [{ text: 'Second', style: { italic: true } }] }],
-    })),
-  },
+  command('insertText', (doc) => ({ storyId: story(doc), index: 0, text: 'Inserted ', style: {} })),
+  { ...command('insertText', (doc) => ({ storyId: story(doc), index: 2, replaceEnd: 5, text: 'שלום 🙂', colorChosen: true, style: { bold: null as never, fontSizePt: 10.1 } })), name: 'insertText in place of text' },
+  { ...command('insertText', () => ({ storyId: 'missing', index: 0, text: 'x' })), name: 'insertText refuses a story that is not there', throws: { name: 'string', reason: 'story "missing" was not found' } },
+  command('deleteText', (doc) => ({ storyId: story(doc), start: 0, end: 6 })),
+  command('formatText', (doc) => ({ storyId: story(doc), start: 0, end: 5, patch: { bold: true, color: '#C00000', fontSizePt: 24 } })),
+  command('setParagraphAlignment', (doc) => ({ storyId: story(doc), start: 0, end: 5, alignment: 'ctr' })),
+  command('setParagraphBullet', (doc) => ({ storyId: story(doc), start: 0, end: 5, bullet: { type: 'autoNumber', scheme: 'arabicPeriod' } })),
+  command('insertParagraphBreak', (doc) => ({ storyId: story(doc), index: 5 })),
+  command('setStoryParagraphs', (doc) => ({
+    storyId: story(doc),
+    paragraphs: [{ alignment: 'l', runs: [{ text: 'Replaced', style: { bold: true } }] }, { alignment: 'r', runs: [{ text: 'Second', style: { italic: true } }] }],
+  })),
   { method: 'PptxDocument.validateEditsJson', call: ({ doc }) => doc.validateEditsJson(editRequest(doc)) },
   { method: 'PptxDocument.applyEditsJson', mutates: true, call: ({ doc }) => doc.applyEditsJson(editRequest(doc)) },
   { method: 'PptxDocument.insertTableRowJson', mutates: true, call: ({ doc }) => doc.insertTableRowJson(table(doc, { index: 0, position: 'after', cells: ['E', 'F'] })) },
@@ -654,7 +654,7 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc, renderer }) => {
       const id = renderer.registerFont('Parity Sans', true, false, fontBytes);
-      doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', bold: true } }));
+      runCommand(doc, 'formatText', { storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', bold: true } });
       return { id, after: layoutSlide(renderer, doc, 0) };
     },
   },
@@ -663,7 +663,7 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc, renderer }) => {
       const id = renderer.registerFallbackFont('Parity Sans', false, true, fontBytes);
-      doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', italic: true } }));
+      runCommand(doc, 'formatText', { storyId: story(doc), start: 0, end: 5, patch: { fontFamily: 'Parity Sans', italic: true } });
       return { id, after: layoutSlide(renderer, doc, 0) };
     },
   },
@@ -679,13 +679,12 @@ const rows: Row<Pptx>[] = [
 const GOLDEN = 'scripts/parity/pptx.ts drives it on both engines against parity/pptx/expected.json';
 const TIMINGS = 'profiling twin of a covered call; only its wall-clock timings differ';
 const exclusions: Exclusion[] = [
+  { method: 'runProfiledCommand', reason: TIMINGS },
   { method: 'PptxDocument.free', reason: 'releases the object; the harness frees every document itself' },
   { method: 'PptxRenderer.free', reason: 'releases the object; the harness frees every renderer itself' },
   { method: 'layoutSlideProfiled', reason: TIMINGS },
   { method: 'PptxDocument.addTextBoxProfiledJson', reason: TIMINGS },
-  { method: 'PptxDocument.deleteTextProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.insertSlideProfiledJson', reason: TIMINGS },
-  { method: 'PptxDocument.insertTextProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.moveShapeProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.undoProfiledJson', reason: TIMINGS },
   { method: 'PptxDocument.documentVersion', reason: GOLDEN },
@@ -708,6 +707,8 @@ const notYetCovered: string[] = [
 
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS';
 const oneEngineOnly: OneEngineOnly[] = [
+  ...Object.entries(pptxExtras.members.PptxDocument).map(([name, { reason }]): OneEngineOnly => (
+    { name: `PptxDocument.${name}`, side: 'native', reason: 'BY_DESIGN', note: reason })),
   ...[
     'exportSlideJson', 'hitTestJson', 'hitTestSlideJson', 'layoutProposalSlideJson', 'layoutSlideJson', 'layoutSlideProfiledJson', 'previewShapeRectJson',
     'requestedFontFacesJson',
@@ -756,7 +757,7 @@ function pptxSurfaces() {
 describe('pptx native and wasm parity table', () => {
   test('every method on both engines is a row, an exclusion or not yet covered', () => {
     const { surface: shared, oneEngine } = pptxSurfaces();
-    const surface = [...shared, 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'previewShapeRect', 'requestedFontFaces'];
+    const surface = [...shared, 'runCommand', 'runProfiledCommand', 'exportSlide', 'hitTest', 'hitTestSlide', 'layoutProposalSlide', 'layoutSlide', 'layoutSlideProfiled', 'previewShapeRect', 'requestedFontFaces'];
     const plan = { rows, exclusions, notYetCovered, knownDifferences, oneEngineOnly };
     printParityCounts('pptx', surface, plan);
     expect(coverageProblems(surface, plan)).toEqual([]);

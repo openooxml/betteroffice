@@ -12,7 +12,7 @@ import type { PptxReadResult, PptxStoryText } from '../edits';
 import type { PresentationCommandFailure } from '../worker';
 import type { DeckSnapshot, SlideDisplayList, SlideSnapshot } from '../types';
 import { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection } from '../textFormatting';
-import type { PptxDocument } from '../wasm/engine';
+import { engineKind, runCommand, type PptxDocument } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
 import { directMutationCases, directMutationError, pictureTransportCases } from './__fixtures__/directMutations';
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
@@ -654,7 +654,7 @@ test('every change gives the deck as it is through random edits', async () => {
               const target = pick(theirs.slides)!;
               const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
               if (!random(5)) peer.setSlideSizeJson(JSON.stringify({ width: pick([9144000, 9906000]), height: 6858000 }));
-              else if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
+              else if (random(2) && text) runCommand(peer, 'insertText', { storyId: text, index: 0, text: 'peer', style: {} });
               else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
               else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
             }
@@ -970,7 +970,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
       let bytes: ArrayBuffer;
       try {
         const vector = peer.encodeStateVector();
-        peer.insertTextJson(JSON.stringify({ storyId: story.storyId, index: 1, text: 'peer', style: {} }));
+        runCommand(peer, 'insertText', { storyId: story.storyId, index: 1, text: 'peer', style: {} });
         bytes = peer.encodeDiff(vector).slice().buffer;
       } finally { peer.free(); }
       const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
@@ -2629,9 +2629,10 @@ for (const failure of ['partial edit', 'trap']) test(`a ${failure} during insert
 const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
 
 function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
-  const insert = document.insertTextJson.bind(document);
-  return spyOn(document, 'insertTextJson').mockImplementation((args) => {
-    if (when === 'after') insert(args);
+  const door = (engineKind === 'native' ? 'insertTextJson' : 'commandMessage') as 'commandMessage';
+  const insert = document[door].bind(document);
+  return spyOn(document, door).mockImplementation((...args) => {
+    if (when === 'after') insert(...args);
     throw when === 'after' ? new Error('insertion failed') : new WebAssembly.RuntimeError('insertion trapped');
   });
 }
