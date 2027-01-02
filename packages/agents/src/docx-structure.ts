@@ -4,6 +4,7 @@ import type { TablePayload, YrsSession } from '@betteroffice/docx/yrs';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const M = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const LIMIT = 50;
 const STRICT: Record<string, string> = {
@@ -133,6 +134,8 @@ interface Part {
   fields: Record<string, number>;
   references: Set<string>;
   label: Map<string, string>;
+  /** The line breaks in content controls that hold text alone. */
+  lines: number;
 }
 
 const TAG = /<(\/?)([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
@@ -141,9 +144,11 @@ const decode = (value: string) => value.replace(/&(lt|gt|amp|quot|apos|#\d+|#x[0
   entity === 'lt' ? '<' : entity === 'gt' ? '>' : entity === 'amp' ? '&' : entity === 'quot' ? '"' : entity === 'apos' ? "'"
     : String.fromCodePoint(entity[1] === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10)));
 const FALLBACK = `{${MC}}Fallback`;
+/** The settings of a content control that holds text alone: a save writes its lines as one paragraph with line breaks. */
+const TEXT_ALONE = new Set([...['text', 'date', 'dropDownList', 'comboBox'].map(name => `{${W}}${name}`), `{${W14}}checkbox`]);
 
 function scan(xml: string): Part {
-  const part: Part = { elements: new Map(), modeled: new Map(), fallback: new Map(), fields: {}, references: new Set(), label: new Map() };
+  const part: Part = { elements: new Map(), modeled: new Map(), fallback: new Map(), fields: {}, references: new Set(), label: new Map(), lines: 0 };
   const scopes: Map<string, string>[] = [new Map([['xml', 'http://www.w3.org/XML/1998/namespace']])];
   const open: string[] = [];
   const resolve = (prefix: string) => {
@@ -151,6 +156,7 @@ function scan(xml: string): Part {
     return `prefix:${prefix}`;
   };
   const complex: { code: string; recorded: boolean }[] = [];
+  const controls: boolean[] = [];
   let fallback = 0;
   let instruction = false;
   let last = 0;
@@ -163,6 +169,7 @@ function scan(xml: string): Part {
       const key = open.pop();
       if (key === `{${W}}instrText`) instruction = false;
       if (key === FALLBACK) fallback--;
+      if (key === `{${W}}sdt`) controls.pop();
       scopes.pop();
       continue;
     }
@@ -196,6 +203,9 @@ function scan(xml: string): Part {
         if (field && !field.recorded) { add(part.fields, normalizeInstruction(field.code)); field.recorded = true; }
       }
     } else if (key === `{${W}}instrText` && !fallback) instruction = !empty;
+    if (key === `{${W}}sdt` && !empty) controls.push(false);
+    else if (TEXT_ALONE.has(key) && open[open.length - 1] === `{${W}}sdtPr`) controls[controls.length - 1] = true;
+    else if (key === `{${W}}br` && controls[controls.length - 1] && !attributes.some(([attribute, value]) => attribute.endsWith(':type') && value !== 'textWrapping')) part.lines++;
     if (key === FALLBACK && !empty) fallback++;
     if (empty) scopes.pop();
     else open.push(key);
@@ -320,7 +330,8 @@ export async function compareDocxStructure(source: Uint8Array, saved: Uint8Array
     if (to.names.has(name)) continue;
     const comments = COMMENT_PART.test(name) && after.comments === 0;
     const rels = name.endsWith('.rels') && !to.names.has(ownerOf(name)) && from.names.has(ownerOf(name));
-    if (!comments && !rels) lost.push({ part: name, kind: 'part', name, source: 1, saved: 0 });
+    const removed = Object.hasOwn(before.parts, name) && !Object.hasOwn(after.parts, name);
+    if (!comments && !rels && !removed) lost.push({ part: name, kind: 'part', name, source: 1, saved: 0 });
   }
 
   for (const name of partNames) {
@@ -331,7 +342,8 @@ export async function compareDocxStructure(source: Uint8Array, saved: Uint8Array
       const explained = pick(model(before, name)) - pick(model(after, name));
       const source = count(was, keys);
       const saved = count(is, keys);
-      if (source - saved > explained) report.push({ part: name, kind: 'element', name: keys.map(key => `w:${key}`).join('|'), source, saved, explained });
+      const joined = keys[0] === 'p' ? Math.max(0, (is?.lines ?? 0) - was.lines) : 0;
+      if (source - saved - joined > explained) report.push({ part: name, kind: 'element', name: keys.map(key => `w:${key}`).join('|'), source, saved, explained });
     }
     const drawingKeys = NET[4][0];
     const fallbackDrop = count(was, drawingKeys, 'fallback') - count(is, drawingKeys, 'fallback');

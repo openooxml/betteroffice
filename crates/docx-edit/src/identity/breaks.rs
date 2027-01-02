@@ -87,13 +87,21 @@ pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
         let now = now.segments.as_ref().map_or(*opened, |_| opens(now));
         (*held_in == story).then_some((*key, ordinal(key)?, [*opened, now]))
     });
+    // One joined with the line behind it that closes a section leaves that one its settings.
+    let joined = |line: &str| {
+        let at = lines.iter().position(|(key, _)| *key == line);
+        let closes = live.get(line).is_some_and(|(_, now)| now.closes_section);
+        let ahead = lines[..at.filter(|_| closes).unwrap_or(0)].iter().rev();
+        let mut gone = ahead.take_while(|(key, _)| !live.contains_key(key));
+        gone.any(|(_, opened)| *opened)
+    };
     let home = |of: &SourceBreak<'_>| units.as_ref()?.home(of);
     let stays = |line: &str, at: u32| {
         let source = || xml(ordinal(line)?);
         places.width(line) == Some(at) && source().is_some_and(holds_more_than_words)
     };
     let left: Vec<_> = left.collect();
-    let mut told = told_breaks(&of, &stand, &origins, &left, home, stays)?;
+    let mut told = told_breaks(&of, &stand, &origins, &left, joined, home, stays)?;
     let opened = |line: &UnitState| {
         // One that reads as it was opened holds no segments of its own.
         let same = || {
@@ -142,7 +150,7 @@ pub(super) fn beside_the_told(
 }
 
 /// Whether a page break opens the words of `line`, which is a setting of its mark.
-fn opens(line: &UnitState) -> bool {
+pub(super) fn opens(line: &UnitState) -> bool {
     line.segments.iter().flatten().any(|segment| {
         matches!(&segment.content, crate::SegmentContent::Pilcrow(mark)
             if mark.values.get("pageBreakBeforeRun") == Some(&Any::Bool(true)))
@@ -463,13 +471,16 @@ impl TellBreaks {
 
 /// What is told of the breaks `now`. `home` is where the words beside one of the source are, and
 /// `stays` whether a line keeps its source rather than hold one of another line behind that many of
-/// its units: in front of the next line it is on the same page.
+/// its units: in front of the next line it is on the same page. `joined` is whether the page break
+/// that opens a line now is one that opened a line joined with it. `None` where one opens a line now
+/// and did not for any other reason.
 fn told_breaks<'a>(
     of: &[SourceBreak<'a>],
     now: &[Break<'a>],
     origins: &[Option<u32>],
     // The lines that are left, each with whether a page break opened it and opens it now.
     lines: &[(&'a str, u32, [bool; 2])],
+    joined: impl Fn(&str) -> bool,
     home: impl Fn(&SourceBreak<'a>) -> Option<BreakHome<'a>>,
     stays: impl Fn(&str, u32) -> bool,
 ) -> Option<TellBreaks> {
@@ -505,9 +516,10 @@ fn told_breaks<'a>(
             told.entry(*line).or_default().0.push(of.number);
         }
     }
-    for (_, ordinal, [opened, opens]) in lines {
+    for (line, ordinal, [opened, opens]) in lines {
         match (opened, opens) {
             (true, false) => told.entry(*ordinal).or_default().0.push(0),
+            (false, true) if joined(line) => _ = hold_others.insert(*ordinal),
             (false, true) => return None,
             _ => {}
         }
@@ -854,8 +866,16 @@ mod tests {
         let home = |of: &SourceBreak<'static>| Some(BreakHome::Line(of.line, [of.beside?[0]; 3]));
         let lines = [("a", 0, [false; 2]), ("b", 1, [false; 2])];
         let tell = |now: &[(Option<&'static str>, &str)], origins: &[Option<u32>]| {
-            let told =
-                told_breaks(&opened, &gaps(now), origins, &lines, home, |_, _| false).unwrap();
+            let told = told_breaks(
+                &opened,
+                &gaps(now),
+                origins,
+                &lines,
+                |_| false,
+                home,
+                |_, _| false,
+            )
+            .unwrap();
             (told.lines, told.places)
         };
         let own = |kind, line: &str, at| (kind, line.to_owned(), [at; 3]);
@@ -883,5 +903,17 @@ mod tests {
         assert_eq!(between.0, [(1, vec![0], vec![])]);
         assert_eq!(between.1[..2], all_own[..2]);
         assert_eq!(between.1[2], own("column", "new", 0));
+    }
+
+    #[test]
+    fn a_page_break_that_came_to_open_a_line_is_told_only_where_a_line_was_joined_with_it() {
+        let home = |_: &SourceBreak<'static>| None;
+        let lines = [("a", 0, [false; 2]), ("b", 1, [false, true])];
+        let tell = |joined: bool| {
+            told_breaks(&[], &[], &[], &lines, |_| joined, home, |_, _| false)
+                .map(|told| (told.lines, told.hold_others))
+        };
+        assert_eq!(tell(true), Some((Vec::new(), BTreeSet::from([1]))));
+        assert_eq!(tell(false), None);
     }
 }

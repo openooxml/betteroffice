@@ -16,7 +16,7 @@ use crate::xml::{ParseBudget, ParseError, XmlElement, parse_on_off, parse_xml};
 
 pub type StyleMap = IndexMap<String, Style>;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Style {
     pub style_id: String,
@@ -58,7 +58,7 @@ pub struct Style {
     pub tbl_style_pr: Option<Vec<TableStyleConditional>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStyleConditional {
     #[serde(rename = "type")]
@@ -75,7 +75,7 @@ pub struct TableStyleConditional {
     pub tc_pr: Option<TableCellFormatting>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct DocDefaults {
     #[serde(rename = "rPr", skip_serializing_if = "Option::is_none")]
     pub r_pr: Option<TextFormatting>,
@@ -83,7 +83,7 @@ pub struct DocDefaults {
     pub p_pr: Option<ParagraphFormatting>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct LatentStyles {
     pub def_locked_state: bool,
@@ -96,7 +96,7 @@ pub struct LatentStyles {
     pub count: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct StyleDefinitions {
     #[serde(skip_serializing_if = "Option::is_none")]

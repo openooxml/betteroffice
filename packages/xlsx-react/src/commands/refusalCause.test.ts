@@ -41,6 +41,18 @@ describe('refusal banner mapping', () => {
     expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
   });
 
+  test('a sheet edit in a workbook with a protected structure names the structure', () => {
+    for (const action of ['adding sheets', 'deleting sheets', 'moving sheets', 'renaming sheets']) {
+      const message = `the workbook's structure is protected against ${action}`;
+      expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'structure', message });
+      const status = refused('locked-target', { ok: false, failure: { code: 'locked-target', message } });
+      const error = new PeerlessWorkerCommandRefusal(status, null, null, insert);
+      expect(error.code).toBe('edit-unsupported');
+      expect(error.cause).toBe('structure');
+    }
+    expect(t(REFUSAL_CAUSE_KEYS.structure)).toBe("The workbook's structure is protected, so sheets can't be added, deleted, moved or renamed.");
+  });
+
   test('an edit that a table cannot follow names the table', () => {
     for (const message of [
       'table "Sales" covers cells this edit would move, and tables cannot be moved yet',

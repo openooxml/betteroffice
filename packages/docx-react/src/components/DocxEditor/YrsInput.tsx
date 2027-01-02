@@ -21,6 +21,8 @@ import {
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
   isLockedContentRefusal,
+  keepSelection,
+  keptSelection,
   sameYrsSelection,
   storyEdge,
   tableBoundaryDeleteTarget,
@@ -423,6 +425,16 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     []
   );
   const storedFormattingByParagraphRef = useRef(new Map<string, YrsStoredFormatting>());
+  const rekeyStoredFormatting = useCallback((story: string, from: string, to: string) => {
+    if (from === to) return;
+    const stored = storedFormattingByParagraphRef.current;
+    const source = `${story}\u0000${from}`;
+    const target = `${story}\u0000${to}`;
+    const formatting = stored.get(source);
+    if (formatting) stored.set(target, formatting);
+    else stored.delete(target);
+    stored.delete(source);
+  }, []);
   const onPendingInputChangeRef = useRef(onPendingInputChange);
   onPendingInputChangeRef.current = onPendingInputChange;
   const requestOpeningPeer = useCallback((): void => {
@@ -881,9 +893,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     const collapsed = landed
       ? { story: landed.story, ...landed.start }
       : { story: range.story, ...range.start };
+    if (!isSuggesting) rekeyStoredFormatting(range.story, range.start.paraId, collapsed.paraId);
     session.setSelection(collapsed);
     return collapsed;
-  }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
+  }, [ensureSelection, inputPositionMap, isSuggesting, rekeyStoredFormatting, session, suggestingAuthor]);
 
   const insertText = useCallback(
     (text: string, inputTime?: number, composition = false, inQueue = false): void | Promise<void> => {
@@ -927,6 +940,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
                 const receipt = session.replaceRange(selectedRange, piece, suggestingAuthor());
                 if (receipt.range) {
                   insertedAt = { story: receipt.range.story, ...receipt.range.start };
+                  if (!isSuggesting) rekeyStoredFormatting(at.story, at.paraId, insertedAt.paraId);
                   caret = { story: receipt.range.story, ...receipt.range.end };
                 } else {
                   caret = { ...caret, offset: caret.offset + piece.length };
@@ -954,6 +968,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
             }
             if (i < pieces.length - 1) {
               const receipt = session.splitParagraph(caret, suggestingAuthor());
+              rekeyStoredFormatting(caret.story, caret.paraId, receipt.firstParaId);
               caret = { story: caret.story, paraId: receipt.secondParaId, offset: 0 };
             }
           }
@@ -1037,6 +1052,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       isCurrentInput,
       isSuggesting,
       readOnly,
+      rekeyStoredFormatting,
       replicaReadyRef,
       session,
       suggestingAuthor,
@@ -1058,6 +1074,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const map = activeStory ? inputPositionMap(activeStory) : null;
         if (!current || !activeStory || !map) return;
         const caret = current.head;
+        if (current.emptied) {
+          // A colleague took out everything that was chosen: what stands next to it was not.
+          session.setSelection(caret);
+          remaining -= 1;
+          continue;
+        }
         const tableTarget = tableBoundaryDeleteTarget({
           paragraphSpans: story => session.paragraphSpans(story),
           paragraphSegments: (story, indices) => session.storySegmentUnits(story, indices),
@@ -1106,9 +1128,11 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               (entry) => entry.paraId === previous.paraId
             )?.length;
             session.mergeParagraphs(activeStory, previous.paraId, suggestingAuthor());
+            const paraId = session.paragraphSpans(activeStory)[index - 1]!.paraId;
+            rekeyStoredFormatting(activeStory, previous.paraId, paraId);
             session.setSelection({
               story: activeStory,
-              paraId: previous.paraId,
+              paraId,
               offset: offset ?? previous.text.length,
             });
           } else {
@@ -1129,7 +1153,9 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
             session.setSelection(landed ? { story: landed.story, ...landed.start } : caret);
           } else if (index + 1 < paragraphs.length) {
             session.mergeParagraphs(activeStory, caret.paraId, suggestingAuthor());
-            session.setSelection(caret);
+            const paraId = session.paragraphSpans(activeStory)[index]!.paraId;
+            rekeyStoredFormatting(activeStory, caret.paraId, paraId);
+            session.setSelection({ ...caret, paraId });
           } else {
             return;
           }
@@ -1148,6 +1174,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       isCurrentInput,
       isSuggesting,
       readOnly,
+      rekeyStoredFormatting,
       replicaReadyRef,
       session,
       suggestingAuthor,
@@ -1196,6 +1223,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       );
       const endOffset = unitText(session, current.story, current.paraId).length;
       const receipt = session.splitParagraph(current, suggestingAuthor());
+      rekeyStoredFormatting(current.story, current.paraId, receipt.firstParaId);
       const currentStyleId =
         typeof currentParagraph?.properties.pStyle === 'string'
           ? currentParagraph.properties.pStyle
@@ -1235,6 +1263,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     holdOperation,
     nextParagraphStyleId,
     readOnly,
+    rekeyStoredFormatting,
     replicaReadyRef,
     session,
     suggestingAuthor,
@@ -2232,16 +2261,15 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           headLoc = { ...anchorLoc, offset: end };
           anchorLoc = { ...anchorLoc, offset: start };
         }
-        const stickyAnchor = session.encodeStickyPosition(anchorLoc);
-        const stickyHead = session.encodeStickyPosition(headLoc);
+        const kept = keepSelection(session, anchorLoc, headLoc);
         return () => {
           if (!isCurrentInput(session)) return;
-          const currentAnchor = session.resolveStickyPosition(stickyAnchor);
-          const currentHead = session.resolveStickyPosition(stickyHead);
-          if (!currentAnchor || !currentHead) return;
+          const now = keptSelection(session, kept);
+          if (!now) return;
           advanceInteractionEpoch();
           verticalCaretGoalRef.current.reset();
-          setSelection(currentAnchor, currentHead);
+          setSelection(now.anchor, now.head);
+          if (now.emptied) session.markSelectionEmptied?.();
         };
       },
       setSelectionFromDisplay(anchor, head = anchor, targetStory = story) {

@@ -552,6 +552,119 @@ fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
     }
 }
 
+/// Whether the model reads the setting `tag` and does not write it back: one that says off, none or
+/// automatic, which only a style that turns the setting on gives a meaning.
+fn unwritten(xml: &str, tag: &Tag) -> bool {
+    let value = |name| attribute(tag, name).and_then(|at| unescaped(xml, at));
+    let is = |name, off: &[&str]| value(name).is_some_and(|value| off.contains(&&*value));
+    match tag.name {
+        "w:caps" | "w:smallCaps" | "w:strike" | "w:dstrike" | "w:outline" | "w:shadow"
+        | "w:emboss" | "w:imprint" | "w:vanish" | "w:rtl" => is("w:val", &["0", "false", "off"]),
+        "w:highlight" | "w:u" | "w:em" => is("w:val", &["none"]),
+        "w:color" => is("w:val", &["auto"]),
+        "w:vertAlign" => is("w:val", &["baseline"]),
+        "w:shd" => value("w:fill").is_none_or(|fill| fill == "auto"),
+        "w:tab" => is("w:leader", &["none"]),
+        _ => false,
+    }
+}
+
+/// Whether the paragraph `xml` holds nothing but text, with settings that the model writes as it
+/// reads them, beside the end of a section.
+pub fn holds_only_text(xml: &str) -> bool {
+    let known = |path: &[&str], tag: &Tag| match path {
+        [] => tag.name == "w:p",
+        ["w:p"] => matches!(tag.name, "w:pPr" | "w:r" | "w:proofErr"),
+        ["w:p", "w:r"] => matches!(
+            tag.name,
+            "w:rPr" | "w:t" | "w:tab" | "w:lastRenderedPageBreak"
+        ),
+        ["w:p", "w:r", "w:rPr"] | ["w:p", "w:pPr", "w:rPr"] => {
+            RUN_SETTINGS.contains(&tag.name) && !unwritten(xml, tag)
+        }
+        ["w:p", "w:pPr", "w:tabs"] => !unwritten(xml, tag),
+        ["w:p", "w:pPr"] => PARAGRAPH_SETTINGS.contains(&tag.name),
+        ["w:p", "w:pPr", "w:sectPr", ..] | ["w:p", "w:pPr", "w:numPr" | "w:pBdr"] => true,
+        _ => false,
+    };
+    let Some(tags) = tags(xml) else {
+        return false;
+    };
+    let mut path = Vec::new();
+    tags.iter().all(|tag| {
+        if tag.end {
+            path.pop();
+            return true;
+        }
+        let known = known(&path, tag);
+        if !tag.empty {
+            path.push(tag.name);
+        }
+        known
+    })
+}
+
+const RUN_SETTINGS: [&str; 31] = [
+    "w:rStyle",
+    "w:rFonts",
+    "w:b",
+    "w:bCs",
+    "w:i",
+    "w:iCs",
+    "w:caps",
+    "w:smallCaps",
+    "w:strike",
+    "w:dstrike",
+    "w:outline",
+    "w:shadow",
+    "w:emboss",
+    "w:imprint",
+    "w:vanish",
+    "w:color",
+    "w:spacing",
+    "w:w",
+    "w:kern",
+    "w:position",
+    "w:sz",
+    "w:szCs",
+    "w:highlight",
+    "w:u",
+    "w:em",
+    "w:shd",
+    "w:vertAlign",
+    "w:rtl",
+    "w:lang",
+    "w14:ligatures",
+    "w14:cntxtAlts",
+];
+
+const PARAGRAPH_SETTINGS: [&str; 24] = [
+    "w:pStyle",
+    "w:keepNext",
+    "w:keepLines",
+    "w:pageBreakBefore",
+    "w:widowControl",
+    "w:numPr",
+    "w:suppressLineNumbers",
+    "w:pBdr",
+    "w:shd",
+    "w:tabs",
+    "w:suppressAutoHyphens",
+    "w:autoSpaceDE",
+    "w:autoSpaceDN",
+    "w:bidi",
+    "w:adjustRightInd",
+    "w:snapToGrid",
+    "w:spacing",
+    "w:ind",
+    "w:contextualSpacing",
+    "w:jc",
+    "w:outlineLvl",
+    "w:cnfStyle",
+    "w:rPr",
+    "w:sectPr",
+];
+
 /// Which paragraphs of a part hold or adjoin XML that a save may copy but not edit, such as a
 /// comment, an element of another namespace or a `w:t` with an outer space Word drops.
 #[derive(Clone, Debug, Default)]

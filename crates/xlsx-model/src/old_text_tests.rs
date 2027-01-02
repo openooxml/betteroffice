@@ -303,8 +303,10 @@ fn damaged_texts_are_refused() {
         let lists = ["[", "]"].map(|bracket| bracket.repeat(depth));
         format!(r#"{{"style":"Thin","more":{}{}}}"#, lists[0], lists[1])
     };
-    assert!(from_text::<BorderEdge>(&nested(126)).is_ok());
-    refused(&nested(127), "recursion limit exceeded");
+    // A field nobody knows is read past at any depth, as `serde_json` does.
+    let deep = nested(5_000);
+    assert!(from_text::<BorderEdge>(&deep).is_ok());
+    refused(&deep.replacen(']', "", 1), "expected `,`");
 }
 
 #[test]

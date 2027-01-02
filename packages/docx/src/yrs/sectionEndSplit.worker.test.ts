@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { readFieldsInChanges } from './fieldsInChanges.support';
 import { closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT, type CommandArm } from './residentCommandTestSupport';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
 
@@ -37,17 +38,17 @@ const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const PICTURE = { text: '', inlines: [{ image: { src: PIXEL, width: 20, height: 20 } }] };
 const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line(5, words('Cell'))}</w:tc></w:tr></w:tbl>`;
 
-/** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. */
-async function openPage(closing: string, { box = BOX, before = '', after = '' } = {}) {
+/** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. `named`: it names a namespace. */
+async function openPage(closing: string, { box = BOX, before = '', after = '', alone = false, named = false } = {}) {
   const section = '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1300"/></w:sectPr></w:pPr>';
   const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes(`<Types xmlns="${PACKAGE}/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/></Types>`)],
     ['_rels/.rels', toBytes(`<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="r1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`)],
-    ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${line(2, closing, section)}${line(3, words('Last') + after)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
+    ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${named ? line(2, closing, section).replace('<w:p ', '<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ') : line(2, closing, section)}${line(3, words('Last') + after)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
   ])));
   const worker = start(9701), client = new DocxSourceWorkerClient(worker);
-  await client.openSource({ bytes: bytes.slice(), collaboration: { clientId: 9701 } });
+  await client.openSource({ bytes: bytes.slice(), ...(alone ? { fieldsInChanges: true } : { collaboration: { clientId: 9701 } }) });
   const engine = worker.sessions[0]! as unknown as CommandArm['engine'];
   const arm = { engine, state: { readOnly: false, selection: null, storedMarks: null, stickyPositions: new Map() }, version: 0, seq: 0 } as unknown as CommandArm;
   const saved = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
@@ -57,10 +58,14 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((line) => typeof line === 'string' ? { text: line } : line) } }));
     },
-    across(from: number, to: number) {
+    across(from: number, to: number, kind: 'paragraphBreak' | 'insertPageBreak' = 'paragraphBreak') {
       const [, first, last] = engine.geometryReader.paragraphSpans('body');
       arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
-      return execute(arm, command(arm, 'paragraphBreak', {}));
+      return execute(arm, command(arm, kind, {}));
+    },
+    back(index: number, offset = 0) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[index]!.paraId, offset);
+      return execute(arm, command(arm, 'deleteBackward', {}));
     },
     pageBreak(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
@@ -190,12 +195,25 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind
   } finally { page.client.destroy(); }
 }, TIMEOUT);
 
-for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an earlier line up to ${name} that ends a section adds a line`, async () => {
+for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an earlier line up to ${name} that ends a section leaves a document that saves`, async () => {
   const page = await openPage(words('Closing ') + held + words(' line'), { before: line(4, words('Middle')) });
   try {
-    expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
-    expect((await page.saved()).split('</w:p>').map((text) => text.replace(/<[^>]*>/g, ''))).toEqual(expect.arrayContaining(['Mi', expect.stringMatching(/ line$/)]));
+    const before = await page.saved();
+    expect(page.across(2, 3)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
   } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('Enter over words from an earlier line into the words that end a section keeps the end of the section', async () => {
+  for (const alone of [true, false]) {
+    const page = await openPage(words('Closing line'), { before: line(4, words('Middle')), alone });
+    try {
+      expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
+      const lines = (await page.saved()).split('</w:p>');
+      expect(lines.find((text) => text.includes('sing line'))).toContain('w:left="1300"');
+      expect(lines.some((text) => text.includes('>Mi<'))).toBe(true);
+    } finally { page.client.destroy(); }
+  }
 }, TIMEOUT);
 
 const IN_BOX = {
@@ -240,6 +258,68 @@ test('Enter beside a text box in the line that ends a section adds a line and ke
   }
 }, TIMEOUT);
 
+for (const [name, inner] of Object.entries({ ...HELD, 'a text box with a content control': box(13, line(6, HELD['a content control'])) })) test.skipIf(!readFieldsInChanges)(`Enter in front of ${name} that ends a section adds a line where one person has the document open`, async () => {
+  const { sections, held } = await (async () => {
+    const page = await openPage(inner);
+    try {
+      expect(page.enter(0)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+      const xml = await page.saved(), end = xml.indexOf('</w:p>', xml.indexOf('w:left="1300"') + inner.length);
+      return { sections: xml.split('<w:sectPr').length, held: xml.slice(xml.lastIndexOf('<w:p ', xml.indexOf('w:left="1300"')), end) };
+    } finally { page.client.destroy(); }
+  })();
+  expect(held).toContain(inner);
+  for (const suggesting of [undefined, { name: 'Reader', date: '2026-01-01T00:00:00Z' }]) {
+    const page = await openPage(inner, { alone: true });
+    try {
+      expect(page.enter(0, 0, suggesting)).toMatchObject({ status: 'applied' });
+      const xml = await page.saved();
+      expect(xml).toContain(held);
+      expect(xml.split('<w:sectPr')).toHaveLength(sections);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+const BREAK = run('<w:br w:type="page"/>');
+const CONTENTS = line(4, character('begin') + run('<w:instrText xml:space="preserve"> TOC </w:instrText>') + character('separate') + words('One')) + line(6, words('Two'));
+for (const alone of [true, false]) {
+  const who = alone ? 'alone' : 'with others';
+  test(`Backspace at the start of the line in front of a section's last line leaves the last line, ${who}`, async () => {
+    for (const [going, ahead] of [[words('Three') + character('end'), CONTENTS], [character('end'), CONTENTS], ['<w:r><w:rPr/></w:r>', line(6, words('Two'))], [words('Three'), line(6, words('Two'))]] as const) {
+      const page = await openPage(words('Closing'), { box: '', before: ahead + line(7, going), alone });
+      try {
+        // Every line is written anew where a field goes.
+        const saved = async () => (await page.saved()).replaceAll(' xml:space="preserve"', '').split('</w:p>');
+        const last = (await saved()).find((text) => text.includes('Closing'))!;
+        expect(page.back(ahead === CONTENTS ? 3 : 2)).toMatchObject({ status: 'applied' });
+        const lines = await saved();
+        expect(lines.find((text) => text.includes('Closing'))).toBe(last);
+        if (ahead === CONTENTS) expect(lines.find((text) => text.includes('>Two'))).toContain('w:fldCharType="end"');
+      } finally { page.client.destroy(); }
+    }
+  }, TIMEOUT);
+
+  test(`Backspace at the start of a section's last line with a page break behind its words keeps the section and the break, ${who}`, async () => {
+    for (const front of ['', words('Front')]) {
+      const page = await openPage(words('Closing') + BREAK, { box: '', before: line(4, front), alone });
+      try {
+        expect(page.back(2)).toMatchObject({ status: 'applied' });
+        const saved = await page.saved();
+        expect(saved).toContain('w:left="1300"');
+        expect(saved.split('w:type="page"')).toHaveLength(2);
+        expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}ClosingLast`);
+      } finally { page.client.destroy(); }
+    }
+  }, TIMEOUT);
+
+  test(`Backspace at the start of a section's last line that names a namespace leaves a document that saves, ${who}`, async () => {
+    const page = await openPage(words('Closing'), { box: '', before: line(4, words('Front')), alone, named: true });
+    try {
+      expect(page.back(2)).toMatchObject({ status: 'applied' });
+      for (let save = 0; save < 2; save += 1) expect((await page.saved()).split('</w:p>').find((text) => text.includes('w:left="1300"'))?.replaceAll(/<[^>]*>/g, '')).toBe('FrontClosing');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+}
+
 for (const [name, held] of Object.entries(HELD)) test(`a page break in front of ${name} that ends a section leaves a document that saves`, async () => {
   const page = await openPage(words('Closing ') + held);
   try {
@@ -257,6 +337,46 @@ test('a page break at the start of such a line and in a line of words is put in'
     try {
       expect(page.pageBreak(at)).toMatchObject({ status: 'applied' });
       expect(await page.saved()).toContain('w:type="page"');
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const [name, held] of Object.entries(HELD)) test(`a page break over words from an earlier line up to ${name} that ends a section leaves a document that saves`, async () => {
+  for (const from of [2, 0]) {
+    const page = await openPage(words('Closing ') + held + words(' line'), { before: line(4, words('Middle')) });
+    try {
+      const before = await page.saved();
+      if (from) expect(page.across(from, 3, 'insertPageBreak')).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+      else expect(page.across(from, 3, 'insertPageBreak')).toMatchObject({ status: 'applied' });
+      if (from) expect(await page.saved()).toBe(before);
+      else expect(await page.saved()).toContain('w:left="1300"');
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a page break over words from an earlier line into the words that end a section keeps the end of the section', async () => {
+  for (const alone of [true, false]) {
+    const page = await openPage(words('Closing line'), { before: line(4, words('Middle')), alone });
+    try {
+      expect(page.across(2, 3, 'insertPageBreak')).toMatchObject({ status: 'applied' });
+      const saved = await page.saved();
+      expect(saved.split('</w:p>').find((text) => text.includes('sing line'))).toContain('w:left="1300"');
+      expect(saved.split('w:type="page"')).toHaveLength(2);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const alone of [true, false]) test(`Backspace behind a page break in front of a section's last line, and once more, leaves no page break and keeps the section, ${alone ? 'alone' : 'with others'}`, async () => {
+  for (const front of [words('Front'), '']) for (const closing of ['', words('Closing')]) {
+    const page = await openPage(closing, { box: '', before: line(4, front + BREAK), alone });
+    try {
+      expect(page.back(2, 1)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).not.toContain('w:type="page"');
+      expect(page.back(2)).toMatchObject({ status: 'applied' });
+      const saved = await page.saved();
+      expect(saved).not.toContain('w:type="page"');
+      expect(saved).toContain('w:left="1300"');
+      expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}${closing && 'Closing'}Last`);
     } finally { page.client.destroy(); }
   }
 }, TIMEOUT);

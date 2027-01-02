@@ -314,6 +314,104 @@ describe('worker edit recovery', () => {
     await h.session.dispose();
   });
 
+  const gone = (seq: number) => ({ version: 1, outcomes: [{ seq, status: 'refused' as const, reason: 'gone', inert: true as const }] });
+
+  it('keeps what hangs on an inert refusal, sent, queued and later, and no ticket tells the mark', async () => {
+    const acks: Ack[] = [];
+    const h = harness({ maxInFlight: 2, onAck: (ack) => { acks.push(ack); } });
+    const thing = h.session.submit('insert', 'thing'), sent = h.session.submit('insert', 'sent', { after: thing });
+    const queued = h.session.submit('insert', 'queued', { after: thing });
+    h.pump();
+    h.first.ack(0, gone(1));
+    expect(Object.keys(await thing.ack)).not.toContain('inert');
+    expect(await thing.ack).toEqual({ seq: 1, status: 'refused', reason: 'gone' });
+    expect(await thing.presented).toBe('dropped');
+    expect(acks.flatMap(({ outcomes }) => outcomes.map(Object.keys))).toEqual([['seq', 'status', 'reason']]);
+    const later = h.session.submit('insert', 'later', { after: thing });
+    h.pump();
+    h.first.ack(1);
+    await turns();
+    h.pump();
+    expect(h.first.edits.map(({ envelope }) => [envelope.payload, envelope.afterSeq])).toEqual([
+      ['thing', undefined], ['sent', 1], ['queued', 1], ['later', 1],
+    ]);
+    h.first.ack(2);
+    h.first.ack(3);
+    expect(await Promise.all([sent.ack, queued.ack, later.ack])).toMatchObject([2, 3, 4].map((seq) => ({ seq, status: 'applied' })));
+    await h.session.dispose();
+  });
+
+  it('puts what hangs on an inert refusal behind what stood last before that on a new worker', async () => {
+    const h = harness({ maxInFlight: 6 });
+    const first = h.session.submit('insert', 'first');
+    h.session.submit('insert', 'second');
+    const gone2 = h.session.submit('insert', 'gone', { after: h.session.submit('insert', 'other') });
+    const thing = h.session.submit('insert', 'thing', { after: first }), typed = h.session.submit('insert', 'typed', { after: thing });
+    h.pump();
+    h.first.ack(0);
+    h.first.ack(1);
+    h.first.ack(2, { version: 2, outcomes: [{ seq: 3, status: 'refused', reason: 'locked' }] });
+    h.first.ack(3, { version: 2, outcomes: [{ seq: 4, status: 'cancelled', reason: 'dependency-refused' }] });
+    h.first.ack(4, { ...gone(5), version: 2 });
+    expect(await thing.ack).toEqual({ seq: 5, status: 'refused', reason: 'gone' });
+    expect(await gone2.ack).toMatchObject({ status: 'cancelled' });
+    h.first.fail();
+    await turns();
+    const next = h.reopen(0);
+    await turns();
+    next.ack(0);
+    await turns();
+    next.ack(1);
+    await turns();
+    expect(next.edits.map(({ envelope }) => [envelope.payload, envelope.afterSeq])).toEqual([['first', undefined], ['second', undefined], ['typed', 2]]);
+    next.ack(2);
+    expect(await typed.ack).toMatchObject({ seq: 6, status: 'applied' });
+    await h.session.dispose();
+  });
+
+  it('does not replay an inert refusal, and what hangs on it goes on', async () => {
+    const h = harness();
+    const base = h.session.submit('insert', 'base'), thing = h.session.submit('insert', 'thing', { after: base });
+    const typed = h.session.submit('insert', 'typed', { after: thing });
+    h.pump();
+    h.first.ack(0);
+    h.first.ack(1, gone(2));
+    h.first.ack(2, { version: 2 });
+    expect(await typed.ack).toMatchObject({ seq: 3, status: 'applied' });
+    h.first.fail();
+    await turns();
+    expect(h.reopens[0]!.input).toMatchObject({ refusedSeqs: [], replayAppliedSeqs: [1, 3], replayNoopSeqs: [] });
+    const next = h.reopen(0);
+    await turns();
+    next.ack(0);
+    await turns();
+    next.ack(1, { version: 2 });
+    await turns();
+    const later = h.session.submit('insert', 'later', { after: thing });
+    h.pump();
+    expect(next.edits.map(({ envelope }) => [envelope.payload, envelope.afterSeq, envelope.replay])).toEqual([
+      ['base', undefined, true], ['typed', 1, true], ['later', 1, undefined],
+    ]);
+    next.ack(2, { version: 3 });
+    expect(await later.ack).toMatchObject({ seq: 4, status: 'applied' });
+    expect(h.events.map(({ phase }) => phase)).not.toContain('diverged');
+    await h.session.dispose();
+  });
+
+  it('cancels what hangs on a command that a new worker refuses, inert or not', async () => {
+    const h = harness();
+    const thing = h.session.submit('insert', 'thing'), typed = h.session.submit('insert', 'typed', { after: thing });
+    h.pump();
+    h.first.fail();
+    await turns();
+    const next = h.reopen(0);
+    await turns();
+    next.ack(0, gone(1));
+    expect(Object.keys(await thing.ack)).toEqual(['seq', 'status', 'reason']);
+    expect(await typed.ack).toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+    await h.session.dispose();
+  });
+
   it('cancels all 65 queued descendants before terminating with recovery disabled', async () => {
     const h = harness({ maxRecoveryAttempts: 0, maxInFlight: 1 });
     const root = h.session.submit('insert', 'a');

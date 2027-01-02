@@ -390,8 +390,6 @@ pub struct ImageRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrap_polygon: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_overlap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_in_cell: Option<bool>,
@@ -837,8 +835,6 @@ pub struct SdtGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_state: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<Value>,
 }
 
@@ -1066,8 +1062,6 @@ pub struct TableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style_cascade: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
@@ -1123,8 +1117,6 @@ pub struct ImageAnchor {
     pub wrap_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrap_polygon: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1582,7 +1574,6 @@ impl PartialEq for ImageRun {
             flip_v: _,
             rotation_bounds: _,
             wrap_text: _,
-            wrap_polygon: _,
             allow_overlap: _,
             layout_in_cell: _,
             no_change_aspect: _,
@@ -1631,7 +1622,6 @@ impl PartialEq for ImageRun {
             && self.flip_v == other.flip_v
             && self.rotation_bounds == other.rotation_bounds
             && self.wrap_text == other.wrap_text
-            && self.wrap_polygon == other.wrap_polygon
             && self.allow_overlap == other.allow_overlap
             && self.layout_in_cell == other.layout_in_cell
             && self.no_change_aspect == other.no_change_aspect
@@ -1753,7 +1743,6 @@ impl PartialEq for TableBlock {
             layout_mode: _,
             table_layout: _,
             width_algorithm: _,
-            style_cascade: _,
             background: _,
             justification: _,
             bidi: _,
@@ -1778,7 +1767,6 @@ impl PartialEq for TableBlock {
             && self.layout_mode == other.layout_mode
             && self.table_layout == other.table_layout
             && self.width_algorithm == other.width_algorithm
-            && self.style_cascade == other.style_cascade
             && self.background == other.background
             && self.justification == other.justification
             && self.bidi == other.bidi
@@ -2282,8 +2270,6 @@ pub struct LayoutOptions {
     pub columns: Option<ColumnLayout>,
     pub page_gap: Option<f64>,
     pub default_line_height: Option<f64>,
-    pub header_content_heights: Option<Value>,
-    pub footer_content_heights: Option<Value>,
     pub title_page: Option<bool>,
     pub even_and_odd_headers: Option<bool>,
     pub footnote_reserved_heights: Option<BTreeMap<String, f64>>,
@@ -2904,66 +2890,6 @@ pub struct Layout {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_page_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_page_number: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_distance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub footer_distance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_align: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_areas: Option<Vec<NoteAreaContract>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PageMarginsContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gutter: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ColumnLayoutContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub columns: Option<Vec<ColumnDefinition>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SectionBreakContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_footer_refs: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_align: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_settings: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NoteLayoutItemContract {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -3110,27 +3036,6 @@ pub struct NoteAreaContract {
     pub width: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayNoteRegionContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub y: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub columns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub separator_primitives: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primitives: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_ids: Option<Vec<i64>>,
-}
-
 /// Comment/reviewer presentation attached to display primitives.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3145,35 +3050,6 @@ pub struct DisplayCommentMetadata {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
-}
-
-/// Scoped clip/group metadata.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayClipGroupMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayClipGroupPrimitiveContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transform: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primitives: Option<Vec<Value>>,
-    #[serde(default, flatten)]
-    pub attrs: DisplayPrimitiveMetadata,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3205,160 +3081,6 @@ pub struct DisplayPrimitiveMetadata {
     pub group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<DisplayCommentMetadata>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip_group: Option<DisplayClipGroupMetadata>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayListContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contract_version: Option<u32>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayPageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark_primitive_count: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_areas: Option<Vec<NoteAreaContract>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PositionedGlyphContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_order: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bidi_level: Option<u8>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayTextContractMetadata {
-    /// Enabled optional switches; empty selects DOCX defaults.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub font_features: Vec<ooxml_text::ShapeFeature>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader_glyphs: Option<LeaderGlyphContract>,
-    /// Modern w14 text effects payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modern_effects: Option<Value>,
-    /// GlyphRun only: resolved CSS font shorthand for the fillText safety net
-    /// when glyph outlines are unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_font: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DisplayRectContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayLineContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secondary_color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    /// Owner class of the retained border recipe (`cell`/`fragment`/...).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border_owner: Option<String>,
-    /// Owning table grid cell for table-border/table-cut lines (mirrors the
-    /// `TableCellRef` the line carries through its flattened DocAttrs).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cell: Option<Value>,
-    /// Enclosing table-fragment identity for table-border/table-cut lines.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub table: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayImageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flip_h: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flip_v: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_frame: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayShapeContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill_paint: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_extent: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayDecorationContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub highlight_slice: Option<HighlightSliceContract>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeaderGlyphContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glyph: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline_y: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_id: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rtl: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HighlightSliceContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_start: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_end: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ascent: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub descent: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub includes_trailing_whitespace: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3372,22 +3094,6 @@ pub struct DisplayListBuildContractMetadata {
     pub resolved_comment_ids: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_authors: Option<Vec<DisplayCommentAuthorContract>>,
-}
-
-/// Additive header/footer envelope and watermark metadata.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayHeaderFooterContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_index: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DisplayWatermarkContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decorative: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3583,8 +3289,7 @@ mod contract_tests {
             "linkTitle": "ScreenTip",
             "logicalOrder": 3,
             "bidiLevel": 1,
-            "decorative": true,
-            "clipGroup": { "id": "cell-1", "opacity": 0.5 }
+            "decorative": true
         });
         let attrs: DisplayPrimitiveMetadata = serde_json::from_value(attrs_value.clone()).unwrap();
         assert_eq!(serde_json::to_value(attrs).unwrap(), attrs_value);

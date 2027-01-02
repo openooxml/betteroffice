@@ -186,6 +186,7 @@
       "editUnsupportedFill": "Deze doorvoering kan niet worden toegepast: ze zou cellen met koppelingen, notities of regels wijzigen. De werkmap is niet gewijzigd.",
       "editUnsupportedCellPicture": "Cellen met afbeeldingen blijven op hun plaats.",
       "sheetProtected": "Deze cel staat op een beveiligd werkblad.",
+      "structureProtected": "De structuur van de werkmap is beveiligd, dus bladen kunnen niet worden toegevoegd, verwijderd, verplaatst of hernoemd.",
       "hostRefused": "Deze bewerking is niet toegestaan.",
       "tooManyToCheck": "Te veel cellen om door plug-ins te laten controleren (limiet {limit}).",
       "hostStarting": "De editor wordt nog gestart. Probeer het zo meteen opnieuw.",

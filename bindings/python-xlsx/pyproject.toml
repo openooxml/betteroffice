@@ -15,6 +15,7 @@ license-files = [
   "licenses/Carlito-OFL.txt",
   "licenses/BSD-3-Clause-Zstandard.txt",
   "licenses/MIT-wuff.txt",
+  "licenses/Apache-2.0-Hyperfly.txt",
 ]
 requires-python = ">=3.9"
 dependencies = [

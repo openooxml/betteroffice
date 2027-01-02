@@ -498,7 +498,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const sendBehindRefusedCut = (predecessor: CommandTicket | undefined, goalX?: number) => {
         if (REPLACES_SELECTION.has(intent.kind)) return closeBehindCut(predecessor).then((behind) => disposed ? undefined : send(behind, goalX));
         const deletes = intent.kind === 'deleteBackward' || intent.kind === 'deleteForward';
-        if (deletes || KEEPS_SELECTION.has(intent.kind) || intent.kind === 'extendSelection' ||
+        if (deletes || KEEPS_SELECTION.has(intent.kind) || CHANGES_A_THING.has(intent.kind) || intent.kind === 'extendSelection' ||
           ('extend' in intent.payload && intent.payload.extend)) refusedCuts.add(ticket);
         return deletes ? predecessor : send(predecessor, goalX);
       };
@@ -560,7 +560,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       }
       // A composition gives its text back by itself.
       if (!environment && source !== 'composition') watchUnsent(ticket, () => intent);
-      track(ticket, isRevision(intent), tabDirection !== undefined);
+      track(ticket, isRevision(intent) || CHANGES_A_THING.has(intent.kind), tabDirection !== undefined);
       if (!environment) {
         pendingInputs += 1;
         const done = () => {
@@ -996,6 +996,10 @@ const REPLACES_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['inser
   'pasteFragment', 'insertImage', 'insertEquation', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
 const KEEPS_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['toggleMark', 'formatRange', 'clearFormatting', 'setParagraphAttrs',
   'applyParagraphStyle', 'formatSelection', 'toggleStrike', 'toggleList', 'changeIndent'] as const);
+
+/** Changes of a thing that the command names: the session knows whether what was sent behind a refused one goes on. */
+const CHANGES_A_THING: ReadonlySet<AdmissionIntent['kind']> = new Set(['moveEmbed', 'moveObject', 'resizeObject', 'setObjectProperties', 'setShape',
+  'setContentControlValue', 'addRepeatingItem', 'removeRepeatingItem'] as const);
 
 /** Kinds the worker records as suggestions; suggesting mode stamps its author on exactly these. */
 const SUGGESTED = {

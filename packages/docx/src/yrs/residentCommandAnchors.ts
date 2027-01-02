@@ -1,9 +1,11 @@
+import { keepSelection, keptSelection } from './encodedSelection';
 import type { YrsLoc, YrsParagraphSpan, YrsStickyPosition, YrsStoryRange } from './index';
 import type {
   DocxCommandApplyContext,
   DocxCommandEnvelope,
   DocxCommandPosition,
   DocxCommandSelection,
+  DocxKeptRange,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
   ResolvedDocxCommandSelection,
@@ -79,30 +81,64 @@ export function commandSelectionRange(
   };
 }
 
+function rangeKey(anchor: Uint8Array, focus: Uint8Array, story: string): string {
+  return `${stickyPositionKey(story, anchor)}\0${focus}`;
+}
+
+export function keptRange(state: DocxWorkerCommandState, { anchor, focus }: DocxCommandSelection): DocxKeptRange | undefined {
+  return anchor.sticky && focus.sticky ? state.ranges?.get(rangeKey(anchor.sticky, focus.sticky, anchor.story)) : undefined;
+}
+
+export function endEmptied(state: DocxWorkerCommandState): void {
+  const { anchor, focus } = state.selection ?? {};
+  if (anchor?.sticky && focus?.sticky && keptRange(state, { anchor, focus })?.emptied) state.ranges!.delete(rangeKey(anchor.sticky, focus.sticky, anchor.story));
+}
+
+/** Two places read one by one are a range of their own, whatever was selected from the one to the other before. */
+export function readCommandStickyRange(engine: DocxWorkerCommandEngine, start: YrsStickyPosition, end: YrsStickyPosition): void {
+  const state = commandStates.get(engine);
+  const selected = state?.selection;
+  for (const [anchor, focus] of [[start, end], [end, start]] as const) {
+    const key = rangeKey(anchor.encoded, focus.encoded, anchor.story);
+    if (!selected?.anchor.sticky || !selected.focus.sticky || key !== rangeKey(selected.anchor.sticky, selected.focus.sticky, selected.anchor.story)) state?.ranges?.delete(key);
+  }
+}
+
 export function readCommandSelection(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
   selected = state.selection,
   requireSticky = false,
-  onInteriorCaret?: (length: number) => void
+  onInteriorCaret?: (length: number) => void,
+  afterSeq = Infinity
 ): ResolvedDocxCommandSelection {
   if (!selected || typeof selected !== 'object' || Array.isArray(selected) ||
     Object.keys(selected).some((key) => !['anchor', 'focus'].includes(key)) ||
     !position(selected.anchor) || !position(selected.focus) ||
     selected.anchor.story !== selected.focus.story) return { ok: false, reason: 'invalid-selection' };
-  const resolve = (at: DocxCommandPosition): DocxCommandPosition | null => {
+  const issue = (at: DocxCommandPosition): YrsStickyPosition | null => {
+    const issued = at.sticky && state.stickyPositions.get(stickyPositionKey(at.story, at.sticky));
+    return issued && issued.story === at.story && engine.geometryReader.hasStory(issued.story) ? issued : null;
+  };
+  const resolve = (at: DocxCommandPosition, standing?: YrsLoc): DocxCommandPosition | null => {
     if (!at.sticky) return requireSticky ? null : { ...at };
-    const issued = state.stickyPositions.get(stickyPositionKey(at.story, at.sticky));
-    if (!issued || issued.story !== at.story || !engine.geometryReader.hasStory(issued.story)) return null;
-    const resolved = engine.resolveStickyPosition(issued);
+    const issued = issue(at);
+    const resolved = issued && (standing ?? engine.resolveStickyPosition(issued));
     return resolved && resolved.story === at.story ? { ...resolved, sticky: at.sticky.slice() } : null;
   };
-  const anchor = resolve(selected.anchor);
-  const focus = resolve(selected.focus);
+  const found = keptRange(state, selected);
+  const kept = found?.emptied && afterSeq < found.seq ? undefined : found;
+  const [start, end] = [issue(selected.anchor), issue(selected.focus)];
+  const now = kept?.since !== undefined && start && end ? keptSelection(engine, { anchor: start, head: end, since: kept.since }) : null;
+  const emptied = !!kept?.emptied || (!!now?.emptied && !kept?.choice?.own);
+  const made = emptied && kept?.choice && engine.resolveStickyPosition({ story: selected.focus.story, encoded: kept.choice.focus });
+  const focus = resolve(selected.focus, made || (emptied ? undefined : now?.head));
+  const anchor = emptied ? focus && { ...focus } : resolve(selected.anchor, now?.anchor);
   if (!anchor || !focus) return { ok: false, reason: 'stale-anchor' };
   const selection = { anchor, focus };
   const range = commandSelectionRange(engine, selection, onInteriorCaret);
-  return range ? { ok: true, selection, range } : { ok: false, reason: 'invalid-selection' };
+  return range ? { ok: true, selection, range, ...(emptied ? { emptied } : {}), ...(now?.cut ? { cut: true } : {}), ...(kept ? { kept } : {}) }
+    : { ok: false, reason: 'invalid-selection' };
 }
 
 /** The range a selection covers in the current document; positions carrying an issued sticky follow later edits. */
@@ -116,16 +152,22 @@ export function currentSelectionRange(engine: DocxWorkerCommandEngine, selected:
 export function mintCommandSelection(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
-  selected: DocxCommandSelection
+  selected: DocxCommandSelection,
+  kept?: DocxKeptRange
 ): DocxCommandSelection {
-  const mint = (at: YrsLoc): DocxCommandPosition => {
-    const sticky = engine.encodeStickyPosition(at);
+  const ends = keepSelection(engine, selected.anchor, selected.focus);
+  const mint = (at: YrsLoc, sticky: YrsStickyPosition): DocxCommandPosition => {
     state.stickyPositions.set(stickyPositionKey(at.story, sticky.encoded), {
       story: at.story, encoded: sticky.encoded.slice(),
     });
     return { story: at.story, paraId: at.paraId, offset: at.offset, sticky: sticky.encoded.slice() };
   };
-  return { anchor: mint(selected.anchor), focus: mint(selected.focus) };
+  const minted = { anchor: mint(selected.anchor, ends.anchor), focus: mint(selected.focus, ends.head) };
+  const key = rangeKey(ends.anchor.encoded, ends.head.encoded, selected.anchor.story);
+  if (kept?.emptied) (state.ranges ??= new Map()).set(key, kept);
+  else if (ends.since === undefined) state.ranges?.delete(key);
+  else (state.ranges ??= new Map()).set(key, kept ? { ...kept } : { since: ends.since, choice: { focus: ends.head.encoded } });
+  return minted;
 }
 
 export function resolveCommandSelection(
@@ -154,5 +196,5 @@ export function resolveCommandSelection(
     return { ok: false, reason: 'stale-anchor' };
   }
   const selected = payload.selection !== undefined ? payload.selection : dependent ? context.predecessorSelection : state.selection;
-  return readCommandSelection(engine, state, selected, stale && !dependent, onInteriorCaret);
+  return readCommandSelection(engine, state, selected, stale && !dependent, onInteriorCaret, dependent ? command.afterSeq : undefined);
 }

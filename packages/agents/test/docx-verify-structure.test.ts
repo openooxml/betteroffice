@@ -110,6 +110,23 @@ test('lost drawings, relationships and dangling references are reported', async 
   expect(media.lost).toContainEqual(expect.objectContaining({ kind: 'relationship', name: 'rIdImage target media/image1.png missing' }));
 });
 
+test('a header that is not in the file is a loss as long as the session holds its text, and none once somebody removed it', async () => {
+  const saved = await source(), name = 'word/header1.xml';
+  const bytes = await mutate(saved, async zip => {
+    zip.file(name, `<w:hdr xmlns:w="${W}"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>`);
+    await rewrite('[Content_Types].xml', xml => xml.replace('</Types>', `<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`))(zip);
+    await rewrite('word/_rels/document.xml.rels', xml => xml.replace('</Relationships>', `<Relationship Id="rIdHeader" Type="${R}/header" Target="header1.xml"/></Relationships>`))(zip);
+    await rewrite('word/document.xml', xml => xml.replace('<w:sectPr>', '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/>'))(zip);
+  });
+  const held = counts(undefined, {}, { [name]: part({ paragraphs: 1 }) }), missing = expect.objectContaining({ kind: 'part', name });
+  for (const [before, after] of [[held, held], [counts(), counts()]]) {
+    const report = await compareDocxStructure(bytes, saved, before, after);
+    expect(report.ok).toBe(false);
+    expect(report.lost).toContainEqual(missing);
+  }
+  expect(await compareDocxStructure(bytes, saved, held, counts())).toMatchObject({ ok: true, lost: [] });
+});
+
 test('protected elements lost without a structural edit are losses, after one they are listed for review', async () => {
   const bytes = await source();
   const saved = await mutate(bytes, rewrite('word/document.xml', xml => xml.replace('<w:bookmarkStart w:id="0" w:name="_Ref1"/>', '').replace('<w:bookmarkEnd w:id="0"/>', '')));
@@ -371,3 +388,19 @@ test('structure check cost on a large document', async () => {
   expect(warm.structure!.ok).toBe(true);
   console.log(`VERIFY-COST paragraphs=4000 plain=${plainMs.toFixed(0)}ms structure-first=${checkedMs.toFixed(0)}ms structure-warm=${warmMs.toFixed(0)}ms compare=${warm.structure!.ms}ms`);
 }, 120_000);
+
+test('the lines of a control that holds text alone may be saved as one paragraph', async () => {
+  const held = (kind: string, lines: string) => `<w:sdt><w:sdtPr>${kind}</w:sdtPr><w:sdtContent>${lines}</w:sdtContent></w:sdt><w:p/>`;
+  const two = '<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>';
+  const one = '<w:p><w:r><w:t>One</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Two</w:t></w:r></w:p>';
+  const model = (paragraphs: number) => counts({}, { paragraphs, drawings: 0, controls: 1 });
+  const lost = async (kind: string, lines: [string, string], paragraphs: [number, number]) => {
+    const [from, to] = await Promise.all(lines.map(line => source(held(kind, line))));
+    return (await compareDocxStructure(from!, to!, model(paragraphs[0]), model(paragraphs[1]))).lost;
+  };
+  const single = '<w:p><w:r><w:t>One</w:t></w:r></w:p>';
+  expect(await lost('<w:text/>', [two, one], [3, 3])).toEqual([]);
+  expect(await lost('<w:text/>', [single, one], [2, 3])).toEqual([]);
+  expect(await lost('', [two, one], [3, 3])).toHaveLength(1);
+  expect(await lost('<w:text/>', [two, single], [3, 3])).toHaveLength(1);
+});

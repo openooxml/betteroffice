@@ -18,7 +18,6 @@ export const fields: readonly ProjectionAllowance[] = [
   { kind: 'hyperlink', path: 'blocks[].content[]', reason: 'Hyperlink marks are deferred.' },
   { kind: 'hyperlink', path: 'blocks[].content[].href', reason: 'A retained local hyperlink can still carry its source href.' },
   { kind: 'pageBreak', path: 'blocks[].content[].content[]', reason: 'Page break lowering is deferred.' },
-  { kind: 'noteRef', path: 'blocks[].content[].content[].customMarkFollows', reason: 'A retained note reference can carry the source custom-mark flag.' },
   { kind: 'image', path: 'blocks[].content[].content[].drawing', reason: 'Retained pictures carry their source drawing properties.' },
   { kind: 'image', path: 'blocks[].content[].content[].image.filename', reason: 'Retained pictures carry the source filename.' },
   { kind: 'image', path: 'blocks[].content[].content[].image.mimeType', reason: 'Retained pictures carry the source MIME type.' },

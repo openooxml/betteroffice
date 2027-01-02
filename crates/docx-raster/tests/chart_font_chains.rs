@@ -1,7 +1,7 @@
 //! Every font a display list paints with has a chain from the requirements of
 //! the blocks it was built from.
 
-use docx_layout::display_list::{DisplayList, build_display_list_json};
+use docx_layout::display_list::{DisplayList, build_display_list_value_with_fonts};
 use docx_layout::measure_blocks::collect_font_requirements;
 use docx_layout::types::LayoutBlock;
 use docx_raster::{FontChains, ImageMap, RenderResources, render_png};
@@ -50,10 +50,9 @@ fn renders_with_required_chains(block: Value, measure: Value, fragment: Value) {
             "fragments": [fragment]
         }]}
     });
-    let json = build_display_list_json(&input.to_string()).unwrap();
-    let list: DisplayList = serde_json::from_str(&json).unwrap();
-    let block: LayoutBlock = serde_json::from_value(input["measured"][0]["block"].clone()).unwrap();
     let mut fonts = FontStore::new();
+    let list = build_display_list_value_with_fonts(&input.to_string(), &fonts).unwrap();
+    let block: LayoutBlock = serde_json::from_value(block).unwrap();
     let id = fonts.register(FONT.to_vec()).unwrap();
     let chains: FontChains = collect_font_requirements([&block], "Calibri")
         .into_iter()

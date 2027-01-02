@@ -365,6 +365,457 @@ fn selection_and_undo_run_without_wasm() {
     assert!(session.can_redo());
 }
 
+/// Paragraph ordinal and offset.
+type Place = (usize, u32);
+
+fn para(session: &EditSessionCore, ordinal: usize) -> String {
+    let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
+    paragraphs[ordinal]["paraId"].as_str().unwrap().to_owned()
+}
+
+/// Where the anchor and head of `chosen` stand after another peer did `act`, by this peer's own
+/// selection and by the same selection kept elsewhere.
+fn chosen_after(anchor: Place, head: Place, act: impl Fn(&EditSessionCore)) -> (Place, Place) {
+    let session = core(1);
+    session.load_json(BODY).unwrap();
+    let ids = [para(&session, 0), para(&session, 1)];
+    let (from, to) = (&ids[anchor.0], &ids[head.0]);
+    let sent: Value = serde_json::from_str(
+        &session
+            .encode_sticky_selection("body", from, anchor.1, to, head.1)
+            .unwrap(),
+    )
+    .unwrap();
+    session
+        .set_selection("body", from, anchor.1, to, head.1)
+        .unwrap();
+    let shared: Value = serde_json::from_str(&session.encoded_selection().unwrap()).unwrap();
+    let bytes = |name: &str| -> Vec<u8> { serde_json::from_value(sent[name].clone()).unwrap() };
+    for (name, id, offset) in [("anchor", from, anchor.1), ("head", to, head.1)] {
+        assert_eq!(shared[name], sent[name]);
+        assert_eq!(
+            bytes(name),
+            session.encode_sticky_position("body", id, offset).unwrap()
+        );
+    }
+    let peer = core(2);
+    peer.load(&session.encode_state()).unwrap();
+    act(&peer);
+    session.apply_update(&peer.encode_state()).unwrap();
+    let place = |at: &Value| {
+        let ordinal = (0..)
+            .find(|ordinal| para(&session, *ordinal) == at["paraId"].as_str().unwrap())
+            .unwrap();
+        (
+            ordinal,
+            u32::try_from(at["offset"].as_u64().unwrap()).unwrap(),
+        )
+    };
+    let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+    if let Some(since) = sent["since"].as_array() {
+        let [age, clock] =
+            [&since[0], &since[1]].map(|n| u32::try_from(n.as_u64().unwrap()).unwrap());
+        let kept: Value = serde_json::from_str(
+            &session
+                .resolve_sticky_selection("body", &bytes("anchor"), &bytes("head"), age, clock)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (&kept["anchor"], &kept["head"]),
+            (&own["anchor"], &own["head"])
+        );
+        assert_eq!(kept["emptied"] == true, own["emptied"] == true);
+    }
+    (place(&own["anchor"]), place(&own["head"]))
+}
+
+#[test]
+fn what_a_peer_puts_at_the_edges_of_a_range_is_not_chosen() {
+    let types = |ordinal: usize, offset: u32| {
+        move |peer: &EditSessionCore| {
+            let id = para(peer, ordinal);
+            peer.insert_text("body", &id, offset, "XY", None, None)
+                .unwrap();
+        }
+    };
+    let deletes = |from: Place, to: Place| {
+        move |peer: &EditSessionCore| {
+            let (start, end) = (para(peer, from.0), para(peer, to.0));
+            peer.delete_range("body", &start, from.1, &end, to.1, None, None)
+                .unwrap();
+        }
+    };
+    let types_over = |from: u32, to: u32| {
+        move |peer: &EditSessionCore| {
+            let id = para(peer, 0);
+            peer.replace_range("body", &id, from, &id, to, "XY", None, None)
+                .unwrap();
+        }
+    };
+    let splits = |offset: u32| {
+        move |peer: &EditSessionCore| {
+            peer.split_paragraph("body", &para(peer, 0), offset, None, None)
+                .unwrap();
+        }
+    };
+    let (near, far) = ((0, 1), (0, 3));
+    for (name, act, expected) in [
+        (
+            "behind",
+            &types(0, 3) as &dyn Fn(&EditSessionCore),
+            (near, far),
+        ),
+        ("in front", &types(0, 1), ((0, 3), (0, 5))),
+        ("inside", &types(0, 2), (near, (0, 5))),
+        ("a new line behind", &splits(3), (near, far)),
+        ("a new line in front", &splits(1), ((1, 0), (1, 2))),
+        (
+            "the last one gone",
+            &deletes((0, 2), (0, 3)),
+            (near, (0, 2)),
+        ),
+        (
+            "the first one gone",
+            &deletes((0, 1), (0, 2)),
+            (near, (0, 2)),
+        ),
+        ("its end typed over", &types_over(2, 4), (near, (0, 2))),
+        ("its start typed over", &types_over(0, 2), ((0, 2), (0, 3))),
+        ("all gone", &deletes(near, far), (near, near)),
+        (
+            "all gone and more",
+            &deletes((0, 0), (0, 4)),
+            ((0, 0), (0, 0)),
+        ),
+    ] {
+        let (anchor, head) = expected;
+        assert_eq!(chosen_after(near, far, act), (anchor, head), "{name}");
+        assert_eq!(
+            chosen_after(far, near, act),
+            (head, anchor),
+            "{name}, chosen from its end"
+        );
+    }
+    assert_eq!(chosen_after(near, far, types_over(1, 3)), (far, far));
+    assert_eq!(chosen_after(far, near, types_over(1, 3)), (near, near));
+    // Where nothing is left the caret stands at the end that was moved.
+    let behind_then_gone = |peer: &EditSessionCore| {
+        types(0, 3)(peer);
+        deletes(near, far)(peer);
+    };
+    assert_eq!(chosen_after(near, far, behind_then_gone), (far, far));
+    assert_eq!(chosen_after(far, near, behind_then_gone), (near, near));
+    // To the start of the next line: the end of the line is the last thing chosen.
+    let line = ((0, 0), (1, 0));
+    assert_eq!(chosen_after(line.0, line.1, types(1, 0)), line);
+    assert_eq!(
+        chosen_after(line.0, line.1, deletes((0, 5), (1, 0))),
+        ((0, 0), (0, 5))
+    );
+    // From the start of the story, and to its end.
+    assert_eq!(chosen_after((0, 0), (1, 6), types(0, 0)), ((0, 2), (1, 6)));
+    assert_eq!(chosen_after((0, 0), (1, 6), types(1, 6)), ((0, 0), (1, 6)));
+    for at in [(0, 0), (0, 2), (0, 5), (1, 0), (1, 6)] {
+        let moved = (at.0, at.1 + 2);
+        assert_eq!(chosen_after(at, at, types(at.0, at.1)), (moved, moved));
+    }
+}
+
+#[test]
+fn a_range_tells_what_a_peer_wrote_before_it_was_chosen_from_what_came_later() {
+    type Merge = fn(&EditSessionCore, &[u8]);
+    let merges: [Merge; 3] = [
+        |session, update| session.apply_update(update).unwrap(),
+        |session, update| session.apply_update_chunks(&[update.to_vec()]).unwrap(),
+        |session, update| {
+            session.apply_update_with_inference(update).unwrap();
+        },
+    ];
+    for merge in merges {
+        let session = core(1);
+        session.load_json(BODY).unwrap();
+        let peer = core(2);
+        peer.load(&session.encode_state()).unwrap();
+        let id = para(&session, 0);
+        let types = |offset: u32, text: &str| {
+            peer.insert_text("body", &id, offset, text, None, None)
+                .unwrap();
+            merge(&session, &peer.encode_state());
+        };
+        let chosen = || {
+            let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+            let at = |end: &str| own[end]["offset"].as_u64().unwrap();
+            (at("anchor"), at("head"), own["emptied"] == true)
+        };
+        // An update that is known already is no arrival: one's own deletion stays one's own.
+        session.set_selection("body", &id, 1, &id, 3).unwrap();
+        let since = session.encode_sticky_selection("body", &id, 1, &id, 3);
+        merge(&session, &peer.encode_state());
+        assert_eq!(
+            since.unwrap(),
+            session
+                .encode_sticky_selection("body", &id, 1, &id, 3)
+                .unwrap()
+        );
+        types(3, "XY");
+        // "sXY" of "FirsXYt", with letters of the peer at its end.
+        session.set_selection("body", &id, 2, &id, 5).unwrap();
+        types(5, "Z");
+        assert_eq!(chosen(), (2, 5, false));
+        // The peer goes on behind letters of their own that are chosen.
+        types(6, &"z".repeat(100));
+        assert_eq!(chosen(), (2, 5, false));
+        // One's own text at the end of the range counts to it, the peer's behind it does not.
+        session
+            .insert_text("body", &id, 5, "o", None, None)
+            .unwrap();
+        types(6, &"z".repeat(1000));
+        assert_eq!(chosen(), (2, 6, false));
+        // Nothing of it is left: it says so until something else is selected.
+        merge(&session, &{
+            peer.apply_update(&session.encode_state()).unwrap();
+            peer.delete_range("body", &id, 2, &id, 6, None, None)
+                .unwrap();
+            peer.encode_state()
+        });
+        let (anchor, head, emptied) = chosen();
+        assert_eq!((anchor, emptied), (head, true));
+        let refused = session.collapsed_resident_input_selection().unwrap_err();
+        assert!(refused.to_string().contains("collapsed"), "{refused}");
+        types(2, "P");
+        // A caret as any other: it goes along behind what comes in front of it.
+        assert_eq!(chosen(), (anchor + 1, head + 1, true));
+        // One's own typing ends that, also where a worker did it.
+        session.apply_local_update(&peer.encode_state()).unwrap();
+        assert!(!chosen().2);
+        for own_act in [EditSessionCore::undo, EditSessionCore::redo] {
+            session.mark_selection_emptied();
+            assert!(chosen().2);
+            own_act(&session);
+            assert!(!chosen().2);
+        }
+        session.set_selection("body", &id, 1, &id, 2).unwrap();
+        session.mark_selection_emptied();
+        assert!(!chosen().2);
+        // What is deleted here is told from what a peer deletes.
+        session
+            .delete_range("body", &id, 1, &id, 2, None, None)
+            .unwrap();
+        types(1, "Q");
+        assert!(!chosen().2);
+    }
+}
+
+#[test]
+fn what_a_peer_puts_between_a_range_and_ones_own_text_beside_it_is_not_chosen() {
+    let puts = |by: &EditSessionCore, from: u32, to: u32, text: &str| {
+        by.replace_range(
+            "body",
+            &para(by, 0),
+            from,
+            &para(by, 0),
+            to,
+            text,
+            None,
+            None,
+        )
+        .unwrap();
+    };
+    // "irs" of "First" is chosen; then comes one's own "o", then the peer's text.
+    for (name, own, peer_at, chosen) in [
+        ("behind it", (4, 4), 4, (1, 4)),
+        ("behind one's own", (4, 4), 5, (1, 5)),
+        ("in front of it", (1, 2), 2, (4, 6)),
+        ("in front of one's own", (1, 2), 1, (3, 6)),
+        ("all written over", (1, 4), 2, (1, 5)),
+    ] {
+        for peer_text in ["XY".to_owned(), "z".repeat(1000)] {
+            let session = core(1);
+            session.load_json(BODY).unwrap();
+            let id = para(&session, 0);
+            session.set_selection("body", &id, 1, &id, 4).unwrap();
+            puts(
+                &session,
+                own.0,
+                own.1,
+                if name == "all written over" {
+                    "op"
+                } else {
+                    "o"
+                },
+            );
+            let peer = core(2);
+            peer.load(&session.encode_state()).unwrap();
+            puts(&peer, peer_at, peer_at, &peer_text);
+            session.apply_update(&peer.encode_state()).unwrap();
+            let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+            let at = |end: &str| own[end]["offset"].as_u64().unwrap();
+            let longer = |offset: u64| {
+                let before = offset > u64::from(peer_at) + 1;
+                offset
+                    + if before {
+                        peer_text.len() as u64 - 2
+                    } else {
+                        0
+                    }
+            };
+            assert_eq!(
+                (at("anchor"), at("head")),
+                (longer(chosen.0), longer(chosen.1)),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_caret_of_an_emptied_range_stands_at_the_end_that_was_moved() {
+    for (anchor, head, caret) in [(1, 3, 3), (3, 1, 1)] {
+        let session = core(1);
+        session.load_json(BODY).unwrap();
+        let id = para(&session, 0);
+        let peer = core(2);
+        peer.load(&session.encode_state()).unwrap();
+        session
+            .set_selection("body", &id, anchor, &id, head)
+            .unwrap();
+        // Text of the peer behind the range comes first, and then the range goes.
+        peer.insert_text("body", &id, 3, "XY", None, None).unwrap();
+        session.apply_update(&peer.encode_state()).unwrap();
+        peer.delete_range("body", &id, 1, &id, 3, None, None)
+            .unwrap();
+        session.apply_update(&peer.encode_state()).unwrap();
+        let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+        let at = |end: &str| own[end]["offset"].as_u64().unwrap();
+        assert_eq!((at("anchor"), at("head")), (caret, caret));
+    }
+}
+
+#[test]
+fn a_range_keeps_its_two_positions_where_no_peer_wrote_at_an_edge() {
+    let session = core(1);
+    session.load_json(BODY).unwrap();
+    let (id, next) = (para(&session, 0), para(&session, 1));
+    let peer = core(2);
+    peer.load(&session.encode_state()).unwrap();
+    let ends = || {
+        let ends: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+        ["anchor", "head"].map(|end| ends[end]["offset"].as_u64().unwrap())
+    };
+    let shown = || {
+        let sent = session.encoded_selection().unwrap();
+        let sent: Value = serde_json::from_str(&sent).unwrap();
+        let bytes = |end: &str| serde_json::from_value::<Vec<u8>>(sent[end].clone()).unwrap();
+        peer.apply_update(&session.encode_state()).unwrap();
+        let there = peer.resolve_encoded_selection("body", &bytes("anchor"), &bytes("head"));
+        let there: Value = serde_json::from_str(&there.unwrap()).unwrap();
+        ["anchor", "head"].map(|end| there[end]["offset"].as_u64().unwrap())
+    };
+    let replaces = |from: u32, to: u32, text: &str| {
+        session.add_undo_boundary();
+        session
+            .replace_range("body", &id, from, &id, to, text, None, None)
+            .unwrap();
+        session.add_undo_boundary();
+    };
+    session.track_undo();
+    session.set_selection("body", &id, 1, &id, 4).unwrap();
+    replaces(1, 4, "other");
+    peer.insert_text("body", &next, 0, "P", None, None).unwrap();
+    session.apply_update(&peer.encode_state()).unwrap();
+    assert!(session.undo());
+    assert_eq!(ends(), [1, 4]);
+    // "iPrs": a program writes behind the letter of the peer.
+    session.set_selection("body", &id, 1, &id, 4).unwrap();
+    peer.apply_update(&session.encode_state()).unwrap();
+    peer.insert_text("body", &id, 2, "P", None, None).unwrap();
+    session.apply_update(&peer.encode_state()).unwrap();
+    assert_eq!(ends(), [1, 5]);
+    replaces(3, 5, "X");
+    // Others are shown what is selected here.
+    assert_eq!((ends(), shown()), ([1, 2], [1, 2]));
+}
+
+#[test]
+fn what_a_peer_writes_costs_a_chosen_text_of_ones_own_a_few_looks() {
+    use crate::sticky_positions::{STICKY_INDEX_WALKS, STICKY_OFFSET_WALKS};
+    let walks = || STICKY_INDEX_WALKS.get() + STICKY_OFFSET_WALKS.get();
+    let session = core(1);
+    session.load_json(BODY).unwrap();
+    let (id, next) = (para(&session, 0), para(&session, 1));
+    session.set_selection("body", &id, 0, &id, 5).unwrap();
+    session
+        .replace_range("body", &id, 0, &id, 5, &"o".repeat(1000), None, None)
+        .unwrap();
+    let peer = core(2);
+    peer.load(&session.encode_state()).unwrap();
+    let long = "p".repeat(500);
+    for (round, (line, offset, typed)) in [
+        (&next, 0, "P"),
+        (&next, 0, &long),
+        (&next, 0, &long),
+        (&id, 1000, "P"),
+        (&next, 0, &long),
+        (&id, 1000, "P"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        peer.insert_text("body", line, offset, typed, None, None)
+            .unwrap();
+        let before = walks();
+        session.apply_update(&peer.encode_state()).unwrap();
+        let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+        let at = |end: &str| own[end]["offset"].as_u64().unwrap();
+        assert_eq!((at("anchor"), at("head")), (0, 1000));
+        let walked = walks() - before;
+        assert!(walked < 12, "{round}: {walked}");
+    }
+}
+
+#[test]
+fn what_a_peer_typed_in_turn_around_a_chosen_letter_does_not_hide_it() {
+    let session = core(1);
+    session
+        .load_json(r#"[{"storyId":"body","paragraphs":[{"text":"xPOy"},{"text":"Second"}]}]"#)
+        .unwrap();
+    let ids = [para(&session, 0), para(&session, 1)];
+    let peer = core(2);
+    peer.load(&session.encode_state()).unwrap();
+    let chosen = || {
+        let own: Value = serde_json::from_str(&session.selection().unwrap()).unwrap();
+        ["anchor", "head"].map(|end| own[end]["offset"].as_u64().unwrap())
+    };
+    let types = |id: &str, offset: u32, text: &str| {
+        peer.insert_text("body", id, offset, text, None, None)
+            .unwrap();
+    };
+    session
+        .set_selection("body", &ids[0], 1, &ids[0], 3)
+        .unwrap();
+    peer.delete_range("body", &ids[0], 1, &ids[0], 2, None, None)
+        .unwrap();
+    types(&ids[0], 1, "abc");
+    types(&ids[1], 6, "d");
+    types(&ids[0], 5, "e");
+    session.apply_update(&peer.encode_state()).unwrap();
+    assert_eq!(chosen(), [4, 5]);
+
+    // Long texts on both sides, each written on in front of or behind what was there before.
+    types(&ids[0], 5, &"f".repeat(300));
+    session.apply_update(&peer.encode_state()).unwrap();
+    session
+        .set_selection("body", &ids[0], 4, &ids[0], 305)
+        .unwrap();
+    for round in 0..3 {
+        types(&ids[0], 305 + 200 * round, &"g".repeat(200));
+        types(&ids[0], 4, &"h".repeat(200));
+    }
+    session.apply_update(&peer.encode_state()).unwrap();
+    assert_eq!(chosen(), [604, 905]);
+}
+
 #[test]
 fn comments_reads_and_identities_run_without_wasm() {
     let session = core(1);

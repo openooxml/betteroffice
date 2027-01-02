@@ -25,9 +25,16 @@ pub(crate) enum PackageSlot {
         sheet_alternates: Vec<SheetAlternates>,
         unchecked_calculation_origins: HashSet<usize>,
         implicit_default_style: bool,
-        annotations: OnceLock<bool>,
-        table_formulas: OnceLock<bool>,
+        answers: Box<PackedAnswers>,
     },
+}
+
+/// What a packed source was asked before.
+#[derive(Default)]
+pub(crate) struct PackedAnswers {
+    annotations: OnceLock<bool>,
+    table_formulas: OnceLock<bool>,
+    structure_locked: OnceLock<bool>,
 }
 
 impl PackageSlot {
@@ -46,8 +53,7 @@ impl PackageSlot {
             sheet_alternates,
             unchecked_calculation_origins: HashSet::new(),
             implicit_default_style: styles.cell_xfs.first() == Some(&Xf::default()),
-            annotations: OnceLock::new(),
-            table_formulas: OnceLock::new(),
+            answers: Box::default(),
         }
     }
 
@@ -143,7 +149,7 @@ impl PackageSlot {
             source,
             facts,
             rebuilt,
-            annotations,
+            answers,
             ..
         } = self
         else {
@@ -152,7 +158,7 @@ impl PackageSlot {
         if rebuilt.get().is_some() {
             return true;
         }
-        *annotations.get_or_init(|| {
+        *answers.annotations.get_or_init(|| {
             let facts = PackageFactsView::from_facts(facts);
             let wanted = (0..facts.source_sheet_count())
                 .filter_map(|sheet| facts.source_sheet_part(sheet))
@@ -184,20 +190,20 @@ impl PackageSlot {
     /// package is not rebuilt for it: it reads the relationship parts of its sheets and the tables
     /// they name. Anything it cannot read answers yes, which lets the rebuilt package decide.
     pub(crate) fn tables_may_name_cells(&self) -> bool {
-        let (source, facts, table_formulas) = match self {
+        let (source, facts, answers) = match self {
             Self::Present(package) => return package.table_with_cell_formula().is_some(),
             Self::Deferred {
                 source,
                 facts,
                 rebuilt,
-                table_formulas,
+                answers,
                 ..
             } => match rebuilt.get() {
                 Some(Ok(package)) => return package.table_with_cell_formula().is_some(),
-                _ => (source, facts, table_formulas),
+                _ => (source, facts, answers),
             },
         };
-        *table_formulas.get_or_init(|| {
+        *answers.table_formulas.get_or_init(|| {
             let facts = PackageFactsView::from_facts(facts);
             let inflate = |names: &[String]| {
                 ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
@@ -409,6 +415,27 @@ impl PackageSlot {
             xlsx_parse::validate_defined_name_edits_from_workbook_xml(workbook, &source, origins)?;
         }
         Ok(())
+    }
+
+    /// Whether the workbook locks its structure. A packed file is not unpacked for the answer.
+    pub(crate) fn structure_is_locked(&self) -> Result<bool> {
+        let known = match self {
+            Self::Present(package) => return Ok(package.structure_is_locked()),
+            Self::Deferred { answers, .. } => &answers.structure_locked,
+        };
+        if let Some(locked) = known.get() {
+            return Ok(*locked);
+        }
+        let locked = if let Some(package) = self.materialized() {
+            package.structure_is_locked()
+        } else {
+            let path = "xl/workbook.xml";
+            let source = self
+                .part_bytes(path)
+                .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.into()))?;
+            xlsx_parse::workbook_xml_locks_structure(&source)
+        };
+        Ok(*known.get_or_init(|| locked))
     }
 
     pub(crate) fn sheet_may_have_alternate_content(&self, sheet: usize) -> bool {
@@ -1235,6 +1262,48 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
             .into_bytes(),
         ));
         ooxml_opc::rezip_parts(&parts).unwrap()
+    }
+
+    #[test]
+    fn a_deferred_package_keeps_the_sheets_of_a_locked_structure_without_a_rebuild() {
+        let free = source(false, false);
+        let mut parts = ooxml_opc::unzip_parts(&free).unwrap();
+        let (_, xml) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/workbook.xml")
+            .unwrap();
+        *xml = String::from_utf8(std::mem::take(xml))
+            .unwrap()
+            .replace(
+                "<sheets>",
+                r#"<workbookProtection lockStructure="1"/><sheets>"#,
+            )
+            .into_bytes();
+        let locked = ooxml_opc::rezip_parts(&parts).unwrap();
+        for (path, bytes) in &mut parts {
+            *path = path.replace("workbook.xml", "workbook2.xml");
+            if matches!(path.as_str(), "[Content_Types].xml" | "_rels/.rels") {
+                let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+                assert!(text.contains("xl/workbook.xml"));
+                *bytes = text
+                    .replace("xl/workbook.xml", "xl/workbook2.xml")
+                    .into_bytes();
+            }
+        }
+        let locked_elsewhere = ooxml_opc::rezip_parts(&parts).unwrap();
+        for (bytes, refused) in [(free, false), (locked, true), (locked_elsewhere, true)] {
+            let mut workbook = Workbook::open(&bytes).unwrap();
+            workbook.defer_source_package_for_test().unwrap();
+            let rename = Op::RenameSheet {
+                sheet: SheetId(1),
+                name: "Renamed".into(),
+            };
+            let edit = workbook.apply_ops(vec![rename], CalculationOptions::default());
+            assert_eq!(edit.is_err(), refused);
+            if refused {
+                assert!(workbook.source_package_is_unmaterialized_for_test());
+            }
+        }
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub mod canonical;
 pub mod chart;
 pub mod comments;
 pub mod content_control;
+pub mod data_url;
 pub mod document;
 pub mod drawingml;
 pub mod equation;
@@ -321,7 +322,7 @@ pub fn parse_docx_s9(data: &[u8], options_json: &str) -> Result<String, JsValue>
 }
 
 pub fn serialize_docx_s10_json(request_json: &str) -> Result<String, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let request = json::read_model(request_json).map_err(|error| error.to_string())?;
     let response = serialize_s10_wire(request).map_err(|error| error.to_string())?;
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
@@ -334,7 +335,7 @@ pub fn serialize_docx_s10(request_json: &str) -> Result<String, JsValue> {
 }
 
 pub fn serialize_docx_s11_json(request_json: &str) -> Result<String, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let request = json::read_model(request_json).map_err(|error| error.to_string())?;
     let response = serialize_s11_wire(request).map_err(|error| error.to_string())?;
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
@@ -347,7 +348,7 @@ pub fn serialize_docx_s11(request_json: &str) -> Result<String, JsValue> {
 }
 
 pub fn serialize_docx_s12_json(request_json: &str) -> Result<String, String> {
-    let request = serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+    let request = json::read_model(request_json).map_err(|error| error.to_string())?;
     let response = serialize_s12_wire(request).map_err(|error| error.to_string())?;
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
@@ -384,7 +385,19 @@ pub fn write_docx_s13_with_warnings_json(
     request_json: &str,
     original_docx: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let (bytes, report) = serializer::s13::write_json_with_report(request_json, original_docx)?;
+    serializer::s13::write_json_with_report(request_json, original_docx).and_then(framed_save)
+}
+
+/// [`write_docx_s13_with_warnings_json`] for a request as the page sends it, a Hyperfly message.
+#[doc(hidden)]
+pub fn write_docx_s13_message_bytes(
+    message: &[u8],
+    original_docx: &[u8],
+) -> Result<Vec<u8>, String> {
+    serializer::s13::write_message_with_report(message, original_docx).and_then(framed_save)
+}
+
+fn framed_save((bytes, report): (Vec<u8>, serializer::S13SaveReport)) -> Result<Vec<u8>, String> {
     let warnings = serde_json::to_vec(&report.warnings).map_err(|error| error.to_string())?;
     let mut framed = (warnings.len() as u64).to_le_bytes().to_vec();
     framed.extend_from_slice(&warnings);
@@ -401,6 +414,13 @@ pub fn write_docx_s13_wasm_with_warnings(
     original_docx: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
     write_docx_s13_with_warnings_json(request_json, original_docx).map_err(s13_js_error)
+}
+
+/// [`write_docx_s13_wasm_with_warnings`] for a request as a Hyperfly message.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen]
+pub fn write_docx_s13_message(message: &[u8], original_docx: &[u8]) -> Result<Vec<u8>, JsValue> {
+    write_docx_s13_message_bytes(message, original_docx).map_err(s13_js_error)
 }
 
 #[cfg(feature = "wasm")]

@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use ooxml_opc::PackageBytes;
-use yrs::{StickyIndex, Subscription};
+use yrs::{ClientID, StateVector, StickyIndex, Subscription};
 
 use crate::compare::{CompareApplied, CompareLimits};
 use crate::{EngineSession, TableLocator, UndoSession};
@@ -62,6 +63,79 @@ pub struct LocalSelection {
     pub(crate) story: String,
     pub(crate) anchor: StickyIndex,
     pub(crate) head: StickyIndex,
+    /// The head it was made with.
+    pub(crate) origin: StickyIndex,
+    /// Of a range. A caret has none.
+    pub(crate) since: Option<Since>,
+    /// It is a caret because another peer deleted all of the range that was chosen.
+    pub(crate) emptied: bool,
+}
+
+/// What tells the units that came after a range was chosen.
+#[derive(Clone, Copy)]
+pub(crate) struct Since {
+    /// The [`Arrivals`] it comes before.
+    pub(crate) age: u32,
+    /// The clock of this peer.
+    pub(crate) clock: u32,
+}
+
+/// Where a range stands.
+#[derive(Clone, Copy)]
+pub(crate) struct RangeEnds {
+    pub(crate) anchor: u32,
+    pub(crate) head: u32,
+    /// Nothing of it is left.
+    pub(crate) emptied: bool,
+    /// Its two positions stand for more, as others wrote at an edge.
+    pub(crate) cut: bool,
+}
+
+/// The units that came with the updates of other peers. Each is as old as the
+/// number of times a range had been chosen after an update.
+#[derive(Default)]
+pub(crate) struct Arrivals {
+    age: u32,
+    /// Whether an update came at this age, if only to delete.
+    any: bool,
+    /// Age and clock range by client, in clock order.
+    clients: HashMap<ClientID, Vec<(u32, Range<u32>)>>,
+}
+
+impl Arrivals {
+    /// The age of all that comes from now on.
+    fn next(&mut self) -> u32 {
+        self.age += u32::from(std::mem::take(&mut self.any));
+        self.age
+    }
+
+    fn add(&mut self, before: &StateVector, after: &StateVector) {
+        self.any = true;
+        for (client, end) in after.iter() {
+            let units = before.get(client)..*end;
+            if units.is_empty() {
+                continue;
+            }
+            let came = self.clients.entry(*client).or_default();
+            match came.last_mut() {
+                Some((age, last)) if *age == self.age && last.end == units.start => {
+                    last.end = units.end;
+                }
+                _ => came.push((self.age, units)),
+            }
+        }
+    }
+
+    fn any_since(&self, age: u32) -> bool {
+        self.any || self.age > age
+    }
+
+    /// The first clock of `client` that came at `age` or later. All behind it came later still.
+    fn since(&self, age: u32, client: ClientID) -> Option<u32> {
+        let came = self.clients.get(&client)?;
+        let at = came.partition_point(|(came, _)| *came < age);
+        Some(came.get(at)?.1.start)
+    }
 }
 
 /// One endpoint of a local table selection. The cell story is the stable
@@ -117,6 +191,7 @@ pub struct EditSessionCore {
     update_event_observer: Option<UpdateEventObserver>,
     pub(crate) undo: UndoSession,
     pub(crate) selection: RefCell<Option<LocalSelection>>,
+    pub(crate) arrivals: RefCell<Arrivals>,
     cell_selection: RefCell<Option<LocalCellSelection>>,
     /// The table whose fitted widths were read last, as asked for and by its first cell's story.
     fitted_table: RefCell<Option<(TableLocator, Option<String>)>>,
@@ -159,6 +234,7 @@ impl EditSessionCore {
             update_event_observer: None,
             undo: UndoSession::with_clock(Arc::new(move || clock_host.clock_ms())),
             selection: RefCell::new(None),
+            arrivals: RefCell::default(),
             cell_selection: RefCell::new(None),
             fitted_table: RefCell::new(None),
             last_apply_profile_json: RefCell::new("{}".to_owned()),

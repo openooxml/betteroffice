@@ -43,7 +43,7 @@ fn document_with_body(body: &str, header: &str) -> Document {
     document_with_parts(body, header, &[])
 }
 
-fn document_with_parts(body: &str, header: &str, extra: &[(&str, &str)]) -> Document {
+pub(super) fn document_with_parts(body: &str, header: &str, extra: &[(&str, &str)]) -> Document {
     let mut parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
@@ -177,7 +177,7 @@ fn negative_run_spacing_keeps_the_pdf_line_at_measured_positions() {
 }
 
 #[cfg(feature = "raster")]
-fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
+pub(super) fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
     document
         .with_pdf_display_list(options, |list, aliases, report, navigation| {
             document
@@ -188,7 +188,7 @@ fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
 }
 
 #[cfg(feature = "raster")]
-fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
+pub(super) fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
         _ => None,

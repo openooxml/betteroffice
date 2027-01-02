@@ -24,7 +24,7 @@ const TEXT_DESCENT: f32 = 0.2;
 /// an unstretched bracket sits 0.06em above the content baseline (Word).
 const DELIMITER_CENTER: f32 = 0.19;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MathItem {
     /// `x` is the pen origin and `y` the baseline, relative to the equation's
@@ -46,7 +46,7 @@ pub enum MathItem {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 pub struct MathLayout {
     pub width: f32,
     pub ascent: f32,

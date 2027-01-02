@@ -14,10 +14,11 @@ use crate::scalars::{ColorValue, ShadingProperties};
 use crate::styles::{DocDefaults, Style, StyleMap, get_default_paragraph_style};
 use crate::xml::{XmlElement, parse_javascript_integer_prefix};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     #[serde(rename = "type")]
+    #[hyperfly(skip = "Table::kind")]
     pub node_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formatting: Option<TableFormatting>,
@@ -32,6 +33,10 @@ pub struct Table {
 }
 
 impl Table {
+    fn kind() -> String {
+        "table".to_owned()
+    }
+
     pub fn empty() -> Self {
         Self {
             node_type: "table".to_owned(),
@@ -44,7 +49,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRow {
     #[serde(rename = "type")]
@@ -68,7 +73,7 @@ pub struct TableRow {
     pub trailing_bookmarks: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCell {
     #[serde(rename = "type")]
@@ -85,7 +90,7 @@ pub struct TableCell {
     pub leading_bookmarks: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePropertyChange {
     #[serde(rename = "type")]
@@ -97,7 +102,7 @@ pub struct TablePropertyChange {
     pub current_formatting: Option<TableFormatting>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRowPropertyChange {
     #[serde(rename = "type")]
@@ -109,7 +114,7 @@ pub struct TableRowPropertyChange {
     pub current_formatting: Option<TableRowFormatting>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellPropertyChange {
     #[serde(rename = "type")]
@@ -121,7 +126,7 @@ pub struct TableCellPropertyChange {
     pub current_formatting: Option<TableCellFormatting>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct TableStructuralChangeInfo {
     #[serde(rename = "type")]

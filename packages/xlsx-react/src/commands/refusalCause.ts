@@ -2,7 +2,7 @@ import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type { CommandStatus } from '@betteroffice/xlsx/worker';
 
 /** What a refused structural edit would have broken, as the refusal banner names it. */
-export type XlsxRefusalCause = 'chart' | 'table' | 'pivot' | 'fill' | 'other';
+export type XlsxRefusalCause = 'chart' | 'table' | 'pivot' | 'fill' | 'structure' | 'other';
 
 const CAUSES: ReadonlySet<string> = new Set<XlsxRefusalCause>(['chart', 'table', 'pivot', 'fill', 'other']);
 
@@ -11,20 +11,27 @@ export const REFUSAL_CAUSE_KEYS: Record<XlsxRefusalCause, TranslationKey> = {
   table: 'commands.reasons.editUnsupportedTable',
   pivot: 'commands.reasons.editUnsupportedPivot',
   fill: 'commands.reasons.editUnsupportedFill',
+  structure: 'commands.reasons.structureProtected',
   other: 'commands.reasons.editUnsupported',
 };
 
+/** The engine refusal of a sheet edit in a workbook whose structure is protected. */
+const PROTECTED_STRUCTURE = /^the workbook's structure is protected against [a-z ]+$/;
+
 /**
  * The cause a refused command's status names. The workbook session attaches it to the
- * structural refusals it reads from the engine; any other refusal is `other`.
+ * structural refusals it reads from the engine; a protected structure is read from its
+ * message, and any other refusal is `other`.
  */
 export function refusalCause(status: CommandStatus): XlsxRefusalCause {
-  const cause = (status.result as { failure?: { cause?: unknown } } | undefined)?.failure?.cause;
-  return typeof cause === 'string' && CAUSES.has(cause) ? cause as XlsxRefusalCause : 'other';
+  const failure = (status.result as { failure?: { cause?: unknown; message?: unknown } } | undefined)?.failure;
+  if (typeof failure?.message === 'string' && PROTECTED_STRUCTURE.test(failure.message)) return 'structure';
+  return typeof failure?.cause === 'string' && CAUSES.has(failure.cause) ? failure.cause as XlsxRefusalCause : 'other';
 }
 
 /** What a structural refusal would have broken, read from the engine's own message. */
 function structuralCause(message: string): XlsxRefusalCause {
+  if (PROTECTED_STRUCTURE.test(message)) return 'structure';
   if (/^(?:chart |anchor \d+ of )/.test(message) || message === 'range move cannot safely preserve charts') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     /^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message) ||
@@ -41,6 +48,7 @@ function structuralCause(message: string): XlsxRefusalCause {
 
 /** The engine refusals `applyOps` reports for a structural edit it will not perform. */
 const APPLY_OPS_REFUSALS: readonly RegExp[] = [
+  PROTECTED_STRUCTURE,
   /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/,
   /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/,
   /^.+ references cells this edit would move, and it cannot be rewritten$/,

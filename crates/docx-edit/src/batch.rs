@@ -3849,8 +3849,14 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                 let ctx = EditCtx::local("", "");
                 let result = (|| {
                     if *split {
-                        let split = stage.split_paragraph(&ctx, Position::new(story, *at), None)?;
-                        outcome.new_ids.push(split.second_para_id);
+                        let split = stage.split_paragraph_in_transaction(
+                            &ctx,
+                            &mut stage.transact_for(&ctx),
+                            Position::new(story, *at),
+                            None,
+                            None,
+                        )?;
+                        outcome.new_ids.push(split.into_new_id());
                         outcome.inserted_offset = 1;
                     }
                     stage.insert_embed(
@@ -4463,6 +4469,7 @@ impl EditingDoc {
             if staged.tracks_text_provenance {
                 self.adopt_staged_provenance(&staged.stage);
             }
+            self.adopt_deleted(&staged.stage);
             valued
         };
         history.add_undo_barrier();

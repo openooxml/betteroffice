@@ -1466,6 +1466,8 @@ support appending sheets.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
 
+In a workbook whose structure is protected, `applyEdits` refuses these four sheet steps with the code `locked-target`, and `applyOps` throws an error that names the protected structure.
+
 ### XLSX conditional format, data validation and defined name edits
 
 - `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.

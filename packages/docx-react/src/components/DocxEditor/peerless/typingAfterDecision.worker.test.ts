@@ -9,7 +9,7 @@ import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
-import { admitDeferredPaste, createInputAdmission } from './inputAdmission';
+import { admitDeferredPaste, admitIntent, createInputAdmission } from './inputAdmission';
 import { createPeerlessShellController } from './shellController';
 import { createPeerlessViewStore } from './viewStore';
 
@@ -22,15 +22,30 @@ beforeAll(async () => {
 }, 30_000);
 
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
-const source = new Uint8Array(rezipPartsToArrayBuffer(new Map([
+const documentOf = (body: string) => new Uint8Array(rezipPartsToArrayBuffer(new Map([
   ['[Content_Types].xml', toBytes('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')],
   ['_rels/.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')],
-  ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>${run('Seed')}</w:p>` +
-    `<w:p>${run('One ')}<w:ins w:id="7" w:author="Ada">${run('first')}</w:ins></w:p><w:p>${run('Two ')}<w:ins w:id="8" w:author="Bea">${run('second')}</w:ins></w:p><w:sectPr/></w:body></w:document>`)],
+  ['word/document.xml', toBytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${body}<w:sectPr/></w:body></w:document>`)],
 ])));
+const documentWith = (more = '') => documentOf(`<w:p>${run('Seed')}</w:p><w:p>${run('One ')}<w:ins w:id="7" w:author="Ada">${run('first')}</w:ins></w:p><w:p>${run('Two ')}<w:ins w:id="8" w:author="Bea">${run('second')}</w:ins></w:p>${more}`);
+
+const box = (id: number, tag: string, lock = '') => `<w:p><w:sdt><w:sdtPr><w:tag w:val="${tag}"/><w:id w:val="${id}"/>${lock}<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr>` +
+  '<w:sdtContent><w:r><w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>';
+/** A check box that takes a tick and one that a lock keeps. */
+const checkBoxes = box(9, 'open') + box(10, 'locked', '<w:lock w:val="contentLocked"/>');
+
+/** Changes of a thing that is not there, so that each is refused. */
+const point = { page: { pageId: 'gone', pageIndex: 0 }, x: 10, y: 10, layoutRevision: 1, frameEpoch: 1, clickCount: 1,
+  modifiers: { shift: false, alt: false, ctrl: false, meta: false } };
+const REFUSED_CHANGES = {
+  moveEmbed: { handle: 'gone', drop: point }, moveObject: { handle: 'gone', hOffsetEmu: 0, vOffsetEmu: 0 },
+  resizeObject: { handle: 'gone', widthEmu: 914400, heightEmu: 914400 }, setObjectProperties: { handle: 'gone', patch: { alt: 'other' } },
+  setShape: { id: 'gone', change: { width: 914400, height: 457200 } }, setContentControlValue: { handle: 'gone', value: 'other' },
+  addRepeatingItem: { handle: 'gone' }, removeRepeatingItem: { handle: 'gone' },
+};
 
 /** The editor's own way to a real worker, the caret behind 'Seed'. */
-async function openEditor() {
+async function openEditor(source = documentWith()) {
   const worker = startWorker(9611);
   const client = new DocxSourceWorkerClient(worker);
   await client.openSource({ bytes: source });
@@ -46,16 +61,20 @@ async function openEditor() {
     layoutWithRegions: true, layoutRevision: 1, extras: '{}',
   });
   const { initial } = connection;
-  let before = () => {};
-  /** What was sent to the worker, and when a decision was answered. */
+  let before = () => {}, meanwhile = () => {};
+  /** What was sent to the worker, and when a decision or a change of a thing was answered. */
   const sent: string[] = [];
   const { edit } = connection.client.call;
   connection.client.call.edit = async envelope => {
     sent.push(envelope.kind);
     if (envelope.kind === 'insertEquation') return edit(envelope).then(answer => new Promise(go => setTimeout(go, 20, answer)));
-    if (envelope.kind !== 'acceptRevision' && envelope.kind !== 'rejectRevision') return edit(envelope);
+    if (envelope.kind !== 'acceptRevision' && envelope.kind !== 'rejectRevision' && !(envelope.kind in REFUSED_CHANGES)) return edit(envelope);
     before();
     const answer = await edit(envelope);
+    if (envelope.kind in REFUSED_CHANGES) {
+      await new Promise(go => setTimeout(go, 50));
+      meanwhile();
+    }
     sent.push('answer');
     return answer;
   };
@@ -73,17 +92,32 @@ async function openEditor() {
     presentation: { hooks: echo, present, invalidate() {}, dispose() {} } });
   return {
     admission, sent,
-    /** Somebody else types right before the worker gets the decision, which refuses it. */
+    /** Somebody else types right before the worker gets the decision or the change, which refuses it. */
     overtakeDecisions() {
       before = () => {
         other.insertText({ story: 'body', paraId: other.paragraphs('body')[2]!.paraId, offset: 0 }, 'x');
         engine.applyUpdate(other.encodeStateAsUpdate(engine.encodeStateVector()));
       };
     },
+    /** Somebody else types into 'Seed' after the worker made a change of a thing, and before its answer arrives. */
+    typeMeanwhile() {
+      meanwhile = () => {
+        other.insertText({ story: 'body', paraId: other.paragraphs('body')[0]!.paraId, offset: 2 }, 'y');
+        engine.applyUpdate(other.encodeStateAsUpdate(engine.encodeStateVector()));
+      };
+    },
     decide: (kind: 'acceptRevision' | 'rejectRevision', revisionId: string) => controller.submit({ kind, payload: { revisionId } }),
     type: (text: string) => controller.submit({ kind: 'insertText', payload: { text } }),
     enter: () => controller.submit({ kind: 'paragraphBreak', payload: {} }),
-    paste: (text: string) => { admitDeferredPaste(admission, { isCurrent: () => true, resolve: async () => [{ kind: 'insertText', payload: { text } }] }); },
+    /** A cut whose words the clipboard does not take. */
+    cutInVain: () => admitIntent(admission, { kind: 'deleteForward', payload: {} }, { shiftDelete: { isCurrent: () => true, cut: async () => {} } }),
+    /** A paste, or one that holds nothing the editor can take. */
+    paste: (text?: string) => admitDeferredPaste(admission, { isCurrent: () => true, resolve: async () => text === undefined ? [] : [{ kind: 'insertText', payload: { text } }] }),
+    /** Chooses what its card and "Next change" do of the first change. */
+    chooseChange: () => {
+      const { story, start, end } = engine.geometryReader.listRevisions()[0]!.range;
+      return controller.submit({ kind: 'select', payload: { selection: { anchor: { story, ...start }, focus: { story, ...end } } } });
+    },
     /** A click in front of a line, where it is drawn now. */
     async clickAt(line: number) {
       const { paraId } = engine.paragraphs('body')[line]!, { layoutRevision } = initial.frame!.payload, frameEpoch = initial.frame!.revision;
@@ -101,6 +135,16 @@ async function openEditor() {
       return { bold: line.flatMap((part) => part.kind === 'text' && part.attributes.bold ? [part.text] : []).join(''), centered: JSON.stringify(line.at(-1)).includes('"center"') };
     },
     undo: () => controller.submit({ kind: 'undo', payload: {} }),
+    /** A change of a thing that is not there, and a tick in one of the boxes. */
+    async refusedChange(kind: keyof typeof REFUSED_CHANGES) {
+      const { version } = await client.documentRead({ kind: 'contentControlHandles' });
+      return { kind, payload: { ...REFUSED_CHANGES[kind], ...(kind === 'setShape' ? {} : { expectVersion: version }) } } as never;
+    },
+    async tick(tag: 'open' | 'locked' = 'open') {
+      const { version, value } = await client.documentRead({ kind: 'contentControlHandles' });
+      return { kind: 'setContentControlValue', payload: { handle: value.controls.find(({ control }) => control.tag === tag)!.handle, value: { kind: 'checkbox', checked: true }, expectVersion: version } } as never;
+    },
+    ticked: async () => (await client.documentRead({ kind: 'contentControlHandles' })).value.controls.map(({ widget }) => widget?.kind === 'checkbox' && widget.checked),
     /** Marks 'Seed' by the numbers it had when somebody looked for it. */
     mark: () => controller.submit({ kind: 'select', payload: { selection: { anchor: { ...at, offset: 0 }, focus: at } } }),
     texts: () => engine.paragraphs('body').map(({ text }) => text),
@@ -224,6 +268,20 @@ test('what hangs on a refused selection is not typed because a decision stands i
   } finally { await editor.close(); }
 }, 20_000);
 
+test('what is typed on a chosen suggested table goes behind the control there', async () => {
+  const cell = '<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p/></w:tc>';
+  const editor = await openEditor(documentOf(`<w:p>${run('Seed')}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>` +
+    `<w:tr><w:trPr><w:ins w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:trPr>${cell}</w:tr></w:tbl>` +
+    `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent><w:p>${run('Box')}</w:p></w:sdtContent></w:sdt><w:p>${run('Last')}</w:p>`));
+  try {
+    const chosen = editor.chooseChange();
+    expect(await Promise.all(['a', 'b', 'c'].map(editor.type))).toEqual([executed, executed, executed]);
+    await chosen;
+    expect(editor.texts()).toEqual(['Seed', 'abcLast']);
+    expect(await editor.undo()).toEqual(executed);
+  } finally { await editor.close(); }
+}, 20_000);
+
 test('two decisions in a row are both taken', async () => {
   const editor = await openEditor();
   try {
@@ -285,3 +343,142 @@ describe.each([
     } finally { await editor.close(); }
   }, 20_000);
 });
+
+const back = { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } } as never;
+
+test.each(Object.keys(REFUSED_CHANGES) as (keyof typeof REFUSED_CHANGES)[])('a %s whose thing is gone takes along what was pressed behind it', async (kind) => {
+  const editor = await openEditor();
+  try {
+    const change = await editor.refusedChange(kind);
+    const answers = await Promise.all([editor.send(change), editor.send(back), editor.type('x')]);
+    expect(answers.map(({ ok }) => ok)).toEqual([false, false, false]);
+    expect(editor.texts()[0]).toBe('Seed');
+  } finally { await editor.close(); }
+}, 20_000);
+
+describe.each(['taken', 'refused by a lock'] as const)('right behind a change of a thing that is %s', (word) => {
+  const taken = word === 'taken';
+  const open = async () => {
+    const editor = await openEditor(documentWith(checkBoxes));
+    return { editor, change: await editor.tick(taken ? 'open' : 'locked') };
+  };
+
+  test.each([
+    ['an arrow key', back, 'Seexd', ''],
+    ['bold', { kind: 'toggleMark', payload: { mark: { type: 'bold' } } }, 'Seedx', 'x'],
+    ['bold as a format, which waits for the selection', { kind: 'formatRange', payload: { delta: { bold: true } } }, 'Seedx', 'x'],
+    ['gridlines switched on', { kind: 'setRenderEnvironment', payload: { themeColors: {}, showHiddenText: false, showTableGridlines: true } }, 'Seedx', ''],
+  ] as const)('%s and what is typed next work where the caret stands', async (_name, intent, text, bold) => {
+    const { editor, change } = await open();
+    try {
+      const answers = await Promise.all([editor.send(change), editor.send(intent as never), editor.type('x')]);
+      expect(answers.map(({ ok }) => ok)).toEqual([taken, true, true]);
+      expect(editor.texts()[0]).toBe(text);
+      expect(editor.firstLine().bold).toBe(bold);
+      expect(await editor.ticked()).toEqual([taken, false]);
+    } finally { await editor.close(); }
+  }, 20_000);
+
+  test('a paste and composed text are written in order', async () => {
+    const { editor, change } = await open();
+    try {
+      const answer = editor.send(change);
+      editor.paste('P');
+      const { slot, target } = editor.admission.reserveComposition();
+      editor.admission.composeText(slot, 'n');
+      const composed = editor.admission.settleComposition(slot, { text: 'ne', target });
+      expect((await answer).ok).toBe(taken);
+      expect(composed.status === 'submitted' && await composed.ticket.ack).toMatchObject({ status: 'applied' });
+      expect(editor.texts()[0]).toBe('SeedPne');
+    } finally { await editor.close(); }
+  }, 20_000);
+});
+
+test.each(['taken', 'refused by a lock'] as const)('a click and a letter right behind a change of a thing that is %s go where they were put', async (word) => {
+  const editor = await openEditor(documentWith(checkBoxes)), taken = word === 'taken';
+  try {
+    const click = await editor.clickAt(2), change = await editor.tick(taken ? 'open' : 'locked');
+    const answers = await Promise.all([editor.send(change), click(), editor.type('X')]);
+    expect(answers.map(({ ok }) => ok)).toEqual([taken, true, true]);
+    expect(editor.texts().slice(0, 3)).toEqual(['Seed', 'One first', 'XTwo second']);
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('a change of a thing behind one that a lock refuses is made, and what is typed next is written', async () => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  try {
+    const refused = await editor.tick('locked'), tick = await editor.tick();
+    const answers = await Promise.all([editor.send(refused), editor.send(tick), editor.type('x')]);
+    expect(answers.map(({ ok }) => ok)).toEqual([false, true, true]);
+    expect(editor.texts()[0]).toBe('Seedx');
+    expect(await editor.ticked()).toEqual([true, false]);
+  } finally { await editor.close(); }
+}, 20_000);
+
+test.each([['taken', 'Seed'], ['refused by a lock', 'X']] as const)('a place marked by numbers right behind a change of a thing that is %s is used only if nothing changed', async (word, text) => {
+  const editor = await openEditor(documentWith(checkBoxes)), same = word !== 'taken';
+  try {
+    const change = await editor.tick(same ? 'locked' : 'open');
+    const answers = await Promise.all([editor.send(change), editor.mark(), editor.type('X')]);
+    expect(answers.map(({ ok }) => ok)).toEqual([!same, same, same]);
+    expect(editor.texts()[0]).toBe(text);
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('a change that is refused because somebody else typed takes along what was pressed behind it', async () => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  editor.overtakeDecisions();
+  try {
+    const answers = await Promise.all([editor.send(await editor.tick()), editor.send(back), editor.type('x')]);
+    expect(answers).toMatchObject([{ ok: false, failure: { message: 'stale-version' } }, { ok: false }, { ok: false }]);
+    expect(editor.texts().slice(0, 3)).toEqual(['Seed', 'One first', 'xTwo second']);
+  } finally { await editor.close(); }
+}, 20_000);
+
+test.each(['open', 'locked'] as const)('words that the clipboard did not take stay behind a tick in the %s box, and what is typed goes behind them', async (tag) => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  try {
+    expect((await editor.mark()).ok).toBe(true);
+    const tick = await editor.tick(tag);
+    editor.cutInVain();
+    const answers = await Promise.all([editor.send(tick), editor.send({ kind: 'deleteForward', payload: {} }), editor.type('X')]);
+    expect(answers[0]!.ok).toBe(tag === 'open');
+    expect(answers[2]!.ok).toBe(true);
+    expect(editor.texts()[0]).toBe('SeedX');
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('a letter that somebody else types into marked words behind their Delete stays, also while a change of a thing is answered', async () => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  try {
+    expect((await editor.mark()).ok).toBe(true);
+    editor.typeMeanwhile();
+    const tick = await editor.tick(), answers = await Promise.all([editor.send(tick), editor.send({ kind: 'deleteForward', payload: {} })]);
+    expect(answers.map(({ ok }) => ok)).toEqual([true, true]);
+    expect(editor.texts()[0]).toBe('y');
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('a place marked by numbers before a change of a thing is answered is not used after it, with an empty paste in between', async () => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  try {
+    const change = editor.send(await editor.tick());
+    editor.paste();
+    const answers = await Promise.all([change, editor.mark(), editor.type('X')]);
+    expect(answers.map(({ ok }) => ok)).toEqual([true, false, false]);
+    expect(editor.texts()[0]).toBe('Seed');
+  } finally { await editor.close(); }
+}, 20_000);
+
+test('a paste behind a change of a thing is kept when the editor becomes read-only before the answer', async () => {
+  const editor = await openEditor(documentWith(checkBoxes));
+  try {
+    const change = editor.send(await editor.tick()), pasted = editor.paste('P');
+    await new Promise(go => setTimeout(go, 10));
+    expect(editor.sent).not.toContain('answer');
+    editor.admission.setReadOnly(true);
+    expect((await change).ok).toBe(true);
+    expect(pasted.status === 'submitted' && await pasted.ticket.ack).toMatchObject({ status: 'applied' });
+    expect(editor.texts()[0]).toBe('SeedP');
+  } finally { await editor.close(); }
+}, 20_000);

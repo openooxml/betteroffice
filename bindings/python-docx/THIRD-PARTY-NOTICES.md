@@ -16,3 +16,11 @@ BSD-3-Clause license in `licenses/BSD-3-Clause-Zstandard.txt`.
 It also links `wuff` 0.2.9 for WOFF2 reconstruction of woff2t font packs.
 Copyright (c) 2013-2017 by the WOFF2 Authors. Copyright (c) 2025 by Nico Burns.
 It is distributed under the MIT license in `licenses/MIT-wuff.txt`.
+
+---
+
+## Hyperfly
+
+The extension links `hyperfly-core` and `hyperfly-derive`, with which the
+document model is read. Copyright 2025-2026 Elia Hilse. License: Apache-2.0
+(`licenses/Apache-2.0-Hyperfly.txt`).

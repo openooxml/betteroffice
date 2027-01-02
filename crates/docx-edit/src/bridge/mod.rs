@@ -85,6 +85,7 @@ use revision_paint::TrackedChangeAppearance;
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RenderEnv {
+    #[serde(deserialize_with = "docx_parse::json::by_message")]
     pub compatibility_flags: docx_parse::CompatibilityFlags,
     /// `w:tblCellMar` of the document's table styles that set one, by style
     /// id, for the sides a table and its cells leave unset.
@@ -251,7 +252,7 @@ pub(crate) fn parse_font_theme(value: Value) -> Result<docx_parse::Theme, serde_
     theme.font_scheme.minor_font = docx_parse::ThemeFont::empty();
     let mut theme = serde_json::to_value(theme)?;
     merge(&mut theme, value);
-    serde_json::from_value(theme)
+    docx_parse::json::read_model_tree(&theme)
 }
 
 fn deserialize_font_theme<'de, D>(deserializer: D) -> Result<Option<docx_parse::Theme>, D::Error>
@@ -1986,7 +1987,6 @@ fn walk_story_chunks<T: ReadTxn>(
                         flip_v: None,
                         rotation_bounds: None,
                         wrap_text: None,
-                        wrap_polygon: None,
                         allow_overlap: None,
                         layout_in_cell: None,
                         no_change_aspect: None,
@@ -3190,7 +3190,6 @@ fn lower_table<T: ReadTxn>(
         layout_mode: None,
         table_layout: Some(layout_mode.unwrap_or_else(|| "autofit".to_owned())),
         width_algorithm: None,
-        style_cascade: None,
         background: None,
         justification: map_string(tbl_pr, "justification"),
         bidi: (map_bool(tbl_pr, "bidi") == Some(true)).then_some(true),
@@ -3420,7 +3419,7 @@ fn image_outline(
     let color = values
         .get("borderColorValue")
         .and_then(any_json)
-        .and_then(|value| serde_json::from_value::<ColorValue>(value).ok())
+        .and_then(|value| docx_parse::json::read_model_tree::<ColorValue>(&value).ok())
         .and_then(|mut color| {
             color.rgb = color.rgb.take().or_else(|| {
                 color
@@ -3521,7 +3520,6 @@ fn lower_image_values(
         flip_v,
         rotation_bounds,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: map_bool(values, "noChangeAspect"),
@@ -4023,7 +4021,6 @@ fn sdt_group_from_values(values: &std::collections::HashMap<String, Any>, pos: i
         repeating_item: repeating_sdt_item(map_string(values, "rawPropertiesXml").as_deref()),
         control_id: map_number(values, "id").map(|value| value as i64),
         pos: None,
-        control_state: None,
         properties: None,
     }
 }
@@ -5172,7 +5169,6 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,
@@ -7039,7 +7035,6 @@ fn lower_math_kind(
         flip_v: None,
         rotation_bounds: None,
         wrap_text: None,
-        wrap_polygon: None,
         allow_overlap: None,
         layout_in_cell: None,
         no_change_aspect: None,

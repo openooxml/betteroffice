@@ -942,7 +942,8 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// namespace inside a `w` element, and an unprefixed attribute on a WordprocessingML element. It is
 /// refused too where a `w:t`, `w:delText`, `w:instrText`, `w:delInstrText` or `m:t` holds an
 /// element or, without `xml:space="preserve"` in scope, a leading or trailing space, and where
-/// other text that is not only whitespace between tags holds a carriage return. Other whitespace
+/// other text that is not only whitespace between tags holds a carriage return, but for the base64
+/// of a `w:fldData`, where white space means nothing and Word ends its lines so. Other whitespace
 /// (tabs, line breaks and inner runs of spaces in text, attribute-value normalization) is left as
 /// written: kept bytes read in Word as they did before the save.
 pub fn reads_as_written(xml: &[u8]) -> bool {
@@ -1085,6 +1086,8 @@ struct OpenElement<'a> {
     text: Option<usize>,
     /// Whether its namespace is not one a `w` element holds, and its parent is one.
     foreign: bool,
+    /// Whether it is a `w:fldData`.
+    data: bool,
 }
 
 /// The scanner behind [`unusual_spots`].
@@ -1145,7 +1148,9 @@ impl<'a> PlainXml<'a> {
                 }
             } else if run.windows(3).any(|window| window == b"]]>")
                 || (run.contains(&b'\r')
-                    && self.open.last().is_some_and(|open| open.text.is_none())
+                    && self.open.last().is_some_and(|open| {
+                        open.text.is_none() && !(open.data && run.iter().all(is_base64_or_space))
+                    })
                     && !(run.iter().all(is_xml_space)
                         && xml.get(self.at) == Some(&b'<')
                         && xml[..start].last() == Some(&b'>')))
@@ -1370,6 +1375,7 @@ impl<'a> PlainXml<'a> {
                 preserve,
                 text,
                 foreign,
+                data: namespace == namespaces::W.as_bytes() && local == b"fldData",
             });
         }
         true
@@ -1580,6 +1586,10 @@ impl<'a> PlainXml<'a> {
         }
         found
     }
+}
+
+fn is_base64_or_space(byte: &u8) -> bool {
+    is_xml_space(byte) || byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
 }
 
 fn is_xml_space(byte: &u8) -> bool {
@@ -2902,6 +2912,9 @@ mod tests {
             part("<w:p w:val=\"a\tb\r\nc\"/>"),
             part("<w:p>\r\n<w:r/>\r\n</w:p>"),
             part("<w:p><w:r><w:t>a\tb\r\nc&#10;d&#x9;e</w:t></w:r></w:p>"),
+            part(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">QUFB\r\nQk+/QkI=\r\n</w:fldData></w:fldChar></w:r></w:p>",
+            ),
         ] {
             assert!(reads_as_written(xml.as_bytes()), "{xml}");
         }
@@ -3033,6 +3046,20 @@ mod tests {
                 ),
             ),
             ("carriage return in other text", part("<w:p>a\r</w:p>")),
+            (
+                "carriage return in field data that is no base64",
+                part("<w:p><w:r><w:fldChar><w:fldData>a-b\r\n</w:fldData></w:fldChar></w:r></w:p>"),
+            ),
+            (
+                "carriage return in the field data of another namespace",
+                part("<w:p><x:fldData xmlns:x=\"urn:x\">QUFB\r\n</x:fldData></w:p>"),
+            ),
+            (
+                "carriage return in other text beside field data",
+                part(
+                    "<w:p>a\r<w:r><w:fldChar><w:fldData>QUFB\r\n</w:fldData></w:fldChar></w:r></w:p>",
+                ),
+            ),
             ("unbound element", part("<x:p/>")),
             ("unbound attribute", part("<w:p x:a=\"1\"/>")),
             ("element with the xmlns prefix", part("<xmlns:p/>")),

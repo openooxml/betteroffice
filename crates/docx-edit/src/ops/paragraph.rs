@@ -14,6 +14,10 @@
 //! paragraph's identity carries over. Tracked-change resolution uses the
 //! opposite rule, for the reasons its own module docs give.
 //!
+//! A mark that closes a section is the exception to both: while it stays in the
+//! story it keeps the section and its own identity, unless the earlier paragraph
+//! it is joined with closes one too.
+//!
 //! Style resolution stays outside the CRDT. Ops that apply a style take a
 //! host-supplied [`ResolvedStyleProjection`] rather than reading `styles.xml`,
 //! and reject an unknown style before touching the document.
@@ -39,8 +43,8 @@ use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bound
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
     Chunk, ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
-    adopt_pilcrow, block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before,
-    position_chunks, revision_id_in_range, snapshot_range, snapshot_ranges,
+    adopt_pilcrow, block_embed_at, capture_pilcrow, paragraph_content_before, position_chunks,
+    revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
     DEL, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, ParagraphId,
@@ -300,12 +304,15 @@ fn apply_paragraph_attr_projection(
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     attrs: &BTreeMap<String, Any>,
+    keep_section: bool,
 ) -> OpResult<()> {
     for key in STYLE_CONTROLLED_PARA_ATTRS {
         set_or_remove(txn, map, key, attrs.get(key).cloned());
     }
     for (key, value) in attrs {
-        if STYLE_CONTROLLED_PARA_ATTRS.contains(&key.as_str()) {
+        if STYLE_CONTROLLED_PARA_ATTRS.contains(&key.as_str())
+            || (keep_section && super::SECTION_KEYS.contains(&key.as_str()))
+        {
             continue;
         }
         if crate::is_identity_key(key) {
@@ -383,6 +390,21 @@ fn caret_run_formatting<T: ReadTxn>(
     }
 }
 
+pub(crate) struct ParagraphSplit {
+    receipt: SplitReceipt,
+    first_is_new: bool,
+}
+
+impl ParagraphSplit {
+    pub(crate) fn into_new_id(self) -> ParagraphId {
+        if self.first_is_new {
+            self.receipt.first_para_id
+        } else {
+            self.receipt.second_para_id
+        }
+    }
+}
+
 impl EditingDoc {
     /// The paragraphs of `selector` for a change: those that no content control locks, and a
     /// refusal when it locks them all.
@@ -438,6 +460,12 @@ impl EditingDoc {
     /// - at the end WITH a `next_style`: it switches to that style's
     ///   projection outright instead.
     ///
+    /// A paragraph that closes a section swaps the identities: its mark, now on
+    /// the second half, keeps the section and both IDs, and the first half is
+    /// the new paragraph. While a suggested change of the section is pending, `at`
+    /// at the end leaves all of it with the first half. [`EditingDoc::splits_section_end`]
+    /// says which paragraphs swap them.
+    ///
     /// Paragraph borders are cleared in every case, because Word never
     /// propagates `w:pBdr` across a split. Suggesting mode stamps the inserted
     /// pilcrow `ins` and `pPrIns`, reusing an adjacent revision by the same
@@ -453,7 +481,9 @@ impl EditingDoc {
     ) -> OpResult<SplitReceipt> {
         self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
-        self.split_paragraph_in_transaction(ctx, &mut txn, at, next_style, None)
+        Ok(self
+            .split_paragraph_in_transaction(ctx, &mut txn, at, next_style, None)?
+            .receipt)
     }
 
     pub(crate) fn split_paragraph_in_transaction(
@@ -463,7 +493,7 @@ impl EditingDoc {
         mut at: Position,
         next_style: Option<&ResolvedStyleProjection>,
         revision_id: Option<String>,
-    ) -> OpResult<SplitReceipt> {
+    ) -> OpResult<ParagraphSplit> {
         if let Some(projection) = next_style
             && !projection.known
         {
@@ -473,7 +503,7 @@ impl EditingDoc {
         check_position(&story, txn, at.index)?;
         identity::promote_at(self, txn, &at.story, &story, at.index);
         let mut ids = IdAllocator::new(self, txn);
-        let second_para_id = ids.session_key(self, txn);
+        let fresh = ids.session_key(self, txn);
         let chunks = position_chunks(&story, txn, &mut at.index);
         let revision_id = ctx.is_suggesting().then(|| {
             revision_id.unwrap_or_else(|| {
@@ -489,9 +519,46 @@ impl EditingDoc {
                 story: at.story.clone(),
                 index: at.index,
             })?;
-        let (first_para_id, mut props) = capture_pilcrow(&orig_map, txn);
-        self.mark_provenance_key(txn, &first_para_id);
-        self.mark_provenance_key(txn, &second_para_id);
+        let (original, mut props) = capture_pilcrow(&orig_map, txn);
+        let second_half_empty = orig_index == at.index;
+        // Rejecting a pending change of the section needs its record, which Enter at the
+        // end of the text leaves with the first half.
+        let section_changes = props.iter().any(|(key, changes)| {
+            key == PPR_CHANGE
+                && matches!(changes, Any::Array(changes) if changes.iter().any(super::alters_section))
+        });
+        let parts =
+            super::has_section_mark(&orig_map, txn) && !(second_half_empty && section_changes);
+        let opens = matches!(
+            orig_map.get(txn, "pageBreakBeforeRun"),
+            Some(Out::Any(Any::Bool(true)))
+        );
+        let part = format!("{original}~{fresh}");
+        // The paragraph joined with this one is there again, as after an undo.
+        let front = (parts && !opens && !ctx.is_suggesting())
+            .then(|| self.parted_front(txn, &original, (&story, at.index, orig_index), &part))
+            .flatten();
+        let section = parts
+            && (front.is_some()
+                || self.splits_section_end(
+                    txn,
+                    (&at.story, &story),
+                    (&original, &orig_map),
+                    (at.index, orig_index),
+                ));
+        let fresh = if section {
+            props.retain(|(key, _)| !super::section_or_identity(key));
+            front.unwrap_or(part)
+        } else {
+            fresh
+        };
+        self.mark_provenance_key(txn, &original);
+        self.mark_provenance_key(txn, &fresh);
+        let (first_para_id, second_para_id) = if section {
+            (fresh, original)
+        } else {
+            (original, fresh)
+        };
         // A mark kept before a pending block carries that block's revision; the new mark does not,
         // and a suggested one carries no change but its own. What it does not take, the mark keeps.
         let block_revisions = snapshot_range(&story, txn, orig_index + 1, orig_index + 2)
@@ -504,7 +571,6 @@ impl EditingDoc {
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,
         });
-        let second_half_empty = orig_index == at.index;
 
         let ins = revision_id
             .as_ref()
@@ -528,9 +594,11 @@ impl EditingDoc {
             new_pilcrow.insert(txn, PPR_INS, revision_value(id, &ctx.revision_author()));
         }
 
-        // The original pilcrow now terminates the second half: re-mint its identity, then apply
-        // post-split inheritance.
-        orig_map.insert(txn, PARA_ID, second_para_id.as_str());
+        // The original pilcrow now terminates the second half: re-mint its identity unless it
+        // closes a section, then apply post-split inheritance.
+        if !section {
+            orig_map.insert(txn, PARA_ID, second_para_id.as_str());
+        }
         if second_half_empty {
             if let Some(next) = next_style {
                 // A `w:next` switch starts from nothing: drop the source
@@ -539,7 +607,7 @@ impl EditingDoc {
                     orig_map.remove(txn, key);
                 }
                 orig_map.insert(txn, "pStyle", next.style_id.as_str());
-                apply_paragraph_attr_projection(txn, &orig_map, &next.paragraph_attrs)?;
+                apply_paragraph_attr_projection(txn, &orig_map, &next.paragraph_attrs, section)?;
                 orig_map.remove(txn, BORDERS);
             } else {
                 // Blank-attr inheritance: keep only the inherited subset; borders fall out of it.
@@ -555,9 +623,18 @@ impl EditingDoc {
             // Mid-paragraph split keeps the second half's pPr; Word never propagates w:pBdr.
             orig_map.remove(txn, BORDERS);
         }
-        orig_map.remove(txn, SOURCE_PARA_ID);
-        orig_map.remove(txn, PARA_ORIGIN);
-        ids.bind(txn, &orig_map, &second_para_id, ParagraphIdOrigin::Authored);
+        if section {
+            ids.bind(
+                txn,
+                &new_pilcrow,
+                &first_para_id,
+                ParagraphIdOrigin::Authored,
+            );
+        } else {
+            orig_map.remove(txn, SOURCE_PARA_ID);
+            orig_map.remove(txn, PARA_ORIGIN);
+            ids.bind(txn, &orig_map, &second_para_id, ParagraphIdOrigin::Authored);
+        }
         if let Some(carry) = carry {
             carry.apply(
                 txn,
@@ -565,16 +642,20 @@ impl EditingDoc {
                 &[(at.index, new_pilcrow)],
             );
         }
-        Ok(SplitReceipt {
-            first_para_id,
-            second_para_id,
-            revision_ids: revision_id.into_iter().collect(),
+        Ok(ParagraphSplit {
+            receipt: SplitReceipt {
+                first_para_id,
+                second_para_id,
+                revision_ids: revision_id.into_iter().collect(),
+            },
+            first_is_new: section,
         })
     }
 
     /// Merges the paragraph with its neighbour by deleting the boundary
     /// pilcrow. The survivor adopts the deleted mark's properties and paraId,
-    /// so the EARLIER paragraph's identity wins.
+    /// so the EARLIER paragraph's identity wins. When only the survivor closes a
+    /// section, it takes the properties only, and keeps its section and paraId.
     ///
     /// Suggesting mode normally retains the mark, stamping it `del` and
     /// `pPrDel`. The exception is backspacing over this same author's still
@@ -621,8 +702,7 @@ impl EditingDoc {
         let story = boundary.story.clone();
         let pilcrow_index = boundary.bounds.pilcrow;
         let needs_boundary = block_embed_at(&story, &txn, pilcrow_index + 1)
-            && paragraph_content_before(&story, &txn, pilcrow_index)
-            && needs_mark_before(&story, &txn, pilcrow_index + 1);
+            && paragraph_content_before(&story, &txn, pilcrow_index);
         let own_insert = ctx
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
@@ -638,7 +718,7 @@ impl EditingDoc {
                 .unwrap_or_else(|| self.next_id(&txn))
         });
 
-        // Ahead of a break that is itself suggested, the author's own split stays a suggestion.
+        // Ahead of a block that is itself suggested, the author's own split stays a suggestion.
         let waits = needs_boundary
             && own_insert.is_some()
             && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
@@ -702,7 +782,9 @@ impl EditingDoc {
                 donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
                 adopt_pilcrow(
+                    self,
                     &mut txn,
+                    (&story, pilcrow_index, false),
                     &survivor.map,
                     &donor_id,
                     &donor_props,
@@ -724,7 +806,16 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
+            let joint = (&story, pilcrow_index, false);
+            adopt_pilcrow(
+                self,
+                &mut txn,
+                joint,
+                &survivor.map,
+                &donor_id,
+                &donor_props,
+                &[],
+            );
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }
@@ -1143,7 +1234,12 @@ impl EditingDoc {
             target
                 .map
                 .insert(&mut txn, "pStyle", projection.style_id.as_str());
-            apply_paragraph_attr_projection(&mut txn, &target.map, &projection.paragraph_attrs)?;
+            apply_paragraph_attr_projection(
+                &mut txn,
+                &target.map,
+                &projection.paragraph_attrs,
+                false,
+            )?;
             let len = target.bounds.len();
             if len > 0 {
                 let mut attrs: Attrs = STYLE_CONTROLLED_MARKS
@@ -2526,6 +2622,7 @@ impl EditingDoc {
             .ok_or(OpError::InvalidRange { start, end })?;
         if len > 0 {
             self.mark_provenance_range(&txn, &story, start, end - 1);
+            self.mark_deleted_whole(&txn, &story, start, end);
             story.remove_range(&mut txn, start, len);
         }
         Ok(())

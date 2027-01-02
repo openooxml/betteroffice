@@ -1,7 +1,7 @@
 /** Rust-backed selective DOCX save compatibility wrapper. */
 
 import type { BlockContent, Document, ParagraphContent } from '../types/document';
-import { visitTrackedControlContent } from '../utils/trackedControlContent';
+import { visitTrackedControlContent, visitWrittenRuns } from '../utils/trackedControlContent';
 import { writeDocumentWithRust } from './rustSaveFacade';
 
 export interface SelectiveSaveOptions {
@@ -50,15 +50,13 @@ function hasNewImagesOrHyperlinks(blocks: BlockContent[]): boolean {
     run.content.some(
       (content) =>
         content.type === 'drawing' &&
-        content.image?.src?.startsWith('data:') &&
-        !content.image.rId
+        Boolean(content.image?.src && !content.image.rId)
     );
 
-  const nestedHasNewResource = (item: ParagraphContent, revision = false): boolean => {
+  const nestedHasNewHyperlink = (item: ParagraphContent, revision = false): boolean => {
     let found = false;
     visitTrackedControlContent(item, (node) => {
-      found ||= node.type === 'run' && runHasNewImage(node) ||
-        node.type === 'hyperlink' && Boolean(node.href && !node.rId && !node.anchor);
+      found ||= node.type === 'hyperlink' && Boolean(node.href && !node.rId && !node.anchor);
     }, revision, revision);
     return found;
   };
@@ -66,7 +64,9 @@ function hasNewImagesOrHyperlinks(blocks: BlockContent[]): boolean {
   for (const block of blocks) {
     if (block.type === 'paragraph') {
       for (const item of block.content) {
-        if (item.type === 'run' && runHasNewImage(item)) return true;
+        let newImage = false;
+        visitWrittenRuns(item, (run) => { newImage ||= runHasNewImage(run); });
+        if (newImage) return true;
         if (item.type === 'hyperlink' && item.href && !item.rId && !item.anchor) return true;
         if (
           item.type === 'insertion' ||
@@ -74,12 +74,8 @@ function hasNewImagesOrHyperlinks(blocks: BlockContent[]): boolean {
           item.type === 'moveFrom' ||
           item.type === 'moveTo'
         ) {
-          for (const child of item.content) {
-            if (child.type === 'run') {
-              if (runHasNewImage(child)) return true;
-            } else if (nestedHasNewResource(child, true)) return true;
-          }
-        } else if (item.type !== 'run' && nestedHasNewResource(item)) return true;
+          if (item.content.some((child) => nestedHasNewHyperlink(child, true))) return true;
+        } else if (nestedHasNewHyperlink(item)) return true;
       }
     } else if (block.type === 'table') {
       for (const row of block.rows) {

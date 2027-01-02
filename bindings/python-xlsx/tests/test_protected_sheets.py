@@ -6,6 +6,19 @@ import pytest
 import betteroffice_xlsx as bo
 
 
+def lock_structure(data):
+    source = zipfile.ZipFile(io.BytesIO(data))
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as target:
+        for item in source.infolist():
+            part = source.read(item.filename)
+            if item.filename == "xl/workbook.xml":
+                part = part.replace(b"<sheets>", b'<workbookProtection lockStructure="1"/><sheets>', 1)
+                assert b"lockStructure" in part
+            target.writestr(item, part)
+    return output.getvalue()
+
+
 def protect_budget(data, attributes='sheet="1"'):
     source = zipfile.ZipFile(io.BytesIO(data))
     output = io.BytesIO()
@@ -45,6 +58,22 @@ def test_a_protected_sheet_refuses_row_inserts_unless_its_protection_allows_them
     assert wb.version() == version
     allowed = bo.Workbook.open(protect_budget(sample_bytes, 'sheet="1" insertRows="0"'))
     assert allowed.apply_ops(insert).applied is True
+
+
+def test_a_locked_structure_says_which_sheet_edit_it_refuses(sample_bytes):
+    wb = bo.Workbook.open(lock_structure(sample_bytes))
+    version = wb.version()
+    for op, action in [
+        ({"type": "addSheet", "index": 0, "name": "New"}, "adding sheets"),
+        ({"type": "removeSheet", "index": 0}, "deleting sheets"),
+        ({"type": "moveSheet", "from": 0, "to": 1}, "moving sheets"),
+        ({"type": "renameSheet", "sheet": 0, "name": "New"}, "renaming sheets"),
+    ]:
+        refused = f"^the workbook's structure is protected against {action}$"
+        with pytest.raises(bo.XlsxError, match=refused):
+            wb.apply_ops([op])
+    assert wb.version() == version
+    assert wb.set("Budget", "B3", "1000").applied is True
 
 
 def test_an_unprotected_sheet_takes_the_same_edit(sample_bytes):

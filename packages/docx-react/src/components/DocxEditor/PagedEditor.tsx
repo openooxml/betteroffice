@@ -14,6 +14,7 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
+import { presenceCursor } from './internals/presenceCursor';
 import { type ParagraphScroll } from './internals/paragraphScroll';
 import { docxInputText } from '../../../../../shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
@@ -147,6 +148,7 @@ import {
   type YrsToolbarSelection,
 } from './yrsToolbar';
 import {
+  endEmptiedSelection,
   currentYrsTableContext,
   currentYrsTableTarget,
   currentYrsSelectionRange,
@@ -1039,21 +1041,10 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           onYrsHistoryChangeRef.current?.(session.canUndo(), session.canRedo());
         }
         const presence = collaboration?.presence;
-        const stickySelection = session?.selection() ?? null;
-        const presenceSelectionKey = stickySelection
-          ? JSON.stringify([stickySelection.anchor, stickySelection.head])
-          : null;
-        if (
-          presence &&
-          session &&
-          lastPublishedPresenceSelectionKeyRef.current !== presenceSelectionKey
-        ) {
-          lastPublishedPresenceSelectionKeyRef.current = presenceSelectionKey;
-          try {
-            presence.setCursor(session.encodeSelection(), !docChanged);
-          } catch {
-            presence.setCursor(null, !docChanged);
-          }
+        const shown = presence && session ? presenceCursor(session) : null;
+        if (presence && shown && lastPublishedPresenceSelectionKeyRef.current !== shown.key) {
+          lastPublishedPresenceSelectionKeyRef.current = shown.key;
+          presence.setCursor(shown.cursor, !docChanged);
         }
         const liveStory = session?.selection()?.head.story ?? activeYrsRootStory;
         const inputMap = yrsCore.inputPositionMap(liveStory);
@@ -1136,15 +1127,9 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       const session = yrsCore.session;
       lastPublishedPresenceSelectionKeyRef.current = null;
       if (!presence || !session) return;
-      const selection = session.selection();
-      lastPublishedPresenceSelectionKeyRef.current = selection
-        ? JSON.stringify([selection.anchor, selection.head])
-        : null;
-      try {
-        presence.setCursor(session.encodeSelection());
-      } catch {
-        presence.setCursor(null);
-      }
+      const { cursor, key } = presenceCursor(session);
+      lastPublishedPresenceSelectionKeyRef.current = key;
+      presence.setCursor(cursor);
     }, [collaboration?.presence, yrsCore.session]);
 
     const syncYrsInputState = useCallback(
@@ -1256,10 +1241,13 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           console.error('[yrs] toolbar formatting failed', error);
           return false;
         }
-        if (changed) yrsInputRef.current?.focus();
+        if (changed) {
+          if (yrsCore.session) endEmptiedSelection(yrsCore.session);
+          yrsInputRef.current?.focus();
+        }
         return changed;
       },
-      [executeYrsFormatting]
+      [executeYrsFormatting, yrsCore.session]
     );
 
     const executeYrsCommand = useCallback(

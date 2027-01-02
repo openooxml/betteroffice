@@ -40,6 +40,33 @@ pub(super) fn with_content_type(xml: &str, path: &str, content_type: &str) -> Op
     append(xml, parsed.first()?, "Override", &attributes)
 }
 
+/// `xml`, the content types, with that of the files ending in `extension`; `None` when it states
+/// one.
+pub(super) fn with_extension(xml: &str, extension: &str, content_type: &str) -> Option<String> {
+    let parsed = nodes(xml, &BTreeMap::new())?;
+    if values(xml, &parsed, "Default", "Extension")
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
+    {
+        return None;
+    }
+    let attributes = format!("Extension=\"{extension}\" ContentType=\"{content_type}\"");
+    append(xml, parsed.first()?, "Default", &attributes)
+}
+
+/// The ids in `xml`, the relationships of a part, of those whose type does not end in `kind`.
+pub(super) fn ids_of_others(xml: &str, kind: &str) -> HashSet<String> {
+    let parsed = nodes(xml, &BTreeMap::new()).unwrap_or_default();
+    parsed
+        .iter()
+        .filter(|node| node.parent == Some(0) && local_name(node.tag.name) == "Relationship")
+        .filter_map(|node| {
+            let value = |name| unescaped(xml, attribute(&node.tag, name)?);
+            value("Id").filter(|_| value("Type").is_some_and(|stated| !stated.ends_with(kind)))
+        })
+        .collect()
+}
+
 /// The part that `xml`, the relationships of `document`, names by a type ending in `kind`, as
 /// spelled in `parts` when it is there.
 pub(super) fn related_part<'a>(
@@ -67,6 +94,31 @@ pub(super) fn related_part<'a>(
     Some(spelled(&path, parts))
 }
 
+/// The parts that hold text, as `xml`, the relationships of `document`, name them, `document`
+/// first. The comments are left out: other parts name the last paragraph of each.
+pub(super) fn story_parts(xml: &str, document: &str) -> Vec<String> {
+    const KINDS: [&str; 5] = [
+        "/header",
+        "/footer",
+        "/footnotes",
+        "/endnotes",
+        "/glossaryDocument",
+    ];
+    let mut stories = vec![document.to_owned()];
+    for node in nodes(xml, &BTreeMap::new()).iter().flatten() {
+        let value = |name| unescaped(xml, attribute(&node.tag, name)?);
+        let kind = value("Type").unwrap_or_default();
+        let external = value("TargetMode").is_some_and(|mode| mode == "External");
+        if external || !KINDS.iter().any(|name| kind.ends_with(name)) {
+            continue;
+        }
+        let target = value("Target").filter(|target| !target.is_empty());
+        let path = target.and_then(|target| resolve_relative_path(document, &target).ok());
+        stories.extend(path.filter(|path| !stories.contains(path)));
+    }
+    stories
+}
+
 /// `path` as spelled in `parts` when it is there.
 pub(super) fn spelled<'a>(path: &str, mut parts: impl Iterator<Item = &'a str>) -> String {
     parts
@@ -76,13 +128,14 @@ pub(super) fn spelled<'a>(path: &str, mut parts: impl Iterator<Item = &'a str>) 
 }
 
 /// `xml`, the relationships of `document`, with one to the part at `path`, named `id` when that
-/// is free.
+/// is free, else by a number above all of theirs and above `named`.
 pub(super) fn with_relationship(
     xml: &str,
     document: &str,
     path: &str,
     relationship_type: &str,
     id: Option<&str>,
+    named: u64,
 ) -> Option<String> {
     let parsed = nodes(xml, &BTreeMap::new())?;
     let taken: HashSet<String> = values(xml, &parsed, "Relationship", "Id")
@@ -90,7 +143,7 @@ pub(super) fn with_relationship(
         .collect();
     let id = id
         .filter(|id| !taken.contains(*id))
-        .map_or_else(|| next_id(&taken), str::to_owned);
+        .map_or_else(|| next_id(&taken, named), str::to_owned);
     let target = document
         .rsplit_once('/')
         .and_then(|(folder, _)| path.strip_prefix(folder)?.strip_prefix('/'))
@@ -103,12 +156,11 @@ pub(super) fn with_relationship(
     append(xml, parsed.first()?, "Relationship", &attributes)
 }
 
-fn next_id(taken: &HashSet<String>) -> String {
+fn next_id(taken: &HashSet<String>, named: u64) -> String {
     let highest = taken
         .iter()
         .filter_map(|id| id.strip_prefix("rId")?.parse::<u64>().ok())
-        .max()
-        .unwrap_or(0);
+        .fold(named, u64::max);
     format!("rId{}", u128::from(highest) + 1)
 }
 
@@ -124,9 +176,15 @@ mod tests {
             ("wordy/document.xml", "/word/styles.xml"),
             ("document.xml", "/word/styles.xml"),
         ] {
-            let linked =
-                with_relationship("<Relationships/>", document, "word/styles.xml", "t/s", None)
-                    .unwrap();
+            let linked = with_relationship(
+                "<Relationships/>",
+                document,
+                "word/styles.xml",
+                "t/s",
+                None,
+                0,
+            )
+            .unwrap();
             assert_eq!(
                 linked,
                 format!(
@@ -150,7 +208,7 @@ mod tests {
             );
         }
         assert!(
-            with_relationship(related, "word/document.xml", "word/s.xml", "t/s", None)
+            with_relationship(related, "word/document.xml", "word/s.xml", "t/s", None, 0)
                 .unwrap()
                 .contains(r#"Id="rId4294967297""#)
         );
@@ -167,10 +225,32 @@ mod tests {
                 r#"<c:Override PartName="/word/b.xml" ContentType="x"/></c:Types>"#
             )
         );
+        let types = "<c:Types xmlns:c='t'><c:Default Extension='PNG' ContentType='x'/></c:Types>";
+        assert_eq!(with_extension(types, "png", "image/png"), None);
+        assert_eq!(
+            with_extension(types, "jpeg", "image/jpeg").unwrap(),
+            types.replace(
+                "</c:Types>",
+                r#"<c:Default Extension="jpeg" ContentType="image/jpeg"/></c:Types>"#
+            )
+        );
         let related = "<p:Relationships xmlns:p='r'><p:Relationship Id='rId4' Type='t' Target='a.xml'/></p:Relationships>";
-        for (id, written) in [(None, "rId5"), (Some("rId4"), "rId5"), (Some("own"), "own")] {
+        assert_eq!(
+            ids_of_others(related, "/image"),
+            HashSet::from(["rId4".to_owned()])
+        );
+        assert_eq!(
+            ids_of_others(&related.replace("'t'", "'u/image'"), "/image"),
+            HashSet::new()
+        );
+        for (id, named, written) in [
+            (None, 0, "rId5"),
+            (Some("rId4"), 0, "rId5"),
+            (Some("own"), 9, "own"),
+            (None, 9, "rId10"),
+        ] {
             assert!(
-                with_relationship(related, "word/document.xml", "word/b.xml", "t", id)
+                with_relationship(related, "word/document.xml", "word/b.xml", "t", id, named)
                     .unwrap()
                     .contains(&format!(r#"<p:Relationship Id="{written}" "#))
             );

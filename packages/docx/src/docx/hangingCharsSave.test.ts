@@ -37,7 +37,7 @@ async function browserSave(ind: string): Promise<string> {
 }
 
 describe('character-unit hanging indents through the browser save', () => {
-  // the model crosses JSON on this path, and JSON has no negative zero
+  // the model crosses a message on this path, which has no negative zero
   it('keeps hangingChars="0" as hanging', async () => {
     const xml = await browserSave('w:hangingChars="0"');
     expect(xml).toContain('w:hangingChars="0"');

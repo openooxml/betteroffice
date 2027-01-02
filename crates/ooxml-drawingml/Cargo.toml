@@ -19,15 +19,16 @@ default = []
 chart = []
 png = ["dep:flate2", "dep:crc32fast"]
 # The typed conversion the DOCX crates share. Not part of the public API.
-tape = ["dep:serde_json"]
+tape = []
 # Counts the conversions of a thread for tests.
 tape-counter = ["tape"]
 tiff = ["png", "dep:tiff", "dep:weezl"]
 
 [dependencies]
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive", "indexmap", "serde_json"] }
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 crc32fast = { version = "1", optional = true }
 flate2 = { version = "1", optional = true }
 tiff = { version = "0.11", default-features = false, features = ["lzw", "deflate"], optional = true }
@@ -40,4 +41,5 @@ libm.workspace = true
 libm.workspace = true
 png = "0.18"
 proptest = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tiff = { version = "0.11" }

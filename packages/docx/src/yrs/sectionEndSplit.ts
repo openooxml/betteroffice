@@ -35,6 +35,16 @@ export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySna
 }
 
 /**
+ * Whether a split of the paragraph of `segments` at `at` leaves it whole behind a new line, as the
+ * file has it, where one person has the document open. @internal
+ */
+export function splitsInFront(segments: readonly YrsStorySegment[], at: number): boolean {
+  const mark = segments[segments.length - 1];
+  return mark?.kind === 'pilcrow' && mark.properties.pageBreakBeforeRun !== true &&
+    segments.slice(0, at).every((segment) => segment.kind === 'embed' && LEADING_BLOCKS.has(segment.embedKind));
+}
+
+/**
  * Whether the save has no place for the end of a section once the paragraph of `segments` that ends
  * it is split where its text from `start` to `to` was, in a body that
  * {@link holdsUnlistedParagraphs}: the split moves a picture or field to a new line, or leaves an

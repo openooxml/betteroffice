@@ -1,6 +1,7 @@
 use std::cell::OnceCell;
 use std::sync::Arc;
 
+use ooxml_drawingml::json::to_text;
 use ooxml_drawingml::{Theme, resolve_color_value_to_hex_with_theme};
 use pptx_parse::{RunProperties, TextBody};
 #[cfg(feature = "engine")]
@@ -25,6 +26,8 @@ use crate::{
     ParagraphSnapshot, ParagraphSource, STORIES, StorySnapshot, TextCaps, TextReceipt,
     TextRunSnapshot, TextStyle, TextStylePatch,
 };
+
+mod source_paragraphs;
 
 const UNDERLINE_TYPES: [&str; 18] = [
     "none",
@@ -1591,8 +1594,7 @@ impl DeckSession {
                     }
                 }
             }
-            let source_json = serde_json::to_string(&sources)
-                .map_err(|error| EditError::Json(error.to_string()))?;
+            let source_json = to_text(&sources);
             let values: Vec<_> = properties[first]
                 .1
                 .iter(&txn)
@@ -1924,9 +1926,7 @@ impl DeckSession {
             let inherited = if marker == properties {
                 None
             } else {
-                let sources = serde_json::to_string(&sources)
-                    .map_err(|error| EditError::Json(error.to_string()))?;
-                Some((marker, sources))
+                Some((marker, to_text(&sources)))
             };
             // A properties-only template keeps source run languages and links out of new text.
             let own_xml = map_string(&properties, &txn, "preservedXml")
@@ -2499,12 +2499,6 @@ fn strike_beside(diffs: &[Diff<YChange>], index: u32) -> Option<String> {
     None
 }
 
-fn source_paragraphs<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<ParagraphSource> {
-    map_string(map, txn, "sourceParagraphs")
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
-}
-
 fn paragraph_projections<T: ReadTxn>(
     story: &TextRef,
     txn: &T,
@@ -2517,7 +2511,7 @@ fn paragraph_projections<T: ReadTxn>(
         .iter()
         .map(|(offset, map)| {
             let sources = if map.contains_key(txn, "sourceParagraphs") {
-                source_paragraphs(map, txn)
+                source_paragraphs::read(map, txn)
             } else {
                 Vec::new()
             };
@@ -2542,13 +2536,15 @@ fn paragraph_projections<T: ReadTxn>(
     joins.sort_by_key(|(offset, key, map)| {
         (
             *offset,
-            source_paragraphs(map, txn).first().and_then(|source| {
-                source
-                    .id
-                    .strip_prefix(&format!("para:{story_id}:"))?
-                    .parse::<usize>()
-                    .ok()
-            }),
+            source_paragraphs::read(map, txn)
+                .first()
+                .and_then(|source| {
+                    source
+                        .id
+                        .strip_prefix(&format!("para:{story_id}:"))?
+                        .parse::<usize>()
+                        .ok()
+                }),
             key.clone(),
         )
     });
@@ -2561,7 +2557,7 @@ fn paragraph_projections<T: ReadTxn>(
             result[index].1 = map.clone();
             projected[index] = true;
         }
-        for source in source_paragraphs(&map, txn) {
+        for source in source_paragraphs::read(&map, txn) {
             if !result[index]
                 .2
                 .iter()
@@ -2602,9 +2598,7 @@ pub(crate) fn materialize_paragraph_joins(
             target.insert(txn, key, value);
         }
         if !sources.is_empty() {
-            let json = serde_json::to_string(&sources)
-                .map_err(|error| EditError::Json(error.to_string()))?;
-            target.insert(txn, "sourceParagraphs", json);
+            target.insert(txn, "sourceParagraphs", to_text(&sources));
         }
     }
     Ok(())

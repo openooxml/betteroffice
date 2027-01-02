@@ -16,6 +16,7 @@ name = "ooxml_text"
 crate-type = ["rlib"]
 
 [dependencies]
+hyperfly-core = { version = "=1.2.2", default-features = false, features = ["derive", "indexmap", "serde_json"] }
 base-latin = { workspace = true, optional = true }
 i_overlay = "9.2"
 ooxml-drawingml.workspace = true

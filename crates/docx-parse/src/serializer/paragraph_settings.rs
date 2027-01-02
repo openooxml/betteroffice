@@ -42,8 +42,10 @@ pub(super) fn keep(source: &str, recorded: &mut RecordedParagraphs, serialized: 
         .written
         .iter()
         .filter_map(|(&ordinal, written)| {
-            let occurrence = occurrences.get(ordinal as usize)?;
-            debug_assert_eq!(occurrence.ordinal, ordinal);
+            // One that was joined has the settings of the paragraph it begins with.
+            let from = recorded.fronts.get(&ordinal).copied().unwrap_or(ordinal);
+            let occurrence = occurrences.get(from as usize)?;
+            debug_assert_eq!(occurrence.ordinal, from);
             let paragraph = &source[paragraph_span(source, occurrence)?];
             let kept = holds_setting(paragraph).then(|| with_settings(paragraph, written))??;
             Some((ordinal, kept))

@@ -22,6 +22,7 @@ import { preloadParseWasm } from './parseWasm';
 import { writeDocumentWithRust, type RustSaveDeterminism } from './rustSaveFacade';
 import { serializeHeaderFooter } from './serializer';
 import { preloadOpcWasm, unzipContainer } from './wasm';
+import { namedRelationshipIds } from '../utils/namedRelationshipIds';
 import { createEmptyDocx } from './rezip/createEmpty';
 import {
   findMaxRId,
@@ -181,7 +182,10 @@ function addRelationshipToParts(
   const relsXml = partText(pkg.get(relsPath));
   if (relsXml === undefined) throw new Error('document.xml.rels not found in DOCX');
 
-  const rId = `rId${findMaxRId(relsXml) + 1}`;
+  const named = new Set(namedRelationshipIds(partText(pkg.get('word/document.xml'))));
+  let next = findMaxRId(relsXml) + 1;
+  while (named.has(`rId${next}`)) next += 1;
+  const rId = `rId${next}`;
   const targetMode = relationship.targetMode === 'External' ? ' TargetMode="External"' : '';
   const node =
     `<Relationship Id="${rId}" Type="${escapeXml(relationship.type)}" ` +

@@ -6,7 +6,7 @@ use crate::xml::XmlElement;
 
 pub use ooxml_drawingml::{ColorValue, parse_color_value};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct ShadingProperties {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,7 +74,7 @@ pub fn parse_shading_properties(shading: Option<&XmlElement>) -> Option<ShadingP
     (properties != ShadingProperties::default()).then_some(properties)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct UnderlineValue {
     pub style: String,
@@ -104,7 +104,7 @@ pub fn parse_underline(element: Option<&XmlElement>) -> Option<UnderlineValue> {
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, hyperfly_core::typed::Typed)]
 #[serde(rename_all = "camelCase")]
 pub struct RunScalarProperties {
     #[serde(skip_serializing_if = "Option::is_none")]

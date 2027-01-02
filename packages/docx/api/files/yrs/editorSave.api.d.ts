@@ -9,8 +9,10 @@ export { DirtyProjectionStories, dirtyProjectionStory, EditorDirtyStories, propo
 /** What the editor's earlier saves of a session leave for its next save. @internal */
 export interface EditorSaveRecord {
     commentIds?: ReadonlyMap<number, string>;
-    /** A save wrote every part; every later save does too. */
+    /** The last save wrote every part; the next one does too unless the document is as it was opened again. */
     full: boolean;
+    /** The document of the next save names every header, footer and note there is. */
+    complete?: boolean;
     /** The bytes the last save wrote from the source package. */
     saved?: ArrayBuffer;
     /** Paragraphs the last save wrote as their source bytes, see `DocxSavedDocument.keptUnchanged`. */
