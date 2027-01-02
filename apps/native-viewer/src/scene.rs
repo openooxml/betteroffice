@@ -11,7 +11,7 @@ use vello::peniko::{Color, Fill, ImageBrush};
 use vello::{Glyph, Scene};
 
 use crate::fonts::FontRegistry;
-use crate::images::ImageRegistry;
+use crate::images::{ImageRegistry, Picture};
 use crate::scene_shared::{
     PageScene, SkipStats, color, draw_placeholder, with_clip_layers, with_dashes,
 };
@@ -260,10 +260,11 @@ fn draw_text(
     fonts: &FontRegistry,
     opacity: f32,
 ) -> Result<(), String> {
+    let text = run.paint_text.as_deref().unwrap_or(&run.text);
     let text = if run.all_caps {
-        run.text.to_uppercase()
+        text.to_uppercase()
     } else {
-        run.text.clone()
+        text.clone()
     };
     if text.is_empty() {
         return Ok(());
@@ -294,15 +295,20 @@ fn draw_text(
         run.rotation_deg.as_ref(),
         run.horizontal_scale.as_ref(),
     )?;
-    for (font_id, glyphs) in runs {
+    for (font_id, glyphs, synthetic_italic) in runs {
         let face = fonts
             .face(font_id)
             .ok_or_else(|| format!("text fallback font id {font_id} is unavailable"))?;
+        let glyph_transform = synthetic_italic.then_some(Affine::skew(
+            f64::from(ooxml_text::SYNTHETIC_ITALIC_SHEAR),
+            0.0,
+        ));
         scene
             .draw_glyphs(&face.data)
             .font_size(size)
             .brush(color(&run.color, 1.0)?)
             .brush_alpha(opacity)
+            .glyph_transform(glyph_transform)
             .transform(visual * Affine::translate((x, baseline)))
             .draw(Fill::NonZero, glyphs.into_iter());
     }
@@ -341,11 +347,19 @@ fn draw_glyph_run(
         run.rotation_deg.as_ref(),
         run.horizontal_scale.as_ref(),
     )?;
+    // Upright fallback faces (such as bundled CJK families) slant in glyph
+    // (y-up) space so the top leans right while baseline advances stay put
+    // and any run rotation or horizontal scale applies to the slanted ink.
+    let glyph_transform = run.synthetic_italic.then_some(Affine::skew(
+        f64::from(ooxml_text::SYNTHETIC_ITALIC_SHEAR),
+        0.0,
+    ));
     scene
         .draw_glyphs(&face.data)
         .font_size(run.size as f32)
         .brush(color(&run.color, 1.0)?)
         .brush_alpha(opacity)
+        .glyph_transform(glyph_transform)
         .transform(transform)
         .draw(Fill::NonZero, glyphs.into_iter());
     Ok(())
@@ -476,7 +490,10 @@ fn draw_image(
             primitive.filter.as_deref().unwrap_or_default()
         ));
     }
-    let image = images
+    let Picture {
+        image,
+        quarter_turn,
+    } = images
         .get(scope, &primitive.rel_id)
         .ok_or_else(|| format!("image {} is missing or undecodable", primitive.rel_id))?;
     let target = image_frame(primitive)?;
@@ -530,9 +547,26 @@ fn draw_image(
     if let Some(rotation) = &primitive.rotation_deg {
         visual = Affine::rotate_about(number(rotation)?.to_radians(), center) * visual;
     }
-    let mapping = Affine::translate((target.x0, target.y0))
-        * Affine::scale_non_uniform(target.width() / crop_width, target.height() / crop_height)
-        * Affine::translate((-crop_x, -crop_y));
+    let (scale_x, scale_y) = (target.width() / crop_width, target.height() / crop_height);
+    let whole = Rect::from_origin_size(
+        (target.x0 - crop_x * scale_x, target.y0 - crop_y * scale_y),
+        (source_width * scale_x, source_height * scale_y),
+    );
+    let upright = quarter_turn.and_then(|turn| {
+        let whole = [whole.x0, whole.y0, whole.width(), whole.height()].map(|value| value as f32);
+        turn.upright(whole, [0.0; 4])
+    });
+    let mapping = match upright {
+        Some(photo) => {
+            let [x, y, w, h] = photo.rect.map(f64::from);
+            Affine::new(photo.matrix.map(f64::from))
+                * Affine::translate((x, y))
+                * Affine::scale_non_uniform(w / source_width, h / source_height)
+        }
+        None => {
+            Affine::translate((whole.x0, whole.y0)) * Affine::scale_non_uniform(scale_x, scale_y)
+        }
+    };
     scene.push_clip_layer(Fill::NonZero, visual, &target);
     let brush = ImageBrush::new(image).with_alpha(opacity);
     scene.draw_image(&brush, visual * mapping);
@@ -1074,5 +1108,99 @@ mod tests {
     #[test]
     fn zero_width_image_crop_is_empty() {
         assert!(cropped_source_rect(0.0, 80.0, 0.0, 0.0, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn synthetic_italic_glyph_run_encodes_a_glyph_skew_transform() {
+        let fonts = FontRegistry::load(&serde_json::json!([])).unwrap();
+        let id = ooxml_text::FontId::base_latin(false, false).to_u32();
+        let mut plain: GlyphRunPrimitive = serde_json::from_value(serde_json::json!({
+            "fontId": id, "size": 16, "color": "#000000", "text": "H",
+            "glyphs": [{"id": 1, "x": 10, "y": 20, "cluster": 0, "advance": 10}]
+        }))
+        .unwrap();
+        let mut plain_scene = Scene::new();
+        draw_glyph_run(&mut plain_scene, &plain, &fonts, 1.0).unwrap();
+        assert!(
+            plain_scene.encoding().resources.glyph_runs[0]
+                .glyph_transform
+                .is_none()
+        );
+
+        plain.synthetic_italic = true;
+        let mut italic_scene = Scene::new();
+        draw_glyph_run(&mut italic_scene, &plain, &fonts, 1.0).unwrap();
+        let skew = italic_scene.encoding().resources.glyph_runs[0]
+            .glyph_transform
+            .expect("synthetic italic encodes a glyph_transform");
+        assert_eq!(
+            skew.matrix,
+            [1.0, 0.0, ooxml_text::SYNTHETIC_ITALIC_SHEAR, 1.0]
+        );
+        assert_eq!(skew.translation, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_text_run_is_painted_as_its_paint_override_says() {
+        let fonts = FontRegistry::load(&serde_json::json!([])).unwrap();
+        let painted = |text: &str, paint_text: Option<&str>| -> Vec<u32> {
+            let run: TextRunPrimitive = serde_json::from_value(serde_json::json!({
+                "text": text, "paintText": paint_text, "x": 10, "baselineY": 20, "width": 40,
+                "font": "16px 'Liberation Sans'", "color": "#000000"
+            }))
+            .unwrap();
+            let mut scene = Scene::new();
+            draw_text(&mut scene, &run, &fonts, 1.0).unwrap();
+            let glyphs = &scene.encoding().resources.glyphs;
+            glyphs.iter().map(|glyph| glyph.id).collect()
+        };
+        assert_ne!(painted("ab", None), painted("cd", None));
+        assert_eq!(painted("ab", Some("cd")), painted("cd", None));
+    }
+
+    #[test]
+    fn text_run_encodes_glyph_skew_only_when_fallback_face_is_upright() {
+        let fonts = FontRegistry::load(&serde_json::json!([
+            {"key": "noto sans arabic|0|1", "family": "Noto Sans Arabic", "bold": false, "italic": true, "scripts": ["arabic"]},
+            {"key": "calibri|0|1", "family": "Calibri", "bold": false, "italic": true, "scripts": []}
+        ]))
+        .unwrap();
+        let upright_run: TextRunPrimitive = serde_json::from_value(serde_json::json!({
+            "text": "سلام",
+            "x": 10,
+            "baselineY": 20,
+            "width": 40,
+            "font": "italic 400 16px 'Noto Sans Arabic', sans-serif",
+            "color": "#000000",
+            "rtl": true
+        }))
+        .unwrap();
+        let mut upright_scene = Scene::new();
+        draw_text(&mut upright_scene, &upright_run, &fonts, 1.0).unwrap();
+        let skew = upright_scene.encoding().resources.glyph_runs[0]
+            .glyph_transform
+            .expect("upright fallback face encodes synthetic italic glyph_transform");
+        assert_eq!(
+            skew.matrix,
+            [1.0, 0.0, ooxml_text::SYNTHETIC_ITALIC_SHEAR, 1.0]
+        );
+
+        let true_italic_run: TextRunPrimitive = serde_json::from_value(serde_json::json!({
+            "text": "Hi",
+            "x": 10,
+            "baselineY": 20,
+            "width": 20,
+            "font": "italic 400 16px Calibri, sans-serif",
+            "color": "#000000"
+        }))
+        .unwrap();
+        let mut italic_scene = Scene::new();
+        draw_text(&mut italic_scene, &true_italic_run, &fonts, 1.0).unwrap();
+        assert!(
+            italic_scene.encoding().resources.glyph_runs[0]
+                .glyph_transform
+                .is_none(),
+            "true italic face must not receive a synthetic skew"
+        );
     }
 }

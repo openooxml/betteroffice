@@ -1,15 +1,19 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import JSZip from 'jszip';
+import type { OfficeDocument } from '@betteroffice/agents';
 import { cliEnv } from '../../agents/test/cli-env';
 import { commentFixture, fixture } from '../../agents/test/fixture';
 import { implicitFontWorkbook, pptxFixture } from '../../agents/test/format-fixtures';
+import { scratchDirectory } from '../../../scripts/test-scratch';
 import manifest from '../package.json';
+import type { DocumentArgs, Values } from '../src/args';
 import { prepareOutput, writeOutput } from '../src/io';
+import { markdownToText } from '../src/presentation';
+import { writeDocument } from '../src/write';
 
 const entry = resolve(import.meta.dir, '../src/cli.ts');
 const preload = resolve(import.meta.dir, 'source-preload.ts');
@@ -60,7 +64,7 @@ function sha256(bytes: Uint8Array) {
 }
 
 async function withFile(format: string, bytes: Uint8Array, check: (file: string, directory: string) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'betteroffice-cli-test-'));
+  const directory = scratchDirectory('betteroffice-cli-test-');
   const file = join(directory, `literal [report]~.${format}`);
   try {
     await writeFile(file, bytes);
@@ -76,6 +80,31 @@ function edited(args: string[], summary: string) {
   expect(stdout).toBe('');
   expect(stderr).toBe(`${summary}\n`);
 }
+
+test('plain text keeps a table row on one line and other line breaks', () => {
+  expect(markdownToText('| <br>a_b<br>c | d_e<br> | f_g |\n| --- | --- | --- |\n> | h<br><br>i | j |'))
+    .toBe('a_b c\td_e\tf_g\n\nh i\tj');
+  const nested = '<table>\n<tr><td><p>user_id|user_name|</p><table>\n<tr><td><p>b|c</p></td></tr>\n</table>\n<p>d|e</p></td></tr>\n</table>';
+  expect(markdownToText(nested.replaceAll('|', '<br>'))).toBe(nested.replaceAll('|', ' '));
+  expect(markdownToText('| **$x$b$y$**<br>1$z$ | a_<br>_b |')).toBe('$x$b$y$ 1$z$\ta_ _b');
+  expect(markdownToText('# Title<br>second line\n\n- **Ann**: one<br>two')).toBe('Title\nsecond line\n\nAnn: one\ntwo');
+  expect(markdownToText('<table>\n<tr><td>a<br>b</td></tr>\n</table>\n\n<u>First</u><br>Second'))
+    .toBe('<table>\n<tr><td>a b</td></tr>\n</table>\n\n<u>First</u>\nSecond');
+  expect(markdownToText('| First<br>Second')).toBe('| First\nSecond');
+  expect(markdownToText('# First<br/>Second')).toBe('First\nSecond');
+  expect(markdownToText('First\vSecond')).toBe('First\vSecond');
+});
+
+test('plain text keeps equations as written and shows escaped dollar signs', () => {
+  const equation = String.raw`$x_{1}\text{\_}y_{2}=\{4\}\text{ a*b*c}$`;
+  expect(markdownToText(String.raw`**Pay** \$5 when ${equation} and $$a\ast b\ast c$$`))
+    .toBe(`Pay $5 when ${equation} and ${String.raw`$$a\ast b\ast c$$`}`);
+  expect(markdownToText(String.raw`$5 \* _two_ and $6`)).toBe('$5 * two and $6');
+  expect(markdownToText(String.raw`$first\_name$, US$**5** and A$, $\\alpha$`))
+    .toBe(String.raw`$first_name$, US$5 and A$, $\alpha$`);
+  expect(markdownToText(String.raw`a\\$x_{1}+y_{2}$ \$$x_{1}+y_{2}$`)).toBe(String.raw`a\$x_{1}+y_{2}$ $$x_{1}+y_{2}$`);
+  expect(markdownToText(String.raw`$\text{A<br>B}$`)).toBe(`${String.raw`$\text{A`}\nB}$`);
+});
 
 test('entry import, help and version leave the engine loader untouched', () => {
   const opts = { noAgents: true };
@@ -200,6 +229,91 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
   });
 }, timeout);
 
+test('DOCX decisions on all changes pass over those that went with an earlier one', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const by = 'w:author="Editor" w:date="2026-01-01T10:00:00Z"';
+  const mark = (tag: string, id: number, content = '') => `<w:${tag} w:id="${id}" ${by}>${content}</w:${tag}>`;
+  const text = (value: string, tag = 't') => `<w:r><w:${tag}>${value}</w:${tag}></w:r>`;
+  const row = (content: string, change = '') => `<w:tr><w:trPr>${change}</w:trPr><w:tc><w:tcPr/><w:p>${content}</w:p></w:tc></w:tr>`;
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${row(text('Kept row'))}${row(mark('ins', 61, text('Added to the removed row')), mark('del', 60))}${row(mark('del', 63, text('Cut from the added row', 'delText')) + text('Added row'), mark('ins', 62))}</w:tbl><w:p>${mark('ins', 64, text('Last addition'))}</w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', () => `${table}<w:sectPr>`));
+  await withFile('docx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    expect(new Set(readJson<{ items: Array<{ id: string }> }>(['review', file]).items.map(item => item.id)).size).toBe(5);
+    for (const [command, summary, kept, gone] of [
+      ['accept', 'Accepted 5 tracked changes.', ['Kept row', 'Added row', 'Last addition'], ['removed row', 'Cut from']],
+      ['reject', 'Rejected 5 tracked changes.', ['Kept row'], ['removed row', 'added row', 'Added row', 'Last addition']],
+    ] as const) {
+      const output = join(directory, `${command}.docx`);
+      edited([command, file, '--all', '-o', output], summary);
+      expect(readJson<{ items: unknown[] }>(['review', output]).items).toHaveLength(0);
+      const left = ok(run(['text', output])).stdout;
+      for (const words of kept) expect(left).toContain(words);
+      for (const words of gone) expect(left).not.toContain(words);
+      const unknown = run([command, file, '--id', '99', '-o', join(directory, 'unknown.docx')]);
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain('UNKNOWN_REVISION');
+    }
+    expect((await readdir(directory)).sort()).toEqual(['accept.docx', 'literal [report]~.docx', 'reject.docx']);
+  });
+}, timeout);
+
+test('DOCX decisions on all changes go on with what somebody else wrote in a new root of an equation', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const mark = (id: number, author: string, content = '') => `<w:ins w:id="${id}" w:author="${author}" w:date="2026-01-01T10:00:00Z">${content}</w:ins>`;
+  const letter = (id: number, author: string, value: string) => `<m:r>${mark(id, author, `<m:t>${value}</m:t>`)}</m:r>`;
+  const equation = `<w:p><w:r><w:t>Sum </w:t></w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:rad><m:radPr><m:ctrlPr>${mark(71, 'Ada')}</m:ctrlPr></m:radPr><m:deg/><m:e>${letter(72, 'Ada', 'x')}${letter(73, 'Ben', 'y')}</m:e></m:rad></m:oMath></w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', () => `${equation}<w:sectPr>`));
+  await withFile('docx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    const [{ id }] = readJson<{ items: [{ id: string }] }>(['review', file]).items;
+    const one = join(directory, 'one.docx');
+    edited(['accept', file, '--id', id, '-o', one], 'Accepted 1 tracked change. 1 more is listed now.');
+    expect(readJson<{ items: unknown[] }>(['review', one]).items).toHaveLength(1);
+    for (const [command, summary, left] of [['accept', 'Accepted 2 tracked changes.', true], ['reject', 'Rejected 1 tracked change.', false]] as const) {
+      const output = join(directory, `${command}.docx`);
+      edited([command, file, '--all', '-o', output], summary);
+      expect(readJson<{ items: unknown[] }>(['review', output]).items).toHaveLength(0);
+      const saved = await (await JSZip.loadAsync(await readFile(output))).file('word/document.xml')!.async('string');
+      expect(saved).not.toContain('<w:ins');
+      expect([saved.includes('<m:t>x</m:t>'), saved.includes('<m:t>y</m:t>')]).toEqual([left, left]);
+    }
+  });
+}, timeout);
+
+test('DOCX decisions on all changes fail when one is refused or still open', async () => {
+  const decide = (command: 'accept' | 'reject', settle: (revisionId: string, open: Set<string>) => string[]) => {
+    const open = new Set(['1', '2', '3']);
+    const change = ({ revisionId }: { revisionId: string }) => ({ revisionIds: settle(revisionId, open) });
+    const session = { listRevisions: () => [...open].map(revisionId => ({ revisionId })), acceptChange: change, rejectChange: change };
+    const document = { format: 'docx', session, export: async () => new Uint8Array(1) } as unknown as OfficeDocument;
+    return writeDocument(document, { command, operands: [] } as unknown as DocumentArgs, { all: true } as Values);
+  };
+  const missing = (revisionId: string) => new Error(`tracked change "${revisionId}" was not found`);
+  for (const command of ['accept', 'reject'] as const) {
+    const { summary } = await decide(command, (revisionId, open) => {
+      if (!open.delete(revisionId)) throw missing(revisionId);
+      open.delete('2');
+      return [revisionId];
+    });
+    expect(summary).toBe(`${command === 'accept' ? 'Accepted' : 'Rejected'} 3 tracked changes.`);
+    await expect(decide(command, (revisionId, open) => {
+      if (revisionId === '2') throw missing(revisionId);
+      open.delete(revisionId);
+      return [revisionId];
+    })).rejects.toThrow('tracked change "2" was not found');
+    await expect(decide(command, (revisionId, open) => {
+      open.delete(revisionId);
+      if (revisionId === '2') throw new Error('the engine stopped');
+      return [revisionId];
+    })).rejects.toThrow('the engine stopped');
+    await expect(decide(command, (revisionId, open) => {
+      if (revisionId !== '2') open.delete(revisionId);
+      return [revisionId];
+    })).rejects.toThrow(`1 of 3 tracked changes could not be ${command}ed.`);
+  }
+});
+
 test('XLSX replacement refuses results over the cell edit limit', async () => {
   const tail = 'x'.repeat(16000) + '😀 tail';
   const original = 'cat cat ' + tail;
@@ -231,6 +345,21 @@ test('XLSX text reports the engine truncation and quiet suppresses its warning',
   });
 }, timeout);
 
+test('XLSX plain text keeps the column names of a table on one line', async () => {
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const zip = await JSZip.loadAsync(await implicitFontWorkbook());
+  const sheet = 'xl/worksheets/sheet1.xml';
+  const xml = (await zip.file(sheet)!.async('string')).replace('>Item<', '>Sold&#10;item<');
+  zip.file(sheet, xml.replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rId1"/></tableParts></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml', `<table xmlns="${main}" id="1" name="Orders" displayName="Orders" ref="A1:C4"><tableColumns count="3"><tableColumn id="1" name="Sold&#10;item"/><tableColumn id="2" name="Revenue"/><tableColumn id="3" name="Cost"/></tableColumns></table>`);
+  await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async file => {
+    expect(ok(run(['text', file])).stdout).toContain('columns Sold<br>item, Revenue, Cost');
+    expect(ok(run(['text', file, '--format', 'txt'])).stdout).toContain('columns Sold item, Revenue, Cost');
+  });
+}, timeout);
+
 test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
   await withFile('xlsx', await implicitFontWorkbook(), async (file, directory) => {
     const output = readJson<{ cells: Array<{ a1: string; displayText: string }> }>(['cells', file, 'Sales']);
@@ -245,6 +374,9 @@ test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
     edited(['set', target, 'Sales!A1', 'cat cat', '--in-place'], 'Set Sales!A1.');
     edited(['replace', target, 'cat', 'dog', '--in-place'], 'Replaced text in 1 cell.');
     expect(ok(run(['read', target, 'Sales!A1'])).stdout.trim()).toBe('dog cat');
+    edited(['set', target, 'Sales!A1', '\nSold\nitem', '--in-place'], 'Set Sales!A1.');
+    expect(ok(run(['text', target])).stdout).toContain('| <br>Sold<br>item | Revenue |');
+    expect(ok(run(['text', target, '--format', 'txt'])).stdout).toContain('\tSold item\tRevenue\t');
   });
 }, timeout);
 

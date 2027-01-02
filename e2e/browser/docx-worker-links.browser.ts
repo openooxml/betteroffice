@@ -24,7 +24,7 @@ async function open(page: Page) {
     '<w:p/><w:sectPr><w:headerReference w:type="default" r:id="header"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440" w:header="720"/></w:sectPr></w:body></w:document>');
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'links.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
   const input = page.locator('.paged-editor__input');
   await input.focus();
   await input.press('ControlOrMeta+Home');

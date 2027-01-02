@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use ooxml_opc::SourceContainer;
+use xlsx_model::styles::Theme;
 use xlsx_model::{SheetPicture, Stylesheet, Workbook as WorkbookModel, Xf};
 use xlsx_parse::{
     AlternateContentSources, PackageFacts, PackageFactsEncoder, PackageFactsView, PreservedPackage,
@@ -24,8 +25,16 @@ pub(crate) enum PackageSlot {
         sheet_alternates: Vec<SheetAlternates>,
         unchecked_calculation_origins: HashSet<usize>,
         implicit_default_style: bool,
-        annotations: OnceLock<bool>,
+        answers: Box<PackedAnswers>,
     },
+}
+
+/// What a packed source was asked before.
+#[derive(Default)]
+pub(crate) struct PackedAnswers {
+    annotations: OnceLock<bool>,
+    table_formulas: OnceLock<bool>,
+    structure_locked: OnceLock<bool>,
 }
 
 impl PackageSlot {
@@ -44,7 +53,7 @@ impl PackageSlot {
             sheet_alternates,
             unchecked_calculation_origins: HashSet::new(),
             implicit_default_style: styles.cell_xfs.first() == Some(&Xf::default()),
-            annotations: OnceLock::new(),
+            answers: Box::default(),
         }
     }
 
@@ -109,11 +118,10 @@ impl PackageSlot {
             return true;
         };
         let rels = xlsx_parse::relationship_part_of(path);
-        let rels = rels.trim_start_matches('/');
         let inflate = |keep: &dyn Fn(&str) -> bool| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, keep)
         };
-        let Ok(mut parts) = inflate(&|name| name.trim_start_matches('/') == rels) else {
+        let Ok(mut parts) = inflate(&|name| same_part(name, &rels)) else {
             return true;
         };
         let Some((_, rels_bytes)) = parts.first() else {
@@ -125,12 +133,7 @@ impl PackageSlot {
         if targets.is_empty() {
             return false;
         }
-        match inflate(&|name| {
-            let name = name.trim_start_matches('/');
-            targets
-                .iter()
-                .any(|target| target.trim_start_matches('/') == name)
-        }) {
+        match inflate(&|name| targets.iter().any(|target| same_part(name, target))) {
             Ok(drawings) => parts.extend(drawings),
             Err(_) => return true,
         }
@@ -146,7 +149,7 @@ impl PackageSlot {
             source,
             facts,
             rebuilt,
-            annotations,
+            answers,
             ..
         } = self
         else {
@@ -155,42 +158,97 @@ impl PackageSlot {
         if rebuilt.get().is_some() {
             return true;
         }
-        *annotations.get_or_init(|| {
+        *answers.annotations.get_or_init(|| {
             let facts = PackageFactsView::from_facts(facts);
             let wanted = (0..facts.source_sheet_count())
                 .filter_map(|sheet| facts.source_sheet_part(sheet))
                 .flat_map(|path| [path.to_owned(), xlsx_parse::relationship_part_of(path)])
-                .map(|path| path.trim_start_matches('/').to_owned())
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .collect::<HashSet<_>>();
             let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                wanted.contains(name.trim_start_matches('/'))
+                let name = name.trim_start_matches('/').to_ascii_lowercase();
+                wanted.contains(&name) || name.contains("drawing") && name.ends_with(".xml")
             }) else {
                 return true;
             };
             let holds = |bytes: &[u8], needle: &[u8]| {
                 bytes.windows(needle.len()).any(|window| window == needle)
             };
-            parts.iter().any(|(_, bytes)| {
+            parts.iter().any(|(name, bytes)| {
                 holds(bytes, b"dataValidation")
                     || holds(bytes, b"comments")
                     || holds(bytes, b"threadedComment")
                     || holds(bytes, b"vmlDrawing")
+                    || name.ends_with(".rels") && holds(bytes, b"ctrlProp")
+                    || name.to_ascii_lowercase().contains("drawing")
+                        && xlsx_parse::names_cells(bytes)
             })
         })
     }
 
-    /// The pictures source sheet `sheet` draws. A deferred package inflates only the sheet's
-    /// relationship part, its drawings and theirs.
-    pub(crate) fn source_sheet_pictures(&self, sheet: usize) -> Vec<SheetPicture> {
+    /// Whether a source table may keep a formula with cell addresses, answered once. A deferred
+    /// package is not rebuilt for it: it reads the relationship parts of its sheets and the tables
+    /// they name. Anything it cannot read answers yes, which lets the rebuilt package decide.
+    pub(crate) fn tables_may_name_cells(&self) -> bool {
+        let (source, facts, answers) = match self {
+            Self::Present(package) => return package.table_with_cell_formula().is_some(),
+            Self::Deferred {
+                source,
+                facts,
+                rebuilt,
+                answers,
+                ..
+            } => match rebuilt.get() {
+                Some(Ok(package)) => return package.table_with_cell_formula().is_some(),
+                _ => (source, facts, answers),
+            },
+        };
+        *answers.table_formulas.get_or_init(|| {
+            let facts = PackageFactsView::from_facts(facts);
+            let inflate = |names: &[String]| {
+                ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                    names.iter().any(|wanted| same_part(name, wanted))
+                })
+                .ok()
+            };
+            let sheets = (0..facts.source_sheet_count())
+                .filter_map(|sheet| facts.source_sheet_part(sheet))
+                .map(|path| (path, xlsx_parse::relationship_part_of(path)))
+                .collect::<Vec<_>>();
+            let wanted = sheets.iter().map(|(_, rels)| rels.clone());
+            let Some(rels) = inflate(&wanted.collect::<Vec<_>>()) else {
+                return true;
+            };
+            let mut tables = Vec::new();
+            for (name, bytes) in &rels {
+                for (path, _) in sheets.iter().filter(|(_, rels)| same_part(name, rels)) {
+                    let Some(targets) = xlsx_parse::sheet_table_targets(bytes, path) else {
+                        return true;
+                    };
+                    tables.extend(targets);
+                }
+            }
+            !tables.is_empty()
+                && inflate(&tables).is_none_or(|parts| {
+                    parts
+                        .iter()
+                        .any(|(_, part)| xlsx_parse::table_names_cells(part))
+                })
+        })
+    }
+
+    /// The pictures and other drawn objects of source sheet `sheet`, those in its cells first. A
+    /// deferred package inflates only the parts they are read from.
+    pub(crate) fn source_sheet_pictures(&self, sheet: usize, theme: &Theme) -> Vec<SheetPicture> {
         let (source, facts) = match self {
-            Self::Present(package) => return package.source_sheet_pictures(sheet),
+            Self::Present(package) => return package.source_sheet_pictures(sheet, theme),
             Self::Deferred {
                 source,
                 facts,
                 rebuilt,
                 ..
             } => match rebuilt.get() {
-                Some(Ok(package)) => return package.source_sheet_pictures(sheet),
+                Some(Ok(package)) => return package.source_sheet_pictures(sheet, theme),
                 _ => (source, facts),
             },
         };
@@ -199,35 +257,120 @@ impl PackageSlot {
         };
         let inflate = |names: &[String]| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                let name = name.trim_start_matches('/');
-                names
-                    .iter()
-                    .any(|wanted| wanted.trim_start_matches('/') == name)
+                names.iter().any(|wanted| same_part(name, wanted))
             })
             .unwrap_or_default()
         };
-        let mut parts = inflate(&[xlsx_parse::relationship_part_of(path)]);
-        let Some(drawings) = parts
-            .first()
-            .and_then(|(_, rels)| xlsx_parse::sheet_drawing_targets(rels, path))
-            .filter(|drawings| !drawings.is_empty())
-        else {
-            return Vec::new();
+        let sheet_rels = xlsx_parse::relationship_part_of(path);
+        let mut wanted = xlsx_parse::CELL_PICTURE_PARTS.map(str::to_owned).to_vec();
+        wanted.push(sheet_rels.clone());
+        let mut parts = inflate(&wanted);
+
+        let mut pictures = if xlsx_parse::cell_picture_media(&parts).is_empty() {
+            Vec::new()
+        } else {
+            parts.extend(inflate(&[path.to_owned()]));
+            let media = xlsx_parse::sheet_cell_media(&parts, path);
+            if !media.is_empty() {
+                parts.extend(inflate(&media));
+            }
+            xlsx_parse::sheet_cell_pictures(&parts, path)
         };
-        let drawing_rels = drawings
+
+        let Some(rels) = parts
             .iter()
-            .map(|drawing| xlsx_parse::relationship_part_of(drawing));
-        parts.extend(inflate(
-            &drawings
-                .iter()
-                .cloned()
-                .chain(drawing_rels)
-                .collect::<Vec<_>>(),
-        ));
-        xlsx_parse::sheet_pictures(&parts, path)
+            .find(|(name, _)| same_part(name, &sheet_rels))
+            .map(|(_, rels)| rels)
+        else {
+            return pictures;
+        };
+        let Some(drawings) =
+            xlsx_parse::sheet_drawing_targets(rels, path).filter(|drawings| !drawings.is_empty())
+        else {
+            return pictures;
+        };
+        let mut wanted = xlsx_parse::picture_source_parts(rels, path);
+        for drawing in &drawings {
+            wanted.push(drawing.clone());
+            wanted.push(xlsx_parse::relationship_part_of(drawing));
+        }
+        parts.extend(inflate(&wanted));
+        let charts: Vec<String> = drawings
+            .iter()
+            .flat_map(|drawing| {
+                let rels = xlsx_parse::relationship_part_of(drawing);
+                parts
+                    .iter()
+                    .find(|(name, _)| same_part(name, &rels))
+                    .map(|(_, rels)| xlsx_parse::picture_source_parts(rels, drawing))
+                    .unwrap_or_default()
+            })
+            .collect();
+        if !charts.is_empty() {
+            parts.extend(inflate(&charts));
+        }
+        pictures.extend(xlsx_parse::sheet_pictures(&parts, path, theme));
+        pictures
+    }
+
+    /// Whether the whole file has been read.
+    pub(crate) fn is_parsed(&self) -> bool {
+        match self {
+            Self::Present(_) => true,
+            Self::Deferred { rebuilt, .. } => rebuilt.get().is_some(),
+        }
+    }
+
+    /// Whether the pictures on source sheet `sheet` can be edited. A deferred package answers from
+    /// the links between its parts; the edit itself reads the whole file and can still refuse.
+    pub(crate) fn edits_drawing(&self, sheet: usize) -> bool {
+        let edits = |package: &PreservedPackage| {
+            PreservedPackage::picture_drawing(Some(package), Some(sheet), &Default::default(), true)
+                .is_ok()
+        };
+        let (source, facts) = match self {
+            Self::Present(package) => return edits(package),
+            Self::Deferred {
+                source,
+                facts,
+                rebuilt,
+                ..
+            } => match rebuilt.get() {
+                Some(package) => return package.as_ref().is_ok_and(edits),
+                None => (source, PackageFactsView::from_facts(facts)),
+            },
+        };
+        let sheets = (0..facts.source_sheet_count()).filter_map(|at| facts.source_sheet_part(at));
+        let links: Vec<(&str, String)> = sheets
+            .map(|path| (path, xlsx_parse::relationship_part_of(path)))
+            .collect();
+        let rels = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+            links.iter().any(|(_, rels)| same_part(name, rels))
+        })
+        .unwrap_or_default();
+        let drawings = |path: &str, link: &str| {
+            let (_, rels) = rels.iter().find(|(name, _)| same_part(name, link))?;
+            xlsx_parse::sheet_drawing_targets(rels, path)
+        };
+        let Some(own) = facts.source_sheet_part(sheet) else {
+            return false;
+        };
+        let (mut held, mut others) = (Vec::new(), Vec::new());
+        for (path, link) in &links {
+            let found = drawings(path, link).unwrap_or_default();
+            if *path == own { &mut held } else { &mut others }.extend(found);
+        }
+        held.len() < 2 && !held.iter().any(|drawing| others.contains(drawing))
     }
 
     /// The bytes of source part `path`.
+    /// The names the file gives its source sheets.
+    pub(crate) fn source_sheet_names(&self) -> Vec<String> {
+        self.part_bytes("xl/workbook.xml")
+            .map(|bytes| xlsx_parse::source_sheet_names(&bytes))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn part_bytes(&self, path: &str) -> Option<Vec<u8>> {
         match self {
             Self::Present(package) => package.part_bytes(path).map(<[u8]>::to_vec),
@@ -235,15 +378,12 @@ impl PackageSlot {
                 source, rebuilt, ..
             } => match rebuilt.get() {
                 Some(Ok(package)) => package.part_bytes(path).map(<[u8]>::to_vec),
-                _ => {
-                    let path = path.trim_start_matches('/');
-                    ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                        name.trim_start_matches('/') == path
-                    })
-                    .ok()?
-                    .pop()
-                    .map(|(_, bytes)| bytes)
-                }
+                _ => ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                    same_part(name, path)
+                })
+                .ok()?
+                .pop()
+                .map(|(_, bytes)| bytes),
             },
         }
     }
@@ -275,6 +415,27 @@ impl PackageSlot {
             xlsx_parse::validate_defined_name_edits_from_workbook_xml(workbook, &source, origins)?;
         }
         Ok(())
+    }
+
+    /// Whether the workbook locks its structure. A packed file is not unpacked for the answer.
+    pub(crate) fn structure_is_locked(&self) -> Result<bool> {
+        let known = match self {
+            Self::Present(package) => return Ok(package.structure_is_locked()),
+            Self::Deferred { answers, .. } => &answers.structure_locked,
+        };
+        if let Some(locked) = known.get() {
+            return Ok(*locked);
+        }
+        let locked = if let Some(package) = self.materialized() {
+            package.structure_is_locked()
+        } else {
+            let path = "xl/workbook.xml";
+            let source = self
+                .part_bytes(path)
+                .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.into()))?;
+            xlsx_parse::workbook_xml_locks_structure(&source)
+        };
+        Ok(*known.get_or_init(|| locked))
     }
 
     pub(crate) fn sheet_may_have_alternate_content(&self, sheet: usize) -> bool {
@@ -403,6 +564,12 @@ impl PackageSlot {
     }
 }
 
+/// Whether two names are one package part: ASCII case does not tell parts apart.
+pub(crate) fn same_part(left: &str, right: &str) -> bool {
+    left.trim_start_matches('/')
+        .eq_ignore_ascii_case(right.trim_start_matches('/'))
+}
+
 fn load_sheet_alternates(
     source: &SourceContainer,
     sheet: usize,
@@ -410,31 +577,30 @@ fn load_sheet_alternates(
     implicit_default_style: bool,
 ) -> std::result::Result<Option<Box<AlternateContentSources>>, xlsx_parse::ParseError> {
     let path = path.trim_start_matches('/');
-    let mut worksheet = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-        name.trim_start_matches('/') == path
-    })
-    .map_err(xlsx_parse::ParseError::Malformed)?
-    .pop();
+    let mut worksheet =
+        ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| same_part(name, path))
+            .map_err(xlsx_parse::ParseError::Malformed)?
+            .pop();
     let (_, bytes) = worksheet
         .as_ref()
         .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.to_owned()))?;
     if !xlsx_parse::worksheet_has_alternate_content(bytes)? {
         return Ok(None);
     }
-    let mut loaded = HashSet::from([path.to_owned()]);
+    let mut loaded = HashSet::from([path.to_ascii_lowercase()]);
     let mut remaining = ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES - bytes.len() as u64;
     let sources =
         AlternateContentSources::from_source(&[(sheet, path)], implicit_default_style, |paths| {
             let paths = paths
                 .into_iter()
-                .map(|path| path.trim_start_matches('/').to_owned())
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .filter(|path| loaded.insert(path.clone()))
                 .collect::<HashSet<_>>();
             let mut parts = if paths.is_empty() {
                 Vec::new()
             } else {
                 ooxml_opc::unzip_parts_where(source.as_bytes(), remaining, |name| {
-                    paths.contains(name.trim_start_matches('/'))
+                    paths.contains(&name.trim_start_matches('/').to_ascii_lowercase())
                 })
                 .map_err(xlsx_parse::ParseError::Malformed)?
             };
@@ -653,7 +819,14 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
                     r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="952500" cy="952500"/>
                     <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3" name="Picture"/><xdr:cNvPicPr/>
                     </xdr:nvPicPr><xdr:blipFill><a:blip r:embed="image"/></xdr:blipFill>
-                    <xdr:spPr/></xdr:pic><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#,
+                    <xdr:spPr/></xdr:pic><xdr:clientData/></xdr:absoluteAnchor>
+                    <xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff>
+                    <xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                    <xdr:ext cx="190500" cy="95250"/>
+                    <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="4" name="Logo" descr="Our logo"/>
+                    <xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="image"/>
+                    </xdr:blipFill><xdr:spPr><a:xfrm rot="5400000"/></xdr:spPr></xdr:pic>
+                    <xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#,
                 ),
                 "xl/drawings/_rels/drawing1.xml.rels" => (
                     "</Relationships>",
@@ -683,6 +856,11 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
             command,
             xlsx_render::DrawCmd::Image { asset_id, .. } if &**asset_id == "xl/media/image1.png"
         )));
+        let regions: Vec<_> = deferred.pictures.iter().collect();
+        let can: Vec<_> = regions.iter().map(|r| (r.movable, r.resizable)).collect();
+        assert_eq!(can, [(false, false), (true, true)]);
+        assert_eq!(regions[1].label, "Our logo");
+        assert!(regions[0].order < regions[1].order);
         assert_eq!(deferred, present.display_list(&viewport).unwrap());
         assert_eq!(
             workbook.media_bytes("xl/media/image1.png").unwrap(),
@@ -1025,5 +1203,132 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
             .unwrap();
         assert!(drawing.contains("<xdr:row>6</xdr:row>"), "{drawing}");
         assert!(drawing.contains("<xdr:row>8</xdr:row>"), "{drawing}");
+    }
+
+    /// `Data` with the table `Amounts`, whose part `xl/{part}` keeps the formula `kept`, and
+    /// `Other` with the formula `read`.
+    fn table_source(part: &str, kept: &str, read: &str) -> Vec<u8> {
+        let mut data = Sheet::new("Data");
+        let cells = [
+            CellValue::Text {
+                value: "Amt".to_owned(),
+            },
+            CellValue::Number { value: 1.0 },
+            CellValue::Number { value: 2.0 },
+        ];
+        for (row, value) in cells.into_iter().enumerate() {
+            data.set_cell(
+                CellRef::new(row as u32, 0),
+                Cell {
+                    value,
+                    formula: None,
+                    style: None,
+                },
+            );
+        }
+        let mut other = Sheet::new("Other");
+        other.set_cell(
+            CellRef::new(0, 0),
+            Cell {
+                value: CellValue::Number { value: 3.0 },
+                formula: Some(read.to_owned()),
+                style: None,
+            },
+        );
+        let model = WorkbookModel {
+            sheets: vec![data, other],
+            ..Default::default()
+        };
+        let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        parts.push((
+            "xl/worksheets/_rels/sheet1.xml.rels".to_owned(),
+            format!(
+                r#"<Relationships
+                xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="table" Target="../{part}"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"/>
+                </Relationships>"#
+            )
+            .into_bytes(),
+        ));
+        parts.push((
+            format!("xl/{part}"),
+            format!(
+                r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1"
+                name="Amounts" displayName="Amounts" ref="A1:A3"><tableColumns count="1">
+                <tableColumn id="1" name="Amt"><calculatedColumnFormula>{kept}</calculatedColumnFormula>
+                </tableColumn></tableColumns></table>"#
+            )
+            .into_bytes(),
+        ));
+        ooxml_opc::rezip_parts(&parts).unwrap()
+    }
+
+    #[test]
+    fn a_deferred_package_keeps_the_sheets_of_a_locked_structure_without_a_rebuild() {
+        let free = source(false, false);
+        let mut parts = ooxml_opc::unzip_parts(&free).unwrap();
+        let (_, xml) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/workbook.xml")
+            .unwrap();
+        *xml = String::from_utf8(std::mem::take(xml))
+            .unwrap()
+            .replace(
+                "<sheets>",
+                r#"<workbookProtection lockStructure="1"/><sheets>"#,
+            )
+            .into_bytes();
+        let locked = ooxml_opc::rezip_parts(&parts).unwrap();
+        for (path, bytes) in &mut parts {
+            *path = path.replace("workbook.xml", "workbook2.xml");
+            if matches!(path.as_str(), "[Content_Types].xml" | "_rels/.rels") {
+                let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+                assert!(text.contains("xl/workbook.xml"));
+                *bytes = text
+                    .replace("xl/workbook.xml", "xl/workbook2.xml")
+                    .into_bytes();
+            }
+        }
+        let locked_elsewhere = ooxml_opc::rezip_parts(&parts).unwrap();
+        for (bytes, refused) in [(free, false), (locked, true), (locked_elsewhere, true)] {
+            let mut workbook = Workbook::open(&bytes).unwrap();
+            workbook.defer_source_package_for_test().unwrap();
+            let rename = Op::RenameSheet {
+                sheet: SheetId(1),
+                name: "Renamed".into(),
+            };
+            let edit = workbook.apply_ops(vec![rename], CalculationOptions::default());
+            assert_eq!(edit.is_err(), refused);
+            if refused {
+                assert!(workbook.source_package_is_unmaterialized_for_test());
+            }
+        }
+    }
+
+    #[test]
+    fn a_deferred_package_is_rebuilt_only_to_refuse_a_table_formula_that_names_cells() {
+        for part in ["tables/table1.xml", "amounts.xml"] {
+            for (kept, read, refused) in [
+                ("Amounts[[#This Row],[Amt]]*2", "SUM(Amounts[Amt])", false),
+                ("A2*$D$20", "SUM(Data!A2:A3)", false),
+                ("A2*$D$20", "SUM(Amounts[Amt])", true),
+            ] {
+                let mut workbook = Workbook::open(&table_source(part, kept, read)).unwrap();
+                workbook.defer_source_package_for_test().unwrap();
+                let insert = Op::InsertRows {
+                    sheet: SheetId(0),
+                    at: 0,
+                    count: 1,
+                };
+                let edit = workbook.apply_ops(vec![insert], CalculationOptions::default());
+                assert_eq!(edit.is_err(), refused, "{part} {kept} {read}");
+                assert_eq!(
+                    workbook.source_package_is_unmaterialized_for_test(),
+                    !refused,
+                    "{part} {kept} {read}"
+                );
+            }
+        }
     }
 }

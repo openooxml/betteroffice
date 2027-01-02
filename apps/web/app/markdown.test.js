@@ -76,6 +76,13 @@ describe("homepage markdown", () => {
     expect(EDITORS.find((editor) => editor.format === "vsdx").demo).toBe(false);
   });
 
+  test("links the site of each format", () => {
+    for (const format of ["docx", "xlsx", "pptx"]) {
+      expect(markdown).toContain(`[${format}-editor.ai](https://${format}-editor.ai)`);
+    }
+    expect(markdown).not.toContain("vsdx-editor.ai");
+  });
+
   test("describes every package in one short sentence", () => {
     const long = PACKAGES.filter(
       (pkg) => pkg.desc.split(/\s+/).length > 25 || pkg.desc.split(/\.\s/).length > 1,

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use yrs::Any;
 
+use crate::bridge::{any_bool, any_number};
 use crate::geometry::{GeometryPositionOutline, GeometryRead};
 use crate::{EditingDoc, SegmentContent};
 
@@ -18,6 +19,8 @@ pub(crate) struct ResidentLoc {
 pub(crate) struct ResidentRequest {
     pub ranges: Vec<[u64; 2]>,
     pub selection: Option<[ResidentLoc; 2]>,
+    #[serde(rename = "positionUnits")]
+    pub position_units: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -61,7 +64,11 @@ pub(crate) struct ResidentCell {
     pub story: String,
     pub para_id: String,
     pub row: usize,
+    /// Counted from the first cell of a row, also where the row skips columns.
     pub column: usize,
+    /// The column of the table's grid, in a table with a row that skips columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_column: Option<usize>,
     pub rowspan: usize,
     pub colspan: usize,
     pub from: u64,
@@ -76,6 +83,12 @@ pub(crate) struct ResidentTable {
     pub from: u64,
     pub to: u64,
     pub at: ResidentLoc,
+    /// Its columns run from right to left.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub right_to_left: bool,
+    /// Its right side keeps its place, so another width moves the left one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grows_left: bool,
     pub cells: Vec<ResidentCell>,
 }
 
@@ -121,11 +134,69 @@ pub(crate) struct ResidentGeometryIndex {
 }
 
 fn span(value: Option<&Any>) -> usize {
-    match value {
-        Some(Any::Number(value)) if value.is_finite() && *value >= 1.0 && value.fract() == 0.0 => {
-            *value as usize
+    value
+        .and_then(any_number)
+        .filter(|value| value.is_finite() && *value >= 1.0 && value.fract() == 0.0)
+        .map_or(1, |value| value as usize)
+}
+
+/// The grid columns `row` skips before its first cell, as its layout does.
+fn skipped_columns(row: &Any) -> usize {
+    let properties = map(map(Some(row)).and_then(|row| row.get("trPr")));
+    let source = map(properties.and_then(|value| value.get("_originalFormatting")));
+    source
+        .and_then(|value| value.get("gridBefore"))
+        .and_then(any_number)
+        .filter(|count| *count >= 0.0)
+        .map_or(0, |count| count.min(16_384.0) as usize)
+}
+
+/// Whether the layout places the columns of a table with these properties from right to left.
+fn right_to_left(properties: Option<&HashMap<String, Any>>) -> bool {
+    properties
+        .and_then(|properties| properties.get("bidi"))
+        .and_then(any_bool)
+        == Some(true)
+}
+
+/// Whether the layout sets a table with these properties against the right side of the text.
+fn grows_left(properties: Option<&HashMap<String, Any>>) -> bool {
+    let floating = map(properties.and_then(|properties| properties.get("floating")));
+    let placed = |key: &str| {
+        floating
+            .and_then(|floating| floating.get(key))
+            .filter(|value| !matches!(value, Any::Null))
+    };
+    let side = placed("tblpXSpec")
+        .or_else(|| properties.and_then(|properties| properties.get("justification")));
+    placed("tblpX").is_none() && matches!(side, Some(Any::String(side)) if side.as_ref() == "right")
+}
+
+/// Places the cells of a table row by row beside the merged cells that reach down to them.
+#[derive(Default)]
+struct CellColumns {
+    occupied: HashMap<usize, HashSet<usize>>,
+    next: usize,
+}
+
+impl CellColumns {
+    fn place(&mut self, row: usize, rowspan: usize, colspan: usize) -> usize {
+        while self
+            .occupied
+            .get(&row)
+            .is_some_and(|used| used.contains(&self.next))
+        {
+            self.next += 1;
         }
-        _ => 1,
+        let column = self.next;
+        for row in row..row + rowspan {
+            self.occupied
+                .entry(row)
+                .or_default()
+                .extend(column..column + colspan);
+        }
+        self.next += colspan;
+        column
     }
 }
 
@@ -262,13 +333,10 @@ impl ResidentGeometryIndex {
                         continue;
                     };
                     if kind == "table" {
-                        let Some(paragraph) = paragraph else {
-                            break;
-                        };
                         let id = tables.len();
                         let start = cursor;
                         let mut size = 0;
-                        let mut occupied: HashMap<usize, HashSet<usize>> = HashMap::new();
+                        let mut columns = CellColumns::default();
                         let mut cells = Vec::new();
                         let complete = ["tblPr", "grid", "rows"]
                             .iter()
@@ -278,20 +346,21 @@ impl ResidentGeometryIndex {
                         } else {
                             &[]
                         };
+                        let mut grid = rows
+                            .iter()
+                            .any(|row| skipped_columns(row) > 0)
+                            .then(CellColumns::default);
                         for (row, data) in rows.iter().enumerate() {
                             let mut row_size = 0;
-                            let mut column = 0;
+                            columns.next = 0;
+                            if let Some(grid) = &mut grid {
+                                grid.next = skipped_columns(data);
+                            }
                             for (cell_index, data) in
                                 array(map(Some(data)).and_then(|row| row.get("cells")))
                                     .iter()
                                     .enumerate()
                             {
-                                while occupied
-                                    .get(&row)
-                                    .is_some_and(|used| used.contains(&column))
-                                {
-                                    column += 1;
-                                }
                                 let data = map(Some(data));
                                 let properties = map(data.and_then(|cell| cell.get("tcPr")));
                                 let rowspan =
@@ -313,41 +382,57 @@ impl ResidentGeometryIndex {
                                     story: cell_story,
                                     para_id,
                                     row,
-                                    column,
+                                    column: columns.place(row, rowspan, colspan),
+                                    grid_column: grid
+                                        .as_mut()
+                                        .map(|grid| grid.place(row, rowspan, colspan)),
                                     rowspan,
                                     colspan,
                                     from: cell_from,
                                     to: cell_to,
                                 };
-                                records.push((
-                                    cell_from,
-                                    cell_to,
-                                    Item::Cell(id, cell.clone()),
-                                    Vec::new(),
-                                ));
                                 cells.push(cell);
-                                for row in row..row + rowspan {
-                                    occupied
-                                        .entry(row)
-                                        .or_default()
-                                        .extend(column..column + colspan);
-                                }
-                                column += colspan;
                                 row_size += content_size + 2;
                             }
                             size += row_size + 2;
                         }
                         let end = start + size + 2;
+                        // Behind the last table of a control, a header or a note no paragraph has to
+                        // stand: such a table is known by the start of its first cell with text.
+                        let at = paragraph
+                            .map(|paragraph| ResidentLoc {
+                                story: story.clone(),
+                                para_id: paragraph.para_id.clone(),
+                                offset: leading,
+                            })
+                            .or_else(|| {
+                                cells.iter().find_map(|cell| {
+                                    let first = outline.get(&cell.story)?.paragraphs.first()?;
+                                    Some(ResidentLoc {
+                                        story: cell.story.clone(),
+                                        para_id: first.para_id.clone(),
+                                        offset: 0,
+                                    })
+                                })
+                            });
+                        // Without text in a cell of its own nothing names the table, but it takes its room.
+                        let Some(at) = at else {
+                            cursor = end;
+                            leading += 1;
+                            table_index += 1;
+                            continue;
+                        };
+                        records.extend(cells.iter().map(|cell: &ResidentCell| {
+                            (cell.from, cell.to, Item::Cell(id, cell.clone()), Vec::new())
+                        }));
                         tables.push(ResidentTable {
                             story: story.clone(),
                             table_index,
                             from: start,
                             to: end,
-                            at: ResidentLoc {
-                                story: story.clone(),
-                                para_id: paragraph.para_id.clone(),
-                                offset: leading,
-                            },
+                            at,
+                            right_to_left: right_to_left(map(payload.get("tblPr"))),
+                            grows_left: grows_left(map(payload.get("tblPr"))),
                             cells,
                         });
                         records.push((start, end, Item::Table(id), Vec::new()));
@@ -642,6 +727,8 @@ impl ResidentGeometryIndex {
                     from: self.position(source.from),
                     to: self.position(source.to),
                     at: table.at.clone(),
+                    right_to_left: table.right_to_left,
+                    grows_left: table.grows_left,
                     cells,
                 }
             })
@@ -825,6 +912,7 @@ mod tests {
             ] {
                 let request = ResidentRequest {
                     ranges,
+                    position_units: None,
                     selection: Some([
                         ResidentLoc {
                             story: story.into(),
@@ -1054,6 +1142,7 @@ mod tests {
         ResidentRequest {
             ranges: vec![[0, 10_000]],
             selection,
+            position_units: None,
         }
     }
 
@@ -1131,6 +1220,138 @@ mod tests {
                 serde_json::to_value(doc.resident_geometry("body", &whole(None)).unwrap()).unwrap();
             assert_eq!(resident_positions(&value), layout);
             assert_eq!(value["tables"][0]["cells"][0]["paraId"], "00000008");
+        }
+    }
+
+    #[test]
+    fn a_table_with_no_paragraph_behind_it_is_known_by_its_first_cell_with_text() {
+        let table = |id: &str, held: &str| {
+            let cell = |content: &str| format!("<w:tc><w:tcPr/>{content}</w:tc>");
+            let text = format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>Cell</w:t></w:r></w:p>"#);
+            format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+                cell(&block_control(7, &INSIDE.replace("00000008", held))),
+                cell(&text)
+            )
+        };
+        let tail = r#"<w:p w14:paraId="00000009"><w:r><w:t>Tail</w:t></w:r></w:p>"#;
+        let places = |content: &str| {
+            let doc = EditingDoc::new(88004);
+            crate::seed_from_docx(&doc, &package(content)).unwrap();
+            let value =
+                serde_json::to_value(doc.resident_geometry("body", &whole(None)).unwrap()).unwrap();
+            let (ours, laid) = (resident_positions(&value), layout_positions(&doc));
+            assert_eq!((&ours.0, &ours.1), (&laid.0, &laid.1));
+            // `layout_positions` finds a control by the paragraphs right in it, not one of tables only.
+            assert!(ours.2.is_superset(&laid.2));
+            let mut tables: Vec<_> = value["tables"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|table| {
+                    let held = |from: u64, to: u64| {
+                        table["from"].as_u64().unwrap() < from && to < table["to"].as_u64().unwrap()
+                    };
+                    for cell in table["cells"].as_array().unwrap() {
+                        assert!(held(
+                            cell["from"].as_u64().unwrap(),
+                            cell["to"].as_u64().unwrap()
+                        ));
+                        let mut inside = ours
+                            .0
+                            .iter()
+                            .filter(|paragraph| cell["story"] == paragraph.0);
+                        assert!(inside.all(|paragraph| held(paragraph.2, paragraph.3)));
+                    }
+                    let known = table["at"]["story"] == table["cells"][1]["story"];
+                    (
+                        table["from"].as_u64().unwrap(),
+                        known,
+                        table["at"]["paraId"].as_str().unwrap().to_owned(),
+                        table["at"]["offset"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            tables.sort();
+            tables
+                .into_iter()
+                .map(|(_, known, para_id, offset)| (known, para_id, offset))
+                .collect::<Vec<_>>()
+        };
+        let (one, two) = (table("00000001", "00000003"), table("00000002", "00000004"));
+        assert_eq!(
+            places(&format!(
+                "{}{tail}",
+                block_control(1, &format!("{one}{two}"))
+            )),
+            [(true, "00000001".into(), 0), (true, "00000002".into(), 0)]
+        );
+        // No cell of this one has text of its own: it has no place and is left out, and what follows keeps its own.
+        let mute = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr></w:tbl>"#,
+            block_control(8, &INSIDE.replace("00000008", "00000005"))
+        );
+        for (content, known) in [
+            (mute.clone(), vec![]),
+            (format!("{mute}{one}"), vec![(true, "00000001".into(), 0)]),
+            (format!("{one}{mute}"), vec![(true, "00000001".into(), 0)]),
+        ] {
+            assert_eq!(
+                places(&format!("{}{tail}", block_control(1, &content))),
+                known
+            );
+        }
+        assert_eq!(
+            places(&format!("{one}{two}{tail}")),
+            [(false, "00000009".into(), 0), (false, "00000009".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn whole_numbers_of_a_pasted_table_count_like_the_ones_of_a_file() {
+        for (json, skipped) in [("1", 1), ("1.0", 1), ("0", 0), ("-1", 0), ("\"1\"", 1)] {
+            let row = format!(r#"{{"trPr":{{"_originalFormatting":{{"gridBefore":{json}}}}}}}"#);
+            assert_eq!(
+                skipped_columns(&Any::from_json(&row).unwrap()),
+                skipped,
+                "{json}"
+            );
+        }
+        for (json, spanned) in [("3", 3), ("3.0", 3), ("0", 1), ("1.5", 1), ("null", 1)] {
+            assert_eq!(
+                span(Some(&Any::from_json(json).unwrap())),
+                spanned,
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_says_which_way_its_columns_run_and_which_side_moves() {
+        for (json, bidi, left) in [
+            (r#"{"justification":"right","bidi":true}"#, true, true),
+            (r#"{"justification":"left","bidi":true}"#, true, false),
+            (r#"{"justification":"center","bidi":false}"#, false, false),
+            (
+                r#"{"justification":"right","floating":{"tblpX":720}}"#,
+                false,
+                false,
+            ),
+            (r#"{"floating":{"tblpXSpec":"right"}}"#, false, true),
+            (
+                r#"{"justification":"right","floating":{"tblpXSpec":"left"}}"#,
+                false,
+                false,
+            ),
+            (r#"{"justification":"right","floating":{}}"#, false, true),
+            ("{}", false, false),
+        ] {
+            let json = Any::from_json(json).unwrap();
+            let properties = map(Some(&json));
+            assert_eq!(
+                (right_to_left(properties), grows_left(properties)),
+                (bidi, left)
+            );
         }
     }
 

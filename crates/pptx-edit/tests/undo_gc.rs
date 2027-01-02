@@ -95,6 +95,7 @@ fn draft(text: &str) -> ShapeDraft {
         },
         text: text.to_owned(),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: None,
     }

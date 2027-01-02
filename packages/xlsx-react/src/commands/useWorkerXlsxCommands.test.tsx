@@ -10,6 +10,7 @@ import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { selectionHidden } from '../selectionData';
 import { createXlsxCommandController } from './createXlsxCommandStore';
 import { DEFAULT_FONT_FAMILIES, type XlsxCommandEnvironment } from './evaluate';
+import { SessionFailure } from '../../../../shared/office-session';
 import type { WorkbookFormatTokenResult } from '../../../xlsx/src/session/commandProtocol';
 import type { InputDraft } from './inputCoordinator';
 import { PLAIN_FORMATTING } from './testing';
@@ -138,7 +139,7 @@ function harness(ready = true, attach = true) {
     readCells: mock((_request: unknown) => ({ ok: true, sheets: [{ editable: true }] })),
     patchRangeStyle: rawMutation, setNumberFormat: rawMutation, applyOps: rawMutation,
     undo: rawMutation, redo: rawMutation, acceptProposal: rawMutation, rejectProposal: rawMutation,
-    editCell: rawMutation, save: rawMutation,
+    editCell: rawMutation, save: rawMutation, version: mock(() => 'v0'),
   };
   const flush = mock(async () => { log.push('flush'); });
   const edits = {
@@ -824,6 +825,44 @@ describe('worker XLSX commands', () => {
     edits.patchRangeStyle.mockImplementation(() => { throw failure; });
     expect(await store.execute('bold', null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
     expect(errors).toEqual([failure]);
+  });
+
+  test.each([
+    ['undo', 'a failed session', () => new WorkbookEditPeerFailedError(new Error('Replay stopped')), false],
+    ['redo', 'a crash', () => new SessionFailure('crash', 'Worker stopped'), false],
+    ['undo', 'a step that did change the workbook', () => new Error('something went wrong half way'), true],
+    ['undo', 'a trap of the engine', () => new WebAssembly.RuntimeError('unreachable'), false],
+    ['redo', 'a trap of the engine', () => new WebAssembly.RuntimeError('unreachable'), false],
+  ] as const)('an %s that meets %s is a failure, not declined', async (id, _what, failure, changed) => {
+    const { store, edits, peer, errors } = harness();
+    const error = failure();
+    edits[id].mockImplementation(() => {
+      if (changed) peer.version.mockImplementation(() => 'v1');
+      throw error;
+    });
+    expect(await store.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(errors).toEqual([error]);
+  });
+
+  test.each([
+    ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'commands.reasons.editUnsupportedTable'],
+    ['undo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'commands.reasons.editUnsupported'],
+    ['undo', 'row insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['redo', 'column insertion would discard content at the sheet boundary', 'commands.reasons.editUnsupported'],
+    ['undo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
+    ['redo', 'something the engine says for the first time', 'commands.reasons.editUnsupported'],
+  ] as const)('a refused %s declines the step and keeps the session: %s', async (id, reason, message) => {
+    const { store, edits, bridge, errors } = harness();
+    bridge.refuse = mock((_reason: { message: string }) => {});
+    edits[id].mockImplementation(() => {
+      throw new Error(reason);
+    });
+    expect(await store.execute(id, null)).toEqual({ ok: false, failure: { code: 'edit-unsupported', message } });
+    expect(bridge.refuse).toHaveBeenCalledWith({ message });
+    expect(bridge.apply).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
   });
 
   test('retains unapplied commands when preview fails before facade mutation', async () => {

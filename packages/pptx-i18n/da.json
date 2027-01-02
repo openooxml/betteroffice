@@ -6,6 +6,9 @@
     "failed": "Redigering er ikke tilgængelig. Download den gendannede præsentation.",
     "disabled": "Denne funktion er ikke tilgængelig i denne redigeringstilstand.",
     "recovery": "Download gendannet præsentation",
+    "recoveryFailed": "Den gendannede præsentation kunne ikke downloades. Prøv igen.",
+    "recoveryIncomplete": "Dine seneste ændringer mangler muligvis.",
+    "recoveryOlder": "De seneste ændringer kunne ikke gendannes. Du kan downloade præsentationen, som den var kl. {time}.",
     "image": "Forbereder billede"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} valgt",
     "editingText": "Redigerer {name}"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "appLabel": "Editor til præsentationsdias",
     "opening": "Åbner præsentation…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "Redigering er ikke tilgængelig. Download den gendannede præsentation for at beholde dine ændringer.",
     "loadError": "Editoren kunne ikke indlæses",
     "loadErrorDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "browserTooOld": "Denne browser er for gammel til editoren.",
+    "failedToSave": "Præsentationen kunne ikke gemmes. Dine ændringer er her stadig.",
     "reloadPage": "Genindlæs siden",
     "showDetails": "Vis detaljer",
     "placeholders": {
@@ -185,6 +196,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout ændret",
     "backgroundChanged": "Baggrund ændret",
+    "slideHidden": "Dias skjult",
+    "slideShown": "Dias vist",
+    "transitionChanged": "Overgang ændret",
     "rowInserted": "Række indsat",
     "rowDeleted": "Række slettet",
     "columnInserted": "Kolonne indsat",

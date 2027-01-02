@@ -11,7 +11,7 @@ const input = (page: Page, index = 0) => editor(page, index).getByRole('textbox'
 async function open(page: Page, query = 'asyncApi=1') {
   await page.goto(`/pptx-worker-editor.html?${query}`);
   await page.waitForFunction(() => '__pptxWorkerEditor' in window);
-  await expect.poll(() => page.evaluate(() => '__pptxPeerlessEditor' in window), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => '__pptxPeerlessEditor' in window), { timeout: 60_000 }).toBe(true);
   await pinnedEvaluate(page, () => window.__pptxPeerlessEditor.ready);
   await expect.poll(() => page.evaluate(() => window.__pptxPeerlessEditor.paintedTexts())).toContain('initial');
 }

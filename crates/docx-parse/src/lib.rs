@@ -27,10 +27,14 @@
 
 //! Safe DOCX parsing and serialization.
 
+pub(crate) const MIN_TRACKED_CHANGE_ID: f64 = -2_147_483_648.0;
+
 #[doc(hidden)]
 pub mod json;
 #[doc(hidden)]
 pub mod nesting;
+#[doc(hidden)]
+pub mod sort;
 
 pub mod block;
 pub mod borders;
@@ -40,6 +44,9 @@ pub mod comments;
 pub mod content_control;
 pub mod document;
 pub mod drawingml;
+pub mod equation;
+#[doc(hidden)]
+pub mod equation_changes;
 mod fmath;
 pub mod fonts;
 pub mod formatting;
@@ -54,6 +61,7 @@ pub mod paragraph;
 pub mod paragraph_identity;
 pub mod paragraph_patch;
 pub mod relationships;
+pub mod row_ranges;
 pub mod s2;
 pub mod s3;
 pub mod s4;
@@ -66,7 +74,9 @@ pub mod scalars;
 pub mod section;
 pub mod serializer;
 pub mod settings;
+mod sha256;
 pub mod shape;
+pub mod shape_draft;
 pub mod smart_art;
 pub mod styles;
 pub mod table;
@@ -88,7 +98,10 @@ pub use borders::{
     BorderSpec, Borders, parse_border_spec, parse_paragraph_borders, parse_table_borders,
 };
 pub use comments::{Comment, parse_comments, remove_orphan_comment_ranges};
-pub use content_control::{clear_showing_placeholder_xml, parse_sdt_properties_xml};
+pub use content_control::{
+    checkbox_checked_xml, clear_showing_placeholder_xml, parse_sdt_properties_xml,
+    set_checkbox_checked_xml,
+};
 pub use document::{
     DocumentBody, Section, extract_all_template_variables, extract_template_variables,
     get_paragraph_text, is_empty_paragraph, parse_document_body,
@@ -225,13 +238,6 @@ pub fn parse_docx_relationships_json(data: &[u8]) -> Result<String, String> {
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-/// Wasm control-plane entry: safe ZIP -> bounded XML -> typed relationships.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_relationships(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_relationships_json(data).map_err(js_error)
-}
-
 pub fn parse_relationships_xml_json(xml: &[u8], part_path: &str) -> Result<String, String> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
@@ -254,23 +260,9 @@ pub fn parse_docx_s2_json(data: &[u8]) -> Result<String, String> {
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-/// Parses an S2 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s2(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s2_json(data).map_err(js_error)
-}
-
 pub fn parse_docx_s3_json(data: &[u8]) -> Result<String, String> {
     let envelope = parse_docx_s3_wire(data).map_err(|error| error.to_string())?;
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
-}
-
-/// Parses an S3 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s3(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s3_json(data).map_err(js_error)
 }
 
 pub fn parse_docx_s4_json(data: &[u8]) -> Result<String, String> {
@@ -278,23 +270,9 @@ pub fn parse_docx_s4_json(data: &[u8]) -> Result<String, String> {
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-/// Parses an S4 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s4(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s4_json(data).map_err(js_error)
-}
-
 pub fn parse_docx_s5_json(data: &[u8]) -> Result<String, String> {
     let envelope = parse_docx_s5_wire(data).map_err(|error| error.to_string())?;
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
-}
-
-/// Parses an S5 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s5(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s5_json(data).map_err(js_error)
 }
 
 pub fn parse_docx_s6_json(data: &[u8]) -> Result<String, String> {
@@ -302,35 +280,14 @@ pub fn parse_docx_s6_json(data: &[u8]) -> Result<String, String> {
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-/// Parses an S6 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s6(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s6_json(data).map_err(js_error)
-}
-
 pub fn parse_docx_s7_json(data: &[u8]) -> Result<String, String> {
     let envelope = parse_docx_s7_wire(data).map_err(|error| error.to_string())?;
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-/// Parses an S7 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s7(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s7_json(data).map_err(js_error)
-}
-
 pub fn parse_docx_s8_json(data: &[u8]) -> Result<String, String> {
     let envelope = parse_docx_s8_wire(data).map_err(|error| error.to_string())?;
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
-}
-
-/// Parses an S8 package projection.
-#[cfg(feature = "wasm")]
-#[wasm_bindgen]
-pub fn parse_docx_s8(data: &[u8]) -> Result<String, JsValue> {
-    parse_docx_s8_json(data).map_err(js_error)
 }
 
 fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
@@ -343,8 +300,8 @@ fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
 }
 
 fn parse_s9_wire_json(data: &[u8], options: S9ParseOptions) -> Result<String, ParseError> {
-    let (envelope, _, depth) =
-        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default())?;
+    let (envelope, _, depth, _) =
+        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default(), |_| None)?;
     nesting::with_nesting_stack(depth, move || {
         serde_json::to_string(&envelope).map_err(|error| ParseError::Canonical(error.to_string()))
     })

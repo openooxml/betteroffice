@@ -9,12 +9,18 @@
 import type { ImagePosition, ImageSize, ImageWrap } from './image';
 export type ChartType = 'bar' | 'column' | 'line' | 'pie' | 'doughnut';
 export type ChartGrouping = 'standard' | 'clustered' | 'stacked' | 'percentStacked';
+export interface ChartLine {
+    none?: boolean;
+    color?: string;
+    widthEmu?: number;
+}
 export interface ChartPoint {
     index?: number;
     value?: number;
     category?: string;
     color?: string;
     explosion?: number;
+    line?: ChartLine;
     marker?: {
         symbol?: string;
         size?: number;
@@ -71,6 +77,7 @@ export interface ChartSeries {
     valueFormula?: string;
     axisIds?: string[];
     points?: ChartPoint[];
+    line?: ChartLine;
     grouping?: ChartGrouping;
     marker?: {
         symbol?: string;
@@ -119,6 +126,8 @@ export interface ChartPlotGroup {
     varyColors?: boolean;
     firstSliceAngle?: number;
     holeSize?: number;
+    /** `c:view3D/c:rotX` of a 3-D pie, in degrees; 90 looks straight down on it. */
+    pieTilt?: number;
     showDataLabels?: boolean;
     /** `c:scatterStyle`. */
     scatterStyle?: 'none' | 'line' | 'lineMarker' | 'marker' | 'smooth' | 'smoothMarker';

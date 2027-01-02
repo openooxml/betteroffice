@@ -3,14 +3,20 @@ import type {
   DocxCommandSelection,
   DocxCommandPayloads,
   DocxSelectionPointIntent,
+  YrsSelectionText,
 } from '@betteroffice/docx/yrs';
 import type { PeerlessFrameGeometry } from './viewStore';
+
+/** The units selected in one paragraph; a page number in a link is one U+FFFC here and its digits in `selectedText`. @internal */
+export function selectedUnits({ paragraphText, before, after }: Pick<YrsSelectionText, 'paragraphText' | 'before' | 'after'>): string {
+  return paragraphText.slice(before.length, paragraphText.length - after.length);
+}
 
 const pageIdentities = new WeakMap<PeerlessFrameGeometry['pages'], ReadonlyMap<string, DocxSelectionPointIntent['page']>>();
 
 /** @internal */
 export type PeerlessSelectionIntent =
-  | { kind: 'select'; payload: { selection: DocxCommandSelection } }
+  | { kind: 'select'; payload: { selection: DocxCommandSelection; found?: { text: string; version: string } } }
   | { kind: 'select'; payload: { object: { handle: string; expectVersion: string } } }
   | { kind: 'navigateCell'; payload: DocxCommandPayloads['navigateCell'] }
   | { kind: 'selectTableCells'; payload: DocxCommandPayloads['selectTableCells'] }

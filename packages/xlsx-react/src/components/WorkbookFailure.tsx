@@ -1,11 +1,13 @@
 import type { CSSProperties } from 'react';
+import { browserTooOld } from '../../../../shared/office-session/engineSupport';
 import { useTranslation } from '../i18n';
 
-/** `open`: the file never opened; `stopped`: the editor failed after opening; `load`: the editor code did not load. */
-export type WorkbookFailureKind = 'open' | 'stopped' | 'load';
+/** `open`: the file never opened; `join`: it opened, but not with what the others changed; `stopped`: the editor failed after opening; `load`: the editor code did not load. */
+export type WorkbookFailureKind = 'open' | 'join' | 'stopped' | 'load';
 
 const COPY = {
   open: ['editor.openError', 'editor.openErrorDescription'],
+  join: ['editor.joinError', 'editor.joinErrorDescription'],
   stopped: ['editor.stoppedError', 'editor.stoppedErrorDescription'],
   load: ['editor.loadError', 'editor.loadErrorDescription'],
 } as const;
@@ -19,30 +21,24 @@ const overlay: CSSProperties = {
   background: '#ffffff',
 };
 
-const banner: CSSProperties = {
-  position: 'relative',
-  flex: '0 0 auto',
-  padding: '10px 16px',
-  borderTop: '1px solid #e0e0e0',
-  background: '#fafafa',
-};
-
 /**
  * A failure in place of the workbook: a title, a short explanation, an
  * optional Reload page, and the technical message behind a details disclosure.
  */
-export function WorkbookFailure({ kind, details, onReload, className, style }: {
+export function WorkbookFailure({ kind, details, onReload, action, className, style }: {
   kind: WorkbookFailureKind;
   details?: string;
   onReload?: () => void;
+  action?: { description: string; label: string; disabled: boolean; onClick: () => void };
   className?: string;
   style?: CSSProperties;
 }) {
   const { t } = useTranslation();
-  const [title, description] = COPY[kind];
+  const tooOld = kind !== 'stopped' && browserTooOld();
+  const [title, description] = COPY[tooOld ? 'load' : kind];
   return (
     <div
-      dir="ltr"
+      dir={action ? 'auto' : 'ltr'}
       data-testid="xlsx-error"
       data-failure={kind}
       role="alert"
@@ -56,16 +52,17 @@ export function WorkbookFailure({ kind, details, onReload, className, style }: {
         textAlign: 'center',
         color: '#202124',
         font: '14px ui-sans-serif, system-ui, sans-serif',
-        ...(kind === 'stopped' ? banner : overlay),
+        ...(kind !== 'stopped' && overlay),
         ...style,
       }}
     >
       <strong style={{ fontSize: kind === 'stopped' ? 14 : 16, fontWeight: 600 }}>{t(title)}</strong>
-      <span style={{ maxWidth: 420, color: '#5f6368' }}>{t(description)}</span>
-      {onReload && (
+      <span style={{ maxWidth: 420, color: '#5f6368' }}>{action?.description ?? t(tooOld ? 'editor.browserTooOld' : description)}</span>
+      {(action || (onReload && !tooOld)) && (
         <button
           type="button"
-          onClick={onReload}
+          disabled={action?.disabled}
+          onClick={action?.onClick ?? onReload}
           style={{
             marginTop: 4,
             padding: '6px 16px',
@@ -77,7 +74,7 @@ export function WorkbookFailure({ kind, details, onReload, className, style }: {
             cursor: 'pointer',
           }}
         >
-          {t('editor.reloadPage')}
+          {action?.label ?? t('editor.reloadPage')}
         </button>
       )}
       {details && (

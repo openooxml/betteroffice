@@ -5,10 +5,14 @@ import JSZip from 'jszip';
 
 const root = resolve(import.meta.dirname, '../..');
 const PAGES = 18;
-const FORCE_VISIBLE = '.paged-editor__page, .canvas-page { content-visibility: visible !important; }';
+const FORCE_VISIBLE = '.paged-editor__page, .canvas-page, canvas[data-page-id] { content-visibility: visible !important; }';
 const SETTLE = '[data-docx-caret], [data-testid="caret"] { visibility: hidden !important; } * { caret-color: transparent !important; }';
 const CLICK_WINDOW_MS = 500;
 const CLICK_WINDOW_MARGIN_MS = 250;
+/** The in-thread editor shows two pages beside the view and builds two more at idle time. */
+const PAGES_BUILT_BESIDE_VIEW = 4;
+/** Built pages further from the view than this go back to their empty form, at idle time too. */
+const PAGES_KEPT_BESIDE_VIEW = 11;
 type Rect = { x: number; y: number; width: number; height: number };
 
 async function longDocument(): Promise<Buffer> {
@@ -32,7 +36,7 @@ async function open(browser: Browser, worker: boolean) {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await longDocument(),
   });
-  await expect(page.locator('.canvas-page[data-page-index="1"] canvas')).toBeAttached({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index="1"]')).toBeAttached({ timeout: 60_000 });
   await expect(page.getByRole('status').filter({ hasText: /^\d+ of \d+$/ })).toHaveText(`1 of ${PAGES}`, { timeout: 60_000 });
   await expect(page.locator('.notice, [data-testid$="-error"]')).toHaveCount(0);
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');
@@ -85,7 +89,7 @@ async function scrollToPage(page: Page, index: number, offset = 40) {
     element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top - offset;
   }, [index, offset] as const);
   await expect.poll(() => page.evaluate((index) => {
-    const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${index}"] canvas`);
+    const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`);
     return !!canvas && canvas.width > 0;
   }, index), { timeout: 30_000 }).toBe(true);
   await frames(page);
@@ -113,28 +117,36 @@ async function state(page: Page, worker: boolean) {
     const rect = (scroller ?? document.documentElement).getBoundingClientRect();
     return { x: rect.x, y: rect.y, width: Math.min(rect.width, innerWidth - rect.x), height: Math.min(rect.height, innerHeight - rect.y) };
   });
-  const readUncoveredPages = () => root.evaluate((editor, count) => {
-    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has(> canvas):has([data-page-chrome-built]), [data-docx-unbuilt-page]'),
-      (element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
+  const readUncoveredPages = () => worker ? root.evaluate((editor, count) => {
+    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has([data-page-chrome-built]), [data-docx-unbuilt-page]'))
+      .filter((element) => !element.dataset.pageIndex || editor.querySelector(`canvas[data-page-index="${element.dataset.pageIndex}"]`))
+      .map((element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
     for (const element of editor.querySelectorAll<HTMLElement>('[data-docx-unbuilt-range]')) {
       const [from, to] = element.dataset.docxUnbuiltRange!.split('-');
       for (let index = Number(from) - 1; index < Number(to); index++) covered.add(index);
     }
     return Array.from({ length: count }, (_, index) => index).filter((index) => !covered.has(index));
-  }, PAGES);
+  }, PAGES) : root.evaluate((editor, { top, bottom, built, kept }) => {
+    const pages = Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'));
+    const inView = pages.map((element) => element.getBoundingClientRect()).map((box) => box.bottom > top && box.top < bottom);
+    const first = inView.indexOf(true), last = inView.lastIndexOf(true);
+    return pages.flatMap((element, index) => {
+      const away = Math.max(first - index, index - last);
+      const ready = element.querySelector('.canvas-page-mirror[data-page-chrome-built]') !== null;
+      return away <= built && !ready || away > kept && ready ? [index] : [];
+    });
+  }, { top: clip.y, bottom: clip.y + clip.height, built: PAGES_BUILT_BESIDE_VIEW, kept: PAGES_KEPT_BESIDE_VIEW });
   const readPendingRanges = () => root.locator('[data-docx-unbuilt-pending]').count();
   const readTree = async () => ({
     layout: await readLayout(),
     text: await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'))
       .map((element) => `${element.dataset.pageIndex}:${element.textContent ?? ''}`)),
     aria: await root.ariaSnapshot(),
-    uncovered: worker ? await readUncoveredPages() : [],
+    uncovered: await readUncoveredPages(),
     pending: worker ? await readPendingRanges() : 0,
   });
-  if (worker) {
-    await expect.poll(readUncoveredPages, { timeout: 30_000 }).toEqual([]);
-    await expect.poll(readPendingRanges, { timeout: 30_000 }).toBe(0);
-  }
+  await expect.poll(readUncoveredPages, { timeout: 30_000 }).toEqual([]);
+  if (worker) await expect.poll(readPendingRanges, { timeout: 30_000 }).toBe(0);
   let tree = await readTree();
   for (let attempt = 0; attempt < 40; attempt++) {
     await page.waitForTimeout(500);
@@ -143,10 +155,8 @@ async function state(page: Page, worker: boolean) {
     tree = next;
   }
   const { layout, uncovered, pending, ...rest } = tree;
-  if (worker) {
-    expect(uncovered, 'uncovered worker page indexes').toEqual([]);
-    expect(pending, 'pending worker page ranges').toBe(0);
-  }
+  expect(uncovered, 'uncovered page indexes').toEqual([]);
+  if (worker) expect(pending, 'pending worker page ranges').toBe(0);
   return { ...layout, ...rest, pixels: await settledShot(page, clip) };
 }
 
@@ -192,7 +202,7 @@ async function selectionAfter(page: Page, until: { y: number } | { find: true },
 }
 
 async function canvasBox(page: Page, index: number) {
-  return (await page.locator(`[data-docx-worker-editor] .canvas-page[data-page-index="${index}"] canvas`).boundingBox())!;
+  return (await page.locator(`[data-docx-worker-editor] canvas[data-page-index="${index}"]`).boundingBox())!;
 }
 
 /** Double click, triple click, a drag across a page boundary and a find on pages that started outside the viewport. */

@@ -7,7 +7,7 @@
 //! - [`FontStore`] — registry over raw font **bytes** (never font names) with
 //!   per-font metrics (`head`/`hhea`/`OS/2`), cmap lookup, advance widths, and
 //!   an ordered fallback-chain resolver.
-//! - [`shape()`] / [`shape_with_direction`] — OpenType shaping via rustybuzz,
+//! - [`shape()`] / [`shape_with_direction`] — OpenType shaping via harfrust,
 //!   returning cluster-mapped glyphs with advances/offsets scaled to the
 //!   requested size.
 //! - [`break_opportunities`] — UAX-14 line-break opportunities via
@@ -74,6 +74,8 @@ pub use auto_space::{AUTO_SPACE_EM, AutoSpace};
 #[cfg(feature = "base-latin")]
 pub use base_latin::face as base_latin_face;
 pub const BASE_LATIN_FAMILY: &str = "BetterOffice Base Latin";
+/// Horizontal slant applied to upright fallback faces when italic is requested.
+pub const SYNTHETIC_ITALIC_SHEAR: f32 = 0.21;
 pub use bidi::{
     BaseDirection, BidiParagraph, BidiRun, bidi_paragraphs, level_is_rtl, visual_order_for_levels,
 };

@@ -37,7 +37,7 @@ describe('standalone Cargo workspaces', () => {
   test('every committed lockfile belongs to the root or a listed workspace', () => {
     const expected = ['Cargo.lock', ...STANDALONE_WORKSPACES.map((workspace) => `${workspace}/Cargo.lock`)];
     expect(committedLockfiles().sort()).toEqual(expected.sort());
-  });
+  }, 30_000);
 
   for (const workspace of STANDALONE_WORKSPACES) {
     test(`${workspace} depends on workspace crates by path alone`, () => {

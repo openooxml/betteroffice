@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -5,6 +6,8 @@ use serde_json::json;
 
 use crate::paragraph_identity::{W14_NAMESPACE, tags};
 use crate::paragraph_patch::{Attrs, PatchErrorCode, UnitV1};
+use crate::serializer::xml_writer::escape_xml;
+use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::{Failure, PatchContext};
 
@@ -12,7 +15,7 @@ pub(super) const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingm
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 #[derive(Clone)]
-pub(super) struct Attribute {
+pub(in crate::serializer) struct Attribute {
     pub name: String,
     pub identifier: bool,
     pub run_revision: bool,
@@ -21,7 +24,7 @@ pub(super) struct Attribute {
 }
 
 #[derive(Clone)]
-pub(super) struct Node {
+pub(in crate::serializer) struct Node {
     pub name: String,
     pub namespace: String,
     pub local: String,
@@ -60,7 +63,7 @@ impl Node {
     }
 }
 
-pub(super) struct Xml {
+pub(in crate::serializer) struct Xml {
     pub nodes: Vec<Node>,
     pub root_namespaces: BTreeMap<String, String>,
 }
@@ -221,8 +224,11 @@ pub(super) struct Lowered {
     pub len: u32,
     pub ppr: Option<usize>,
     pub field_text_runs: BTreeSet<usize>,
+    /// The source of each field that fills whole runs, by its cell.
+    pub field_spans: BTreeMap<usize, Range<usize>>,
     fields: Vec<bool>,
     seeded_field: bool,
+    keeps_picture: bool,
 }
 
 pub(super) fn lower(
@@ -235,22 +241,29 @@ pub(super) fn lower(
     if !xml.nodes[0].word("p") {
         return Err(Failure::structure("paragraph is not an editable w:p"));
     }
-    let mut drawing_end = 0;
+    let passage = |node: &Node| node.word("permStart") || node.word("permEnd");
+    let passage = xml.nodes.iter().any(passage);
+    let mut passed = 0;
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end {
+        if node.span.start < passed || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
-        if drawing(node) || (language_only && node.word("rPrChange")) {
-            drawing_end = node.span.end;
+        // A simple field is kept as it stands or refused below, whatever it holds. Beside a passage
+        // only some may edit it is not looked past.
+        if drawing(node)
+            || (!passage && node.word("fldSimple"))
+            || (language_only && node.word("rPrChange"))
+            || unread_change(&xml, node)
+        {
+            passed = node.span.end;
             continue;
         }
         let unsupported_word = node.namespace == WORD
             && matches!(
                 node.local.as_str(),
-                "fldSimple"
-                    | "ins"
+                "ins"
                     | "del"
                     | "moveFrom"
                     | "moveTo"
@@ -267,7 +280,6 @@ pub(super) fn lower(
             || node.namespace == "http://schemas.openxmlformats.org/officeDocument/2006/math"
         {
             let reason = match node.local.as_str() {
-                "fldSimple" | "fldChar" | "instrText" => "field",
                 "drawing" | "pict" | "txbxContent" => "drawing",
                 "sdt" => "sdt",
                 _ if node.namespace == WORD => "tc",
@@ -289,8 +301,11 @@ pub(super) fn lower(
         len: 0,
         ppr,
         field_text_runs: BTreeSet::new(),
+        field_spans: BTreeMap::new(),
         fields: Vec::new(),
         seeded_field: false,
+        // A line without content would take its look from runs the editor does not show.
+        keeps_picture: context.keeps_picture && !units.is_empty(),
     };
     visit(source, 0, 0, &super::flatten(units), &mut result)?;
     if !result.fields.is_empty() {
@@ -299,10 +314,51 @@ pub(super) fn lower(
     Ok(result)
 }
 
+/// Whether `node` is markup of another application, which has no place in the text.
+fn foreign(xml: &Xml, node: &Node) -> bool {
+    crate::inline::is_foreign_name(&node.name)
+        && !xml.nodes.iter().any(|inner| {
+            inner.namespace == WORD
+                && node.span.start < inner.span.start
+                && inner.span.end < node.span.end
+        })
+}
+
+/// Whether `node` is a change inside a link, which a document that others can have open leaves out
+/// of its text.
+pub(super) fn unread_change(xml: &Xml, node: &Node) -> bool {
+    !crate::xml::reads_fields_in_changes()
+        && ["ins", "del", "moveFrom", "moveTo"]
+            .iter()
+            .any(|name| node.word(name))
+        && node
+            .parent
+            .is_some_and(|parent| xml.nodes[parent].word("hyperlink"))
+}
+
 fn drawing(node: &Node) -> bool {
     node.word("drawing")
         || node.word("pict")
         || (node.namespace == crate::xml::namespaces::MC && node.local == "AlternateContent")
+}
+
+/// Whether the node at `at` is a picture, alone in its run, that a header's paragraph lacks in the
+/// model, where it is only the watermark.
+fn is_left_out(source: &str, xml: &Xml, at: usize) -> bool {
+    let node = &xml.nodes[at];
+    let is_alone = |run: usize| {
+        let mut children = xml.nodes[run].children.iter();
+        children.all(|&child| child == at || xml.nodes[child].word("rPr"))
+    };
+    if !node.word("pict") || !node.parent.is_some_and(is_alone) {
+        return false;
+    }
+    let limits = ParseLimits::default();
+    let picture = &source[node.span.clone()];
+    parse_xml(picture.as_bytes(), "header", &mut ParseBudget::new(&limits))
+        .ok()
+        .and_then(|picture| Some(crate::paragraph::is_only_watermark(picture.root()?)))
+        .unwrap_or_default()
 }
 
 fn visit(
@@ -325,10 +381,18 @@ fn visit(
             visit(source, at, scope, units, result)?;
         } else if node.word("proofErr") || node.word("smartTagPr") {
             continue;
+        } else if node.word("sdt") && parent == 0 {
+            retain_text_control(at, units, result)?;
+        } else if node.word("fldSimple") {
+            retain_simple_field(at, scope, units, result)?;
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
             result.markers.push(result.len);
+        } else if foreign(&result.xml, node) {
+            continue;
+        } else if unread_change(&result.xml, node) {
+            result.fences.push(result.len);
         } else {
             return Err(Failure::structure(format!(
                 "unsupported element {}",
@@ -336,6 +400,102 @@ fn visit(
             )));
         }
     }
+    Ok(())
+}
+
+fn retain_simple_field(
+    at: usize,
+    scope: usize,
+    units: &[UnitV1],
+    result: &mut Lowered,
+) -> Result<(), Failure> {
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| result.fields.is_empty() && field_atom(unit, "simple"))
+        .ok_or_else(|| Failure::structure("field: unsupported element w:fldSimple"))?;
+    let span = result.xml.nodes[at].span.clone();
+    result.field_spans.insert(result.cells.len(), span.clone());
+    result.cells.push(Cell {
+        from: result.len,
+        to: result.len + 1,
+        run: result.runs.len(),
+        node: at,
+        raw: span,
+        unit: unit.clone(),
+        retained: true,
+    });
+    result.runs.push(SourceRun {
+        node: at,
+        properties: None,
+        scope,
+        from: result.len,
+        to: result.len + 1,
+    });
+    result.len += 1;
+    Ok(())
+}
+
+fn retain_text_control(at: usize, units: &[UnitV1], result: &mut Lowered) -> Result<(), Failure> {
+    let invalid = || Failure::structure("sdt: expected a retained inline text control");
+    let xml = &result.xml;
+    let child = |parent: usize, name: &str| xml.child(parent, name).map_err(|_| invalid());
+    let props = child(at, "sdtPr")?.ok_or_else(invalid)?;
+    let content = child(at, "sdtContent")?.ok_or_else(invalid)?;
+    let end = xml.nodes[at]
+        .children
+        .get(1)
+        .copied()
+        .filter(|&at| xml.nodes[at].word("sdtEndPr"));
+    let children: &[usize] = match end {
+        Some(end) => &[props, end, content],
+        None => &[props, content],
+    };
+    child(props, "showingPlcHdr")?;
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| matches!(unit, UnitV1::Atom{atom_kind,..} if atom_kind == "sdt"))
+        .ok_or_else(invalid)?;
+    let checkbox = matches!(unit, UnitV1::Atom { payload, .. } if crate::content_control::is_checkbox(payload));
+    if !result.fields.is_empty()
+        || xml.nodes[at].children.as_slice() != children
+        || (!checkbox && child(props, "text")?.is_none())
+        || xml.nodes[props]
+            .children
+            .iter()
+            .any(|&at| xml.nodes[at].local == "dataBinding")
+        || (!checkbox && child(props, "lock")?.is_some())
+    {
+        return Err(invalid());
+    }
+    for &run in &xml.nodes[content].children {
+        if !xml.nodes[run].word("r") {
+            return Err(invalid());
+        }
+        child(run, "t")?;
+        if xml.nodes[run].children.iter().any(|&key| {
+            let element = &xml.nodes[key];
+            !element.word("t") && !element.word("rPr")
+        }) {
+            return Err(invalid());
+        }
+    }
+    result.cells.push(Cell {
+        from: result.len,
+        to: result.len + 1,
+        run: result.runs.len(),
+        node: at,
+        raw: xml.nodes[at].span.clone(),
+        unit: unit.clone(),
+        retained: true,
+    });
+    result.runs.push(SourceRun {
+        node: at,
+        properties: None,
+        scope: at,
+        from: result.len,
+        to: result.len + 1,
+    });
+    result.len += 1;
     Ok(())
 }
 
@@ -361,7 +521,7 @@ fn lower_run(
                 Some("begin") => {
                     if let Some(unit) = units
                         .get(result.cells.len())
-                        .filter(|unit| result.fields.is_empty() && complex_field_atom(unit))
+                        .filter(|unit| result.fields.is_empty() && field_atom(unit, "complex"))
                     {
                         result.cells.push(Cell {
                             from: result.len,
@@ -389,8 +549,12 @@ fn lower_run(
                         .fields
                         .pop()
                         .ok_or_else(|| Failure::structure("field: unmatched end"))?;
-                    if result.fields.is_empty() {
-                        result.seeded_field = false;
+                    if result.fields.is_empty() && std::mem::take(&mut result.seeded_field) {
+                        let field = result.cells.len() - 1;
+                        if let Some(span) = whole_runs(&result.xml, result.cells[field].node, child)
+                        {
+                            result.field_spans.insert(field, span);
+                        }
                     }
                 }
                 _ => return Err(Failure::structure("field: invalid field character")),
@@ -403,16 +567,20 @@ fn lower_run(
             }
             continue;
         }
-        if result.fields.contains(&false) {
-            return Err(Failure::structure("field: unsupported field code content"));
-        }
         if result.seeded_field {
             if node.word("t") {
                 result.field_text_runs.insert(run);
             }
             continue;
         }
+        if result.fields.contains(&false) {
+            return Err(Failure::structure("field: unsupported field code content"));
+        }
         if drawing(node) {
+            // Its bytes stay where they are, as those of every run without content.
+            if result.keeps_picture && is_left_out(source, &result.xml, child) {
+                continue;
+            }
             // The part digest binds retained atoms to bytes that the patch never rewrites.
             let unit = units
                 .get(result.cells.len())
@@ -433,6 +601,9 @@ fn lower_run(
                 retained: true,
             });
             result.len += 1;
+            continue;
+        }
+        if foreign(&result.xml, node) {
             continue;
         }
         if node.namespace != WORD {
@@ -544,7 +715,19 @@ fn lower_run(
     Ok(())
 }
 
-fn complex_field_atom(unit: &UnitV1) -> bool {
+/// The runs from the one `begin` opens to the one `end` closes, if they are siblings.
+fn whole_runs(xml: &Xml, begin: usize, end: usize) -> Option<Range<usize>> {
+    let (first, last) = (xml.nodes[begin].parent?, xml.nodes[end].parent?);
+    let opens =
+        xml.nodes[first].children.iter().find(|&&at| {
+            !xml.nodes[at].word("rPr") && !xml.nodes[at].word("lastRenderedPageBreak")
+        }) == Some(&begin);
+    let closes = xml.nodes[last].children.last() == Some(&end);
+    (opens && closes && xml.nodes[first].parent == xml.nodes[last].parent)
+        .then(|| xml.nodes[first].span.start..xml.nodes[last].span.end)
+}
+
+fn field_atom(unit: &UnitV1, kind: &str) -> bool {
     let UnitV1::Atom {
         atom_kind, payload, ..
     } = unit
@@ -553,7 +736,7 @@ fn complex_field_atom(unit: &UnitV1) -> bool {
     };
     atom_kind == "field"
         && payload.get("modelKind").and_then(serde_json::Value::as_str) == Some("field")
-        && payload.get("fieldKind").and_then(serde_json::Value::as_str) == Some("complex")
+        && payload.get("fieldKind").and_then(serde_json::Value::as_str) == Some(kind)
 }
 
 fn push_atom(result: &mut Lowered, run: usize, node: usize, kind: &str, payload: Attrs) {
@@ -579,16 +762,70 @@ pub(super) fn decode(text: &str) -> Result<String, Failure> {
         .map_err(|_| Failure::structure("invalid XML entity"))
 }
 
+/// The length of the comment or processing instruction `xml` starts with.
+fn aside(xml: &str) -> Option<usize> {
+    let terminator = if xml.starts_with("<!--") {
+        "-->"
+    } else if xml.starts_with("<?") {
+        "?>"
+    } else {
+        return None;
+    };
+    Some(xml.find(terminator)? + terminator.len())
+}
+
+/// The comments and processing instructions of `xml`, one after another.
+pub(super) fn asides(xml: &str) -> String {
+    let mut found = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let end = aside(rest);
+        found.push_str(&rest[..end.unwrap_or(0)]);
+        rest = &rest[end.unwrap_or(1)..];
+    }
+    found
+}
+
+/// `source` with the text of its CDATA sections escaped instead.
+pub(super) fn cdata_as_text(source: &str) -> Cow<'_, str> {
+    let mut output = String::new();
+    let mut rest = source;
+    while let Some((before, section)) = rest.split_once("<![CDATA[")
+        && let Some((text, after)) = section.split_once("]]>")
+    {
+        output.push_str(before);
+        output.push_str(&escape_xml(text));
+        rest = after;
+    }
+    if output.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    output.push_str(rest);
+    Cow::Owned(output)
+}
+
+/// The scalars of a text element's content with their source; a comment or processing instruction
+/// goes with the scalar in front of it, or with the first one.
 pub(super) fn decoded_scalars(
     source: &str,
     span: Range<usize>,
 ) -> Result<Vec<(String, Range<usize>)>, Failure> {
     let mut result: Vec<(String, Range<usize>)> = Vec::new();
     let mut cursor = span.start;
+    let mut leading = None;
     let mut carriage_return = false;
     while cursor < span.end {
         #[cfg(test)]
         super::work::add(1);
+        if let Some(length) = aside(&source[cursor..span.end]) {
+            match result.last_mut() {
+                Some((_, raw)) => raw.end = cursor + length,
+                None => leading = leading.or(Some(cursor)),
+            }
+            cursor += length;
+            continue;
+        }
         let end = if source.as_bytes()[cursor] == b'&' {
             cursor
                 + source[cursor..span.end]
@@ -612,9 +849,42 @@ pub(super) fn decoded_scalars(
             } else {
                 value
             };
-            result.push((normalized, cursor..end));
+            result.push((normalized, leading.take().unwrap_or(cursor)..end));
         }
         cursor = end;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_only_the_watermark_holds_has_no_width_while_the_header_keeps_it() {
+        let picture = r#"<w:pict><v:shape id="WordPictureWatermark9"><v:imagedata r:id="rId5"/></v:shape></w:pict>"#;
+        let words = "<w:r><w:t>Text</w:t></w:r>";
+        let units = [UnitV1::Text {
+            text: "Text".to_owned(),
+            attrs: Attrs::new(),
+        }];
+        let width_of = |line: &str, units: &[UnitV1], keeps_picture: bool| {
+            let mut context = PatchContext::word_document();
+            context.keeps_picture = keeps_picture;
+            let line = format!("<w:p>{line}</w:p>");
+            let lowered = lower(&line, &context, units, false).ok()?;
+            Some((lowered.len, lowered.runs.len()))
+        };
+        let width = |line: &str, keeps_picture: bool| width_of(line, &units, keeps_picture);
+        let alone = format!("<w:r><w:rPr><w:noProof/></w:rPr>{picture}</w:r>");
+        for line in [format!("{alone}{words}"), format!("{words}{alone}")] {
+            assert_eq!(width(&line, true), Some((4, 2)));
+            assert_eq!(width(&line, false), None);
+        }
+        let logo = alone.replace("WordPictureWatermark9", "Logo");
+        assert_eq!(width(&format!("{logo}{words}"), true), None);
+        let shared = format!("<w:r>{picture}<w:t>Text</w:t></w:r>");
+        assert_eq!(width(&shared, true), None);
+        assert_eq!(width_of(&alone, &[], true), None);
+    }
 }

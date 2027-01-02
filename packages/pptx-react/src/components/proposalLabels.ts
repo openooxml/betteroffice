@@ -2,7 +2,7 @@ import type { Proposal, ProposalChange } from '@betteroffice/pptx';
 import type { TFunction } from '@betteroffice/pptx-i18n';
 
 export function proposalSlideLabels(change: ProposalChange, proposal: Proposal | undefined, t: TFunction): string[] {
-  if (!proposal) return [];
+  if (!proposal || change.shapeId === null && change.kind === 'deleted') return [];
   const labels: string[] = [];
   for (const edit of proposal.edits) {
     if (!('slideId' in edit)) continue;
@@ -22,8 +22,12 @@ export function proposalSlideLabels(change: ProposalChange, proposal: Proposal |
         : edit.type === 'deleteTableRow' ? 'proposals.rowDeleted'
           : edit.type === 'insertTableColumn' ? 'proposals.columnInserted' : 'proposals.columnDeleted';
       labels.push(t(key));
-    } else if (change.shapeId === null && (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground')) {
-      const label = t(edit.type === 'setSlideLayout' ? 'proposals.layoutChanged' : 'proposals.backgroundChanged');
+    } else if (change.shapeId === null && (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden' ||
+      edit.type === 'setSlideTransition')) {
+      const label = t(edit.type === 'setSlideLayout' ? 'proposals.layoutChanged'
+        : edit.type === 'setSlideBackground' ? 'proposals.backgroundChanged'
+          : edit.type === 'setSlideTransition' ? 'proposals.transitionChanged'
+            : edit.hidden ? 'proposals.slideHidden' : 'proposals.slideShown');
       if (!labels.includes(label)) labels.push(label);
     }
   }

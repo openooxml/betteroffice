@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import type { ClientMessage, HostMessage } from '../../../shared/office-session/protocol';
 import { pinnedEvaluate } from '../pinned-evaluate';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 type CommandStatus = { seq: number; status: string; reason?: string; committed?: boolean };
 type WorkbookCommand = { kind: string; seq: number; payload: { toolbar?: { id: string } } };
@@ -100,7 +101,7 @@ async function select(page: Page, gesture: () => Promise<void>, anchor: Cell, fo
   await expect.poll(() => pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.selection()))
     .toMatchObject({ sheetIndex: 0, cells: { anchor, focus } });
   await grid(page).focus();
-  await expect(grid(page)).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
 }
 
 async function cellCenters(page: Page, cells: [number, number][]) {
@@ -238,7 +239,7 @@ test('xlsx typing survives 260 proposal refreshes after starting during a pendin
   await page.evaluate(() => { window.__xlsxTypingLoss.holdSelection = true; });
   await columnA(page).click();
   await page.waitForFunction(() => Boolean(window.__xlsxTypingLoss.releaseSelection));
-  await expect(grid(page)).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
   await page.keyboard.press('b');
   const input = page.getByTestId('xlsx-cell-editor');
   await expect(input).toHaveValue('b');

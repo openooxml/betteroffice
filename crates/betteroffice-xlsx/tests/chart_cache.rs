@@ -53,14 +53,20 @@ impl Fixture {
             .unwrap();
         let model = self.workbook.model();
         let owner = &model.sheet(SheetId(0)).unwrap().name;
-        preserved_chart_space(&part.1, model, owner, &model.styles.theme).unwrap()
+        let bytes = xlsx_parse::chart_bytes(&part.1, chart, model, owner).unwrap();
+        preserved_chart_space(&bytes, model, owner, &model.styles.theme).unwrap()
     }
 
     fn render(&self, counters: (u64, u64)) -> DisplayList {
+        self.render_at(0.0, counters)
+    }
+
+    fn render_at(&self, y: f32, counters: (u64, u64)) -> DisplayList {
+        let viewport = Viewport { y, ..viewport() };
         reset_chart_counters();
         let actual = self
             .workbook
-            .display_list_for(SheetId(0), &viewport())
+            .display_list_for(SheetId(0), &viewport)
             .unwrap();
         assert_eq!(chart_counters(), counters);
         assert_eq!(actual.charts.len(), 1);
@@ -68,7 +74,7 @@ impl Fixture {
         let reference = xlsx_render::build_display_list_with_charts(
             self.workbook.model(),
             SheetId(0),
-            &viewport(),
+            &viewport,
             |chart| Ok::<_, RenderError>(self.reference_space(chart)),
         )
         .unwrap();
@@ -178,15 +184,33 @@ fn referenced_value_edit_redecodes_chart_space() {
 }
 
 #[test]
+fn moved_references_rebuild_once_per_epoch() {
+    let mut fixture = Fixture::new();
+    let before = chart_output(&fixture.render((1, 1)));
+    fixture.apply(Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 1,
+    });
+    let moved = chart_output(&fixture.render((1, 1)));
+    fixture.render_at(8.0, (0, 0));
+    fixture.edit(SheetId(0), CellRef::new(19, 5), "7");
+    assert_eq!(chart_output(&fixture.render((1, 1))), moved);
+    assert_eq!(chart_output(&fixture.render((0, 0))), moved);
+    fixture.undo();
+    fixture.undo();
+    assert_eq!(chart_output(&fixture.render((0, 0))), before);
+}
+
+#[test]
 fn referenced_sheet_rename_and_undo_match_uncached_chart() {
     let mut fixture = Fixture::new();
     fixture.edit(SheetId(0), VALUE, "96");
     let before = chart_output(&fixture.render((1, 1)));
     fixture.apply(rename());
-    let renamed = chart_output(&fixture.render((0, 1)));
-    assert_ne!(renamed, before);
+    assert_eq!(chart_output(&fixture.render((1, 1))), before);
     fixture.undo();
-    assert_eq!(chart_output(&fixture.render((0, 1))), before);
+    assert_eq!(chart_output(&fixture.render((0, 0))), before);
 }
 
 #[test]
@@ -200,6 +224,103 @@ fn referenced_edit_undo_redo_match_uncached_chart() {
     assert_eq!(chart_output(&fixture.render((0, 1))), before);
     fixture.redo();
     assert_eq!(chart_output(&fixture.render((0, 1))), edited);
+}
+
+/// The fixture with its first chart as lines that show a blank as `blanks`.
+fn line_book(blanks: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/charts/chart1.xml" {
+            let bars = String::from_utf8(std::mem::take(bytes)).unwrap();
+            assert!(bars.contains("</c:plotArea>") && bars.contains("clustered"));
+            let lines = bars
+                .replace("c:barChart", "c:lineChart")
+                .replace(r#"<c:barDir val="col"/>"#, "")
+                .replace("clustered", "standard")
+                .replace(
+                    "</c:legend>",
+                    &format!(r#"</c:legend><c:dispBlanksAs val="{blanks}"/>"#),
+                );
+            *bytes = lines.into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// The line of the first chart, with everything the chart draws beside it.
+fn picture(workbook: &Workbook) -> (Vec<u8>, Vec<u8>) {
+    let frame = workbook.display_list_for(SheetId(0), &viewport()).unwrap();
+    assert!(!frame.charts[0].placeholder);
+    let lines = frame.commands.iter();
+    let lines = lines.filter(|command| matches!(command, DrawCmd::Line { .. }));
+    let lines = serde_json::to_vec(&lines.collect::<Vec<_>>()).unwrap();
+    (chart_output(&frame), lines)
+}
+
+/// The line chart once `input` stands in its middle cell: the same on the screen, after undo and
+/// redo, and in the saved file.
+fn drawn_with(book: &[u8], input: &str) -> (Vec<u8>, Vec<u8>) {
+    let options = CalculationOptions::default;
+    let mut workbook = Workbook::open(book).unwrap();
+    let before = picture(&workbook);
+    workbook
+        .edit_cell(SheetId(0), CellRef::new(2, 1), input, options())
+        .unwrap();
+    let edited = picture(&workbook);
+    assert_ne!(edited, before, "{input}");
+    let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_eq!(picture(&saved), edited, "{input}");
+    assert!(workbook.undo(options()).unwrap().applied);
+    assert_eq!(picture(&workbook), before, "{input}");
+    assert!(workbook.redo(options()).unwrap().applied);
+    assert_eq!(picture(&workbook), edited, "{input}");
+    edited
+}
+
+/// A line stops at a cleared cell or joins over it as the chart says, and joins over `#N/A`
+/// whatever it says. A word and any other error stand at zero.
+#[test]
+fn a_cleared_cell_and_not_available_show_in_a_line_as_the_chart_says() {
+    let [gap, joined, zero] = ["gap", "span", "zero"].map(|blanks| {
+        let book = line_book(blanks);
+        let drawn = |input: &str| drawn_with(&book, input).1;
+        let [number, word, error] = ["0", "pending", "=1/0"].map(drawn);
+        assert!(number == word && number == error, "{blanks}");
+        (drawn(""), drawn("=NA()"), number)
+    });
+    assert!(gap.0 != joined.0 && gap.0 != zero.0 && joined.0 != zero.0);
+    assert!(
+        [&gap.1, &joined.1, &zero.1]
+            .iter()
+            .all(|line| **line == joined.0)
+    );
+    assert!(
+        [&gap.2, &joined.2, &zero.2]
+            .iter()
+            .all(|line| **line == zero.0)
+    );
+}
+
+/// A chart that stores no points is drawn from its cells also when the file is opened with one of
+/// them empty.
+#[test]
+fn a_chart_without_stored_points_opens_with_an_empty_cell() {
+    let mut parts = ooxml_opc::unzip_parts(&line_book("gap")).unwrap();
+    let (_, chart) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "xl/charts/chart1.xml")
+        .unwrap();
+    let mut text = String::from_utf8(std::mem::take(chart)).unwrap();
+    for cache in ["strCache", "numCache"] {
+        while let Some(from) = text.find(&format!("<c:{cache}>")) {
+            let end = format!("</c:{cache}>");
+            let to = from + text[from..].find(&end).unwrap() + end.len();
+            text.replace_range(from..to, "");
+        }
+    }
+    *chart = text.into_bytes();
+    let bare = ooxml_opc::rezip_parts(&parts).unwrap();
+    assert_eq!(drawn_with(&bare, "").1, drawn_with(&line_book("gap"), "").1);
 }
 
 #[test]
@@ -229,8 +350,8 @@ fn mixed_edits_match_uncached_chart_after_every_step() {
             (0, 0),
         ),
         (Step::Apply(number_format()), (0, 0)),
-        (Step::Apply(rename()), (0, 1)),
-        (Step::Undo, (0, 1)),
+        (Step::Apply(rename()), (1, 1)),
+        (Step::Undo, (0, 0)),
         (Step::Undo, (0, 0)),
         (Step::Edit(SheetId(0), CellRef::new(1, 0), "Q5"), (0, 1)),
         (Step::Undo, (0, 1)),

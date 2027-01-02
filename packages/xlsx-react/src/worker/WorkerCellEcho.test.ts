@@ -75,6 +75,39 @@ describe('WorkerCellEcho', () => {
     expect(order).toEqual(['typed', under, over]);
   });
 
+  test('an echo takes the side and the order of what is typed', () => {
+    const { echo, install, context, text } = harness();
+    const places: unknown[] = [];
+    Object.assign(context, { direction: 'ltr', fillText(value: string, x: number) {
+      places.push([value, x, context.textAlign, context.direction]);
+    } });
+    const typed = (value: string) => {
+      places.length = 0;
+      context.direction = 'ltr';
+      echo.patch(1, [{ sheet: 0, row: 0, col: 0, text: value }]);
+      return places;
+    };
+    expect(install(0, 'שלום!', 0, { align: 'right', x: 94, rtl: true, runs: [{ start: 0, end: 4, bold: false, bidiLevel: 1 }] })).toBe(true);
+    expect(typed('Total!')).toEqual([['Total!', 2, 'left', 'ltr']]);
+    expect(typed('עולם!')).toEqual([['עולם!', 94, 'right', 'rtl']]);
+    expect(install(0, 'abc', 0, { align: 'left', x: 2, explicitAlign: true, readingOrder: 'ltr' })).toBe(true);
+    expect(typed('שלום!')).toEqual([['שלום!', 2, 'left', 'ltr']]);
+    expect(text).toContain('frame:שלום!');
+  });
+
+  test('range paste echoes numbers and literal text without a guard quote', () => {
+    const { echo, text } = harness();
+    echo.pasteRange(1, { sheet: 0, top: 0, left: 0, bottom: 1, right: 1 }, [['-5', "'-5"], ['@name', '+item']]);
+    expect(text).toEqual(['-5', '-5', '@name', '+item']);
+  });
+
+  test('range paste echoes nothing over a cell it keeps', () => {
+    const { echo, text } = harness();
+    echo.pasteRange(1, { sheet: 0, top: 0, left: 0, bottom: 1, right: 1 }, [['#VALUE!', 'x']], [{ row: 0, col: 0 }]);
+    expect(text.filter((shown) => shown === '#VALUE!')).toHaveLength(1);
+    expect(text.filter((shown) => shown === 'x')).toHaveLength(2);
+  });
+
   test('paste inspects visible entries after an offscreen prefix within its budget', () => {
     const { echo, request, install, text } = harness(2);
     request.viewport.y = 999 * 24;

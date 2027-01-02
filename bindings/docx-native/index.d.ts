@@ -75,6 +75,7 @@ export declare class EditSession {
   add_comment(rangesJson: string, author: string, date: string, bodyJson: string): string
   add_undo_boundary(): void
   apply_edits_json(request: string): string
+  replace_places_json(request: string): string
   apply_host_update(update: Uint8Array): void
   apply_local_update(update: Uint8Array): void
   /** @internal */
@@ -107,7 +108,7 @@ export declare class EditSession {
   delete_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_row(rangeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_story(storyId: string): void
-  delete_table(tableJson: string): string
+  delete_table(tableJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   document_properties_json(): string
   drain_update_event(): Uint8Array
   edit_text_resident(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text?: string | undefined | null): string
@@ -122,7 +123,8 @@ export declare class EditSession {
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
   encoded_selection(): string
   end_shared_reads(): void
-  export_markdown_json(options: string): string
+  equal_row_heights(tableJson: string, firstRow: number, lastRow: number): string | undefined
+  export_markdown_json(options: string, markdownOptions?: string | undefined | null): string
   export_snapshot_with_private_fonts_json(fonts: Uint8Array, fontLengths: Uint32Array, request: string, options: string): string
   export_structured_json(options: string): string
   export_structured_with_pages_json(options: string, currentRequest?: string | undefined | null): string
@@ -130,6 +132,8 @@ export declare class EditSession {
   find_content_controls_json(query: string, options: string): string
   find_text_json(request: string): string
   finish_compared_docx_json(bytes: Uint8Array): string
+  fit_table_columns(tableJson: string, widths: Float64Array): string
+  fitted_column_widths(tableJson: string): Float64Array | undefined
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
@@ -137,15 +141,20 @@ export declare class EditSession {
   has_live_comment_anchor(commentId: string): boolean
   has_pending_update(): boolean
   has_story(story: string): boolean
+  content_locked(story: string): boolean
+  paragraph_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
+  open_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   header_footer_aliases_json(): string
   headings_json(story: string): string
   history_stories(): string[]
   insert_column(atJson: string, after: boolean): string
   insert_image(story: string, paraId: string, offset: number, payloadJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
+  insert_equation(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, omml: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_line_break(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_page_break(story: string, paraId: string, offset: number): void
   insert_row(atJson: string, after: boolean, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_section_break(story: string, paraId: string, offset: number, breakType: string): void
+  insert_shape(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, shapeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table(story: string, paraId: string, offset: number, rows: number, columns: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table_fragment(story: string, paraId: string, offset: number, fragmentJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_text(story: string, paraId: string, offset: number, text: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
@@ -187,6 +196,10 @@ export declare class EditSession {
   paragraph_unit(story: string, paraId: string): number
   paragraphs(story: string): string
   part_metadata_json(): string
+  /** @internal */
+  refreshPageNumbers(): string
+  /** @internal */
+  isInContents(story: string, paragraphId: string): boolean
   persist_paragraph_ids(): string
   proposal_revision_ranges_json(idsJson: string): string
   read_paragraphs_json(request: string): string
@@ -219,7 +232,10 @@ export declare class EditSession {
   set_cell_selection(rangeJson: string): void
   set_cell_shading(rangeJson: string, color?: string | undefined | null): string
   set_cell_text_format(rangeJson: string, patchJson: string): string
+  style_no_wrap(atJson: string): boolean
   set_column_width(atJson: string, widthTwips: number): string
+  set_column_widths(tableJson: string, widthsJson: string): string
+  set_row_formats(tableJson: string, formatsJson: string): string
   set_row_height(atJson: string, heightTwips: number, rule: string): string
   set_comment_ranges(commentId: string, rangesJson: string): void
   set_content_control_value_at(story: string, paraId: string, offset: number, valueJson: string): void
@@ -238,6 +254,10 @@ export declare class EditSession {
   set_hyperlink(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, hyperlinkJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
   set_image_geometry_at(story: string, paraId: string, offset: number, geometryJson: string): void
   set_image_geometry(embedId: string, geometryJson: string): void
+  set_shape(shapeId: string, changeJson: string): void
+  set_shape_at(story: string, paraId: string, offset: number, changeJson: string): void
+  shape_properties(shapeId: string): string
+  shape_properties_at(story: string, paraId: string, offset: number): string
   set_media_tokens(enabled: boolean): void
   set_paragraph_attr(paraId: string, key: string, valueJson: string): void
   set_paragraph_attrs(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, attrsJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
@@ -246,10 +266,15 @@ export declare class EditSession {
   set_section_margins(section: string, json: string): boolean
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
+  set_table_header_rows(tableJson: string, count: number): string
+  table_has_header_row(tableJson: string): boolean
+  table_rows_sharing_ranges(tableJson: string): Uint32Array
+  reorder_rows(tableJson: string, order: Uint32Array): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void
   settle_revisions_json(request: string): string
+  shown_column_widths(tableJson: string): string | undefined
   split_cell(atJson: string, rows?: number | undefined | null, columns?: number | undefined | null): string
   split_paragraph(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   /**
@@ -272,10 +297,12 @@ export declare class EditSession {
   paragraph_segments(story: string, paraId: string): string
   /** @internal */
   work_counts(): string
+  style_cant_split(tableJson: string, firstRow: number, lastRow: number): string
   table_payload(story: string, tableIndex: number): string | undefined
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
   undo_capture_mode(): string
+  undo_steps(): number
   undo(): boolean
   update_comment_metadata_json(commentId: string, patchJson: string): void
   validate_edits_json(request: string): string
@@ -317,7 +344,7 @@ export declare function decodeFontFace(bytes: Uint8Array, codec: string, dict?: 
 
 export declare function decodeTiffPng(data: Uint8Array): Uint8Array
 
-export declare function export_docx_markdown_json(bytes: Uint8Array, options: string): string
+export declare function export_docx_markdown_json(bytes: Uint8Array, options: string, markdownOptions?: string | undefined | null): string
 
 export declare function export_docx_structured_json(bytes: Uint8Array, options: string): string
 

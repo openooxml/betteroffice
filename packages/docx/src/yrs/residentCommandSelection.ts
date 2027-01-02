@@ -1,14 +1,16 @@
 import { retainedFramePageById, type RetainedFrame } from '../layout/render/frameDelta';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import type { DisplayList, DisplayPage } from '../layout/render/displayList';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import { createDisplayListQueries, type DisplayListQueries, type DisplayListRect, type DisplayListVisualLine } from '../layout/render/displayListQueries';
 import { loadedRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { findWordBoundaries } from '../utils/textSelection';
 import { DisplayPositionIndex } from './displayPositionIndex';
-import { residentDisplayListQueries } from './residentDisplayListQueries';
-import { displayPositionToYrsLoc } from './inputPositionMap';
+import { residentCaretQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import { displayPositionToYrsLoc, storyEdge } from './inputPositionMap';
 import { commandSelectionRange, readCommandSelection, resolveCommandSelection } from './residentCommandAnchors';
-import { cellSelectionHeadPosition, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { cellSelectionHeadPosition, multiCellRange, resolvePointerCellRange, resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { leadingBlockCount } from './sectionBreak';
 import type { YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import type { YrsPositionProjection } from './yrsPositionProjection';
 import type {
@@ -48,6 +50,8 @@ export type ResolveDocxSelectionIntentResult = {
   range: YrsStoryRange;
   goalX?: number;
   cells?: YrsTableRange | null;
+  /** The note the press itself landed in, and the page it was pressed on. */
+  note?: { story: string; pageIndex: number };
 };
 
 interface SelectionReads {
@@ -60,6 +64,8 @@ interface SelectionReads {
     spans: ReturnType<DocxWorkerCommandEngine['geometryReader']['paragraphSpans']>;
     indices: Map<string, number>;
   }>;
+  /** Where the text of a paragraph starts, by story and paraId. */
+  starts: Map<string, number>;
   frame?: RetainedFrame;
   frameEpoch?: number;
   queries: Map<string, DisplayListQueries>;
@@ -80,7 +86,7 @@ function readsFor(engine: DocxWorkerCommandEngine): SelectionReads {
     for (const queries of reads?.queries.values() ?? []) queries.dispose();
     reads = {
       version, indexes: new Map(), positions: new Map(),
-      roots: new Map(), parts: reads?.parts ?? new Map(), paragraphs: new Map(), queries: new Map(),
+      roots: new Map(), parts: reads?.parts ?? new Map(), paragraphs: new Map(), starts: new Map(), queries: new Map(),
     };
     selectionReads.set(engine, reads);
   }
@@ -113,12 +119,14 @@ function paragraphsFor(reads: SelectionReads, engine: DocxWorkerCommandEngine, s
   return paragraphs;
 }
 
-function paragraphText(reads: SelectionReads, engine: DocxWorkerCommandEngine, at: YrsLoc): string {
+/** A paragraph's units as text, and the offset its text starts at: behind the tables and other blocks in front of it. */
+function paragraphText(reads: SelectionReads, engine: DocxWorkerCommandEngine, at: YrsLoc): { text: string; first: number } {
   const ordinal = paragraphsFor(reads, engine, at.story).indices.get(at.paraId);
   if (ordinal === undefined) throw new Error('Selection lacks paragraph');
-  return (engine.paragraphSegments(at.story, [ordinal])[0] ?? []).map((segment) =>
+  const segments = engine.paragraphSegments(at.story, [ordinal])[0] ?? [];
+  return { first: leadingBlockCount(segments), text: segments.map((segment) =>
     segment.kind === 'text' ? segment.text : segment.kind === 'embed' ? '\uFFFC' : ''
-  ).join('');
+  ).join('') };
 }
 
 /** Inline controls of a paragraph's content as `[display start, display units]`, in order. */
@@ -220,15 +228,15 @@ function scopedList(list: DisplayList, root: string, pageIndex?: number): Displa
 }
 
 function queriesFor(
-  reads: SelectionReads, engine: DocxWorkerCommandEngine | null, frame: RetainedFrame, root = 'body'
+  reads: SelectionReads, engine: DocxWorkerCommandEngine, frame: RetainedFrame, root = 'body', ofBody = residentDisplayListQueries
 ): DisplayListQueries {
-  if (root === 'body' && engine) return residentDisplayListQueries(engine, frame.displayList);
   if (reads.frame !== frame || reads.frameEpoch !== frame.frameEpoch) {
     for (const queries of reads.queries.values()) queries.dispose();
     reads.queries.clear();
     reads.frame = frame;
     reads.frameEpoch = frame.frameEpoch;
   }
+  if (root === 'body') return ofBody(engine, frame);
   let queries = reads.queries.get(root);
   if (!queries) {
     if (reads.queries.size >= 4) {
@@ -284,16 +292,18 @@ function caretAt(queries: DisplayListQueries, position: number): DisplayListRect
   const caret = queries.caretRect(position);
   if (caret && caret.height > 0) return caret;
   const forward = queries.rangeRects(position, position + 1)[0];
-  if (forward && forward.height > 0) return { ...forward, width: 0 };
+  if (forward && forward.height > 0) return caretAtEdge(forward, 'start');
   const previous = position > 0 ? queries.rangeRects(position - 1, position).at(-1) : undefined;
-  return previous && previous.height > 0 ? { ...previous, x: previous.x + previous.width, width: 0 } : null;
+  return previous && previous.height > 0 ? caretAtEdge(previous, 'end') : null;
 }
 
 function lineAt(queries: DisplayListQueries, position: number): DisplayListVisualLine | null {
   const caret = queries.caretRect(position);
   if (!caret) return null;
-  const center = caret.y + caret.height / 2;
-  const distance = (line: DisplayListVisualLine) => Math.abs(line.y + line.height / 2 - center);
+  // A caret with a width lies across turned text, where the lines stand side by side.
+  const distance = (line: DisplayListVisualLine) => caret.width > 0
+    ? Math.abs(line.x + line.width / 2 - caret.x - caret.width / 2)
+    : Math.abs(line.y + line.height / 2 - caret.y - caret.height / 2);
   let best: DisplayListVisualLine | null = null;
   for (const line of queries.visualLinesOnPage(caret.pageIndex)) {
     if (position < line.from || position > line.to) continue;
@@ -370,13 +380,29 @@ export function resolveDocxSelectionIntent(
     if (!story || !first) throw new Error('Document has no valid caret');
     return { story, paraId: first.paraId, offset: 0 };
   };
-  const base = previous.ok ? previous.selection : { anchor: fallback(), focus: fallback() };
+  const current = previous.ok ? previous.selection : { anchor: fallback(), focus: fallback() };
   const preserve = (): ResolveDocxSelectionIntentResult => {
-    const range = previous.ok ? previous.range : commandSelectionRange(engine, base);
+    const range = previous.ok ? previous.range : commandSelectionRange(engine, current);
     if (!range) throw new Error('Document has no valid selection');
-    return { status: 'clamped', selection: base, range };
+    return { status: 'clamped', selection: current, range };
   };
   const reads = readsFor(engine);
+  const texts = new Map<string, ReturnType<typeof paragraphText>>();
+  const textAt = (at: YrsLoc) => {
+    const key = `${at.story}\0${at.paraId}`;
+    let text = texts.get(key);
+    if (!text) texts.set(key, text = paragraphText(reads, engine, at));
+    reads.starts.set(key, text.first);
+    return text;
+  };
+  // A caret in front of a paragraph's tables is drawn at its first letter, so a selection from there would hold them
+  // unseen. Only going to the start of the document means what stands in front.
+  const whole = command.kind === 'navigate' && (command.payload.unit === 'document-boundary' || command.payload.unit === 'story-boundary');
+  const inText = (at: YrsLoc): YrsLoc => {
+    const first = reads.starts.get(`${at.story}\0${at.paraId}`) ?? textAt(at).first;
+    return at.offset < first ? { story: at.story, paraId: at.paraId, offset: first } : at;
+  };
+  const base = whole ? current : { anchor: inText(current.anchor), focus: inText(current.focus) };
   const atDisplay = (root: string, position: number): YrsLoc | null => {
     return locationAt(reads, engine, root, position);
   };
@@ -385,6 +411,7 @@ export function resolveDocxSelectionIntent(
   let anchor: YrsLoc = base.anchor;
   let focus: YrsLoc = base.focus;
   let cells: YrsTableRange | null | undefined;
+  let note: ResolveDocxSelectionIntentResult['note'];
   if (command.kind === 'navigate') {
     const navigation = command.payload;
     const backward = navigation.direction === 'backward' || navigation.direction === 'up';
@@ -396,14 +423,18 @@ export function resolveDocxSelectionIntent(
     const collapsed = range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
     if (!navigation.extend && !collapsed && (navigation.unit === 'character' || navigation.unit === 'word')) {
       focus = { story: range.story, ...(backward ? range.start : range.end) };
-    } else if (navigation.unit === 'document-boundary') {
+    } else if (navigation.unit === 'document-boundary' && !navigation.extend) {
+      focus = storyEdge({ storyIds: () => engine.geometryReader.storyIds(), storySegments: (story) => engine.storySegments(story),
+        spans: (story) => paragraphsFor(reads, engine, story).spans }, rootFor(reads, engine, focus), backward) ?? focus;
+    } else if (navigation.unit === 'document-boundary' || navigation.unit === 'story-boundary') {
+      // A selection keeps both of its ends in one cell or control.
       const edge = backward ? spans[0]! : spans.at(-1)!;
       focus = { story: focus.story, paraId: edge.paraId, offset: backward ? 0 : edge.length };
     } else if ((navigation.unit === 'line' || navigation.unit === 'page') && input.readLayout) {
       const layout = input.readLayout();
       const origin = navigation.unit === 'page' ? cellSelectionHeadPosition(engine, focus) ?? focus : focus;
       const root = rootFor(reads, engine, origin);
-      const queries = queriesFor(reads, null, layout.frame, root);
+      const queries = queriesFor(reads, engine, layout.frame, root, residentCaretQueries);
       const position = indexFor(reads, engine, root).positionOf(origin, root);
       if (position !== null && queries.isReady()) {
         if (navigation.direction === 'up' || navigation.direction === 'down') {
@@ -432,18 +463,17 @@ export function resolveDocxSelectionIntent(
         focus = { story: focus.story, paraId: focus.paraId, offset: backward ? 0 : spans[paragraph]!.length };
       }
     } else {
-      const text = paragraphText(reads, engine, focus);
+      const { text, first } = textAt(focus);
       let offset = focus.offset;
-      if (backward && offset === 0 && paragraph > 0) {
-        paragraph--;
-        offset = spans[paragraph]!.length;
+      if (backward && offset === first) {
+        if (paragraph > 0) offset = spans[--paragraph]!.length;
       } else if (!backward && offset === spans[paragraph]!.length && paragraph + 1 < spans.length) {
         paragraph++;
         offset = 0;
       } else if (navigation.unit === 'word') {
         if (backward) {
-          while (offset > 0 && /\s/u.test(text[offset - 1]!)) offset--;
-          while (offset > 0 && !/\s/u.test(text[offset - 1]!)) offset--;
+          while (offset > first && /\s/u.test(text[offset - 1]!)) offset--;
+          while (offset > first && !/\s/u.test(text[offset - 1]!)) offset--;
         } else {
           while (offset < text.length && !/\s/u.test(text[offset]!)) offset++;
           while (offset < text.length && /\s/u.test(text[offset]!)) offset++;
@@ -493,6 +523,7 @@ export function resolveDocxSelectionIntent(
     if (at) {
       focus = at;
       if (hitRoot?.startsWith('hf:')) selectPartPage(reads, hitRoot, page.pageIndex);
+      else if (hitRoot && hitRoot !== 'body') note = { story: hitRoot, pageIndex: page.pageIndex };
     } else {
       clamped = true;
       const lines = queries.visualLinesOnPage(page.pageIndex);
@@ -516,19 +547,22 @@ export function resolveDocxSelectionIntent(
         } else {
           focus = base.focus;
           clamped = true;
+          cells = multiCellRange(engine, focus) ?? undefined;
         }
       }
     } else {
       anchor = focus;
       if (point.clickCount >= 2) {
-        const text = paragraphText(reads, engine, focus);
+        const { text } = textAt(focus);
         const [start, end] = point.clickCount >= 3 ? [0, text.length] : findWordBoundaries(text, focus.offset);
         anchor = { story: focus.story, paraId: focus.paraId, offset: start };
         focus = { story: focus.story, paraId: focus.paraId, offset: end };
       }
     }
   }
-  let selection: DocxCommandSelection = { anchor, focus };
+  const start = whole ? undefined : commandSelectionRange(engine, { anchor, focus })?.start.paraId;
+  const drawn = (at: YrsLoc) => at.paraId === start ? inText(at) : at;
+  let selection: DocxCommandSelection = { anchor: drawn(anchor), focus: drawn(focus) };
   let range = commandSelectionRange(engine, selection);
   if (!range) {
     focus = fallback();
@@ -538,5 +572,6 @@ export function resolveDocxSelectionIntent(
   }
   if (!range) throw new Error('Document has no valid selection');
   return { status: clamped ? 'clamped' : 'resolved', selection, range,
-    ...(goalX === undefined ? {} : { goalX }), ...(cells === undefined ? {} : { cells }) };
+    ...(goalX === undefined ? {} : { goalX }), ...(cells === undefined ? {} : { cells }),
+    ...(note && (selection.focus.story === note.story || selection.focus.story.startsWith(`${note.story}:`)) ? { note } : {}) };
 }

@@ -24,7 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ---------------------------------------------------------------------------
 // shared scalars
@@ -390,8 +390,6 @@ pub struct ImageRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrap_polygon: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_overlap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_in_cell: Option<bool>,
@@ -415,6 +413,8 @@ pub struct ImageRun {
     /// sits `baseline_depth` below the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(skip)]
+    pub deleted_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
@@ -442,6 +442,8 @@ pub struct ImageRun {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LineBreakRun {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -692,6 +694,9 @@ pub struct ParagraphAttrs {
     pub num_pr: Option<ListNumPr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker: Option<String>,
+    /// `list_marker` as layout measures and draws it, where the two differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_marker_drawn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_is_bullet: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -830,8 +835,6 @@ pub struct SdtGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control_state: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<Value>,
 }
 
@@ -882,6 +885,12 @@ pub struct CellBorders {
     pub bottom: Option<CellBorderSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<CellBorderSpec>,
+    /// `w:tl2br`: the diagonal from the top left to the bottom right corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tl2br: Option<CellBorderSpec>,
+    /// `w:tr2bl`: the diagonal from the top right to the bottom left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tr2bl: Option<CellBorderSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1053,8 +1062,6 @@ pub struct TableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style_cascade: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
@@ -1110,8 +1117,6 @@ pub struct ImageAnchor {
     pub wrap_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wrap_polygon: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1166,6 +1171,8 @@ pub struct ImageBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1231,6 +1238,8 @@ pub struct ShapeBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1565,7 +1574,6 @@ impl PartialEq for ImageRun {
             flip_v: _,
             rotation_bounds: _,
             wrap_text: _,
-            wrap_polygon: _,
             allow_overlap: _,
             layout_in_cell: _,
             no_change_aspect: _,
@@ -1577,6 +1585,7 @@ impl PartialEq for ImageRun {
             inline_shape: _,
             inline_chart: _,
             inline_math: _,
+            deleted_math: _,
             baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,
@@ -1613,7 +1622,6 @@ impl PartialEq for ImageRun {
             && self.flip_v == other.flip_v
             && self.rotation_bounds == other.rotation_bounds
             && self.wrap_text == other.wrap_text
-            && self.wrap_polygon == other.wrap_polygon
             && self.allow_overlap == other.allow_overlap
             && self.layout_in_cell == other.layout_in_cell
             && self.no_change_aspect == other.no_change_aspect
@@ -1671,6 +1679,7 @@ impl PartialEq for ReservedBlock {
 impl PartialEq for LineBreakRun {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1734,7 +1743,6 @@ impl PartialEq for TableBlock {
             layout_mode: _,
             table_layout: _,
             width_algorithm: _,
-            style_cascade: _,
             background: _,
             justification: _,
             bidi: _,
@@ -1759,7 +1767,6 @@ impl PartialEq for TableBlock {
             && self.layout_mode == other.layout_mode
             && self.table_layout == other.table_layout
             && self.width_algorithm == other.width_algorithm
-            && self.style_cascade == other.style_cascade
             && self.background == other.background
             && self.justification == other.justification
             && self.bidi == other.bidi
@@ -1827,6 +1834,7 @@ impl PartialEq for ImageBlock {
 impl PartialEq for ShapeBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             shape_type: _,
@@ -1892,6 +1900,7 @@ impl PartialEq for ShapeBlock {
 impl PartialEq for ChartBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             chart: _,
@@ -2247,6 +2256,11 @@ pub struct LayoutOptions {
         deserialize_with = "mirror_margins"
     )]
     pub mirror_margins: Option<bool>,
+    /// Whether the whole document has a footnote or endnote, even outside these blocks.
+    /// When unset, empty paragraphs keep their full line height.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_has_notes: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,
@@ -2256,8 +2270,6 @@ pub struct LayoutOptions {
     pub columns: Option<ColumnLayout>,
     pub page_gap: Option<f64>,
     pub default_line_height: Option<f64>,
-    pub header_content_heights: Option<Value>,
-    pub footer_content_heights: Option<Value>,
     pub title_page: Option<bool>,
     pub even_and_odd_headers: Option<bool>,
     pub footnote_reserved_heights: Option<BTreeMap<String, f64>>,
@@ -2418,6 +2430,16 @@ pub struct ParagraphFragment {
     pub carried_to_next: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_lines: Option<Vec<ResolvedLine>>,
+}
+
+impl ParagraphFragment {
+    pub(crate) fn line_key(&self) -> (Value, usize, usize) {
+        let id = match &self.block_id {
+            BlockId::Num(n) => Value::from(*n),
+            BlockId::Str(s) => Value::String(s.clone()),
+        };
+        (id, self.from_line, self.to_line)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2690,13 +2712,15 @@ impl HeaderFooterRefs {
 /// One paginated page: its geometry, the fragments placed on it in paint order,
 /// and the section-derived metadata a renderer needs for page numbering, header
 /// and footer selection, borders and note areas.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub number: u32,
     pub fragments: Vec<Fragment>,
     #[serde(skip)]
     pub(crate) float_bands: Vec<PageFloatBand>,
+    #[serde(skip)]
+    pub(crate) unobstructed_lines: HashMap<(Value, usize, usize), Vec<bool>>,
     #[serde(skip)]
     pub(crate) opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
     pub margins: PageMargins,
@@ -2750,7 +2774,83 @@ pub struct Page {
     pub parity_filler: Option<bool>,
 }
 
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            number,
+            fragments,
+            float_bands,
+            unobstructed_lines: _,
+            opening_fragment_geometry,
+            margins,
+            body_margins,
+            body_anchor_margins,
+            size,
+            orientation,
+            section_index,
+            region_section_index,
+            header_footer_refs,
+            footnote_ids,
+            footnote_reserved_height,
+            footnote_columns,
+            columns,
+            section_id,
+            section_page_index,
+            section_page_number,
+            page_label,
+            page_numbering,
+            header_distance,
+            footer_distance,
+            page_borders,
+            watermark,
+            vertical_align,
+            note_areas,
+            parity_filler,
+        } = self;
+        f.debug_struct("Page")
+            .field("number", number)
+            .field("fragments", fragments)
+            .field("float_bands", float_bands)
+            .field("opening_fragment_geometry", opening_fragment_geometry)
+            .field("margins", margins)
+            .field("body_margins", body_margins)
+            .field("body_anchor_margins", body_anchor_margins)
+            .field("size", size)
+            .field("orientation", orientation)
+            .field("section_index", section_index)
+            .field("region_section_index", region_section_index)
+            .field("header_footer_refs", header_footer_refs)
+            .field("footnote_ids", footnote_ids)
+            .field("footnote_reserved_height", footnote_reserved_height)
+            .field("footnote_columns", footnote_columns)
+            .field("columns", columns)
+            .field("section_id", section_id)
+            .field("section_page_index", section_page_index)
+            .field("section_page_number", section_page_number)
+            .field("page_label", page_label)
+            .field("page_numbering", page_numbering)
+            .field("header_distance", header_distance)
+            .field("footer_distance", footer_distance)
+            .field("page_borders", page_borders)
+            .field("watermark", watermark)
+            .field("vertical_align", vertical_align)
+            .field("note_areas", note_areas)
+            .field("parity_filler", parity_filler)
+            .finish()
+    }
+}
+
 impl Page {
+    #[doc(hidden)]
+    pub fn take_line_marks(&mut self) -> HashMap<(Value, usize, usize), Vec<bool>> {
+        std::mem::take(&mut self.unobstructed_lines)
+    }
+
+    #[doc(hidden)]
+    pub fn put_line_marks(&mut self, marks: HashMap<(Value, usize, usize), Vec<bool>>) {
+        self.unobstructed_lines = marks;
+    }
+
     pub fn has_float_bands(&self) -> bool {
         !self.float_bands.is_empty()
     }
@@ -2787,66 +2887,6 @@ pub struct Layout {
 // ---------------------------------------------------------------------------
 // additive contracts
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_page_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_page_number: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_distance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub footer_distance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_align: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_areas: Option<Vec<NoteAreaContract>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PageMarginsContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gutter: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ColumnLayoutContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub columns: Option<Vec<ColumnDefinition>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SectionBreakContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_index: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header_footer_refs: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_numbering: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_borders: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_align: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_settings: Option<Value>,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2996,27 +3036,6 @@ pub struct NoteAreaContract {
     pub width: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayNoteRegionContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub y: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub columns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub separator_primitives: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primitives: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_ids: Option<Vec<i64>>,
-}
-
 /// Comment/reviewer presentation attached to display primitives.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3031,35 +3050,6 @@ pub struct DisplayCommentMetadata {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<bool>,
-}
-
-/// Scoped clip/group metadata.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayClipGroupMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayClipGroupPrimitiveContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transform: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primitives: Option<Vec<Value>>,
-    #[serde(default, flatten)]
-    pub attrs: DisplayPrimitiveMetadata,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3091,160 +3081,6 @@ pub struct DisplayPrimitiveMetadata {
     pub group_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<DisplayCommentMetadata>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip_group: Option<DisplayClipGroupMetadata>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayListContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contract_version: Option<u32>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayPageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watermark_primitive_count: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note_areas: Option<Vec<NoteAreaContract>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PositionedGlyphContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_order: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bidi_level: Option<u8>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayTextContractMetadata {
-    /// Enabled optional switches; empty selects DOCX defaults.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub font_features: Vec<ooxml_text::ShapeFeature>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leader_glyphs: Option<LeaderGlyphContract>,
-    /// Modern w14 text effects payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modern_effects: Option<Value>,
-    /// GlyphRun only: resolved CSS font shorthand for the fillText safety net
-    /// when glyph outlines are unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_font: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DisplayRectContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayLineContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border_style: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secondary_color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    /// Owner class of the retained border recipe (`cell`/`fragment`/...).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border_owner: Option<String>,
-    /// Owning table grid cell for table-border/table-cut lines (mirrors the
-    /// `TableCellRef` the line carries through its flattened DocAttrs).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cell: Option<Value>,
-    /// Enclosing table-fragment identity for table-border/table-cut lines.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub table: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayImageContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flip_h: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flip_v: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_frame: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayShapeContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opacity: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill_paint: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effects: Option<Vec<Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_extent: Option<Value>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayDecorationContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub highlight_slice: Option<HighlightSliceContract>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeaderGlyphContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glyph: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub baseline_y: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_id: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rtl: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HighlightSliceContract {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_start: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_end: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ascent: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub descent: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub includes_trailing_whitespace: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3258,22 +3094,6 @@ pub struct DisplayListBuildContractMetadata {
     pub resolved_comment_ids: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment_authors: Option<Vec<DisplayCommentAuthorContract>>,
-}
-
-/// Additive header/footer envelope and watermark metadata.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DisplayHeaderFooterContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_index: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct DisplayWatermarkContractMetadata {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decorative: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3293,6 +3113,85 @@ pub struct DisplayCommentAuthorContract {
 mod contract_tests {
     use super::*;
     use serde_json::json;
+
+    fn empty_page() -> Page {
+        let mut paginator = crate::page_flow::Paginator::new(
+            Size { w: 600.0, h: 600.0 },
+            crate::section_breaks::resolve_page_margins(None),
+            crate::prescan::default_columns(),
+            None,
+        )
+        .unwrap();
+        paginator.get_current();
+        paginator.pages.pop().unwrap()
+    }
+
+    #[test]
+    fn line_marks_round_trip_without_changing_page_debug() {
+        let mut page = empty_page();
+        let shell = format!("{page:?}");
+        let marks = HashMap::from([((json!("p1"), 2, 5), vec![true, false, true])]);
+        page.unobstructed_lines = marks.clone();
+        let taken = page.take_line_marks();
+        assert_eq!(taken, marks);
+        assert!(page.unobstructed_lines.is_empty());
+        assert_eq!(format!("{page:?}"), shell);
+        page.put_line_marks(taken);
+        assert_eq!(page.unobstructed_lines, marks);
+        assert_eq!(format!("{page:?}"), shell);
+    }
+
+    #[test]
+    fn page_debug_matches_derived_debug_without_unobstructed_lines() {
+        let page = empty_page();
+        assert!(page.unobstructed_lines.is_empty());
+        let compact = format!("{page:?}");
+        let pretty = format!("{page:#?}");
+
+        macro_rules! mirror_page {
+            ($($field:ident: $ty:ty,)+) => {{
+                #[derive(Debug)]
+                #[allow(dead_code)]
+                struct Page {
+                    $($field: $ty,)+
+                }
+                Page { $($field: page.$field,)+ }
+            }};
+        }
+
+        let expected = mirror_page! {
+            number: u32,
+            fragments: Vec<Fragment>,
+            float_bands: Vec<PageFloatBand>,
+            opening_fragment_geometry: Option<Box<crate::page_flow::OpeningFragmentGeometry>>,
+            margins: PageMargins,
+            body_margins: Option<PageMargins>,
+            body_anchor_margins: Option<PageMargins>,
+            size: Size,
+            orientation: Option<String>,
+            section_index: Option<u64>,
+            region_section_index: usize,
+            header_footer_refs: Option<HeaderFooterRefs>,
+            footnote_ids: Option<Vec<f64>>,
+            footnote_reserved_height: Option<f64>,
+            footnote_columns: Option<f64>,
+            columns: Option<ColumnLayout>,
+            section_id: Option<String>,
+            section_page_index: Option<u64>,
+            section_page_number: Option<u64>,
+            page_label: Option<String>,
+            page_numbering: Option<Value>,
+            header_distance: Option<f64>,
+            footer_distance: Option<f64>,
+            page_borders: Option<Value>,
+            watermark: Option<Value>,
+            vertical_align: Option<String>,
+            note_areas: Option<Vec<NoteAreaContract>>,
+            parity_filler: Option<bool>,
+        };
+        assert_eq!(compact, format!("{expected:?}"));
+        assert_eq!(pretty, format!("{expected:#?}"));
+    }
 
     #[test]
     fn optional_inline_chart_round_trips_and_changes_measurement_identity() {
@@ -3390,8 +3289,7 @@ mod contract_tests {
             "linkTitle": "ScreenTip",
             "logicalOrder": 3,
             "bidiLevel": 1,
-            "decorative": true,
-            "clipGroup": { "id": "cell-1", "opacity": 0.5 }
+            "decorative": true
         });
         let attrs: DisplayPrimitiveMetadata = serde_json::from_value(attrs_value.clone()).unwrap();
         assert_eq!(serde_json::to_value(attrs).unwrap(), attrs_value);

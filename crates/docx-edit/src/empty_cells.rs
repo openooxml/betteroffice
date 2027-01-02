@@ -9,7 +9,7 @@ use yrs::types::text::YChange;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::{
-    EditError, EditResult, EditingDoc, KIND_KEY, OpError, PARA_ID, PILCROW_KIND, STORIES,
+    EditError, EditResult, EditingDoc, KIND_KEY, OpError, OpResult, PARA_ID, PILCROW_KIND, STORIES,
     map_string, out_len,
 };
 
@@ -42,7 +42,7 @@ fn names_cell<T: ReadTxn>(table: &MapRef, txn: &T, story_id: &str) -> bool {
 pub(crate) fn naming_table<T: ReadTxn>(
     txn: &T,
     story_id: &str,
-    mut accept: impl FnMut(&TextRef, u32) -> bool,
+    accept: &mut dyn FnMut(&TextRef, u32) -> bool,
 ) -> Option<(TextRef, u32)> {
     #[cfg(test)]
     LIVE_TABLE_SCANS.with(|scans| scans.set(scans.get() + 1));
@@ -109,7 +109,7 @@ pub(crate) fn named_cell_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
 
 /// Whether a table of a live story names `story_id` as a cell.
 pub(crate) fn named_by_live_table<T: ReadTxn>(txn: &T, story_id: &str) -> bool {
-    naming_table(txn, story_id, |_, _| true).is_some()
+    naming_table(txn, story_id, &mut |_, _| true).is_some()
 }
 
 /// Whether `story_id` is a cell that a table of a live story names while its own story is
@@ -132,6 +132,16 @@ impl EditingDoc {
     /// [`refuse_write`] in a read transaction of its own; call it before opening a write.
     pub(crate) fn refuse_cell_write(&self, story_id: &str) -> EditResult<()> {
         refuse_write(&self.yrs_doc().transact(), story_id)
+    }
+
+    /// [`Self::refuse_cell_write`] for a write that changes the contents of `story_id`, which a
+    /// content control can lock. A comment leaves them as they are and does not ask this.
+    pub(crate) fn refuse_content_write(&self, story_id: &str) -> OpResult<()> {
+        self.refuse_cell_write(story_id)?;
+        if self.contents_locked(story_id) {
+            return Err(OpError::LockedSdt);
+        }
+        Ok(())
     }
 }
 

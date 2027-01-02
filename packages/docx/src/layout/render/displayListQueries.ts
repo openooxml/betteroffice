@@ -45,6 +45,7 @@ import { isWorkerEngineTrap } from '../../../../../shared/office-session/trap';
 
 import type { DisplayList, DisplayPage, DisplayPrimitive } from './displayList';
 import { displayPageRevision, displayPageShiftsSince, type DisplayPageShift } from './frameDelta';
+import { caretAtEdge } from './caretEdge';
 import { displayPrimitiveRect, type GeoRect } from './displayListGeometry';
 import {
   findImagePrimitiveAtPoint,
@@ -55,6 +56,7 @@ import {
 import {
   loadedRustDisplayListQueryEngine,
   loadRustDisplayListQueryEngine,
+  type DisplayListDataEngine,
   type RustDisplayListQueryEngine,
 } from './rustDisplayList';
 
@@ -413,6 +415,18 @@ export function endDisplayListQueriesLine(line: object): void {
   lineage.handles.clear();
 }
 
+/**
+ * @internal As {@link endDisplayListQueriesLine}, with the store handles let go instead of closed: their
+ * engine trapped and is asked nothing more.
+ */
+export function abandonDisplayListQueriesLine(line: object): void {
+  for (const cell of lineages.get(line)?.handles ?? []) {
+    cell.handle = null;
+    handleFinalizers?.unregister(cell);
+  }
+  endDisplayListQueriesLine(line);
+}
+
 /** True while `queries` holds its list parsed in the Rust store, for a facade built from it to adopt. */
 export function displayListQueriesHoldParsedList(queries: DisplayListQueries): boolean {
   return facadeDeltaSeeds.get(queries)?.hasHandle() ?? false;
@@ -448,6 +462,16 @@ export function onDisplayListQuerySourceFailure(listener: (error: Error) => void
 type StoreShiftRun = [start: number, count: number, mask: number, delta: number];
 type StoreNoteAnchor = [area: number, note: number, start: number | null, end: number | null];
 
+/** @internal The next pages of a stored list: `total` slots, each kept (`reuse`), replaced or moved, or with `keep` only the replaced ones. */
+export interface DisplayListPagesUpdate {
+  total: number;
+  contractVersion?: number;
+  keep?: boolean;
+  reuse?: [index: number, from: number][];
+  replace: [index: number, page: DisplayPage | ReturnType<typeof placeholderPage>][];
+  shift?: [index: number, from: number, runs: StoreShiftRun[][], anchors?: StoreNoteAnchor[][]][];
+}
+
 /** A store page not parsed yet: its slot and size, but no primitives. */
 const UNLOADED = -1;
 
@@ -482,6 +506,26 @@ function visualLineBaseline(primitive: DisplayPrimitive): number | null {
   return Number.isFinite(baseline) ? baseline : null;
 }
 
+/**
+ * The painted box and the baseline of turned text. The painters turn a run about the middle of
+ * its box, so by a quarter turn its line runs up or down the page and its baseline is an `x`.
+ */
+function turnedLine(
+  primitive: DisplayPrimitive,
+  degrees: number,
+  baseline: number
+): { rect: GeoRect; baseline: number } {
+  const rect = displayPrimitiveRect(primitive);
+  const turn = ((degrees % 360) + 360) % 360;
+  if (turn !== 90 && turn !== 270) return { rect, baseline };
+  const { x, y, w, h } = rect;
+  const below = baseline - (y + h / 2);
+  return {
+    rect: { x: x + (w - h) / 2, y: y + (h - w) / 2, w: h, h: w },
+    baseline: x + w / 2 + (turn === 90 ? -below : below),
+  };
+}
+
 // Geometry only: an owned position shift keeps the page object and moves no
 // geometry, so an extent stays valid for as long as its page object lives.
 const visualLineExtents = new WeakMap<DisplayPage, VisualLineExtent | null>();
@@ -492,8 +536,13 @@ function visualLineExtent(page: DisplayPage): VisualLineExtent | null {
   let top = Infinity;
   let bottom = -Infinity;
   for (const primitive of page.primitives) {
-    if (visualLineBaseline(primitive) === null) continue;
-    const rect = displayPrimitiveRect(primitive);
+    const baseline = visualLineBaseline(primitive);
+    if (baseline === null) continue;
+    const { rotationDeg } = primitive as { rotationDeg?: number };
+    const rect =
+      rotationDeg === undefined
+        ? displayPrimitiveRect(primitive)
+        : turnedLine(primitive, rotationDeg, baseline).rect;
     top = Math.min(top, rect.y);
     bottom = Math.max(bottom, rect.y + rect.h);
   }
@@ -515,16 +564,14 @@ function visualLineExtent(page: DisplayPage): VisualLineExtent | null {
 function buildDisplayListUpdateJson(
   seed: FacadeDeltaSeed,
   next: DisplayList
-): { json: string; revisions: number[] } | null {
+): { update: DisplayListPagesUpdate; revisions: number[] } | null {
   const storeRevisions = seed.storeRevisions();
   if (!storeRevisions) return null;
   const previousIndex = new Map<unknown, number>();
   seed.list.pages.forEach((page, index) => previousIndex.set(page, index));
   const reuse: Array<[number, number]> = [];
-  const replace: Array<[number, unknown]> = [];
-  const shift: Array<
-    [number, number, StoreShiftRun[][]] | [number, number, StoreShiftRun[][], StoreNoteAnchor[][]]
-  > = [];
+  const replace: DisplayListPagesUpdate['replace'] = [];
+  const shift: NonNullable<DisplayListPagesUpdate['shift']> = [];
   const revisions: number[] = [];
   next.pages.forEach((page, index) => {
     const from = previousIndex.get(page);
@@ -569,13 +616,13 @@ function buildDisplayListUpdateJson(
   });
   if (reuse.length === 0 && shift.length === 0) return null;
   return {
-    json: JSON.stringify({
+    update: {
       total: next.pages.length,
       ...(next.contractVersion !== undefined ? { contractVersion: next.contractVersion } : {}),
       reuse,
       replace,
       ...(shift.length > 0 ? { shift } : {}),
-    }),
+    },
     revisions,
   };
 }
@@ -613,10 +660,42 @@ function pagePositionSpan(page: DisplayPage): PagePositionSpan {
 }
 
 /**
- * Pages whose body positions can answer a query over `[from, to]`, plus
+ * The engine's call with data in and out where its function carries one, else null: a function
+ * that somebody put in its place takes and gives JSON text.
+ */
+function dataCall<K extends keyof DisplayListDataEngine>(
+  engine: RustDisplayListQueryEngine,
+  name: K
+): DisplayListDataEngine[K] | null {
+  return (engine[name] as { data?: DisplayListDataEngine[K] } | undefined)?.data ?? null;
+}
+
+/** A query by handle; answers with data or, without {@link dataCall}, with JSON text. */
+const callOf = <K extends Exclude<keyof DisplayListDataEngine, `${string}DisplayList`>>(
+  engine: RustDisplayListQueryEngine,
+  name: K
+) => (...args: Parameters<DisplayListDataEngine[K]>): unknown => {
+  const call = (dataCall(engine, name) ?? engine[name]) as (...args: Parameters<DisplayListDataEngine[K]>) => unknown;
+  return call.apply(engine, args);
+};
+
+const openList = (
+  engine: RustDisplayListQueryEngine,
+  list: DisplayList,
+  json = (): string => JSON.stringify(list)
+): number => dataCall(engine, 'openDisplayList')?.(list) ?? engine.openDisplayList!(json());
+
+const sendUpdate = (engine: RustDisplayListQueryEngine, handle: number, update: DisplayListPagesUpdate): void => {
+  const send = dataCall(engine, 'updateDisplayList');
+  if (send) send(handle, update);
+  else engine.updateDisplayList!(handle, JSON.stringify(update));
+};
+
+/**
+ * @internal Pages whose body positions can answer a query over `[from, to]`, plus
  * `spread` pages on either side of each (a vertical move reads neighbours).
  */
-function pagesTouchingPositions(
+export function pagesTouchingPositions(
   list: DisplayList,
   from: number,
   to: number,
@@ -790,7 +869,7 @@ export function createDisplayListQueries(
     const adopted = seed.takeHandle();
     if (adopted === null) return false;
     try {
-      cell.eng.updateDisplayList(adopted, update.json);
+      sendUpdate(cell.eng, adopted, update.update);
       cell.handle = adopted;
       storeRevisions = update.revisions;
       return true;
@@ -835,17 +914,14 @@ export function createDisplayListQueries(
       if (cell.eng.updateDisplayList && cell.eng.hasDisplayListUpdate?.()) {
         // Pages are parsed into the store when a query first needs them, so
         // opening costs their sizes only.
-        cell.handle = cell.eng.openDisplayList(
-          JSON.stringify({
-            ...(list.contractVersion !== undefined
-              ? { contractVersion: list.contractVersion }
-              : {}),
-            pages: list.pages.map(placeholderPage),
-          })
-        );
+        const sizes = {
+          ...(list.contractVersion !== undefined ? { contractVersion: list.contractVersion } : {}),
+          pages: list.pages.map(placeholderPage) as DisplayPage[],
+        };
+        cell.handle = openList(cell.eng, sizes);
         storeRevisions = list.pages.map(() => UNLOADED);
       } else {
-        cell.handle = cell.eng.openDisplayList(getJson());
+        cell.handle = openList(cell.eng, list, getJson);
         storeRevisions = list.pages.map(displayPageRevision);
       }
     } catch (error) {
@@ -878,16 +954,17 @@ export function createDisplayListQueries(
     }
     if (replace.length === 0) return;
     try {
-      cell.eng.updateDisplayList(
+      sendUpdate(
+        cell.eng,
         cell.handle,
-        JSON.stringify({
+        {
           total: list.pages.length,
           ...(list.contractVersion !== undefined
             ? { contractVersion: list.contractVersion }
             : {}),
           keep: true,
           replace,
-        })
+        }
       );
       for (const [index, page] of replace) {
         const loaded = list.pages[index];
@@ -931,11 +1008,11 @@ export function createDisplayListQueries(
   // export missing). A bad handle is dropped so later calls skip straight to
   // JSON-arg. Returns the raw JSON string, or null when no engine is ready.
   const runQuery = (
-    byHandle: ((h: number) => string) | undefined,
+    byHandle: ((h: number) => unknown) | undefined,
     byJson: () => string,
     label: string,
     pages: () => readonly number[]
-  ): string | null => {
+  ): unknown => {
     if (!cell.eng || isDead()) return null;
     if (cell.handle === null) openHandle();
     if (cell.handle !== null && byHandle) ensurePages(pages());
@@ -965,8 +1042,9 @@ export function createDisplayListQueries(
     }
   };
 
-  const parseQuery = <T>(raw: string | null, fallback: T, label: string): T => {
+  const parseQuery = <T>(raw: unknown, fallback: T, label: string): T => {
     if (raw === null) return fallback;
+    if (typeof raw !== 'string') return raw as T;
     try {
       return JSON.parse(raw) as T;
     } catch (error) {
@@ -1029,8 +1107,7 @@ export function createDisplayListQueries(
       );
     }
     const raw = runQuery(
-      cell.eng?.hitTestRegionsByHandle &&
-        ((h: number) => cell.eng!.hitTestRegionsByHandle!(h, pageIndex, x, y)),
+      cell.eng?.hitTestRegionsByHandle && ((h: number) => callOf(cell.eng!, 'hitTestRegionsByHandle')(h, pageIndex, x, y)),
       () => cell.eng!.hitTestRegionsJson(getJson(), pageIndex, x, y),
       'hit_test_regions',
       () => [pageIndex]
@@ -1049,7 +1126,7 @@ export function createDisplayListQueries(
       );
     }
     const raw = runQuery(
-      cell.eng?.rangeRectsByHandle && ((h: number) => cell.eng!.rangeRectsByHandle!(h, from, to)),
+      cell.eng?.rangeRectsByHandle && ((h: number) => callOf(cell.eng!, 'rangeRectsByHandle')(h, from, to)),
       () => cell.eng!.rangeRectsJson(getJson(), from, to),
       'range_rects',
       () => pagesTouchingPositions(list, from, to)
@@ -1091,8 +1168,7 @@ export function createDisplayListQueries(
       return filter(rangeRects(from, to));
     }
     const raw = runQuery(
-      cell.eng.rangeRectsOnPagesByHandle &&
-        ((h: number) => cell.eng!.rangeRectsOnPagesByHandle!(h, from, to, first, last)),
+      cell.eng?.rangeRectsOnPagesByHandle && ((h: number) => callOf(cell.eng!, 'rangeRectsOnPagesByHandle')(h, from, to, first, last)),
       () => cell.eng!.rangeRectsOnPagesJson!(getJson(), from, to, first, last),
       'range_rects_on_pages',
       () => pagesTouchingPositions(list, from, to, 0, first, last)
@@ -1120,8 +1196,7 @@ export function createDisplayListQueries(
     }
     if (!cell.eng?.verticalMoveJson) return null;
     const raw = runQuery(
-      cell.eng.verticalMoveByHandle &&
-        ((h: number) => cell.eng!.verticalMoveByHandle!(h, position, direction, resolvedGoalX)),
+      cell.eng?.verticalMoveByHandle && ((h: number) => callOf(cell.eng!, 'verticalMoveByHandle')(h, position, direction, resolvedGoalX)),
       () => cell.eng!.verticalMoveJson!(getJson(), position, direction, resolvedGoalX),
       'vertical_move',
       () => pagesTouchingPositions(list, position, position, 1)
@@ -1161,8 +1236,7 @@ export function createDisplayListQueries(
     // degrading body queries too. Feature-detect and no-op instead.
     if (!cell.eng || !cell.eng.hasRangeRectsRegion?.()) return [];
     const raw = runQuery(
-      cell.eng.rangeRectsRegionByHandle &&
-        ((h: number) => cell.eng!.rangeRectsRegionByHandle!(h, region, partId, from, to)),
+      cell.eng?.rangeRectsRegionByHandle && ((h: number) => callOf(cell.eng!, 'rangeRectsRegionByHandle')(h, region, partId, from, to)),
       () => cell.eng!.rangeRectsRegionJson!(getJson(), region, partId, from, to),
       'range_rects_region',
       allPages
@@ -1198,13 +1272,7 @@ export function createDisplayListQueries(
       const byPage = new Map<number, DisplayListRect>();
       for (const rect of rects) {
         if (leading && byPage.has(rect.pageIndex)) continue;
-        byPage.set(rect.pageIndex, {
-          pageIndex: rect.pageIndex,
-          x: leading ? rect.x : rect.x + rect.width,
-          y: rect.y,
-          width: 0,
-          height: rect.height,
-        });
+        byPage.set(rect.pageIndex, caretAtEdge(rect, leading ? 'start' : 'end'));
       }
       return [...byPage.values()];
     };
@@ -1262,20 +1330,18 @@ export function createDisplayListQueries(
     if (live !== undefined) return live?.caretRect(pos) ?? null;
     const forward = rangeRects(pos, pos + 1);
     if (forward.length > 0) {
-      // left edge of the first covered slice is the caret
-      const r = forward[0];
-      return { pageIndex: r.pageIndex, x: r.x, y: r.y, width: 0, height: r.height };
+      // the start of the first covered slice is the caret
+      return caretAtEdge(forward[0], 'start');
     }
     // Before the trailing edge: at the start of an unbuilt page, the previous
     // position is still painted on the page before it.
     const unbuilt = unbuiltPageRect(pos);
     if (unbuilt) return unbuilt;
     if (pos > 0) {
-      // end of doc / trailing edge: right edge of the previous position
+      // end of doc / trailing edge: the end of the previous position
       const backward = rangeRects(pos - 1, pos);
       if (backward.length > 0) {
-        const r = backward[backward.length - 1];
-        return { pageIndex: r.pageIndex, x: r.x + r.width, y: r.y, width: 0, height: r.height };
+        return caretAtEdge(backward[backward.length - 1], 'end');
       }
     }
     return null;
@@ -1434,12 +1500,19 @@ export function createDisplayListQueries(
     const linesByIdentity = new Map<string, DisplayListVisualLine[]>();
     let anonymous = 0;
     for (const primitive of page.primitives) {
-      const baseline = visualLineBaseline(primitive);
+      let baseline = visualLineBaseline(primitive);
       if (baseline === null || primitive.docStart === undefined || primitive.docEnd === undefined) {
         continue;
       }
-      const identity = primitiveIdentity(primitive) ?? `anonymous:${anonymous++}`;
-      const rect = displayPrimitiveRect(primitive);
+      let identity = primitiveIdentity(primitive) ?? `anonymous:${anonymous++}`;
+      let rect = displayPrimitiveRect(primitive);
+      const { rotationDeg } = primitive as { rotationDeg?: number };
+      if (rotationDeg) {
+        ({ rect, baseline } = turnedLine(primitive, rotationDeg, baseline));
+        // Its baseline is an `x`, which lines of cells above each other share.
+        const { lineIndex, table, cell } = primitive;
+        identity = [identity, rotationDeg, lineIndex, table?.tableId, cell?.row, cell?.col].join('|');
+      }
       const sameIdentity = linesByIdentity.get(identity);
       const current = sameIdentity?.find(
         (line) => Math.abs(line.baseline - baseline) <= VISUAL_BASELINE_EPSILON

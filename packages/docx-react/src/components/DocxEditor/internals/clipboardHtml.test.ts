@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, expect, test } from 'bun:test';
 import type { DocxClipboardFragment, DocxTableFragment, DocxTableFragmentCell } from '@betteroffice/docx/yrs';
-import { clipboardFragmentHtml, parseClipboardHtml } from './clipboardHtml';
+import { clipboardFragmentHtml, clipboardPaste, parseClipboardHtml, readClipboardFragment } from './clipboardHtml';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -223,4 +223,94 @@ test('a crafted payload is refused and nothing of it reaches a paste', () => {
 
 test('external html without a payload stays plain text', () => {
   expect(parseClipboardHtml('<p><b style="color:red">bold</b> <a href="https://example.test">link</a></p>')).toBeNull();
+});
+
+test('image-only HTML reads CSS dimensions before HTML attributes and natural size', async () => {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const pasteSize = async (html: string) => {
+    const fragment = await clipboardPaste(html, undefined, true);
+    const image = fragment?.paragraphs[0]?.inlines?.[0];
+    return image && 'image' in image ? { width: image.image.width, height: image.image.height } : null;
+  };
+  try {
+    expect(await pasteSize(`<img style="width:240px;height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:240px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:180pt;height:90pt" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:2.5in;height:1.25in" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:5.08cm;height:2.54cm" src="${src}">`)).toEqual({ width: 192, height: 96 });
+    expect(await pasteSize(`<img style="width:25.4mm" src="${src}">`)).toEqual({ width: 96, height: 48 });
+    expect(await pasteSize(`<img style="width:15pc" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:101.6q" src="${src}">`)).toEqual({ width: 96, height: 48 });
+    expect(await pasteSize(`<img width="600" height="600" style="/* scaled */ width:240px !important; height:auto" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<style>img{width:300px;height:150px}</style><img src="${src}">`)).toEqual({ width: 300, height: 150 });
+    expect(await pasteSize(`<body><style>.thumb{width:200px}</style><img class="thumb" src="${src}"></body>`)).toEqual({ width: 200, height: 100 });
+    expect(await pasteSize(`<style>img{width:400px;height:200px}</style><img style="width:240px;height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img width="240" style="width:50%;height:0px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:-10px;height:0px" src="${src}">`)).toEqual({ width: 612, height: 306 });
+    expect(await pasteSize(`<img style="width:1000px;height:500px" src="${src}">`)).toEqual({ width: 612, height: 306 });
+  } finally {
+    globalThis.Image = original;
+  }
+});
+
+test('a picture file takes the alternative text of the only picture in the HTML beside it', async () => {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 2;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const file = new File([new Uint8Array([1])], 'image.png', { type: 'image/png' });
+  const alt = async (html: string) => {
+    const inline = (await clipboardPaste(html, [file], true))?.paragraphs[0]?.inlines?.[0];
+    return inline && 'image' in inline ? inline.image.alt : null;
+  };
+  const web = (value: string) => `<img src="https://example.invalid/a.png" alt="${value}">`;
+  try {
+    expect(await alt(web('Green &amp; blue'))).toBe('Green & blue');
+    expect(await alt('<img src="https://example.invalid/a.png">')).toBeUndefined();
+    expect(await alt(web(' '))).toBeUndefined();
+    expect(await alt(web('One') + web('Two'))).toBeUndefined();
+    expect(await alt(web('Bad &#xFFFF; character'))).toBeUndefined();
+    expect(await alt('')).toBeUndefined();
+  } finally {
+    globalThis.Image = original;
+  }
+});
+
+test('a picture pasted from the menu takes no alternative text from a clipboard with several items', async () => {
+  const original = globalThis.Image;
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  globalThis.Image = class {
+    naturalWidth = 2;
+    naturalHeight = 1;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const item = (values: Record<string, string>) => ({ types: Object.keys(values),
+    getType: async (type: string) => new Blob([values[type]!], { type }) });
+  const alt = async (...items: ReturnType<typeof item>[]) => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read: async () => items } });
+    const inline = (await readClipboardFragment({ formatted: true }))?.paragraphs[0]?.inlines?.[0];
+    return inline && 'image' in inline ? inline.image.alt : null;
+  };
+  const picture = { 'image/png': 'p', 'text/html': '<img src="https://example.invalid/a.png" alt="Green">' };
+  try {
+    expect(await alt(item(picture))).toBe('Green');
+    expect(await alt(item({ 'text/html': '<img src="https://example.invalid/b.png" alt="Other">' }), item(picture))).toBeUndefined();
+    expect(await alt(item({ 'image/png': 'q' }), item(picture))).toBeUndefined();
+  } finally {
+    globalThis.Image = original;
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
 });

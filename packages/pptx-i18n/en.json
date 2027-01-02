@@ -6,6 +6,9 @@
     "failed": "Editing is unavailable. Download the recovered presentation.",
     "disabled": "This feature is unavailable in this editing mode.",
     "recovery": "Download recovered presentation",
+    "recoveryFailed": "The recovered presentation couldn't be downloaded. Try again.",
+    "recoveryIncomplete": "Your last changes may be missing.",
+    "recoveryOlder": "The latest changes could not be recovered. You can download the presentation as it was at {time}.",
     "image": "Preparing image"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} selected",
     "editingText": "Editing {name}"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "appLabel": "Presentation slide editor",
     "opening": "Opening presentation…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "Editing is unavailable. Download the recovered presentation to keep your changes.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
+    "browserTooOld": "This browser is too old for the editor.",
+    "failedToSave": "The presentation could not be saved. Your changes are still here.",
     "reloadPage": "Reload page",
     "showDetails": "Show details",
     "placeholders": {

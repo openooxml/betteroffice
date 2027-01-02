@@ -187,6 +187,7 @@
       "findNextTitle": "Tìm tiếp (Enter)",
       "matchCount": "{current} / {total} kết quả khớp",
       "noResults": "Không tìm thấy kết quả nào",
+      "notChanged": "Kết quả khớp không thể thay đổi: {count}",
       "replaceLabel": "Thay thế:",
       "replacePlaceholder": "Nhập văn bản thay thế...",
       "replaceAriaLabel": "Thay thế văn bản",
@@ -340,6 +341,8 @@
       "widthType": "Loại chiều rộng",
       "widthLabel": "Chiều rộng",
       "alignmentLabel": "Căn chỉnh",
+      "cellMargins": "Lề ô",
+      "cellMarginRange": "Nhập lề ô từ 0 đến {max} twips.",
       "widthTypes": {
         "auto": "Tự động",
         "fixed": "Cố định (twips)",
@@ -353,7 +356,39 @@
         "left": "Trái",
         "center": "Giữa",
         "right": "Phải"
-      }
+      },
+      "indentFromLeft": "Thụt lề từ trái",
+      "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
+      "altText": {
+        "title": "Tiêu đề",
+        "description": "Mô tả"
+      },
+      "rowHeight": "Chiều cao hàng",
+      "heightRules": {
+        "atLeast": "Ít nhất",
+        "exact": "Chính xác"
+      },
+      "allowRowBreak": "Cho phép ngắt hàng qua các trang",
+      "columnWidth": "Độ rộng cột"
+    },
+    "tableSort": {
+      "title": "Sắp xếp bảng",
+      "sortBy": "Sắp xếp theo",
+      "thenBy": "Sau đó theo",
+      "none": "(không có)",
+      "column": "Cột {number}",
+      "type": "Kiểu",
+      "types": {
+        "automatic": "Tự động",
+        "text": "Văn bản",
+        "number": "Số",
+        "date": "Ngày"
+      },
+      "order": "Thứ tự",
+      "ascending": "Tăng dần",
+      "descending": "Giảm dần",
+      "headerRow": "Hàng đầu tiên là tiêu đề",
+      "selectedRows": "Chỉ các hàng đã chọn"
     },
     "footnoteProperties": {
       "title": "Thuộc tính chú thích cuối trang & chú thích cuối tài liệu",
@@ -543,6 +578,10 @@
     "tableDeleted": "Đã xóa bảng"
   },
   "pasteOptions": {
+    "menu": "Tùy chọn dán",
+    "pasteTextOnly": "Chỉ dán văn bản",
+    "clipboardUnsupported": "Trình duyệt này không thể đọc bảng tạm.",
+    "clipboardDenied": "Quyền đọc bảng tạm đã bị từ chối.",
     "button": "Tùy chọn dán (Ctrl)",
     "keepSource": "Giữ định dạng nguồn",
     "merge": "Hợp nhất định dạng",
@@ -567,7 +606,8 @@
     "addComment": "Nhận xét",
     "resizeImage": "Đổi kích cỡ hình ảnh",
     "moveImage": "Di chuyển hình ảnh",
-    "columnWidth": "Độ rộng cột"
+    "columnWidth": "Độ rộng cột",
+    "updatePageNumbers": "Cập nhật số trang"
   },
   "documentOutline": {
     "ariaLabel": "Dàn ý tài liệu",
@@ -594,10 +634,12 @@
     "failedToLoad": "Không thể mở tài liệu này",
     "failedToLoadDescription": "Tệp có thể bị hỏng, hoặc dùng thứ mà trình chỉnh sửa này chưa đọc được.",
     "recoveryFailedDescription": "Trình chỉnh sửa đã ngừng hoạt động và không thể khôi phục những thay đổi gần đây của bạn. Tệp không bị hỏng.",
+    "changesNotRestored": "Trình chỉnh sửa đã khởi động lại. Không thể khôi phục một số thay đổi gần đây của bạn.",
     "failedToLoadDamaged": "Tệp bị hỏng hoặc không phải là tài liệu Word hoàn chỉnh.",
     "failedToLoadUnsupported": "Tài liệu này dùng nội dung mà trình soạn thảo này chưa đọc được.",
     "editorUnavailable": "Trình chỉnh sửa không thể tải",
     "editorUnavailableDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "browserTooOld": "Trình duyệt này quá cũ để dùng trình chỉnh sửa.",
     "reloadPage": "Tải lại trang",
     "unableToParse": "Không thể phân tích tài liệu",
     "somethingWentWrong": "Đã xảy ra sự cố",
@@ -629,9 +671,16 @@
     "deleteRow": "Xóa hàng",
     "deleteColumn": "Xóa cột",
     "deleteTable": "Xóa bảng",
+    "selectRow": "Chọn hàng",
+    "selectColumn": "Chọn cột",
     "selectTable": "Chọn toàn bộ bảng",
     "mergeCells": "Trộn ô",
     "splitCell": "Tách ô",
+    "sort": {
+      "ascending": "Sắp xếp tăng dần",
+      "descending": "Sắp xếp giảm dần",
+      "more": "Sắp xếp..."
+    },
     "editingTools": "Công cụ chỉnh sửa bảng",
     "label": "Bảng:",
     "cellFillColor": "Màu tô ô",
@@ -649,6 +698,8 @@
       "bottom": "Đường viền dưới",
       "left": "Đường viền trái",
       "right": "Đường viền phải",
+      "diagonalDown": "Đường viền chéo xuống",
+      "diagonalUp": "Đường viền chéo lên",
       "styleAriaLabel": "Kiểu đường viền",
       "tooltip": "Đường viền"
     },
@@ -680,6 +731,7 @@
     "toggleNoWrap": "Bật/tắt không ngắt dòng",
     "height": "Chiều cao",
     "toggleHeaderRow": "Bật/tắt hàng tiêu đề",
+    "distributeRows": "Phân bố hàng đều",
     "distributeColumns": "Phân bố cột đều",
     "autoFit": "Tự động vừa với nội dung",
     "tableProperties": "Thuộc tính bảng...",
@@ -724,6 +776,12 @@
     "resolvedComment": "Nhận xét đã giải quyết",
     "comment": "Nhận xét"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "toggleCommentsSidebar": "Bật/tắt thanh bên nhận xét",
     "showDocumentOutline": "Hiển thị dàn ý tài liệu",
@@ -737,9 +795,11 @@
     "linkRemoved": "Đã xóa liên kết",
     "linkCopied": "Đã sao chép liên kết vào bảng tạm",
     "pasteFailed": "Không thể hoàn tất thao tác dán. Không có gì thay đổi.",
+    "tableChangeFailed": "Không thể hoàn tất thay đổi bảng. Không có gì thay đổi.",
     "cutRefused": "Vùng chọn chứa đối tượng không thể cắt. Không có gì thay đổi.",
-    "failedToSave": "Không thể lưu tài liệu",
+    "failedToSave": "Không thể lưu tài liệu. Các thay đổi của bạn vẫn còn ở đây.",
     "documentInput": "Đầu vào tài liệu",
+    "leaveDocument": "Để chuyển tiêu điểm ra khỏi tài liệu, nhấn rồi thả phím Esc, sau đó nhấn Tab, hoặc nhấn đồng thời Shift và Tab để quay lại.",
     "documentPreview": "Xem trước tài liệu",
     "closeNote": "Đóng ghi chú",
     "recoverableText": "Văn bản tài liệu có thể khôi phục",
@@ -825,8 +885,13 @@
     "removeRepeatingItem": "Xóa mục"
   },
   "commands": {
+    "insertFootnote": "Chèn cước chú",
+    "deleteFootnote": "Xóa cước chú",
     "paragraphStyle": "Kiểu đoạn văn",
     "fontFamily": "Phông chữ",
+    "insertShape": "Chèn hình dạng",
+    "setShape": "Thay đổi hình dạng",
+    "insertEquation": "Chèn phương trình",
     "imageWrap": "Bao quanh văn bản",
     "editingMode": "Chế độ chỉnh sửa",
     "review": "Xem xét",
@@ -844,6 +909,7 @@
       "documentLoading": "Tài liệu vẫn đang tải.",
       "noDocument": "Không có tài liệu nào đang mở.",
       "readOnly": "Tài liệu này ở chế độ chỉ đọc.",
+      "lockedContent": "Phần này của tài liệu đã bị khóa.",
       "viewingMode": "Hãy chuyển sang Chỉnh sửa hoặc Đề xuất để thực hiện thay đổi.",
       "suggestingUnsupported": "Không thể ghi thay đổi này dưới dạng đề xuất.",
       "selectionRequired": "Hãy đặt con trỏ trong tài liệu trước.",
@@ -858,6 +924,14 @@
       "cannotSplitCell": "Không thể tách ô này.",
       "lastRow": "Bảng cần ít nhất một hàng.",
       "lastColumn": "Bảng cần ít nhất một cột.",
+      "mergedCells": "Bảng có ô đã trộn. Hãy tách chúng trước.",
+      "pendingRevisions": "Bảng có thay đổi được theo dõi. Hãy chấp nhận hoặc từ chối chúng trước.",
+      "tooFewRows": "Để sắp xếp cần ít nhất hai hàng ngoài hàng tiêu đề.",
+      "rangeAcrossRows": "Dấu trang, chú thích, trường hoặc quyền chỉnh sửa trải dài qua nhiều hàng.",
+      "notANumber": "Một số giá trị không thể đọc là số.",
+      "ambiguousNumber": "Một số số, chẳng hạn như 1,250, có thể là hàng nghìn hoặc số thập phân. Hãy viết hàng nghìn không có dấu phân cách.",
+      "notADate": "Một số giá trị không thể đọc là ngày.",
+      "mixedUnits": "Các giá trị có đơn vị hoặc loại tiền khác nhau.",
       "revisionRequired": "Hãy đặt con trỏ trong một thay đổi được theo dõi.",
       "revisionNotFound": "Thay đổi được theo dõi đó không còn tồn tại.",
       "noRevisions": "Tài liệu không có thay đổi được theo dõi nào.",

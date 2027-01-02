@@ -19,7 +19,7 @@ test('cut deletes the captured range after clipboard completion even if the care
     state.workerSelection = { anchor: { ...selection.anchor, offset: 5 }, focus: { ...selection.focus, offset: 5 } };
   });
   expect(await copyWorkerSelection({ binding, readSelection, write, cut: true, isCurrent: () => true })).toBe(true);
-  expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', selection } });
+  expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', cut: true, selection } });
 });
 
 test('failed clipboard writes and read-only cuts preserve the document', async () => {
@@ -196,7 +196,7 @@ test('picture-only captures survive prefetch and copy or cut through every captu
             path === 'capture' ? { readCapture: async () => capture } : { data, prefetched: capture }),
         })).toBe(true);
         if (path !== 'prefetched') expect(writeSlice.mock.calls[0]?.[1]).toContain('<img');
-        if (cut) expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', selection } });
+        if (cut) expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', cut: true, selection } });
         else expect(submit).not.toHaveBeenCalled();
       } finally { prefetch.dispose(); }
     }
@@ -256,7 +256,7 @@ test('table-only copy and cut fall back to plain text when rich writing fails or
         readClipboardSlice: async () => sliceFixture(fragment),
       })).toBe(true);
       expect(write).toHaveBeenCalledWith('A\tB');
-      if (cut) expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', selection } });
+      if (cut) expect(submit.mock.calls[0]?.[0]).toEqual({ kind: 'replaceSelection', payload: { text: '', cut: true, selection } });
       else expect(submit).not.toHaveBeenCalled();
     }
   }

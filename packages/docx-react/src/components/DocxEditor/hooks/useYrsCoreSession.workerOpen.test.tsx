@@ -88,12 +88,19 @@ const bytes = new Uint8Array(readFileSync(resolve(
   '../../../../../../crates/docx-edit/tests/fixtures/page-fragments/pages.docx'
 )));
 
-async function longFixture(paragraphs = 205): Promise<Uint8Array> {
+async function longFixture(paragraphs = 205, neutralStyles = false): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file(
     '[Content_Types].xml',
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      (neutralStyles ? '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' : '') +
+      '</Types>'
   );
+  if (neutralStyles) {
+    zip.file('word/_rels/document.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    zip.file('word/styles.xml', '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>');
+  }
   zip.file(
     '_rels/.rels',
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
@@ -110,6 +117,7 @@ async function longFixture(paragraphs = 205): Promise<Uint8Array> {
 }
 
 const longBytes = await longFixture();
+const neutralLongBytes = await longFixture(undefined, true);
 const font = new Uint8Array(readFileSync(resolve(
   import.meta.dir, '../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'
 )));
@@ -2377,6 +2385,51 @@ test("a worker save's own paragraph ID claims leave no story dirty for the next 
     expect(await workerOpenSave(session)!.save([], session)).toBeInstanceOf(ArrayBuffer);
   });
   expect(savedStories()).toEqual([['body'], [], ['body']]);
+  expect(harness.errors).toEqual([]);
+}, 20_000);
+
+const FILE_SHAPE = '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="41" name="Rectangle 1"/>' +
+  '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr>' +
+  '<a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+
+test('a shape from the file changes after a worker save recorded a new paragraph', async () => {
+  installWorker();
+  if (!document.fonts) Object.defineProperty(document, 'fonts', {
+    value: { addEventListener: () => {}, removeEventListener: () => {} }, configurable: true,
+  });
+  const zip = await JSZip.loadAsync(await longFixture(1));
+  const xml = await zip.file('word/document.xml')!.async('string');
+  zip.file('word/document.xml', xml.replace('<w:sectPr/>', `${FILE_SHAPE}<w:sectPr/>`));
+  const source = await zip.generateAsync({ type: 'uint8array' });
+  const editor = createRef<PagedEditorRef>();
+  const bridge: { current: PagedEditorCommandBridge | null } = { current: null };
+  let harness!: ReturnType<typeof useHarness>;
+  function Editable() {
+    harness = useHarness({ ...initialProps, source, viewer: false });
+    return <PagedEditor ref={editor} document={harness.host?.document ?? null} yrsCore={harness.core}
+      measurementFontProvider={{ resolve: () => () => Promise.resolve(font.buffer as ArrayBuffer) }}
+      fontRequirementsInWorker={harness.renderer.fontRequirementsInWorker}
+      layoutInWorker={harness.renderer.layoutInWorker}
+      onLayoutComputed={(layout, session) => harness.renderer.onLayoutComputed(layout, session)}
+      displayListQueries={harness.renderer.queries} commandBridgeRef={bridge} />;
+  }
+  render(<Editable />);
+  await waitFor(() => expect(harness.renderer.status).toBe('ready'));
+  act(() => harness.presentFrame());
+  await waitFor(() => expect(harness.core.replicaReady).toBe(true));
+  const session = harness.core.session!;
+  act(() => {
+    session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 5 });
+    editor.current!.syncYrsInputState(true, ['body']);
+  });
+  await waitFor(() => expect(sourceVersionOf(harness.renderer.queries)).toBe(session.version()));
+  const beforeSave = session.encodeStateVector();
+  await act(async () => {
+    expect(await workerOpenSave(session)!.save([], session)).toBeInstanceOf(ArrayBuffer);
+  });
+  expect(session.encodeStateVector()).not.toEqual(beforeSave);
+  act(() => { expect(bridge.current!.command({ type: 'setShape', id: '41', change: { width: 1828800 } })).toBe(true); });
+  expect(session.shapeProperties({ id: '41' }).width).toBe(1828800);
   expect(harness.errors).toEqual([]);
 }, 20_000);
 
@@ -6360,7 +6413,7 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
     }
     return facade;
   };
-  const props = { ...initialProps, source: options.source ?? (options.holdFullLayout ? await longFixture(1200) : longBytes),
+  const props = { ...initialProps, source: options.source ?? (options.holdFullLayout ? await longFixture(1200) : neutralLongBytes),
     previewFirstPage: true, workerPreview,
     viewer, workerProposals: viewer, readOnly: viewer };
   const selections: Array<ReturnType<YrsSession['cellSelection']>> = [];
@@ -7453,7 +7506,7 @@ test('a click during hydration preserves A, ArrowLeft, B in order and places the
 });
 
 test('table Tab during hydration follows held input and moves to the next cell', async () => {
-  const zip = await JSZip.loadAsync(longBytes);
+  const zip = await JSZip.loadAsync(neutralLongBytes);
   const xml = await zip.file('word/document.xml')!.async('string');
   const cells = ['Left', 'Right'].map((text) =>
     `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`
@@ -7583,7 +7636,7 @@ test('a click awaiting replacement geometry keeps its paragraph after the canvas
 });
 
 test('a queued drag across cells in one table publishes the cell selection', async () => {
-  const zip = await JSZip.loadAsync(longBytes);
+  const zip = await JSZip.loadAsync(neutralLongBytes);
   const xml = await zip.file('word/document.xml')!.async('string');
   const cells = ['Left', 'Right'].map((text) =>
     `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`

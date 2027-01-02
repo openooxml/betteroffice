@@ -45,6 +45,7 @@ pub(crate) struct SnapshotValidation {
     hyperlink_projected: usize,
     hyperlink_value: hyperlinks::HyperlinkJson,
     hyperlink_compare: Option<(Arc<str>, usize, usize)>,
+    validation_edits: BTreeMap<usize, BTreeSet<data_validations::EditId>>,
 }
 
 fn invalid() -> SnapshotError {
@@ -306,13 +307,11 @@ struct JsonWindow<'a> {
     limit: usize,
 }
 
+/// The window is full and the value goes on.
 #[derive(Debug)]
-enum JsonStop {
-    Pending,
-    Invalid,
-}
+struct Pending;
 
-type JsonResult = Result<(), JsonStop>;
+type JsonResult = Result<(), Pending>;
 
 impl JsonWindow<'_> {
     fn raw(&mut self, value: &[u8]) -> JsonResult {
@@ -327,7 +326,7 @@ impl JsonWindow<'_> {
         self.position.bytes += count;
         if start + count != value.len() {
             self.position.offset += count;
-            return Err(JsonStop::Pending);
+            return Err(Pending);
         }
         self.position.token += 1;
         self.position.offset = 0;
@@ -368,7 +367,7 @@ impl JsonWindow<'_> {
                 }
             };
             if bytes.len() > self.limit - self.bytes.len() {
-                return Err(JsonStop::Pending);
+                return Err(Pending);
             }
             self.bytes.extend_from_slice(bytes);
             self.position.bytes += bytes.len();
@@ -379,13 +378,12 @@ impl JsonWindow<'_> {
         Ok(())
     }
 
-    fn small(&mut self, value: &impl serde::Serialize) -> JsonResult {
+    fn small(&mut self, value: &impl OldText) -> JsonResult {
         if self.token < self.position.token {
             self.token += 1;
             return Ok(());
         }
-        let bytes = serde_json::to_vec(value).map_err(|_| JsonStop::Invalid)?;
-        self.raw(&bytes)
+        self.raw(to_text(value).as_bytes())
     }
 
     fn optional_string(&mut self, value: Option<&str>) -> JsonResult {
@@ -583,11 +581,7 @@ fn json_window(
         bytes: Vec::with_capacity(limit),
         limit,
     };
-    let done = match write(&mut window) {
-        Ok(()) => true,
-        Err(JsonStop::Pending) => false,
-        Err(JsonStop::Invalid) => return Err(invalid()),
-    };
+    let done = write(&mut window).is_ok();
     augment(640.max(512 + window.bytes.len() * 4), budget, meter)?;
     #[cfg(test)]
     crate::snapshot::step::allocate(512 + limit);
@@ -1513,6 +1507,13 @@ impl SnapshotValidation {
                                             )? {
                                                 return Ok(false);
                                             }
+                                        } else if key.starts_with(VALIDATION_PREFIX) {
+                                            let id = data_validations::parse_edit_key(key)
+                                                .map_err(SnapshotError::new)?;
+                                            self.validation_edits
+                                                .entry(sheet_index)
+                                                .or_default()
+                                                .insert(id);
                                         } else if !sheet_schema_keys(self.version)
                                             .contains(&key.as_ref())
                                             && !sheet_schema_optional_keys(self.version)
@@ -2031,6 +2032,8 @@ impl SnapshotValidation {
                             || left.header_rows != right.header_rows
                             || left.totals_rows != right.totals_rows
                             || left.style != right.style
+                            || left.created != right.created
+                            || left.filtered != right.filtered
                             || left.columns.len() != right.columns.len()
                         {
                             return Err(invalid());
@@ -2378,6 +2381,48 @@ impl SnapshotValidation {
                         return Ok(false);
                     }
                     self.base_index += 1;
+                    return Ok(false);
+                }
+            }
+            16 => {
+                if let Some(sheet) = model.sheets.get(index) {
+                    let limit = ((budget.max_bytes().saturating_sub(128)) / 2).clamp(1, 4096);
+                    allowance(128 + limit * 2, budget, &mut self.unit_bytes)?;
+                    let mut ids = self.validation_edits.get_mut(&index);
+                    let id = ids.as_ref().and_then(|ids| ids.first().copied());
+                    let (id, edit) = match (id, sheet.data_validation_edits.get(self.base_child)) {
+                        (Some(id), Some(edit)) => (id, edit),
+                        (None, None) => {
+                            self.base_index += 1;
+                            self.base_child = 0;
+                            return Ok(false);
+                        }
+                        _ => return Err(invalid()),
+                    };
+                    let key = self.sheet_keys.get(&index).ok_or_else(invalid)?;
+                    let txn = doc.transact();
+                    let stored = txn
+                        .get_map(SHEETS)
+                        .and_then(|sheets| sheets.get(&txn, key.as_ref()))
+                        .and_then(|value| value.cast::<MapRef>().ok())
+                        .and_then(|sheet| {
+                            data_validations::stored_data_validation(&sheet, &txn, id)
+                        })
+                        .ok_or_else(invalid)?;
+                    let expected = crate::data_validation::encode_edit(edit);
+                    let from = self.record_offset;
+                    let to = expected.len().min(from + limit);
+                    if stored.len() != expected.len() || stored[from..to] != expected[from..to] {
+                        return Err(invalid());
+                    }
+                    self.record_offset = to;
+                    if to == expected.len() {
+                        self.record_offset = 0;
+                        self.base_child += 1;
+                        if let Some(ids) = ids.as_mut() {
+                            ids.pop_first();
+                        }
+                    }
                     return Ok(false);
                 }
             }

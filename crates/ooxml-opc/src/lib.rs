@@ -15,6 +15,7 @@ use js_sys::{Object, Reflect, Uint8Array};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
+mod part_names;
 pub mod progress;
 mod retained;
 mod sanitize;
@@ -34,8 +35,14 @@ pub use sanitize::{
 /// The most bytes one package may inflate to.
 pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
-/// No legitimate package carries this many parts.
-const MAX_ENTRY_COUNT: usize = 5000;
+/// The most parts one package may hold. No legitimate package carries this many.
+pub const MAX_ENTRY_COUNT: usize = 5000;
+
+/// The buffer a part's read reserves: its declared size, never more than the
+/// part's own compressed bytes or the remaining budget.
+fn reservation(declared: u64, compressed: u64, remaining: u64) -> usize {
+    usize::try_from(declared.min(compressed).min(remaining)).unwrap_or(0)
+}
 
 /// Reject absolute, drive-letter, and any `..` entry name (checked on both
 /// separators, since producers may emit backslashes).
@@ -87,10 +94,55 @@ pub fn unzip_parts_with_limits(
 
 /// As [`unzip_parts_with_limits`], inflating only the entries `keep` accepts.
 /// Every entry's path is still checked.
+///
+/// A part that a Word document links under a name other than the one Word gives it, as
+/// `word/styles2.xml`, is handed out under the usual name, and the content types and links name it
+/// so too. So is the main part of a workbook, as `xl/workbook2.xml`. The package's bytes stay as
+/// they are.
 pub fn unzip_parts_where(
     data: &[u8],
     max_expanded_bytes: u64,
     keep: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip(data, max_expanded_bytes, keep, true)
+}
+
+/// As [`unzip_parts`], with every part under its own name.
+fn unzip_as_named(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    unzip(data, MAX_TOTAL_UNCOMPRESSED_BYTES, |_| true, false)
+}
+
+/// The names the parts of `archive` are handed out under, `None` where those are their own.
+fn part_names(archive: &zip::ZipArchive<Cursor<&[u8]>>) -> Option<part_names::PartNames> {
+    let mut listed = archive.clone();
+    let names: Vec<String> = (0..listed.len())
+        .filter_map(|index| {
+            let entry = listed
+                .by_index_raw(index)
+                .ok()
+                .filter(|entry| !entry.is_dir())?;
+            Some(entry.name().ok()?.into_owned())
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    part_names::PartNames::of(&names, |name| {
+        let mut archive = archive.clone();
+        let index = archive.index_for_name(name)?;
+        let mut bytes = Vec::new();
+        let entry = archive.by_index(index).ok()?;
+        entry
+            .take(part_names::MAX_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    })
+}
+
+fn unzip(
+    data: &[u8],
+    max_expanded_bytes: u64,
+    keep: impl Fn(&str) -> bool,
+    under_usual_names: bool,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let budget = max_expanded_bytes.min(MAX_TOTAL_UNCOMPRESSED_BYTES);
     let mut archive =
@@ -100,6 +152,7 @@ pub fn unzip_parts_where(
         return Err(format!("zip entry count exceeds {MAX_ENTRY_COUNT}"));
     }
 
+    let names = under_usual_names.then(|| part_names(&archive)).flatten();
     let mut parts = Vec::with_capacity(archive.len());
     let mut total: u64 = 0;
     let mut seen_paths = HashSet::new();
@@ -122,13 +175,22 @@ pub fn unzip_parts_where(
         if !seen_paths.insert(security_path) {
             return Err(format!("duplicate normalized zip entry path: {name}"));
         }
-        if !keep(&name) {
+        let handed_out = names
+            .as_ref()
+            .map_or(name.as_str(), |names| names.of_part(&name));
+        if !keep(handed_out) {
             continue;
         }
 
         // read at most (budget - total) + 1 bytes: one over the limit proves a bomb
         let remaining = budget - total;
-        let mut buf = Vec::new();
+        let declared = entry.size();
+        let capacity = reservation(
+            declared,
+            entry.compressed_size().min(data.len() as u64),
+            remaining,
+        );
+        let mut buf = Vec::with_capacity(capacity);
         entry
             .by_ref()
             .take(remaining + 1)
@@ -137,8 +199,17 @@ pub fn unzip_parts_where(
         if buf.len() as u64 > remaining {
             return Err(format!("inflated size exceeds {budget} bytes"));
         }
+        if buf.len() as u64 != declared {
+            buf.shrink_to_fit();
+        }
+        if let Some(names) = &names {
+            let renamed = names.renamed(&name, &buf, remaining);
+            buf = renamed
+                .map_err(|part_names::TooLarge| format!("inflated size exceeds {budget} bytes"))?
+                .unwrap_or(buf);
+        }
         total += buf.len() as u64;
-        parts.push((name, buf));
+        parts.push((handed_out.to_owned(), buf));
     }
 
     Ok(parts)
@@ -196,6 +267,8 @@ fn write_deflated(
     name: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
+    #[cfg(test)]
+    tests::DEFLATES.set(tests::DEFLATES.get() + 1);
     writer
         .start_file(
             name,
@@ -334,40 +407,115 @@ pub fn rezip_parts_preserving<S: AsRef<[u8]>>(
     entries: &[(String, S)],
     source: &[u8],
 ) -> Result<Vec<u8>, String> {
-    validate_parts(entries)?;
+    rezip_preserving(entries, source, None)
+}
 
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(source)) else {
-        return rezip_parts_borrowed(entries);
-    };
-    if archive.len() > MAX_ENTRY_COUNT {
-        return rezip_parts_borrowed(entries);
+/// `added` starts empty and holds the last save's members absent from `source`.
+#[doc(hidden)]
+pub fn rezip_parts_reusing<S: AsRef<[u8]>>(
+    entries: &[(String, S)],
+    source: &[u8],
+    added: &mut Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    rezip_preserving(entries, source, Some(added))
+}
+
+fn rezip_preserving<S: AsRef<[u8]>>(
+    entries: &[(String, S)],
+    source: &[u8],
+    added: Option<&mut Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    validate_parts(entries)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(source))
+        .ok()
+        .filter(|archive| archive.len() <= MAX_ENTRY_COUNT);
+    let names = archive.as_ref().and_then(part_names);
+    if names.is_some() && holds_exactly(source, entries) {
+        if let Some(added) = added {
+            *added = Vec::new();
+        }
+        return Ok(source.to_vec());
     }
+    let mut previous = added
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty())
+        .and_then(|bytes| zip::ZipArchive::new(Cursor::new(bytes.as_slice())).ok());
+    let mut new_members = Vec::new();
+    let mut reused = 0;
 
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut cursor);
-        for (name, bytes) in entries {
+        for (index, (name, bytes)) in entries.iter().enumerate() {
             progress::pulse();
             let bytes = bytes.as_ref();
-            if !copy_unchanged_member(&mut archive, &mut writer, name, bytes)? {
-                write_deflated(&mut writer, name, bytes)?;
+            if let Some(source) = &mut archive
+                && let Some(member) = (names.as_ref())
+                    .and_then(|names| source.index_for_name(names.own_of(name)))
+                    .or_else(|| source.index_for_name(name))
+            {
+                if copy_unchanged_member(source, &mut writer, member, name, bytes)? {
+                    continue;
+                }
+            } else if added.is_some() {
+                new_members.push((index, name.as_str()));
+                if let Some(previous) = &mut previous
+                    && let Some(member) = previous.index_for_name(name)
+                    && copy_unchanged_member(previous, &mut writer, member, name, bytes)?
+                {
+                    reused += 1;
+                    continue;
+                }
             }
+            write_deflated(&mut writer, name, bytes)?;
         }
         writer.finish().map_err(|e| format!("finish: {e}"))?;
     }
-    Ok(cursor.into_inner())
+    let unchanged = previous.is_some_and(|old| old.len() == reused && reused == new_members.len());
+    let output = cursor.into_inner();
+    if let Some(added) = added
+        && !unchanged
+    {
+        *added = Vec::new();
+        if !new_members.is_empty() {
+            *added = added_archive(&output, &new_members).unwrap_or_default();
+        }
+    }
+    Ok(output)
+}
+
+/// Whether `entries` are the parts of `package` as [`unzip_parts`] hands them out.
+fn holds_exactly<S: AsRef<[u8]>>(package: &[u8], entries: &[(String, S)]) -> bool {
+    unzip_parts(package).is_ok_and(|parts| {
+        parts.len() == entries.len()
+            && (parts.iter().zip(entries))
+                .all(|((name, bytes), (other, edited))| name == other && bytes == edited.as_ref())
+    })
+}
+
+fn added_archive(output: &[u8], members: &[(usize, &str)]) -> Result<Vec<u8>, String> {
+    let mut saved = zip::ZipArchive::new(Cursor::new(output)).map_err(|e| e.to_string())?;
+    let mut next = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut next);
+        for &(index, name) in members {
+            copy_member(&mut saved, &mut writer, index, name)?;
+        }
+        writer.finish().map_err(|e| e.to_string())?;
+    }
+    let mut bytes = next.into_inner();
+    bytes.shrink_to_fit();
+    Ok(bytes)
 }
 
 /// Copy `name`'s compressed source member into `writer`; false means re-deflate.
 fn copy_unchanged_member(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     writer: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>,
+    index: usize,
     name: &str,
     bytes: &[u8],
 ) -> Result<bool, String> {
-    let Some(index) = archive.index_for_name(name) else {
-        return Ok(false);
-    };
     let Ok(mut file) = archive.by_index(index) else {
         return Ok(false);
     };
@@ -381,13 +529,22 @@ fn copy_unchanged_member(
         return Ok(false);
     }
     drop(file);
+    copy_member(archive, writer, index, name)?;
+    Ok(true)
+}
+
+fn copy_member(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    writer: &mut zip::ZipWriter<&mut Cursor<Vec<u8>>>,
+    index: usize,
+    name: &str,
+) -> Result<(), String> {
     let file = archive
         .by_index(index)
         .map_err(|e| format!("reopen {name}: {e}"))?;
     writer
         .raw_copy_file_rename(file, name)
-        .map_err(|e| format!("copy {name}: {e}"))?;
-    Ok(true)
+        .map_err(|e| format!("copy {name}: {e}"))
 }
 
 fn inflated_matches(file: &mut zip::read::ZipFile<'_, Cursor<&[u8]>>, bytes: &[u8]) -> bool {
@@ -451,6 +608,10 @@ pub fn sanitize_ooxml(data: &[u8], expected_format: &str) -> Result<Vec<u8>, JsV
 mod tests {
     use super::*;
 
+    thread_local! {
+        pub(super) static DEFLATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn sample() -> Vec<(String, Vec<u8>)> {
         vec![
             ("[Content_Types].xml".into(), b"<Types/>".to_vec()),
@@ -464,6 +625,74 @@ mod tests {
         let zipped = rezip_parts(&sample()).expect("rezip");
         let back = unzip_parts(&zipped).expect("unzip");
         assert_eq!(back, sample());
+    }
+
+    #[test]
+    fn added_members_reuse_deflate_and_match_the_uncached_archive() {
+        let mut parts = sample();
+        let source = rezip_parts(&parts[..2]).unwrap();
+        parts[2].1 = (0..=255).cycle().take(100_000).collect();
+        parts.push(("ppt/media/image2.png".into(), parts[2].1.clone()));
+        for (input, start) in [(source.as_slice(), 2), (b"bad zip".as_slice(), 0)] {
+            let expected = rezip_parts_preserving(&parts, input).unwrap();
+            let mut added = Vec::new();
+            for count in [parts.len() - start, 0, 0] {
+                DEFLATES.set(0);
+                let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+                assert_eq!(DEFLATES.get(), count);
+                assert_eq!(saved, expected);
+                assert_eq!(unzip_parts(&added).unwrap(), parts[start..]);
+            }
+            let end = parts.len() - 1;
+            rezip_parts_reusing(&parts[..end], input, &mut added).unwrap();
+            assert_eq!(unzip_parts(&added).unwrap(), parts[start..end]);
+
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 1);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), parts[start..]);
+
+            added.reserve(4096);
+            let capacity = added.capacity();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 0);
+            assert_eq!(saved, expected);
+            assert_eq!(added.capacity(), capacity);
+
+            let mut changed = parts.clone();
+            changed[end].1[0] ^= 1;
+            let expected = rezip_parts_preserving(&changed, input).unwrap();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&changed, input, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 1);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), changed[start..]);
+
+            let before = added.clone();
+            assert!(rezip_parts_reusing(&[("../x".into(), b"x")], input, &mut added).is_err());
+            assert_eq!(added, before);
+            rezip_parts_reusing(&parts[..start], input, &mut added).unwrap();
+            assert!(added.is_empty());
+        }
+    }
+
+    #[test]
+    fn changed_source_members_stay_out_of_the_added_archive() {
+        let mut parts = sample();
+        let source = rezip_parts(&parts[..2]).unwrap();
+        parts[0].1.push(b' ');
+        let mut added = Vec::new();
+        for _ in 0..2 {
+            let expected = rezip_parts_preserving(&parts, &source).unwrap();
+            DEFLATES.set(0);
+            let saved = rezip_parts_reusing(&parts, &source, &mut added).unwrap();
+            assert_eq!(DEFLATES.get(), 2);
+            assert_eq!(saved, expected);
+            assert_eq!(unzip_parts(&added).unwrap(), parts[2..]);
+            parts[2].1[1] ^= 1;
+        }
     }
 
     fn hosts(zipped: &[u8]) -> Vec<zip::System> {
@@ -853,5 +1082,57 @@ mod tests {
             entries
         );
         assert_eq!(unzip_parts_with_limits(&zipped, u64::MAX).unwrap(), entries);
+    }
+
+    fn overstate_sizes(zip_bytes: &mut [u8], compressed: u32, declared: u32) {
+        let mut i = 0;
+        while i + 4 <= zip_bytes.len() {
+            let field = match zip_bytes[i..i + 4] {
+                [0x50, 0x4b, 0x03, 0x04] => 18,
+                [0x50, 0x4b, 0x01, 0x02] => 20,
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            zip_bytes[i + field..i + field + 4].copy_from_slice(&compressed.to_le_bytes());
+            zip_bytes[i + field + 4..i + field + 8].copy_from_slice(&declared.to_le_bytes());
+            i += field + 8;
+        }
+    }
+
+    #[test]
+    fn overstated_sizes_do_not_keep_their_reservations() {
+        let entries: Vec<(String, Vec<u8>)> = (0..64)
+            .map(|i| (format!("word/p{i}.xml"), b"0123456789".to_vec()))
+            .collect();
+        let mut zipped = rezip_parts(&entries).expect("rezip");
+        overstate_sizes(&mut zipped, 3000, 32 * 1024 * 1024);
+
+        let parts = unzip_parts(&zipped).expect("unzip");
+        assert_eq!(parts, entries);
+        for (name, bytes) in &parts {
+            assert!(bytes.capacity() <= 64, "{name} keeps {}", bytes.capacity());
+        }
+    }
+
+    #[test]
+    fn reservations_never_exceed_the_compressed_bytes() {
+        assert_eq!(reservation(32 * 1024 * 1024, 10, u64::MAX), 10);
+        assert_eq!(reservation(u64::MAX, u64::MAX, 4096), 4096);
+        assert_eq!(reservation(4096, 8192, u64::MAX), 4096);
+        assert_eq!(reservation(0, 512, u64::MAX), 0);
+    }
+
+    #[test]
+    fn honestly_sized_stored_parts_are_read_into_one_exact_allocation() {
+        let entries = vec![
+            ("word/media/image1.bin".to_string(), vec![7; 300_000]),
+            ("word/document.xml".to_string(), b"<w:t/>".repeat(64)),
+        ];
+        let zipped = stored_zip(&entries, "word/media/image1.bin");
+        let parts = unzip_parts(&zipped).expect("unzip");
+        assert_eq!(parts, entries);
+        assert_eq!(parts[0].1.capacity(), parts[0].1.len());
     }
 }

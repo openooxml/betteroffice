@@ -1615,6 +1615,50 @@ fn preserved_state_snapshots_copy_on_write() {
 }
 
 #[test]
+fn clipped_merges_match_authority_and_saved_file_through_undo_and_redo() {
+    let sheet = SheetId(1);
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let last_row = Op::DeleteRows {
+        sheet,
+        at: 1,
+        count: 1,
+    };
+    let last_col = Op::DeleteCols {
+        sheet,
+        at: 4,
+        count: 1,
+    };
+    for (op, neighbor, expected) in [
+        (last_row, "F1:G2", ["D1:E1", "F1:G1"]),
+        (last_col, "D3:E4", ["D1:D2", "D3:D4"]),
+    ] {
+        let mut model = Workbook::open(&workbook_bytes()).unwrap().into_model();
+        let original = ["D1:E2", neighbor].map(range);
+        model.sheets[1].merges = original.to_vec();
+        let bytes = Workbook::from_model(model).unwrap().save().unwrap();
+        let mut workbook = Workbook::open(&bytes).unwrap();
+        let owner = workbook.model.sheets[1].cell(r("D1")).unwrap().clone();
+        let check = |workbook: &Workbook, ranges: &[CellRange]| {
+            let stored = workbook.authority_for_test().materialize().unwrap();
+            let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+            for model in [workbook.model(), &stored, reopened.model()] {
+                let mut merges = model.sheets[1].merges.clone();
+                merges.sort_by_key(|range| (range.start.row, range.start.col));
+                assert_eq!(merges, ranges);
+                assert_eq!(model.sheets[1].cell(r("D1")), Some(&owner));
+            }
+        };
+        let clipped = expected.map(range);
+        assert!(workbook.apply_ops(vec![op], options()).unwrap().applied);
+        check(&workbook, &clipped);
+        assert!(workbook.undo(options()).unwrap().applied);
+        check(&workbook, &original);
+        assert!(workbook.redo(options()).unwrap().applied);
+        check(&workbook, &clipped);
+    }
+}
+
+#[test]
 fn move_sheet_preserves_package_identity_and_undo() {
     let mut workbook = Workbook::open(&workbook_bytes()).unwrap();
     let names = workbook.sheet_names();
@@ -1677,6 +1721,8 @@ fn moved_tables_recover_after_move_undo_and_redo() {
             totals_rows: 0,
             columns: vec!["Value".into()],
             style: Vec::new(),
+            filtered: false,
+            created: None,
         });
         model.defined_names.push(DefinedName {
             name: "LocalValue".into(),
@@ -1828,6 +1874,16 @@ fn workbook_with_chartsheet() -> Workbook {
 }
 
 #[test]
+fn the_cells_of_a_chartsheet_read_as_empty() {
+    let workbook = workbook_with_chartsheet();
+    let range = CellRange::new(r("A1"), r("A1"));
+    let cells = workbook.range_cells(SheetId(1), range).unwrap();
+    assert_eq!(cells[0][0].input, "");
+    assert!(workbook.range_cells(SheetId(9), range).is_err());
+    assert!(workbook.selection_formatting(SheetId(1), range).is_err());
+}
+
+#[test]
 fn mixed_sheet_batch_refuses_moved_chartsheet_cell_edit() {
     let mut workbook = workbook_with_chartsheet();
     let before = workbook.model.clone();
@@ -1940,4 +1996,56 @@ fn active_sheet_follows_remove_before_and_rename_batch() {
         SheetId(1),
         SheetId(0),
     );
+}
+
+#[test]
+fn a_remote_edit_costs_the_same_while_other_updates_wait() {
+    let open = |client| Workbook::open_collaborative(&workbook_bytes(), client).unwrap();
+    let edit = |workbook: &mut Workbook, at: &str, input: &str| {
+        let before = workbook.encode_state_vector_v1();
+        workbook
+            .edit_cell(SheetId(0), r(at), input, options())
+            .unwrap();
+        workbook.encode_diff_v1(&before).unwrap()
+    };
+    let (mut early, mut other, mut receiver) = (open(11), open(12), open(13));
+    let mut tries = |update: &[u8], applies: bool| {
+        let before = local_hydrations();
+        let result = receiver.apply_update_v1(update, options()).unwrap();
+        assert_eq!(result.applied, applies);
+        local_hydrations() - before
+    };
+    let missing = edit(&mut early, "H9", "0");
+    let alone = tries(&edit(&mut other, "H10", "1"), true);
+    for input in 1..=30 {
+        tries(&edit(&mut early, "H9", &input.to_string()), false);
+    }
+    assert_eq!(tries(&edit(&mut other, "H10", "2"), true), alone);
+    assert_eq!(tries(&missing, true), 2 * alone);
+    assert!(receiver.pending_remote_updates.is_empty());
+    assert_eq!(receiver.cell(SheetId(0), r("H9")).unwrap().input, "30");
+
+    let mut early = open(14);
+    let edits: Vec<_> = (0..9)
+        .map(|input| edit(&mut early, "H11", &input.to_string()))
+        .collect();
+    let mut later = open(15);
+    for update in &edits {
+        later.apply_update_v1(update, options()).unwrap();
+    }
+    let follows = edit(&mut later, "H11", "last");
+    let mut receiver = open(16);
+    assert!(
+        !receiver
+            .apply_update_v1(&follows, options())
+            .unwrap()
+            .applied
+    );
+    for (index, update) in edits.iter().enumerate() {
+        let before = local_hydrations();
+        assert!(receiver.apply_update_v1(update, options()).unwrap().applied);
+        let is_last = usize::from(index == edits.len() - 1);
+        assert_eq!(local_hydrations() - before, alone * (1 + is_last));
+    }
+    assert_eq!(receiver.cell(SheetId(0), r("H11")).unwrap().input, "last");
 }

@@ -139,8 +139,12 @@ export function createPresentationEditPeer(options: {
         options.onProgress(sequence, acknowledgedSequence);
       });
     } catch (cause) {
-      if (captured || replayStarted && !(cause instanceof PresentationPeerError &&
-        ['arguments', 'invalidJson', 'method'].includes(cause.code))) fail(cause);
+      let refused = cause instanceof PresentationPeerError && ['arguments', 'invalidJson', 'method'].includes(cause.code);
+      if (!captured && replayStarted && cause instanceof PresentationPeerError &&
+        cause.code === 'engine' && op.method !== 'applyEdits') {
+        try { refused = peer.version() === currentVersion; } catch (error) { fail(error); }
+      }
+      if (captured || replayStarted && !refused) fail(cause);
       throw failure ?? cause;
     } finally {
       applying = false;

@@ -84,15 +84,38 @@ async function edit(document: OfficeDocument, batch: EditBatch) {
 function decide(document: OfficeDocument, command: 'accept' | 'reject', id?: string) {
   if (document.format !== 'docx') unsupported('Accepting and rejecting tracked changes requires a DOCX file.');
   const { session } = document;
-  const pending = new Set(session.listRevisions().map(revision => revision.revisionId));
+  const listed = () => new Set(session.listRevisions().map(revision => revision.revisionId));
+  const pending = listed();
   if (id !== undefined && !pending.has(id)) throw new CliError('UNKNOWN_REVISION', 'Choose a tracked change ID from review.');
+  const chosen = id === undefined ? [...pending] : [id];
   const resolved = new Set<string>();
-  for (const revisionId of id === undefined ? pending : [id]) {
-    if (resolved.has(revisionId)) continue;
-    const result = command === 'accept' ? session.acceptChange({ revisionId }) : session.rejectChange({ revisionId });
-    for (const changed of result.revisionIds) resolved.add(changed);
+  const decideOne = (revisionId: string) => {
+    try {
+      const result = command === 'accept' ? session.acceptChange({ revisionId }) : session.rejectChange({ revisionId });
+      for (const changed of result.revisionIds) resolved.add(changed);
+    } catch (error) {
+      // Text or a row that an earlier change removed takes its own changes along.
+      const left = listed();
+      const message = error instanceof Error ? error.message : String(error);
+      if (left.has(revisionId) || !/^tracked change ".*" was not found$/.test(message)) throw error;
+      for (const gone of pending) if (!left.has(gone)) resolved.add(gone);
+    }
+  };
+  for (const revisionId of chosen) {
+    if (!resolved.has(revisionId)) decideOne(revisionId);
+    if (id !== undefined || revisionId !== chosen.at(-1)) continue;
+    // What somebody else wrote in a new fraction of an equation is listed once that one is decided.
+    for (const next of listed()) {
+      if (pending.has(next)) continue;
+      pending.add(next);
+      chosen.push(next);
+    }
   }
-  return `${command === 'accept' ? 'Accepted' : 'Rejected'} ${resolved.size} tracked change${resolved.size === 1 ? '' : 's'}.`;
+  const left = listed();
+  const undecided = chosen.filter(revisionId => left.has(revisionId)).length;
+  if (undecided) throw new CliError('FAILED', `${undecided} of ${chosen.length} tracked changes could not be ${command}ed.`);
+  const more = [...left].filter(revisionId => !pending.has(revisionId)).length;
+  return `${command === 'accept' ? 'Accepted' : 'Rejected'} ${resolved.size} tracked change${resolved.size === 1 ? '' : 's'}.${more ? ` ${more} more ${more === 1 ? 'is' : 'are'} listed now.` : ''}`;
 }
 
 async function render(document: OfficeDocument, args: DocumentArgs, values: Values) {

@@ -129,7 +129,6 @@ function savedNote(bytes: Uint8Array, note: NoteKind): string {
 const IN_RPR = '(?:(?!</w:rPr>)[\\s\\S])*';
 const RUN_PROPERTIES = `(?:<w:rPr>${IN_RPR}</w:rPr>)?`;
 const opening = (shape: Shape) => `<w:${shape.tag} w:id="\\d+" w:author="${shape.author}" w:date="${DATE}">`;
-const bareSpan = (shape: Shape) => revisionSpan(shape, bareRun(shape.note, 1));
 const BOLD_HEAD = new RegExp(`<w:r><w:rPr>${IN_RPR}<w:b/>${IN_RPR}</w:rPr><w:t(?:\\s[^>]*)?>Head</w:t></w:r>`);
 
 function compound(shape: Shape): { around: string; alone: string; original: string } {
@@ -140,7 +139,7 @@ function compound(shape: Shape): { around: string; alone: string; original: stri
 }
 
 function wrapperPattern(shape: Shape): RegExp {
-  return new RegExp(`${opening(shape)}${bareRun(shape.note, 1)}</w:${shape.tag}>`);
+  return new RegExp(`${opening(shape)}${referenceRun(shape.note)}</w:${shape.tag}>`);
 }
 
 function liveReferencePattern(note: NoteKind): RegExp {
@@ -361,7 +360,6 @@ const noop: Apply = () => {};
 describe.each(PATHS)('$name', (path) => {
   describe.each(SHAPES)('$name at paragraph level', (shape) => {
     const source = () => fixture(firstParagraph(wrapped(shape)));
-    const exactSpan = bareSpan(shape);
     const sourceSpan = wrapped(shape);
     const revision = { kind: shape.revision, author: shape.author };
     const listed = (session: YrsSession) => session.listRevisions().map(({ kind, author }) => ({ kind, author }));
@@ -387,7 +385,7 @@ describe.each(PATHS)('$name', (path) => {
         expect(part(saved, 'word/document.xml')).toContain(SECOND);
         expect(savedNote(saved, shape.note)).toBe(savedNote(original, shape.note));
       } else {
-        expect(wrapperSpan(shape, bodyParagraphs(saved)[0] ?? '')).toBe(exactSpan);
+        expect(wrapperSpan(shape, bodyParagraphs(saved)[0] ?? '')).toBe(sourceSpan);
       }
     });
 
@@ -395,7 +393,7 @@ describe.each(PATHS)('$name', (path) => {
       const saved = await path.open(source(), (session) => typeInto(session, 0));
       const first = bodyParagraphs(saved)[0] ?? '';
       expect(plainText(first)).toBe('HeXad  tail');
-      expect(wrapperSpan(shape, first)).toBe(exactSpan);
+      expect(wrapperSpan(shape, first)).toBe(sourceSpan);
     });
 
     it('lists the revision after reopening a save of an edit in its paragraph', async () => {
@@ -412,30 +410,32 @@ describe.each(PATHS)('$name', (path) => {
       const [first, second] = bodyParagraphs(saved);
       expect(plainText(second ?? '')).toBe('OtXher');
       if (path.keepsSourceBytes) expect(first).toBe(firstParagraph(wrapped(shape)));
-      else expect(wrapperSpan(shape, first ?? '')).toBe(exactSpan);
+      else expect(wrapperSpan(shape, first ?? '')).toBe(sourceSpan);
     });
 
     for (const decision of ['accept', 'reject'] as const) {
       const removes = (decision === 'accept') === (shape.revision === 'deletion');
-      it(`${decision}s the revision, then ${removes ? 'drops the reference and keeps the note body' : 'saves a live reference'}`, async () => {
+      const dropsNote = removes && path.name === 'worker engine';
+      const outcome = dropsNote ? 'the note' : 'keeps the note body';
+      it(`${decision}s the revision, then ${removes ? `drops the reference and ${outcome}` : 'saves a live reference'}`, async () => {
         const saved = await path.open(source(), (session) => resolveEach(session, decision));
         const first = bodyParagraphs(saved)[0] ?? '';
         expect(plainText(first)).toBe('Head  tail');
         expect(first).not.toMatch(/<w:(?:del|ins)\b/);
         if (removes) expect(first).not.toContain(`<w:${shape.note}Reference`);
         else expect(first).toMatch(liveReferencePattern(shape.note));
-        expect(plainText(savedNote(saved, shape.note))).toBe(` ${shape.note} body`);
+        expect(plainText(savedNote(saved, shape.note))).toBe(dropsNote ? '' : ` ${shape.note} body`);
       });
 
-      it(`${decision}s the revision of a reopened edited save, then saves ${removes ? 'no reference and keeps the note body' : 'a bare live reference'}`, async () => {
+      it(`${decision}s the revision of a reopened edited save, then saves ${removes ? `no reference and ${dropsNote ? 'no note' : outcome}` : 'a live reference with its style'}`, async () => {
         const edited = await path.open(source(), (session) => typeInto(session, 0));
         const saved = await path.open(edited, (session) => resolveEach(session, decision));
         const first = bodyParagraphs(saved)[0] ?? '';
         expect(plainText(first)).toBe('HeXad  tail');
         expect(first).not.toMatch(/<w:(?:del|ins)\b/);
         if (removes) expect(first).not.toContain(`<w:${shape.note}Reference`);
-        else expect(savedReferenceRun(first, shape.note)).toBe(bareRun(shape.note, 1));
-        expect(plainText(savedNote(saved, shape.note))).toBe(` ${shape.note} body`);
+        else expect(savedReferenceRun(first, shape.note)).toBe(referenceRun(shape.note));
+        expect(plainText(savedNote(saved, shape.note))).toBe(dropsNote ? '' : ` ${shape.note} body`);
       });
     }
 
@@ -462,17 +462,17 @@ describe.each(PATHS)('$name', (path) => {
       const run = (value: string) => `<w:r>${RUN_PROPERTIES}<w:(?:t|delText)(?:\\s[^>]*)?>${value}</w:(?:t|delText)></w:r>`;
       expect(count(first, `<w:${shape.tag}\\b`)).toBe(1);
       expect(first).toMatch(new RegExp(
-        `${opening(shape)}${run('left')}${bareRun(shape.note, 1)}${run('right')}</w:${shape.tag}>`
+        `${opening(shape)}${run('left')}${referenceRun(shape.note)}${run('right')}</w:${shape.tag}>`
       ));
     });
 
-    it('writes an untracked reference beside it bare when its paragraph is edited', async () => {
+    it('writes an untracked reference beside it with its style when its paragraph is edited', async () => {
       const untracked = referenceRun(shape.note, 2);
       const saved = await path.open(fixture(firstParagraph(`${wrapped(shape)}${untracked}`), [1, 2]), (session) => typeInto(session, 0));
       const first = bodyParagraphs(saved)[0] ?? '';
       expect(plainText(first)).toBe('HeXad  tail');
-      expect(savedReferenceRun(first, shape.note, 2)).toBe(bareRun(shape.note, 2));
-      expect(wrapperSpan(shape, first)).toBe(exactSpan);
+      expect(savedReferenceRun(first, shape.note, 2)).toBe(untracked);
+      expect(wrapperSpan(shape, first)).toBe(sourceSpan);
     });
 
     it('saves bold text beside a revision of a reference alone, with the reference inside its wrapper', async () => {
@@ -484,7 +484,7 @@ describe.each(PATHS)('$name', (path) => {
         expect(first).toContain(sourceSpan);
       } else {
         expect(first).toMatch(BOLD_HEAD);
-        expect(wrapperSpan(shape, first)).toBe(exactSpan);
+        expect(wrapperSpan(shape, first)).toBe(sourceSpan);
       }
     });
 
@@ -548,7 +548,7 @@ describe.each(PATHS)('$name', (path) => {
       expect(xml.indexOf('w:fldCharType="end"')).toBeGreaterThan(at);
     });
 
-    it('is saved bare between bare field characters when the result text is edited', async () => {
+    it('is saved with its style between bare field characters when the result text is edited', async () => {
       const saved = await path.open(fixture(fieldParagraph(note)), (session) => typeAt(session, linkOffset(session) + 2));
       const first = bodyParagraphs(saved)[0] ?? '';
       expect(plainText(first)).toBe('Head LiXnk tail');
@@ -561,7 +561,7 @@ describe.each(PATHS)('$name', (path) => {
         begin: '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
         separate: '<w:r><w:fldChar w:fldCharType="separate"/></w:r>',
         end: '<w:r><w:fldChar w:fldCharType="end"/></w:r>',
-        reference: bareRun(note, 1),
+        reference: referenceRun(note),
       });
     });
 
@@ -593,12 +593,12 @@ describe.each(PATHS)('$name', (path) => {
       expect(savedReferenceRun(first, note, 2)).toBe(bareRun(note, 2));
     });
 
-    it('leaves both references bare when other text is edited', async () => {
+    it('leaves one reference bare and the other with its style when other text is edited', async () => {
       const source = fixture(firstParagraph(`${wrapped(deleted)}${bareRun(note, 2)}`), [1, 2]);
       const first = bodyParagraphs(await path.open(source, (session) => typeInto(session, 0)))[0] ?? '';
       expect(plainText(first)).toBe('HeXad  tail');
       expect(savedReferenceRun(first, note, 2)).toBe(bareRun(note, 2));
-      expect(wrapperSpan(deleted, first)).toBe(bareSpan(deleted));
+      expect(wrapperSpan(deleted, first)).toBe(wrapped(deleted));
     });
   });
 
@@ -628,20 +628,23 @@ describe.each(PATHS.filter(({ keepsSourceBytes }) => keepsSourceBytes))('$name',
       expect(both).toContain(alone);
     });
 
-    it('keeps the source paragraph when text is bolded beside a revision of a reference alone and an untracked styled reference', async () => {
+    it('saves bold text beside a revision of a reference alone and an untracked styled reference, both as they were', async () => {
       const original = firstParagraph(`${wrapped(shape)}${text(' and ')}${referenceRun(shape.note, 2)}`);
       const first = bodyParagraphs(await path.open(fixture(original, [1, 2]), boldHead))[0] ?? '';
+      expect(first).toMatch(BOLD_HEAD);
+      expect(first).toContain(wrapped(shape));
       expect(first).toContain(referenceRun(shape.note, 2));
-      expect(first).toBe(original);
     });
 
-    it('keeps the source paragraph when text is bolded beside a revision of a reference alone and one that ends with a styled reference', async () => {
+    it('saves bold text beside a revision of a reference alone and one that ends with a styled reference, both as they were', async () => {
       const words = shape.tag === 'del' ? deletedText : text;
       const ending = revisionSpan(shape, `${words('left')}${referenceRun(shape.note)}`);
       const alone = revisionSpan({ ...shape, id: shape.id + 10 }, referenceRun(shape.note, 2));
       const original = firstParagraph(`${ending}${text(' and ')}${alone}`);
       const first = bodyParagraphs(await path.open(fixture(original, [1, 2]), boldHead))[0] ?? '';
-      expect(first).toBe(original);
+      expect(first).toMatch(BOLD_HEAD);
+      expect(first).toContain(alone);
+      expect(first).toMatch(new RegExp(`${opening(shape)}<w:r>${RUN_PROPERTIES}<w:(?:t|delText)(?:\\s[^>]*)?>left</w:(?:t|delText)></w:r>${referenceRun(shape.note)}</w:${shape.tag}>`));
     });
   });
 });
@@ -665,6 +668,16 @@ describe.each(REPORTING)('$name', (route) => {
       }));
     };
 
+    /** The bold is saved, each of `references` stands in the line as it was, and nothing is reported. */
+    const savedWith = async (original: string, noteIds: number[], references: string[], apply: Apply = boldHead) => {
+      const { bytes, kept } = await route.save(fixture(original, noteIds), apply);
+      const first = bodyParagraphs(bytes)[0] ?? '';
+      expect(first).toMatch(BOLD_HEAD);
+      for (const reference of references) expect(first).toContain(reference);
+      expect(count(first, `<w:${shape.tag}\\b`)).toBe(count(original, `<w:${shape.tag}\\b`));
+      expect(kept?.paragraphs ?? []).toEqual([]);
+    };
+
     it('keeps the source paragraph and reports it when bold text sits beside a revision of a reference alone inside a hyperlink', async () => {
       await keptAndReported(firstParagraph(`<w:hyperlink w:anchor="a">${wrapped(shape)}</w:hyperlink>`), [1]);
     });
@@ -674,30 +687,30 @@ describe.each(REPORTING)('$name', (route) => {
       await keptAndReported(firstParagraph(twice), [1, 2]);
     });
 
-    it('keeps the source paragraph and reports it when bold text sits beside a revision of a reference alone and an untracked styled reference', async () => {
-      await keptAndReported(firstParagraph(`${wrapped(shape)}${text(' and ')}${referenceRun(shape.note, 2)}`), [1, 2]);
+    it('saves bold text beside a revision of a reference alone and an untracked styled reference and reports nothing', async () => {
+      await savedWith(firstParagraph(`${wrapped(shape)}${text(' and ')}${referenceRun(shape.note, 2)}`), [1, 2], [wrapped(shape), referenceRun(shape.note, 2)]);
     });
 
-    it('keeps the source paragraph and reports it when bold text follows a deletion that opens with a reference after a rendered page break', async () => {
+    it('saves bold text behind a deletion that opens with a reference after a rendered page break', async () => {
       const opening = revisionSpan(shape, `${pageBreakRun(shape.note, 1)}${referenceRun(shape.note, 2)}${deletedText('old')}`);
       const alone = revisionSpan({ ...shape, id: shape.id + 10 }, referenceRun(shape.note, 3));
       const original = paragraph('0D000001', `${opening}${alone}${text('Head ')}${referenceRun(shape.note, 4)}`);
-      await keptAndReported(original, [1, 2, 3, 4], boldWord('Head'));
+      await savedWith(original, [1, 2, 3, 4], [`${pageBreakRun(shape.note, 1)}${referenceRun(shape.note, 2)}`, alone, referenceRun(shape.note, 4)], boldWord('Head'));
     });
 
-    it('keeps the source paragraph and reports it when bold text sits between a leading styled reference after a rendered page break and a revision of a reference alone', async () => {
+    it('saves bold text between a leading styled reference after a rendered page break and a revision of a reference alone', async () => {
       const original = paragraph('0D000001', `${pageBreakRun(shape.note, 1)}${text('Head ')}${revisionSpan(shape, referenceRun(shape.note, 2))}`);
-      await keptAndReported(original, [1, 2], boldWord('Head'));
+      await savedWith(original, [1, 2], [pageBreakRun(shape.note, 1), revisionSpan(shape, referenceRun(shape.note, 2))], boldWord('Head'));
     });
 
-    it('keeps the source paragraph and reports it when bold text sits beside a deletion of a reference after a proofing mark and an untracked styled reference', async () => {
+    it('saves bold text beside a deletion of a reference after a proofing mark and an untracked styled reference', async () => {
       const deletion = revisionSpan(shape, `<w:proofErr w:type="spellEnd"/>${referenceRun(shape.note, 1)}`);
-      await keptAndReported(firstParagraph(`${deletion}${referenceRun(shape.note, 2)}`), [1, 2]);
+      await savedWith(firstParagraph(`${deletion}${referenceRun(shape.note, 2)}`), [1, 2], [wrapped(shape), referenceRun(shape.note, 2)]);
     });
 
-    it('keeps the source paragraph and reports it when bold text sits beside a deletion of a reference after empty deleted text and an untracked styled reference', async () => {
+    it('saves bold text beside a deletion of a reference after empty deleted text and an untracked styled reference', async () => {
       const deletion = revisionSpan(shape, `<w:r><w:delText/></w:r>${referenceRun(shape.note, 1)}`);
-      await keptAndReported(firstParagraph(`${deletion}${referenceRun(shape.note, 2)}`), [1, 2]);
+      await savedWith(firstParagraph(`${deletion}${referenceRun(shape.note, 2)}`), [1, 2], [wrapped(shape), referenceRun(shape.note, 2)]);
     });
 
     it('keeps the source paragraph and reports it when bold text sits beside a revision of a reference alone and a bare reference inside a hyperlink', async () => {
@@ -705,12 +718,12 @@ describe.each(REPORTING)('$name', (route) => {
       await keptAndReported(firstParagraph(`${linked}${revisionSpan(shape, referenceRun(shape.note, 2))}`), [1, 2]);
     });
 
-    it('saves bold over the whole paragraph and writes the reference of a revision of a reference alone as its source run', async () => {
+    it('saves bold over the whole paragraph, also on the reference of a revision of a reference alone', async () => {
       const { bytes, kept } = await route.save(fixture(firstParagraph(wrapped(shape)), [1]), boldAll);
       const first = bodyParagraphs(bytes)[0] ?? '';
       const bold = (value: string) => `<w:r><w:rPr>${IN_RPR}<w:b/>${IN_RPR}</w:rPr><w:t(?:\\s[^>]*)?>${value}</w:t></w:r>`;
       expect(first).toMatch(new RegExp(`${bold('Head ')}[\\s\\S]*${bold(' tail')}`));
-      expect(first).toContain(wrapped(shape));
+      expect(first).toContain(wrapped(shape).replace('</w:rPr>', '<w:b/></w:rPr>'));
       expect(kept?.paragraphs ?? []).toEqual([]);
     });
   });

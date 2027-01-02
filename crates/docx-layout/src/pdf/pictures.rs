@@ -4,7 +4,8 @@ use std::io::Cursor;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::ImageDecoder as _;
-use ooxml_pdf::{FillRule, ImageData, ImageId, ImageSource, Op, Path};
+use ooxml_drawingml::camera::QuarterTurn;
+use ooxml_pdf::{Affine, FillRule, ImageData, ImageId, ImageSource, Op, Path};
 use sha2::{Digest, Sha256};
 
 use super::PdfWarningKind;
@@ -14,7 +15,7 @@ use super::budget::{
     MAX_PAGE_SVG_WORK,
 };
 use super::geometry::{
-    BoxPx, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
+    BoxPx, PT, clip, dash_array, ellipse, fill, finite, line, number, paint, property, shape_dash,
     stroke, transform, transformed_bounds, visual,
 };
 use super::{PdfAdapterError as Error, Result};
@@ -26,14 +27,15 @@ pub(super) enum PictureKey {
     Registered([u8; 32]),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Picture {
-    id: ImageId,
+    pub(super) id: ImageId,
     rasterized: bool,
     charge: ImageCharge,
+    quarter_turn: Option<QuarterTurn>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ImageCharge {
     pixels: u64,
     bytes: u64,
@@ -149,7 +151,7 @@ impl Painter<'_, '_> {
         transform(&mut self.ops, placement);
         let oval = image.attrs.image_shape_type.as_deref() == Some("ellipse");
         let outline = if oval { ellipse(frame) } else { frame.path() };
-        if let Some(id) = self.picture(&image.rel_id, scope)? {
+        if let Some(picture) = self.picture(&image.rel_id, scope)? {
             let crop = image
                 .crop
                 .as_ref()
@@ -167,8 +169,21 @@ impl Painter<'_, '_> {
                 if oval || crop.is_some() {
                     self.ops.push(clip(outline.clone()));
                 }
+                let whole = [rect.x, rect.y, rect.w, rect.h];
+                let upright = picture
+                    .quarter_turn
+                    .and_then(|turn| turn.upright(whole, [0.0; 4]));
+                let rect = match upright {
+                    Some(photo) => {
+                        let [a, b, c, d, e, f] = photo.matrix;
+                        transform(&mut self.ops, Affine([a, b, c, d, e * PT, f * PT]));
+                        let [x, y, w, h] = photo.rect;
+                        BoxPx::new(x, y, w, h)?
+                    }
+                    None => rect,
+                };
                 self.ops.push(Op::Image {
-                    image: id,
+                    image: picture.id,
                     rect: rect.rect(),
                     opacity,
                     alt: image.alt_text.clone(),
@@ -308,7 +323,7 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn picture(&mut self, reference: &str, scope: Scope<'_>) -> Result<Option<ImageId>> {
+    pub(super) fn picture(&mut self, reference: &str, scope: Scope<'_>) -> Result<Option<Picture>> {
         let input = PictureInput::new(self.resources.registered_images, reference, scope);
         let picture = match input {
             Some(input) => self.resolve_picture(input)?,
@@ -321,7 +336,7 @@ impl Painter<'_, '_> {
             None => self.warn(PdfWarningKind::ImageUndecodable),
             Some(_) => {}
         }
-        Ok(picture.map(|picture| picture.id))
+        Ok(picture)
     }
 
     fn resolve_picture(&mut self, input: PictureInput<'_>) -> Result<Option<Picture>> {
@@ -345,23 +360,24 @@ impl Painter<'_, '_> {
         } else {
             let source = input
                 .materialize()
-                .and_then(|bytes| self.picture_source(bytes))
-                .and_then(|(source, charge)| {
-                    let len = match &source {
-                        ImageSource::Encoded(bytes) => bytes.len(),
-                        ImageSource::Rgba8 { pixels, .. } => pixels.len(),
-                        _ => return None,
-                    };
-                    let bytes_left = self.resources.image_bytes_left.checked_sub(len as u64)?;
-                    Some((source, charge, bytes_left))
+                .and_then(|bytes| {
+                    let quarter_turn = QuarterTurn::read(&bytes);
+                    let (source, charge) = self.picture_source(bytes)?;
+                    Some((source, charge, quarter_turn))
+                })
+                .and_then(|(source, charge, quarter_turn)| {
+                    let len = retained_bytes(&source)?;
+                    let bytes_left = self.resources.image_bytes_left.checked_sub(len)?;
+                    Some((source, charge, quarter_turn, bytes_left))
                 });
-            if let Some((source, charge, bytes_left)) = source {
+            if let Some((source, charge, quarter_turn, bytes_left)) = source {
                 let id = u32::try_from(self.resources.document.images.len())
                     .map_err(|_| Error::ResourceLimit("too many PDF images".into()))?;
                 let picture = Picture {
                     id: ImageId(id),
                     rasterized: matches!(source, ImageSource::Rgba8 { .. }),
                     charge,
+                    quarter_turn,
                 };
                 self.resources.image_bytes_left = bytes_left;
                 self.resources.document.images.push(ImageData { source });
@@ -417,8 +433,7 @@ impl Painter<'_, '_> {
                 ooxml_drawingml::media::tiff_bounded_pixels(&bytes)?;
             }
             let mut limits = image::Limits::default();
-            let page_left = MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)?;
-            limits.max_alloc = Some(MAX_IMAGE_BYTES.min(page_left));
+            limits.max_alloc = Some(MAX_IMAGE_BYTES);
             reader.limits(limits);
             let decoder = reader.into_decoder().ok()?;
             (decoder.dimensions(), decoder.total_bytes())
@@ -430,30 +445,40 @@ impl Painter<'_, '_> {
         if pixels > super::budget::MAX_IMAGE_PIXELS
             && let Some(raster) = &mut self.resources.raster
         {
-            let (pixels, cost) = raster.prepare_reduced_picture(
+            raster.prepare_reduced_picture(
                 &bytes,
                 width,
                 height,
                 super::budget::MAX_IMAGE_PIXELS,
                 MAX_IMAGE_BYTES,
             )?;
+            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
             let charge = ImageCharge {
-                pixels,
-                bytes: cost,
+                encoded_bytes: retained_bytes(&source)?,
                 ..Default::default()
             };
             self.pictures.charge(charge)?;
-            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
             return Some((source, charge));
         }
+        let decoded = decoded_bytes.saturating_add(pixels.saturating_mul(4));
+        if pixels > super::budget::MAX_IMAGE_PIXELS || decoded > MAX_IMAGE_BYTES {
+            return None;
+        }
+        // Handed on, not painted: it costs the page what it holds in the file.
         let charge = ImageCharge {
-            pixels,
-            bytes: decoded_bytes.saturating_add(pixels.saturating_mul(4)),
             encoded_bytes: bytes.len() as u64,
-            work: 0,
+            ..Default::default()
         };
         self.pictures.charge_decode(charge)?;
         Some((ImageSource::Encoded(bytes.into_owned().into()), charge))
+    }
+}
+
+fn retained_bytes(source: &ImageSource) -> Option<u64> {
+    match source {
+        ImageSource::Encoded(bytes) => Some(bytes.len() as u64),
+        ImageSource::Rgba8 { pixels, .. } => Some(pixels.len() as u64),
+        _ => None,
     }
 }
 
@@ -553,36 +578,33 @@ mod tests {
     use crate::pdf::tests::{inline_picture, png_pixel};
 
     #[test]
-    fn cached_encoded_images_pay_each_pages_decode_budget() {
-        let reference = inline_picture("image/png", &png_pixel());
+    fn encoded_images_leave_the_decode_budget_to_what_a_page_paints() {
+        let png = png_pixel();
+        let (reference, len) = (inline_picture("image/png", &png), png.len() as u64);
         let mut resources = Resources::new(None, None, None);
         let fonts = Default::default();
         let chains = Default::default();
         let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
         let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
         first.pictures.spent.pixels = MAX_PAGE_IMAGE_PIXELS;
-        assert!(first.picture(&reference, Scope::Body).unwrap().is_none());
+        let image = first.picture(&reference, Scope::Body).unwrap().unwrap();
+        let spent = first.pictures.spent;
         assert_eq!(
-            first.resources.warnings[0].kind,
-            PdfWarningKind::ImageUndecodable
+            (spent.pixels, spent.bytes, spent.encoded_bytes),
+            (MAX_PAGE_IMAGE_PIXELS, len, len)
         );
+        assert_eq!(first.picture(&reference, Scope::Body).unwrap(), Some(image));
+        assert_eq!(first.pictures.spent, spent);
 
         let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
-        let image = second.picture(&reference, Scope::Body).unwrap().unwrap();
-        let spent = second.pictures.spent;
-        assert_eq!(spent.pixels, 1);
-        assert!(spent.bytes > png_pixel().len() as u64);
+        second.pictures.spent.bytes = MAX_PAGE_IMAGE_BYTES - len + 1;
+        assert!(second.picture(&reference, Scope::Body).unwrap().is_none());
+        assert_eq!(second.resources.document.images.len(), 1);
+        assert_eq!(second.resources.warnings[0].page, Some(1));
         assert_eq!(
-            second.picture(&reference, Scope::Body).unwrap(),
-            Some(image)
+            second.resources.warnings[0].kind,
+            PdfWarningKind::ImageUndecodable
         );
-        assert_eq!(second.pictures.spent.bytes, spent.bytes);
-
-        let mut third = Painter::new(bounds, 2, &fonts, &chains, &mut resources);
-        third.pictures.spent.bytes = MAX_PAGE_IMAGE_BYTES - spent.bytes + 1;
-        assert!(third.picture(&reference, Scope::Body).unwrap().is_none());
-        assert_eq!(third.resources.document.images.len(), 1);
-        assert_eq!(third.resources.warnings[1].page, Some(2));
     }
 
     #[test]

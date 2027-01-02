@@ -3,7 +3,9 @@ import { LEGACY_SYNC_API_PROP } from './peerless/contracts';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { createRef } from 'react';
+import { createRef, useEffect } from 'react';
+import * as comments from './hooks/useCommentLifecycle';
+import { SidebarRevisionReads } from './internals/sidebarRevisionReads';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -29,6 +31,7 @@ const { act, cleanup, render } = await import('@testing-library/react');
 
 const FIXTURE = resolve(import.meta.dir, 'hooks/__fixtures__/probe-linked-header.docx');
 const quiet = { error: console.error, warn: console.warn };
+const disposers: (() => void)[] = [];
 
 beforeAll(async () => {
   if (!window.document.fonts) {
@@ -51,12 +54,98 @@ beforeAll(async () => {
   console.error = () => {};
   console.warn = () => {};
 }, 30_000);
-afterEach(cleanup);
+afterEach(() => {
+  try {
+    cleanup();
+  } finally {
+    for (const dispose of disposers.splice(0)) dispose();
+  }
+});
 afterAll(async () => {
   console.error = quiet.error;
   console.warn = quiet.warn;
   if (ownsDom) await GlobalRegistrator.unregister();
 });
+
+function editorLoad() {
+  let ready = Promise.withResolvers<DocxEditorRef>();
+  const failed = Promise.withResolvers<never>();
+  return {
+    onReady: (api: DocxEditorRef) => ready.resolve(api),
+    onError: (error: Error) => failed.reject(error),
+    async wait() {
+      disposers.push(() => failed.reject(new Error('Cancelled waiting for editor readiness')));
+      const api = await Promise.race([failed.promise, ready.promise]);
+      ready = Promise.withResolvers<DocxEditorRef>();
+      expect(api.commands.getState('save').enabled).toBe(true);
+      expect(api.getEditorRef()?.getYrsSession()).toBeTruthy();
+    },
+  };
+}
+
+function observeSidebar() {
+  type Delivery = Parameters<SidebarRevisionReads['deliver']>;
+  let published: Delivery | undefined;
+  let committed: sidebarProjection.TrackedChangesResult['entries'] | undefined;
+  let check: (() => void) | undefined;
+  let held: ((result: Delivery[1]) => void) | undefined;
+  const pending: (() => void)[] = [];
+  const { deliver } = SidebarRevisionReads.prototype;
+  const reads = spyOn(SidebarRevisionReads.prototype, 'deliver').mockImplementation(function (
+    this: SidebarRevisionReads,
+    ...args: Delivery
+  ) {
+    const publish = () => {
+      deliver.apply(this, args);
+      published = args;
+      check?.();
+    };
+    if (held) {
+      pending.push(publish);
+      held(args[1]);
+    } else publish();
+  });
+  disposers.push(() => reads.mockRestore());
+
+  const { useCommentLifecycle } = comments;
+  const lifecycle = spyOn(comments, 'useCommentLifecycle').mockImplementation(
+    function useObservedComments(props) {
+      useCommentLifecycle(props);
+      useEffect(() => {
+        committed = props.trackedChanges;
+        check?.();
+      }, [props.trackedChanges]);
+    }
+  );
+  disposers.push(() => lifecycle.mockRestore());
+
+  const sidebarCommitted = (session: YrsSession) => {
+    const version = session.version();
+    return new Promise<void>((resolve, reject) => {
+      disposers.push(() => {
+        check = undefined;
+        reject(new Error(`Cancelled waiting for sidebar revisions at version ${version}`));
+      });
+      check = () => {
+        if (!published) return;
+        const [to, result, source, deliveredVersion] = published;
+        if (!to || source !== session || deliveredVersion !== version) return;
+        if (result.entries !== committed) return;
+        check = undefined;
+        resolve();
+      };
+      check();
+    });
+  };
+  sidebarCommitted.hold = (onHeld: (result: Delivery[1]) => void = () => {}) => {
+    held = onHeld;
+    return () => {
+      held = undefined;
+      for (const publish of pending.splice(0)) act(publish);
+    };
+  };
+  return sidebarCommitted;
+}
 
 async function until(done: () => boolean) {
   for (let attempt = 0; attempt < 300 && !done(); attempt += 1) {
@@ -126,6 +215,20 @@ function fixture(text: string, tracked: boolean | 'replacement' = false): ArrayB
     `<w:p w14:paraId="00000001"><w:r><w:t>${text}</w:t></w:r>${insertion}</w:p>`
   );
 }
+
+function loneTable(...rows: string[]): ArrayBuffer {
+  return documentWithBody(
+    '<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent>' +
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${rows.join('')}` +
+    '</w:tbl></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>'
+  );
+}
+
+const tableRow = (content: string, mark?: 'ins' | 'del') =>
+  `<w:tr>${mark ? `<w:trPr>${reviewed(mark, 7)}</w:trPr>` : ''}<w:tc><w:tcPr/><w:p>${content}</w:p></w:tc></w:tr>`;
+const reviewed = (mark: 'ins' | 'del', id: number, content = '') =>
+  `<w:${mark} w:id="${id}" w:author="Reviewer" w:date="2026-09-29T00:00:00Z">${content}</w:${mark}>`;
+const textRun = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 
 function reviewParagraph(index: number, label = `Paragraph ${index + 1}`): string {
   return (
@@ -355,7 +458,7 @@ test('Accept All resolves the body once with the same story work at both documen
         showToolbar={false}
       />
     );
-    const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+    const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
     const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
     await until(() => acceptAll() !== null && cards().length === paragraphCount * 2);
     const editor = ref.current!.getEditorRef()!;
@@ -402,6 +505,57 @@ test('Accept All resolves the body once with the same story work at both documen
   expect(storyReads[1]).toBe(storyReads[0]);
 });
 
+test('Accept All takes the insertion of a table alone in a content control and the text inserted in its cell', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(
+    <DocxEditor experimentalWorkerOpen={false} ref={ref} documentBuffer={loneTable(tableRow(textRun('Cell') + reviewed('ins', 8, textRun(' and more')), 'ins'))} commentsSidebarOpen showToolbar={false} />
+  );
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
+  await until(() => acceptAll() !== null);
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  expect(session.listRevisions().map(({ revisionId, story }) => [revisionId, story]).sort()).toEqual([
+    ['7', 'body:sdt0'], ['8', 'body:sdt0:t0:r0c0'],
+  ]);
+  await act(async () => { expect(editor.scrollToChangeId(7)).toBe(true); });
+  await act(async () => {
+    acceptAll()!.click();
+    await editor.flushPendingInput();
+  });
+  await until(() => acceptAll() === null);
+  expect(session.listRevisions()).toEqual([]);
+  expect(session.paragraphs('body:sdt0:t0:r0c0').map(({ text }) => text)).toEqual(['Cell and more']);
+});
+
+test('Accept at the caret takes the change in the cell, never the one of a row around it', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const rows = [
+    tableRow(reviewed('ins', 8, textRun('New ')) + textRun('one')),
+    tableRow(reviewed('ins', 9, textRun('New ')) + textRun('two'), 'del'),
+  ];
+  render(<DocxEditor experimentalWorkerOpen={false} ref={ref} documentBuffer={loneTable(...rows)} commentsSidebarOpen />);
+  await until(() => (ref.current?.getEditorRef()?.getYrsSession()?.listRevisions().length ?? 0) === 3);
+  const session = ref.current!.getEditorRef()!.getYrsSession()!;
+  const [first, second] = ['body:sdt0:t0:r0c0', 'body:sdt0:t0:r1c0'] as const;
+  const places = () => session.listRevisions().map(({ revisionId, range }) => [revisionId, range.story]).sort();
+  const acceptAt = (story: string, ok: boolean) => act(async () => {
+    session.setSelection({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
+    expect(await ref.current!.commands.execute('reviewAccept', null)).toMatchObject({ ok });
+  });
+  expect(places()).toEqual([['7', second], ['8', first], ['9', second]]);
+  await acceptAt(first, true);
+  expect(places()).toEqual([['7', second], ['9', second]]);
+  await acceptAt(second, true);
+  expect(places()).toEqual([['7', second]]);
+  expect(session.paragraphs(second)[0]!.text).toBe('New two');
+  await acceptAt(second, false);
+  expect(places()).toEqual([['7', second]]);
+  await act(async () => { expect(await ref.current!.commands.execute('reviewNext', null)).toMatchObject({ ok: true }); });
+  await act(async () => { expect(await ref.current!.commands.execute('reviewAccept', null)).toMatchObject({ ok: true }); });
+  expect(places()).toEqual([]);
+  expect((session.tablePayload('body:sdt0', 0) as { rows: unknown[] }).rows).toHaveLength(1);
+});
+
 test('Accept All uses the revision ID when a story also has a hidden proposal', async () => {
   const ref = createRef<DocxEditorRef>();
   const view = render(
@@ -414,7 +568,7 @@ test('Accept All uses the revision ID when a story also has a hidden proposal', 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -468,7 +622,7 @@ test('Accept All resolves the body and header in one range each and undoes both 
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   const cards = () => view.container.querySelectorAll('.docx-tracked-change-card');
   await until(() => acceptAll() !== null && cards().length === 4);
   const editor = ref.current!.getEditorRef()!;
@@ -517,7 +671,7 @@ test('Accept All uses revision IDs when a revision touches the final paragraph m
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -552,7 +706,7 @@ test.each([
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -587,7 +741,7 @@ test('Accept All matches per-ID accepts when deleting a paragraph mark', async (
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -622,7 +776,7 @@ test.each([
     />
   );
   const view = render(element());
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -651,7 +805,7 @@ test('Accept All does not sync input when every accept fails', async () => {
       showToolbar={false}
     />
   );
-  const acceptAll = () => view.queryByRole('button', { name: 'Accept all changes' });
+  const acceptAll = () => view.queryByRole('button', { name: 'Accept all' });
   await until(() => acceptAll() !== null);
   const editor = ref.current!.getEditorRef()!;
   const session = editor.getYrsSession()!;
@@ -709,24 +863,27 @@ test('accepting a single sidebar card refreshes the remaining revisions', async 
 
 test('allowHostProposals admits only the proposal methods in a read-only editor', async () => {
   const contexts: DocxPluginContext<null>[] = [];
+  const initialized = Promise.withResolvers<void>();
   const plugin = defineDocxPlugin<null>({
     id: 'acme.review',
     createState: () => null,
     initialize(context) {
       contexts.push(context);
+      initialized.resolve();
     },
   });
   const sidebar: boolean[] = [];
   const ref = createRef<DocxEditorRef>();
-  const bytes = readFileSync(FIXTURE);
-  const buffer = bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength
-  ) as ArrayBuffer;
+  const load = editorLoad();
+  const sidebarCommitted = observeSidebar();
+  const buffer = fixture('Hello world');
   const element = (props: Partial<DocxEditorBaseProps>) => (
     <DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }}
       experimentalWorkerOpen={false}
       ref={ref}
+      onReady={load.onReady}
+      onError={load.onError}
+      showToolbar={false}
       documentBuffer={buffer}
       readOnly
       plugins={[plugin]}
@@ -736,16 +893,16 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
     />
   );
   const view = render(element({}));
-  await until(() => ref.current?.getEditorRef()?.getYrsSession() != null && contexts.length > 0);
+  await Promise.all([load.wait(), initialized.promise]);
 
   const session = ref.current!.getEditorRef()!.getYrsSession()!;
   const paragraph = session.paragraphs('body').find((candidate) => candidate.text.length >= 3)!;
   const word = paragraph.text.slice(0, 3);
-  const proposal = (): DocxProposalRequest => ({
+  const proposal = (id = 'p1', search = word): DocxProposalRequest => ({
     expectVersion: session.version(),
     proposals: [
       {
-        id: 'p1',
+        id,
         paragraph: {
           kind: 'session',
           sessionId: session.paragraphIdentities().sessionId,
@@ -754,7 +911,7 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
         },
         suggest: { author: 'Assistant', date: '2026-09-29T00:00:00Z' },
         op: 'replaceText',
-        search: word,
+        search,
         replaceWith: 'XYZ',
       },
     ],
@@ -764,12 +921,13 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
     failure: { code: 'read-only' },
   });
 
-  view.rerender(element({ allowHostProposals: true }));
+  view.rerender(element({ allowHostProposals: true, showHostProposalsInSidebar: true }));
   const proposed = await act(() => ref.current!.proposeChanges(proposal()));
   expect(proposed).toMatchObject({
     ok: true,
     snapshot: { proposals: [{ id: 'p1', changed: true }] },
   });
+  await sidebarCommitted(session);
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toContain('XYZ');
@@ -816,11 +974,396 @@ test('allowHostProposals admits only the proposal methods in a read-only editor'
   expect(
     session.paragraphs('body').find((candidate) => candidate.paraId === paragraph.paraId)!.text
   ).toStartWith('XYZ');
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  await sidebarCommitted(session);
+  expect(sidebar).not.toContain(true);
+
+  view.rerender(element({ allowHostProposals: true }));
+  const captured = Promise.withResolvers<void>();
+  const release = sidebarCommitted.hold(({ entries }) => {
+    if (entries.length) captured.resolve();
   });
+  const pending = await act(() => ref.current!.proposeChanges(proposal('p2', 'world')));
+  expect(pending).toMatchObject({ ok: true, snapshot: { proposals: [{ id: 'p2', changed: true }] } });
+  await captured.promise;
+  const removed = await act(() =>
+    ref.current!.withdrawProposals({ expectVersion: session.version(), ids: ['p2'] })
+  );
+  expect(removed).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+  expect(sidebar).not.toContain(true);
+  release();
+  await sidebarCommitted(session);
   expect(sidebar).not.toContain(true);
 });
+
+test('showHostProposalsInSidebar keeps a replacement with a proposal-owned anchor closed', async () => {
+  const sidebar: boolean[] = [];
+  const ref = createRef<DocxEditorRef>();
+  const load = editorLoad();
+  const sidebarCommitted = observeSidebar();
+  const view = render(
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      onReady={load.onReady}
+      onError={load.onError}
+      showToolbar={false}
+      documentBuffer={fixture('Hello world')}
+      allowHostProposals
+      showHostProposalsInSidebar
+      onCommentsSidebarOpenChange={(open) => sidebar.push(open)}
+    />
+  );
+  await load.wait();
+  const session = ref.current!.getEditorRef()!.getYrsSession()!;
+  const { paraId } = session.paragraphs('body')[0]!;
+  const suggest = { author: 'Host', date: '2026-09-29T00:00:00Z' };
+  const proposed = await act(() =>
+    ref.current!.proposeChanges({
+      expectVersion: session.version(),
+      proposals: [
+        {
+          id: 'delete',
+          paragraph: {
+            kind: 'session',
+            sessionId: session.paragraphIdentities().sessionId,
+            story: 'body',
+            paraId,
+          },
+          suggest,
+          op: 'replaceText',
+          search: 'world',
+          replaceWith: '',
+        },
+      ],
+    })
+  );
+  expect(proposed).toMatchObject({ ok: true });
+  const deletion = session.listRevisions()[0]!;
+  expect(deletion.kind).toBe('deletion');
+  await act(async () => {
+    session.insertText({ story: 'body', ...deletion.range.end }, 'earth', {
+      name: suggest.author,
+      date: suggest.date,
+    });
+    ref.current!.getEditorRef()!.syncYrsInputState(true, ['body']);
+  });
+  await sidebarCommitted(session);
+  expect(session.listRevisions().map(({ kind }) => kind)).toEqual(['deletion', 'insertion']);
+  expect(session.getProposals().proposals[0]!.revisionIds).toEqual([deletion.revisionId]);
+  expect(sidebar).toEqual([]);
+  expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
+
+  await act(() => ref.current!.commands.execute('commentsSidebar', null));
+  const cards = view.container.querySelectorAll('.docx-tracked-change-card');
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.getAttribute('data-revision-id')).toBe(
+    String(sidebarProjection.yrsIdToNumericId(deletion.revisionId))
+  );
+});
+
+async function projectedProposalEditor(readOnly: boolean, controlled = false, showHostProposalsInSidebar = false) {
+  const sidebar: boolean[] = [];
+  const opened = Promise.withResolvers<void>();
+  const ref = createRef<DocxEditorRef>();
+  const load = editorLoad();
+  const sidebarCommitted = observeSidebar();
+  const buffer = fixture('Hello world');
+  const element = (open: boolean) => (
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      onReady={load.onReady}
+      onError={load.onError}
+      showToolbar={false}
+      documentBuffer={buffer}
+      commentsSidebarOpen={controlled ? open : undefined}
+      readOnly={readOnly}
+      allowHostProposals
+      showHostProposalsInSidebar={showHostProposalsInSidebar}
+      onCommentsSidebarOpenChange={(open) => {
+        sidebar.push(open);
+        if (open) opened.resolve();
+      }}
+    />
+  );
+  const view = render(element(false));
+  const setOpen = (open: boolean) => view.rerender(element(open));
+  await load.wait();
+  const session = ref.current!.getEditorRef()!.getYrsSession()!;
+  const propose = async (id: string) => {
+    const result = await act(() =>
+      ref.current!.proposeChanges({
+        expectVersion: session.version(),
+        proposals: [
+          {
+            id,
+            paragraph: {
+              kind: 'session',
+              sessionId: session.paragraphIdentities().sessionId,
+              story: 'body',
+              paraId: session.paragraphs('body')[0]!.paraId,
+            },
+            suggest: { author: 'Host', date: '2026-09-29T00:00:00Z' },
+            op: 'replaceText',
+            search: 'Hello',
+            replaceWith: 'XYZ',
+          },
+        ],
+      })
+    );
+    expect(result).toMatchObject({ ok: true, snapshot: { proposals: [{ id, changed: true }] } });
+    await sidebarCommitted(session);
+  };
+  const withdraw = async (id: string, waitForDelivery = true) => {
+    const withdrawn = await act(() =>
+      ref.current!.withdrawProposals({ expectVersion: session.version(), ids: [id] })
+    );
+    expect(withdrawn).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+    expect(session.listRevisions()).toEqual([]);
+    if (waitForDelivery) await sidebarCommitted(session);
+  };
+  const edit = async () => {
+    const { paraId } = session.paragraphs('body')[0]!;
+    const edited = await act(() =>
+      ref.current!.applyEdits({
+        expectVersion: session.version(),
+        steps: [{
+          op: 'insertText',
+          target: { kind: 'paragraph', story: 'body', paraId },
+          at: 'end',
+          text: ' added',
+          suggest: { author: 'User', date: '2026-09-29T00:00:00Z' },
+        }],
+      })
+    );
+    expect(edited).toMatchObject({ ok: true, applied: true });
+  };
+  return { ref, session, sidebar, opened: opened.promise, propose, withdraw, sidebarCommitted, edit, setOpen };
+}
+
+test('withdrawing a projected proposal leaves the sidebar closed', async () => {
+  const { ref, sidebar, propose, withdraw } = await projectedProposalEditor(true);
+  await propose('withdrawn');
+  expect(sidebar).toEqual([]);
+  await withdraw('withdrawn');
+  expect(sidebar).toEqual([]);
+  expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
+});
+
+test('withdrawing an accepted proposal opens for its projected cards before another delivery', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted } = await projectedProposalEditor(false);
+  await propose('accepted');
+  const release = sidebarCommitted.hold();
+  const decided = await act(() => ref.current!.setProposalStates({
+    expectVersion: session.version(),
+    expectPreviewVersion: 0,
+    changes: [{ id: 'accepted', state: 'accepted' }],
+  }));
+  expect(decided.ok).toBe(true);
+  expect(sidebar).toEqual([]);
+  await withdraw('accepted', false);
+  expect(sidebar).toEqual([true]);
+  release();
+});
+
+test('keepRevisions opens for the released cards before another delivery', async () => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(true);
+  await propose('kept');
+  expect(sidebar).toEqual([]);
+  const release = sidebarCommitted.hold();
+  const kept = await act(() =>
+    ref.current!.withdrawProposals({
+      expectVersion: session.version(),
+      ids: ['kept'],
+      keepRevisions: true,
+    })
+  );
+  expect(kept).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+  expect(session.listRevisions().length).toBeGreaterThan(0);
+  expect(sidebar).toEqual([true]);
+  release();
+});
+
+test.each(['accepted', 'kept'])('withdrawing a visible %s proposal leaves unchanged cards closed', async (id) => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(true, false, true);
+  await propose(id);
+  const release = sidebarCommitted.hold();
+  if (id === 'accepted') {
+    const decided = await act(() => ref.current!.setProposalStates({
+      expectVersion: session.version(),
+      expectPreviewVersion: 0,
+      changes: [{ id, state: 'accepted' }],
+    }));
+    expect(decided.ok).toBe(true);
+  }
+  const withdrawn = await act(() => ref.current!.withdrawProposals({
+    expectVersion: session.version(), ids: [id], keepRevisions: id === 'kept',
+  }));
+  expect(withdrawn).toMatchObject({ ok: true, snapshot: { proposals: [] } });
+  expect(sidebar).toEqual([]);
+  release();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([]);
+});
+
+test('a synchronous review refresh after withdrawal opens for the remaining user revision', async () => {
+  const { ref, session, sidebar, propose, sidebarCommitted } = await projectedProposalEditor(false);
+  await propose('hidden');
+  const release = sidebarCommitted.hold();
+  await act(async () => {
+    expect(session.withdrawProposals({ expectVersion: session.version(), ids: ['hidden'] }).ok).toBe(true);
+    const { paraId, text } = session.paragraphs('body')[0]!;
+    const date = '2026-09-29T00:00:00Z';
+    session.insertText({ story: 'body', paraId, offset: text.length }, ' added', { name: 'User', date });
+    const { revisionId } = session.insertText({ story: 'body', paraId, offset: 0 }, 'Start ', { name: 'Other', date });
+    expect(await ref.current!.commands.execute('reviewAccept', { revisionId: revisionId! })).toMatchObject({ ok: true });
+  });
+  expect(session.listRevisions().map(revision => revision.author)).toEqual(['User']);
+  expect(sidebar).toEqual([true]);
+  release();
+});
+
+test('withdrawing unchanged visible cards while open leaves the next user revision able to open', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted, edit } =
+    await projectedProposalEditor(false, false, true);
+  const { commands } = ref.current!;
+  await act(() => commands.execute('commentsSidebar', null));
+  await propose('visible');
+  await withdraw('visible');
+  await act(() => commands.execute('commentsSidebar', null));
+  expect(sidebar).toEqual([true, false]);
+  await edit();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([true, false, true]);
+});
+
+test('withdrawing a hidden proposal while open respects a later manual close', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted, edit } =
+    await projectedProposalEditor(false);
+  const { commands } = ref.current!;
+  await act(() => commands.execute('commentsSidebar', null));
+  await propose('hidden');
+  expect(commands.getState('commentsSidebar').active).toBe(true);
+  await withdraw('hidden');
+  await act(() => commands.execute('commentsSidebar', null));
+  expect(commands.getState('commentsSidebar').active).toBe(false);
+
+  await edit();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([true, false]);
+  expect(commands.getState('commentsSidebar').active).toBe(false);
+});
+
+test('undo and redo before delivery still open the sidebar for a user revision', async () => {
+  const { ref, session, sidebar, sidebarCommitted, edit, opened } = await projectedProposalEditor(false);
+  const release = sidebarCommitted.hold();
+  await edit();
+  const editor = ref.current!.getEditorRef()!;
+  act(() => {
+    expect(editor.undo()).toBe(true);
+    expect(session.listRevisions()).toHaveLength(0);
+    expect(editor.redo()).toBe(true);
+    expect(session.listRevisions()).toHaveLength(1);
+  });
+  expect(sidebar).toEqual([]);
+  release();
+  await sidebarCommitted(session);
+  await opened;
+  expect(sidebar).toEqual([true]);
+});
+
+test('a controlled open and close after withdrawal wins before delivery', async () => {
+  const { ref, session, sidebar, propose, withdraw, sidebarCommitted, setOpen, edit } =
+    await projectedProposalEditor(false, true);
+  await propose('hidden');
+  const release = sidebarCommitted.hold();
+  await withdraw('hidden', false);
+  expect(sidebar).toEqual([]);
+  setOpen(true);
+  expect(ref.current!.commands.getState('commentsSidebar').active).toBe(true);
+  await edit();
+  setOpen(false);
+  release();
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([]);
+  expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
+});
+
+for (const controlled of [false, true]) {
+  const name = controlled
+    ? 'the host controls opening and closing the sidebar across live revisions'
+    : 'live revisions open the sidebar once and respect a user close';
+  test(name, async () => {
+    const sidebar: boolean[] = [];
+    const ref = createRef<DocxEditorRef>();
+    const load = editorLoad();
+    const sidebarCommitted = observeSidebar();
+    const buffer = documentWithBody(
+      ['One', 'Two', 'Three'].map((text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')
+    );
+    const element = (open: boolean) => (
+      <DocxEditor
+        experimentalWorkerOpen={false}
+        ref={ref}
+        onReady={load.onReady}
+        onError={load.onError}
+        showToolbar={false}
+        documentBuffer={buffer}
+        commentsSidebarOpen={controlled ? open : undefined}
+        onCommentsSidebarOpenChange={(value) => sidebar.push(value)}
+      />
+    );
+    const view = render(element(false));
+    await load.wait();
+    const session = ref.current!.getEditorRef()!.getYrsSession()!;
+    const { commands } = ref.current!;
+    const active = () => commands.getState('commentsSidebar').active;
+    const insert = async (index: number) => {
+      const { paraId } = session.paragraphs('body')[index]!;
+      const result = await act(() =>
+        ref.current!.applyEdits({
+          expectVersion: session.version(),
+          steps: [
+            {
+              op: 'insertText',
+              target: { kind: 'paragraph', story: 'body', paraId },
+              at: 'end',
+              text: ' added',
+              suggest: { author: 'User', date: '2026-09-29T00:00:00Z' },
+            },
+          ],
+        })
+      );
+      expect(result).toMatchObject({ ok: true, applied: true });
+      await sidebarCommitted(session);
+    };
+
+    expect(active()).toBe(false);
+    const opened = Promise.withResolvers<void>();
+    disposers.push(commands.subscribe(() => {
+      if (active()) opened.resolve();
+    }));
+    await insert(0);
+    expect(sidebar).toEqual([true]);
+    if (controlled) {
+      expect(active()).toBe(false);
+      view.rerender(element(true));
+    }
+    await opened.promise;
+    expect(view.container.querySelectorAll('.docx-tracked-change-card')).toHaveLength(1);
+    await insert(1);
+    expect(active()).toBe(true);
+    expect(sidebar).toEqual([true]);
+    expect(view.container.querySelectorAll('.docx-tracked-change-card')).toHaveLength(2);
+
+    if (controlled) view.rerender(element(false));
+    else await act(() => commands.execute('commentsSidebar', null));
+    expect(active()).toBe(false);
+    await insert(2);
+    expect(active()).toBe(false);
+    expect(sidebar).toEqual(controlled ? [true] : [true, false]);
+  });
+}
 
 test("proposals' tracked changes do not open the comments sidebar; the user's still do", async () => {
   const sidebar: boolean[] = [];
@@ -1032,6 +1575,48 @@ test('swapping to a document with its own revisions auto-opens the sidebar once'
   expect(ref.current!.commands.getState('commentsSidebar').active).toBe(false);
   expect(view.container.querySelector('.docx-tracked-change-card')).toBeNull();
 }, 15_000);
+
+test('closing the controlled sidebar on document replacement preserves the next auto-open', async () => {
+  const sidebar: boolean[] = [];
+  const ref = createRef<DocxEditorRef>();
+  const load = editorLoad();
+  const sidebarCommitted = observeSidebar();
+  const element = (documentBuffer: ArrayBuffer, open: boolean) => (
+    <DocxEditor
+      experimentalWorkerOpen={false}
+      ref={ref}
+      onReady={load.onReady}
+      onError={load.onError}
+      showToolbar={false}
+      documentBuffer={documentBuffer}
+      commentsSidebarOpen={open}
+      onCommentsSidebarOpenChange={value => sidebar.push(value)}
+    />
+  );
+  const view = render(element(fixture('Document A', true), true));
+  await load.wait();
+  const first = ref.current!.getEditorRef()!.getYrsSession()!;
+  await sidebarCommitted(first);
+  expect(view.container.querySelector('.docx-tracked-change-card')).not.toBeNull();
+  sidebar.length = 0;
+
+  view.rerender(element(fixture('Document B'), false));
+  await load.wait();
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  expect(session).not.toBe(first);
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([]);
+  const { paraId, text } = session.paragraphs('body')[0]!;
+  act(() => {
+    session.insertText({ story: 'body', paraId, offset: text.length }, ' added', {
+      name: 'User', date: '2026-09-29T00:00:00Z',
+    });
+    editor.syncYrsInputState(true, ['body']);
+  });
+  await sidebarCommitted(session);
+  expect(sidebar).toEqual([true]);
+});
 
 test('a user revision after a swap can auto-open the sidebar again', async () => {
   const sidebar: boolean[] = [];

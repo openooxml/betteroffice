@@ -172,7 +172,8 @@ const ROUTES: Route[] = ['worker', 'loader'];
 let fixtureParts: Parts;
 let fixtureDoc: string;
 let font: Uint8Array;
-let opaque = '';
+/** A comment XML does not allow, so the save writes the whole body from the model. */
+const WHOLE_WRITE = '<!-- a--b -->';
 let startWorker: (clientId?: number) => InProcessResidentWorker;
 let clientId = 84100;
 
@@ -206,7 +207,7 @@ function built(paragraph: string, forced: boolean): Uint8Array {
   const finalSect = fixtureDoc.slice(fixtureDoc.lastIndexOf('<w:sectPr>'), fixtureDoc.lastIndexOf('</w:body>'));
   const body =
     `<w:p w14:paraId="00000001">${run('Intro')}</w:p>` +
-    (forced ? opaque : '') +
+    (forced ? WHOLE_WRITE : '') +
     `<w:p w14:paraId="${BREAK_ID}">${paragraph}</w:p>` +
     `<w:p w14:paraId="${NEXT_ID}">${run('End of section one')}</w:p>` +
     `<w:p w14:paraId="${OTHER_ID}">${run('Section two')}</w:p>`;
@@ -252,49 +253,11 @@ function flowText(paragraphXml: string, type: BreakType | 'textWrapping'): strin
   }).join('');
 }
 
-function paragraphChildren(paragraphXml: string): string {
-  return paragraphXml
-    .replace(/^<w:p\b[^>]*>/, '')
-    .replace(/<\/w:p>$/, '')
-    .replace(/^<w:pPr\b[^>]*\/>|^<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/, '');
-}
-
-function runsOf(xml: string): string[] {
-  return xml.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) ?? [];
-}
-
-function runContent(runXml: string, type: BreakType = 'page'): string[] {
-  const inner = runXml
-    .replace(/^<w:r(?:\s[^>]*)?>/, '')
-    .replace(/<\/w:r>$/, '')
-    .replace(/<w:rPr\b[^>]*\/>|<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>/, '');
-  return (inner.match(/<w:[A-Za-z]+\b[^>]*\/>|<w:([A-Za-z]+)\b[^>]*>[\s\S]*?<\/w:\1>/g) ?? []).map((entry) => {
-    if (new RegExp(`^<w:br\\b[^>]*w:type="${type}"[^>]*\\/>$`).test(entry)) return `br:${type}`;
-    const text = entry.match(/^<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>$/);
-    return text ? `t:${decodeXmlText(text[1]!)}` : entry;
-  });
-}
-
 function expectInPlace(xml: string, exact: string, type: BreakType = 'page'): void {
   const breaks = exact.split('[PB]').length - 1;
   expect(xml.match(flowBreak(type)) ?? []).toHaveLength(breaks);
   expect(flowText(savedParagraph(xml, BREAK_ID, type).xml, type)).toBe(exact);
   expect(savedParagraph(xml, NEXT_ID, type).text).not.toContain('[PB]');
-}
-
-function expectAtMainsPlace(xml: string, paragraph: RegExp, type: BreakType = 'page'): void {
-  expect(xml.match(flowBreak(type)) ?? []).toHaveLength(1);
-  const source = flowText(savedParagraph(xml, BREAK_ID, type).xml, type);
-  expect(source).not.toContain('[PB]');
-  expect(source).toMatch(paragraph);
-  const children = paragraphChildren(savedParagraph(xml, NEXT_ID, type).xml);
-  const [first, second] = runsOf(children);
-  expect(first).toBeDefined();
-  expect(second).toBeDefined();
-  expect(children.startsWith(first!)).toBe(true);
-  expect(runContent(first!, type)).toEqual([`br:${type}`]);
-  expect(children.slice(first!.length).startsWith(second!)).toBe(true);
-  expect(runContent(second!, type)).toEqual(['t:End of section one']);
 }
 
 function savedBody(bytes: Uint8Array): string {
@@ -440,20 +403,12 @@ function expectKeptInPlace(xml: string, position: Position, kind: Kind, edit: Ed
   else expect(Math.min(...breaks)).toBeGreaterThan(child);
 }
 
-function expectMovedToNextParagraph(xml: string): void {
-  expect(xml.match(PAGE_BREAK) ?? []).toHaveLength(1);
-  expect(savedParagraph(xml, BREAK_ID).text).not.toContain('[PB]');
-  expect(savedParagraph(xml, NEXT_ID).text.startsWith('[PB]')).toBe(true);
-}
-
 beforeAll(async () => {
   await preloadEditWasm(GEN('edit/docx_edit_bg.wasm'));
   await preloadOpcWasm(GEN('opc/ooxml_opc_bg.wasm'));
   await preloadParseWasm(GEN('parse/docx_parse_bg.wasm'));
   fixtureParts = unzipContainer(new Uint8Array(readFileSync(FIXTURE_PATH)));
   fixtureDoc = dec.decode(fixtureParts[BODY_PART]!);
-  opaque = fixtureDoc.match(/<bofx:block\b[\s\S]*?<\/bofx:block>/)?.[0] ?? '';
-  if (!opaque) throw new Error('the fixture holds no opaque bofx:block');
   font = new Uint8Array(readFileSync(FONT_PATH));
   startWorker = await residentWorkerFactory();
 }, TIMEOUT);
@@ -517,16 +472,15 @@ describe('a page break is put back only where its place is certain', () => {
   const REVISION_DATE = 'w:author="Writer" w:date="2026-10-01T00:00:00Z"';
 
   type Cell = { name: string; content: string; edit: Edit; outcome: string; check: (xml: string) => void };
-  const MAINS = 'opens the next paragraph in a run of its own, as on main';
   const RIGHT = 'is put back between its neighbours';
   const cells: Cell[] = [
     {
       name: 'a hyperlink holding a symbol-font character',
       content: `<w:r><w:t>A</w:t></w:r>${SYMBOL_LINK}${BREAK_WITH_Z}`,
       edit: APPEND_TO_Z,
-      outcome: MAINS,
+      outcome: RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A\{(?:\[SYM\]|)\}ZX$/);
+        expectInPlace(xml, 'A{[SYM]}[PB]ZX');
         expect(hyperlinks(xml)).toBe(1);
       },
     },
@@ -534,9 +488,9 @@ describe('a page break is put back only where its place is certain', () => {
       name: "a hyperlink of repeated letters 'aaa'",
       content: `<w:r><w:t>A</w:t></w:r>${REPEATED_LINK}${BREAK_WITH_Z}`,
       edit: typeInLink(forced),
-      outcome: MAINS,
+      outcome: RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
+        expectInPlace(xml, 'A{aaaa}[PB]Z');
         expect(hyperlinks(xml)).toBe(1);
       },
     })),
@@ -544,9 +498,9 @@ describe('a page break is put back only where its place is certain', () => {
       name: 'two identical REF fields',
       content: `<w:r><w:t>A</w:t></w:r>${COMPLEX_FIELD.xml}${BREAK_RUN}${COMPLEX_FIELD.xml}<w:r><w:t>Z</w:t></w:r>`,
       edit: DELETE_FIRST_FIELD,
-      outcome: MAINS,
+      outcome: RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A«Res»Z$/);
+        expectInPlace(xml, 'A[PB]«Res»Z');
         expect(fieldBegins(xml)).toBe(1);
       },
     },
@@ -577,24 +531,19 @@ describe('a page break is put back only where its place is certain', () => {
 
   const REPLACE_QA: Edit = { name: "'QA' replaced with 'QAB'", forced: false, target: { id: BREAK_ID, needle: 'Q', at: 0 }, replace: 2, text: 'QAB' };
   const shapes = [
-    '<w:hyperlink w:anchor="_Ref1"><w:r><w:t>A</w:t></w:r></w:hyperlink>',
-    '<w:r><w:t>A</w:t></w:r>',
-  ];
+    ['<w:hyperlink w:anchor="_Ref1"><w:r><w:t>A</w:t></w:r></w:hyperlink>', 'QAB[PB]BZ'],
+    ['<w:r><w:t>A</w:t></w:r>', 'QA[PB]BBZ'],
+  ] as const;
 
   for (const route of ROUTES) {
-    it(`${route} route: text inserted exactly at a break's place is written after it, beside a link as in plain runs`, async () => {
-      const places: number[] = [];
-      for (const a of shapes) {
+    it(`${route} route: text that replaces that in front of a break stays there beside a link, where its units tell so, and is placed by its letters in plain runs`, async () => {
+      for (const [a, exact] of shapes) {
         const bytes = built(`<w:r><w:t>Q</w:t></w:r>${a}${BREAK_RUN}<w:r><w:t>BZ</w:t></w:r>`, REPLACE_QA.forced);
         const xml = savedBody(await save(route, bytes, REPLACE_QA));
         expect(xml.match(PAGE_BREAK) ?? []).toHaveLength(1);
-        const text = savedParagraph(xml, BREAK_ID).text;
-        expect(text).toBe('QA[PB]BBZ');
+        expect(savedParagraph(xml, BREAK_ID).text).toBe(exact);
         expect(savedParagraph(xml, NEXT_ID).text).not.toContain('[PB]');
-        places.push(text.indexOf('[PB]'));
       }
-      expect(places).toHaveLength(2);
-      expect(places[0]).toBe(places[1]!);
     }, TIMEOUT);
   }
 
@@ -632,7 +581,7 @@ describe('a line break beside inline content saves as on main', () => {
   }
 });
 
-describe('a page break beside inline content whose width may not match keeps today\'s placement', () => {
+describe('a page break beside inline content whose width may not match stays in its paragraph', () => {
   const FIELD_RESULT_LINK =
     '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK \\l "_Ref1" </w:instrText></w:r>' +
     '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="_Ref1"><w:r><w:t>Link</w:t></w:r></w:hyperlink>' +
@@ -641,18 +590,19 @@ describe('a page break beside inline content whose width may not match keeps tod
     '<w:hyperlink w:anchor="_Ref1"><w:r><w:t>Go</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:hyperlink>';
   const EDIT_FIELD_RESULT: Edit = { name: 'the field result edited', forced: false, target: { id: BREAK_ID, needle: 'Link', at: 2 } };
 
-  const cells: Array<[string, string, Edit, Route[]]> = [
-    ['a field whose result is edited in the session', FIELD_RESULT_LINK, EDIT_FIELD_RESULT, ['loader']],
-    ['a field nested in a hyperlink', FIELD_IN_LINK, EDIT_BEFORE, ROUTES],
-    ['a field nested in a hyperlink on a forced-full document', FIELD_IN_LINK, EDIT_OTHER, ROUTES],
+  const cells: Array<[string, string, Edit, Route[], string]> = [
+    ['a field whose result is edited in the session', FIELD_RESULT_LINK, EDIT_FIELD_RESULT, ['loader'], 'HeadTailLiXnk[PB]'],
+    ['a field nested in a hyperlink', FIELD_IN_LINK, EDIT_BEFORE, ROUTES, 'HeXad[PB]TailGo1'],
+    ['a field nested in a hyperlink on a forced-full document', FIELD_IN_LINK, EDIT_OTHER, ROUTES, 'Head[PB]TailGo1'],
   ];
 
-  for (const [name, child, edit, routes] of cells) {
+  for (const [name, child, edit, routes, shown] of cells) {
     for (const route of routes) {
-      it(`${route} route: keeps today's placement when the paragraph holds ${name}, ${edit.name}: the break moves to the next paragraph`, async () => {
+      it(`${route} route: stays when the paragraph holds ${name}, ${edit.name}`, async () => {
         const bytes = built(BEFORE.content(child), edit.forced);
         const xml = savedBody(await save(route, bytes, edit));
-        expectMovedToNextParagraph(xml);
+        expect(xml.match(PAGE_BREAK) ?? []).toHaveLength(1);
+        expect(savedParagraph(xml, BREAK_ID).text).toBe(shown);
       }, TIMEOUT);
     }
   }

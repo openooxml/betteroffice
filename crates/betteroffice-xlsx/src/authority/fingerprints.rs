@@ -333,40 +333,19 @@ struct Data {
 }
 
 impl Data {
-    fn new(builder: &FingerprintBuilder<'_>, limit: usize) -> Result<Self, EncodeError> {
+    fn new(builder: &FingerprintBuilder<'_>, limit: usize) -> Result<Self, OverBudget> {
         #[cfg(test)]
         FINGERPRINT_PASSES.set(FINGERPRINT_PASSES.get() + 1);
         let model = builder.model;
         let mut budget = Budget(limit);
-        let encode_error = |error| format!("cannot fingerprint workbook base: {error}");
-        let mut without_names = budget.encode(|sink| {
-            serde_json::to_writer(sink, &(model.date_system, &model.shared_strings))
-                .map_err(encode_error)
-        })?;
-        let mut with_names = budget.encode(|sink| {
-            serde_json::to_writer(
-                sink,
-                &(
-                    model.date_system,
-                    &model.defined_names,
-                    &model.shared_strings,
-                ),
-            )
-            .map_err(encode_error)
-        })?;
-        for prefix in [&mut without_names, &mut with_names] {
-            let last = prefix.len() - 1;
-            prefix[last] = b',';
-        }
+        let without_names =
+            budget.encode(|sink| feed_base(model, false, &mut |part| sink.text(part)))?;
+        let with_names =
+            budget.encode(|sink| feed_base(model, true, &mut |part| sink.text(part)))?;
         let styles = builder
             .style_bytes
             .iter()
-            .map(|bytes| {
-                budget.encode(|sink| {
-                    sink.feed(bytes);
-                    Ok(())
-                })
-            })
+            .map(|bytes| budget.encode(|sink| sink.feed(bytes)))
             .collect::<Result<_, _>>()?;
         let has_columns = model
             .sheets
@@ -379,10 +358,7 @@ impl Data {
         let mut dimensions = Vec::<Arc<Bytes>>::new();
         let mut sheets = Vec::with_capacity(model.sheets.len());
         for (index, sheet) in model.sheets.iter().enumerate() {
-            let shared = budget.encode(|sink| {
-                encode_shared(sheet, sink);
-                Ok(())
-            })?;
+            let shared = budget.encode(|sink| encode_shared(sheet, sink))?;
             let current = encode_dimensions(
                 &sheet.col_widths,
                 &sheet.row_heights,
@@ -398,23 +374,20 @@ impl Data {
                 )?,
                 None => current.clone(),
             };
-            let freeze_pane = budget.encode(|sink| {
-                encode_freeze_pane(sheet.freeze_pane, sink);
-                Ok(())
-            })?;
+            let freeze_pane = budget.encode(|sink| encode_freeze_pane(sheet.freeze_pane, sink))?;
             sheets.push(EncodedSheet {
                 shared,
                 dimensions: [current, legacy],
                 freeze_pane,
-                hyperlinks: budget.json(&sheet.hyperlinks, "hyperlinks")?,
-                charts: budget.json(&sheet.charts, "charts")?,
+                hyperlinks: budget.text(&sheet.hyperlinks)?,
+                charts: budget.text(&sheet.charts)?,
                 col_styles: if has_columns {
-                    budget.json(&sheet.col_styles, "column styles")?
+                    budget.text(&sheet.col_styles)?
                 } else {
                     Bytes::default()
                 },
                 row_styles: if has_rows {
-                    budget.json(&sheet.row_styles, "row styles")?
+                    budget.text(&sheet.row_styles)?
                 } else {
                     Bytes::default()
                 },
@@ -439,13 +412,13 @@ impl Data {
         let prefix = &self.prefixes[usize::from(names)];
         let styles = &self.styles[style];
         hash_u64(&mut hasher, (prefix.len() + styles.len() + 1) as u64);
-        hasher.update(prefix);
-        hasher.update(styles);
+        hasher.feed(prefix);
+        hasher.feed(styles);
         hasher.update(b"]");
         hash_u64(&mut hasher, self.sheets.len() as u64);
         for sheet in &self.sheets {
-            hasher.update(&sheet.shared);
-            hasher.update(sheet.dimensions[usize::from(legacy)].as_ref().as_ref());
+            hasher.feed(&sheet.shared);
+            hasher.feed(sheet.dimensions[usize::from(legacy)].as_ref().as_ref());
             if version >= FREEZE_PANE_SCHEMA_VERSION {
                 hasher.update(&sheet.freeze_pane);
             }
@@ -511,15 +484,12 @@ fn encode_dimensions(
     rows: &BTreeMap<u32, f64>,
     known: &mut Vec<Arc<Bytes>>,
     budget: &mut Budget,
-) -> Result<Arc<Bytes>, EncodeError> {
+) -> Result<Arc<Bytes>, OverBudget> {
     xlsx_model::open_timing! {
         xlsx_model::open_timing::count("fingerprint_dimension_cols", columns.len() as u64);
         xlsx_model::open_timing::count("fingerprint_dimension_rows", rows.len() as u64);
     }
-    let bytes = budget.encode(|sink| {
-        write_dimensions(columns, rows, sink);
-        Ok(())
-    })?;
+    let bytes = budget.encode(|sink| write_dimensions(columns, rows, sink))?;
     Ok(
         match known
             .iter()
@@ -556,8 +526,7 @@ impl FingerprintBuilder<'_> {
         };
         let data = match data {
             Ok(data) => data,
-            Err(EncodeError::Invalid(error)) => return Err(error),
-            Err(EncodeError::Budget) => {
+            Err(OverBudget) => {
                 let planned = self.planned.as_deref().unwrap_or_default();
                 xlsx_model::open_timing! {
                     let _timing = xlsx_model::open_timing::span("fingerprint_compute");
@@ -636,18 +605,14 @@ pub(super) fn compute(
             if !model.full_precision {
                 hasher.update(b"fullPrecision=0");
             }
-            let base = if key.2 {
-                serde_json::to_vec(&(
-                    model.date_system,
-                    &model.defined_names,
-                    &model.shared_strings,
-                    &styles,
-                ))
-            } else {
-                serde_json::to_vec(&(model.date_system, &model.shared_strings, &styles))
-            }
-            .map_err(|error| format!("cannot fingerprint workbook base: {error}"))?;
-            hash_bytes(&mut hasher, &base);
+            let mut base = String::new();
+            feed_base(model, key.2, &mut |part| {
+                base.push_str(part);
+                true
+            });
+            styles.write_text(&mut base);
+            base.push(']');
+            hash_bytes(&mut hasher, base.as_bytes());
             hash_u64(&mut hasher, model.sheets.len() as u64);
             Ok(hasher)
         })
@@ -668,30 +633,26 @@ pub(super) fn compute(
         encode_shared(sheet, &mut stream);
         stream.flush();
         drop(stream);
-        let hyperlinks = sheet_json(
+        let hyperlinks = sheet_text(
             planned
                 .iter()
                 .any(|(key, _)| key.1 >= HYPERLINK_SCHEMA_VERSION),
             &sheet.hyperlinks,
-            "hyperlinks",
-        )?;
-        let charts = sheet_json(
+        );
+        let charts = sheet_text(
             planned
                 .iter()
                 .any(|(key, _)| key.1 >= CHARTS_SCHEMA_VERSION),
             &sheet.charts,
-            "charts",
-        )?;
-        let col_styles = sheet_json(
+        );
+        let col_styles = sheet_text(
             has_columns && planned.iter().any(|(key, _)| key.3),
             &sheet.col_styles,
-            "column styles",
-        )?;
-        let row_styles = sheet_json(
+        );
+        let row_styles = sheet_text(
             has_rows && planned.iter().any(|(key, _)| key.4),
             &sheet.row_styles,
-            "row styles",
-        )?;
+        );
         for (hasher, &(key, _)) in hashers.iter_mut().zip(planned) {
             let (columns, rows) = match builder.legacy_dimensions.get(index).filter(|_| key.5) {
                 Some(legacy) => (&legacy.col_widths, &legacy.row_heights),
@@ -705,16 +666,16 @@ pub(super) fn compute(
                 .as_ref()
                 .filter(|_| key.1 >= HYPERLINK_SCHEMA_VERSION)
             {
-                hash_bytes(hasher, bytes);
+                hash_bytes(hasher, bytes.as_bytes());
             }
             if let Some(bytes) = charts.as_ref().filter(|_| key.1 >= CHARTS_SCHEMA_VERSION) {
-                hash_bytes(hasher, bytes);
+                hash_bytes(hasher, bytes.as_bytes());
             }
             if let Some(bytes) = col_styles.as_ref().filter(|_| key.3) {
-                hash_bytes(hasher, bytes);
+                hash_bytes(hasher, bytes.as_bytes());
             }
             if let Some(bytes) = row_styles.as_ref().filter(|_| key.4) {
-                hash_bytes(hasher, bytes);
+                hash_bytes(hasher, bytes.as_bytes());
             }
         }
     }
@@ -819,37 +780,27 @@ impl FingerprintSink for Stream<'_> {
     }
 }
 
-enum EncodeError {
-    Budget,
-    Invalid(String),
-}
+struct OverBudget;
 
 struct Budget(usize);
 
 impl Budget {
-    fn encode(
-        &mut self,
-        encode: impl FnOnce(&mut Limited) -> Result<(), String>,
-    ) -> Result<Bytes, EncodeError> {
+    fn encode(&mut self, encode: impl FnOnce(&mut Limited)) -> Result<Bytes, OverBudget> {
         let mut sink = Limited {
             bytes: Vec::new(),
             limit: self.0,
             exceeded: false,
         };
-        let result = encode(&mut sink);
+        encode(&mut sink);
         if sink.exceeded {
-            return Err(EncodeError::Budget);
+            return Err(OverBudget);
         }
-        result.map_err(EncodeError::Invalid)?;
         self.0 -= sink.bytes.len();
         Ok(sink.bytes.into_boxed_slice())
     }
 
-    fn json(&mut self, value: &impl Serialize, what: &str) -> Result<Bytes, EncodeError> {
-        self.encode(|sink| {
-            serde_json::to_writer(sink, value)
-                .map_err(|error| format!("cannot fingerprint sheet {what}: {error}"))
-        })
+    fn text(&mut self, value: &impl OldText) -> Result<Bytes, OverBudget> {
+        self.encode(|sink| value.feed(&mut |part| sink.text(part)))
     }
 }
 
@@ -870,17 +821,25 @@ impl FingerprintSink for Limited {
     }
 }
 
-impl std::io::Write for Limited {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.feed(bytes);
-        if self.exceeded {
-            Err(std::io::Error::other("fingerprint payload budget exceeded"))
-        } else {
-            Ok(bytes.len())
-        }
+impl Limited {
+    /// Whether there is room for more.
+    fn text(&mut self, part: &str) -> bool {
+        self.feed(part.as_bytes());
+        !self.exceeded
     }
+}
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+/// The text of the workbook's base up to its styles, in parts.
+fn feed_base(model: &WorkbookModel, names: bool, take: &mut dyn FnMut(&str) -> bool) {
+    let mut head = String::from("[");
+    model.date_system.write_text(&mut head);
+    head.push(',');
+    if names {
+        model.defined_names.write_text(&mut head);
+        head.push(',');
+    }
+    if take(&head) {
+        model.shared_strings.feed(take);
+        take(",");
     }
 }

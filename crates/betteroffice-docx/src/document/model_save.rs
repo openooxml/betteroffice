@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use docx_parse::serializer::{S13SaveRequest, SerializerDeterminism};
-use docx_parse::{
-    S9ParseOptions, parse_docx_s9_wire_with_limits, write_docx_s13_parts_with_report,
+use docx_parse::serializer::{
+    S13SaveRequest, SerializerDeterminism, write_docx_s13_parts_to_hand_out,
 };
+use docx_parse::{S9ParseOptions, parse_docx_s9_wire_with_limits};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 
-use super::{body_from_wire, save_report};
+use super::{DocumentBody, body_from_wire, save_report};
 use crate::{Document, Result, SaveOptions, SaveReport};
 
 const CORE_PROPERTIES: &str = "docProps/core.xml";
@@ -17,12 +17,17 @@ fn is_package_metadata(path: &str) -> bool {
 }
 
 impl Document {
-    pub(super) fn save_model_report(&self, options: SaveOptions) -> Result<SaveReport> {
+    pub(super) fn save_model_report(
+        &self,
+        body: DocumentBody,
+        options: SaveOptions,
+    ) -> Result<SaveReport> {
         let determinism = SerializerDeterminism {
             seed: self.seed.clone(),
             now: options.now,
         };
         let request = self.save_request(
+            body,
             determinism,
             options.update_modified_date,
             options.modified_by,
@@ -31,11 +36,11 @@ impl Document {
         let matches = self.model_matches_source(&request);
         #[cfg(test)]
         super::session_save_tests::count_package_write();
-        let (bytes, report) =
-            write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
+        let (bytes, report, _) =
+            write_docx_s13_parts_to_hand_out(request, &self.original_parts, None, false)?;
         if matches && self.package_metadata_matches(&bytes) {
             return Ok(SaveReport {
-                bytes: self.source.clone(),
+                bytes: self.source.to_vec(),
                 kept_unchanged: None,
                 structure_dropped: None,
                 whole_model_write: false,
@@ -72,7 +77,7 @@ impl Document {
             selective: None,
             paragraph_ids: None,
         };
-        if original.document != self.model.body || original != *request {
+        if original != *request {
             return false;
         }
         // Signed zero can change emitted attributes even when typed equality holds.

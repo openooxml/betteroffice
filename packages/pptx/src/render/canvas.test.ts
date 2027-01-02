@@ -586,6 +586,13 @@ describe('PPTX canvas replay', () => {
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: 'שלום עולם', x: 40 }]);
   });
 
+  test('sets blanks and signs at the ends of a right-to-left piece where they are read', async () => {
+    const fromTheRight = syntheticPositionedRun('שלום, ', [[0, 90], [1, 80], [2, 70], [3, 60], [4, 50], [5, 40]]);
+    expect((await paintPositionedRun(fromTheRight)).calls).toEqual([{ text: '\u200fשלום, \u200f', x: 40 }]);
+    const fromTheLeft = syntheticPositionedRun('שנת ', [[3, 40], [2, 50], [1, 60], [0, 70]]);
+    expect((await paintPositionedRun(fromTheLeft)).calls).toEqual([{ text: '\u200fשנת \u200f', x: 40 }]);
+  });
+
   test('detects a right-to-left run whose first cluster carries a combining mark', async () => {
     const run = syntheticPositionedRun('\u05d0\u05b8\u05d1', [[0, 60], [0, 60, 0], [2, 50]]);
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: '\u05d0\u05b8\u05d1', x: 50 }]);
@@ -680,8 +687,9 @@ describe('PPTX canvas replay', () => {
     run.fontFamily = 'Corbel';
     run.width = text.length * 9;
     const { calls, scales } = await fittedPositionedRun(run);
-    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 })));
-    expect(scales).toEqual(Array.from(text, () => 9 / 8));
+    const centered = (character: string) => character === ':';
+    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 + (centered(text) ? 0.5 : 0) })));
+    expect(scales).toEqual(Array.from(text, (text) => (centered(text) ? 1 : 9 / 8)));
   });
 
   test('splits named width runs only at pen departures and fits each piece within the stretch limits', async () => {
@@ -724,6 +732,23 @@ describe('PPTX canvas replay', () => {
     ]);
     expect(scales).toHaveLength(3);
     for (const scale of scales) expect(scale).toBeCloseTo(1, 6);
+  });
+
+  test('paints a non-fitted run as before: a last 1 stretches and a squeezed word stays unscaled', async () => {
+    const stretched = syntheticPositionedRun('ab 1', [
+      [0, 40, 8], [1, 48, 8], [2, 56, 8], [3, 70, 8],
+    ]);
+    stretched.width = 40;
+    expect(await fittedPositionedRun(stretched)).toEqual({
+      calls: [{ text: 'ab ', x: 40 }, { text: '1', x: 70 }],
+      scales: [1, 1.25],
+    });
+    const squeezed = syntheticPositionedRun('a\u6f22', [[0, 40, 4.8], [1, 44.8, 8]]);
+    squeezed.width = 12.8;
+    expect(await fittedPositionedRun(squeezed)).toEqual({
+      calls: [{ text: 'a', x: 40 }, { text: '\u6f22', x: 44.8 }],
+      scales: [1, 1],
+    });
   });
 
   test('fits the last chunk to the run end', async () => {
@@ -2922,7 +2947,7 @@ describe('font coverage before text paints', () => {
     const canvas = await readFile(new URL('./canvas.ts', import.meta.url), 'utf8');
     const fonts = [...canvas.matchAll(/ctx\.font = ([^;]+);/g)].map((match) => match[1]);
     expect(canvas.includes('?? families(run.fontFamily, run.bold, run.italic);')).toBe(true);
-    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}`', "'12px sans-serif'"]);
+    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}${fontMark()}`', "'12px sans-serif'"]);
     const chunks = await readFile(new URL('./textChunks.ts', import.meta.url), 'utf8');
     expect(chunks.includes('.font =')).toBe(false);
   });

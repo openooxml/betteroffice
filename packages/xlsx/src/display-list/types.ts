@@ -146,6 +146,11 @@ export interface TextRun {
   /** resolved font color (`#rrggbb`). */
   color?: string;
   baseline?: 'superscript' | 'subscript';
+  /**
+   * The level of the run's writing direction (UAX #9), odd from right to left. Set on every run of a text with a
+   * right-to-left character, and then the runs cover all of it.
+   */
+  bidiLevel?: number;
 }
 
 /**
@@ -189,6 +194,12 @@ export interface TextCmd {
   rotationBox?: Rect;
   rotationValign?: 'top' | 'center' | 'bottom';
   stacked?: boolean;
+  /** whether each line of the text runs from right to left. */
+  rtl?: boolean;
+  /** the reading order the cell sets; absent when its text decides. */
+  readingOrder?: 'ltr' | 'rtl';
+  /** the cell sets the side its text stands at; otherwise its value decides. */
+  explicitAlign?: true;
   wrap?: TextWrap;
   /** Spans of `text` in fonts of their own; absent when the cell has no source runs, does not paint its stored text as it is, or its row has no room for the runs' layout. */
   runs?: TextRun[];
@@ -210,9 +221,16 @@ export interface ImageCrop {
   bottom?: number;
 }
 
+/** A picture mirrored, then turned clockwise, about the middle of its rect; absent members are `0` and `false`. */
+export interface ImageTurn {
+  rotationDeg?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+}
+
 /**
  * A worksheet picture: the image part `assetId` names, its `crop` discarded and
- * the rest stretched over the rect. The host supplies the image, for example
+ * the rest stretched over the rect, then turned. The host supplies the image, for example
  * from `XlsxDocument.mediaBytes(assetId)`.
  */
 export interface ImageCmd {
@@ -223,6 +241,7 @@ export interface ImageCmd {
   h: number;
   assetId: string;
   crop?: ImageCrop;
+  turn?: ImageTurn;
   clip?: Rect;
 }
 
@@ -304,6 +323,33 @@ export interface ChartRegion {
   movable: boolean;
   /** whether the anchor can be resized. A two-cell anchor writes both corners back, so it can. */
   resizable: boolean;
+  /**
+   * Where the chart lies among the frame's charts and pictures, the topmost highest; only in a
+   * frame with {@link DisplayList.pictures}.
+   */
+  order?: number;
+}
+
+/**
+ * An image on the sheet that an edit can name, placed like a {@link ChartRegion}.
+ *
+ * Hand-mirrored from crates/xlsx-render/src/display_list.rs — keep in sync.
+ */
+export interface PictureRegion {
+  id: string;
+  /** The alternative text, empty when there is none. */
+  label: string;
+  rect: Rect;
+  /** `rect` intersected with the pane band it paints in: the hit area. */
+  clip: Rect;
+  /** Whether an edit can move it. */
+  movable: boolean;
+  /** Whether an edit can resize it. */
+  resizable: boolean;
+  /** The corners of a turned picture in order around it, where they are not those of `rect`, which then lies around them. */
+  corners?: [number, number][];
+  /** Where it lies among the frame's charts and pictures, the topmost highest. */
+  order?: number;
 }
 
 /** Former name of {@link ChartRegion}, when it carried the label alone. */
@@ -315,12 +361,15 @@ export type ChartA11yAttrs = ChartRegion;
  * hit-test and a11y builders treat its absence as "no addressable cells".
  */
 export interface DisplayList {
+  numberDecimal?: string;
   width: number;
   height: number;
   commands: DrawCmd[];
   grid?: GridMeta;
   hyperlinks?: HyperlinkRegion[];
   charts?: ChartRegion[];
+  /** The images on the sheet that an edit can name. */
+  pictures?: PictureRegion[];
   /** The cell budget omitted the bottom of this viewport. */
   truncated?: boolean;
   /** Visible cells whose conditional formats this frame left undecided; until a later frame of the same view decides them, each paints its result from before the last direct edit of one cell or recalculation, or no conditional format. */

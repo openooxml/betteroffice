@@ -17,10 +17,12 @@ mod fields_dispatch;
 mod marker_index;
 mod markers_dispatch;
 mod paragraph;
-mod runs;
+pub(crate) mod runs;
 mod stories_aux_dispatch;
 mod story;
 mod tables_dispatch;
+
+pub(crate) use story::{MOVED, unsourced};
 
 pub(crate) use marker_index::MarkerIndex;
 
@@ -463,12 +465,15 @@ impl ProjectionCache {
     ) -> Result<(SourceCache, Option<docx_parse::media::MediaTable>), String> {
         match source {
             SourcePackage::Ready(index) => {
-                let (envelope, _, media, _) = crate::seed::parse_docx_package_with_depth(
-                    index.bytes(),
-                    index.package_digest().to_owned(),
-                    &index.parse_limits,
-                )
-                .map_err(|error| error.to_string())?;
+                let (envelope, _, media, _) = index
+                    .as_opened(|| {
+                        crate::seed::parse_docx_package_with_depth(
+                            index.bytes(),
+                            index.package_digest().to_owned(),
+                            &index.parse_limits,
+                        )
+                    })
+                    .map_err(|error| error.to_string())?;
                 Ok((SourceCache::new(Arc::new(envelope), true), Some(media)))
             }
             SourcePackage::Pending(bytes, digest) => {
@@ -762,14 +767,13 @@ pub(crate) fn written_run_formatting(
     runs::written_in(paragraph, attrs, inherited, theme)
 }
 
-/// The paragraph properties an export writes for a new paragraph of pilcrow `values` in
-/// `story_id`, whose style resolves to `inherited`.
+/// The paragraph properties an export writes for a new paragraph of pilcrow `values`, whose style
+/// resolves to `inherited`.
 pub(crate) fn written_paragraph_formatting(
-    story_id: &str,
     values: &BTreeMap<String, Any>,
     inherited: Option<Value>,
 ) -> Result<Option<docx_parse::formatting::ParagraphFormatting>, ProjectionError> {
-    paragraph::written(story_id, values, inherited, None)
+    paragraph::written(values, inherited, None)
 }
 
 fn attr_string<'a>(attrs: &'a Attrs, key: &str) -> Option<&'a str> {

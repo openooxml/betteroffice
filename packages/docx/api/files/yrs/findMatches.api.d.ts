@@ -14,4 +14,4 @@ export interface DocxFindDisplayMatch {
     yrsRange: YrsStoryRange;
 }
 /** @internal */
-export declare function findBodyMatches(reader: Pick<YrsSession, 'paragraphs'>, locToDisplayPosition: (loc: YrsLoc) => number | null, searchText: string, options: FindOptions): DocxFindDisplayMatch[];
+export declare function findBodyMatches(reader: Pick<YrsSession, 'paragraphs' | 'paragraphSpans' | 'storySegments'> & Partial<Pick<YrsSession, 'storyLength' | 'paragraphSegments'>>, locToDisplayPosition: (loc: YrsLoc) => number | null, searchText: string, options: FindOptions): DocxFindDisplayMatch[];

@@ -30,8 +30,8 @@ export declare const pptxEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     paragraphs: z.ZodArray<z.ZodObject<{
         bullet: z.ZodOptional<z.ZodBoolean>;
         alignment: z.ZodOptional<z.ZodEnum<{
-            ctr: "ctr";
             r: "r";
+            ctr: "ctr";
             l: "l";
             just: "just";
         }>>;
@@ -120,14 +120,14 @@ export declare const pptxEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         height: z.ZodNumber;
     }, z.core.$strict>;
     geometry: z.ZodEnum<{
+        line: "line";
         rect: "rect";
         roundRect: "roundRect";
         ellipse: "ellipse";
         triangle: "triangle";
-        line: "line";
+        diamond: "diamond";
         rightArrow: "rightArrow";
         chevron: "chevron";
-        diamond: "diamond";
     }>;
     fill: z.ZodOptional<z.ZodNullable<z.ZodString>>;
 }, z.core.$strict>, z.ZodObject<{
@@ -225,8 +225,8 @@ export declare const pptxBatchSchema: z.ZodObject<{
         paragraphs: z.ZodArray<z.ZodObject<{
             bullet: z.ZodOptional<z.ZodBoolean>;
             alignment: z.ZodOptional<z.ZodEnum<{
-                ctr: "ctr";
                 r: "r";
+                ctr: "ctr";
                 l: "l";
                 just: "just";
             }>>;
@@ -315,14 +315,14 @@ export declare const pptxBatchSchema: z.ZodObject<{
             height: z.ZodNumber;
         }, z.core.$strict>;
         geometry: z.ZodEnum<{
+            line: "line";
             rect: "rect";
             roundRect: "roundRect";
             ellipse: "ellipse";
             triangle: "triangle";
-            line: "line";
+            diamond: "diamond";
             rightArrow: "rightArrow";
             chevron: "chevron";
-            diamond: "diamond";
         }>;
         fill: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$strict>, z.ZodObject<{
@@ -438,8 +438,8 @@ export declare const pptxProposalSlideEditSchema: z.ZodDiscriminatedUnion<[z.Zod
     slideId: z.ZodString;
     background: z.ZodNullable<z.ZodObject<{
         type: z.ZodEnum<{
-            none: "none";
             solid: "solid";
+            none: "none";
             gradient: "gradient";
         }>;
         color: z.ZodOptional<z.ZodObject<{
@@ -544,6 +544,53 @@ export declare const pptxProposalSlideEditSchema: z.ZodDiscriminatedUnion<[z.Zod
             }, z.core.$strict>>;
         }, z.core.$strict>>;
     }, z.core.$strict>>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideHidden">;
+    slideId: z.ZodString;
+    hidden: z.ZodBoolean;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideTransition">;
+    slideId: z.ZodString;
+    transition: z.ZodNullable<z.ZodObject<{
+        effect: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            type: z.ZodLiteral<"none">;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                cut: "cut";
+                fade: "fade";
+            }>;
+            throughBlack: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                push: "push";
+                wipe: "wipe";
+            }>;
+            direction: z.ZodOptional<z.ZodEnum<{
+                left: "left";
+                right: "right";
+                up: "up";
+                down: "down";
+            }>>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodLiteral<"split">;
+            orientation: z.ZodOptional<z.ZodEnum<{
+                horizontal: "horizontal";
+                vertical: "vertical";
+            }>>;
+            motion: z.ZodOptional<z.ZodEnum<{
+                in: "in";
+                out: "out";
+            }>>;
+        }, z.core.$strict>], "type">;
+        speed: z.ZodOptional<z.ZodEnum<{
+            medium: "medium";
+            slow: "slow";
+            fast: "fast";
+        }>>;
+        durationMs: z.ZodOptional<z.ZodNumber>;
+        advanceOnClick: z.ZodOptional<z.ZodBoolean>;
+        advanceAfterMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
 }, z.core.$strict>], "type">;
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
 export declare const pptxProposalShapeEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
@@ -612,7 +659,32 @@ export declare const pptxProposalShapeEditSchema: z.ZodDiscriminatedUnion<[z.Zod
         mediaBase64: z.ZodString;
     }, z.core.$strict>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"addTable">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    draft: z.ZodObject<{
+        name: z.ZodOptional<z.ZodString>;
+        rect: z.ZodObject<{
+            x: z.ZodNumber;
+            y: z.ZodNumber;
+            width: z.ZodNumber;
+            height: z.ZodNumber;
+        }, z.core.$strict>;
+        rows: z.ZodNumber;
+        columns: z.ZodNumber;
+        cells: z.ZodOptional<z.ZodArray<z.ZodArray<z.ZodString>>>;
+    }, z.core.$strict>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"removeShape">;
+    slideId: z.ZodString;
+    shapeId: z.ZodString;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"groupShapes">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    shapeIds: z.ZodArray<z.ZodString>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"ungroupShapes">;
     slideId: z.ZodString;
     shapeId: z.ZodString;
 }, z.core.$strict>, z.ZodObject<{
@@ -687,8 +759,8 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     slideId: z.ZodString;
     background: z.ZodNullable<z.ZodObject<{
         type: z.ZodEnum<{
-            none: "none";
             solid: "solid";
+            none: "none";
             gradient: "gradient";
         }>;
         color: z.ZodOptional<z.ZodObject<{
@@ -794,6 +866,53 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
         }, z.core.$strict>>;
     }, z.core.$strict>>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideHidden">;
+    slideId: z.ZodString;
+    hidden: z.ZodBoolean;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setSlideTransition">;
+    slideId: z.ZodString;
+    transition: z.ZodNullable<z.ZodObject<{
+        effect: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            type: z.ZodLiteral<"none">;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                cut: "cut";
+                fade: "fade";
+            }>;
+            throughBlack: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodEnum<{
+                push: "push";
+                wipe: "wipe";
+            }>;
+            direction: z.ZodOptional<z.ZodEnum<{
+                left: "left";
+                right: "right";
+                up: "up";
+                down: "down";
+            }>>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodLiteral<"split">;
+            orientation: z.ZodOptional<z.ZodEnum<{
+                horizontal: "horizontal";
+                vertical: "vertical";
+            }>>;
+            motion: z.ZodOptional<z.ZodEnum<{
+                in: "in";
+                out: "out";
+            }>>;
+        }, z.core.$strict>], "type">;
+        speed: z.ZodOptional<z.ZodEnum<{
+            medium: "medium";
+            slow: "slow";
+            fast: "fast";
+        }>>;
+        durationMs: z.ZodOptional<z.ZodNumber>;
+        advanceOnClick: z.ZodOptional<z.ZodBoolean>;
+        advanceAfterMs: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"addTextBox">;
     ref: z.ZodOptional<z.ZodString>;
     slideId: z.ZodString;
@@ -859,7 +978,32 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
         mediaBase64: z.ZodString;
     }, z.core.$strict>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"addTable">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    draft: z.ZodObject<{
+        name: z.ZodOptional<z.ZodString>;
+        rect: z.ZodObject<{
+            x: z.ZodNumber;
+            y: z.ZodNumber;
+            width: z.ZodNumber;
+            height: z.ZodNumber;
+        }, z.core.$strict>;
+        rows: z.ZodNumber;
+        columns: z.ZodNumber;
+        cells: z.ZodOptional<z.ZodArray<z.ZodArray<z.ZodString>>>;
+    }, z.core.$strict>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"removeShape">;
+    slideId: z.ZodString;
+    shapeId: z.ZodString;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"groupShapes">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    shapeIds: z.ZodArray<z.ZodString>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"ungroupShapes">;
     slideId: z.ZodString;
     shapeId: z.ZodString;
 }, z.core.$strict>, z.ZodObject<{
@@ -947,22 +1091,54 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     start: z.ZodNumber;
     end: z.ZodNumber;
     alignment: z.ZodNullable<z.ZodEnum<{
+        r: "r";
         dist: "dist";
         ctr: "ctr";
-        r: "r";
         l: "l";
         just: "just";
         justLow: "justLow";
         thaiDist: "thaiDist";
     }>>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setParagraphBullet">;
+    storyId: z.ZodString;
+    start: z.ZodNumber;
+    end: z.ZodNumber;
+    bullet: z.ZodNullable<z.ZodDiscriminatedUnion<[z.ZodObject<{
+        type: z.ZodLiteral<"none">;
+    }, z.core.$strict>, z.ZodObject<{
+        type: z.ZodLiteral<"character">;
+        value: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        type: z.ZodLiteral<"autoNumber">;
+        scheme: z.ZodEnum<{
+            arabicParenBoth: "arabicParenBoth";
+            arabicParenR: "arabicParenR";
+            arabicPeriod: "arabicPeriod";
+            alphaLcParenBoth: "alphaLcParenBoth";
+            alphaLcParenR: "alphaLcParenR";
+            alphaLcPeriod: "alphaLcPeriod";
+            alphaUcParenBoth: "alphaUcParenBoth";
+            alphaUcParenR: "alphaUcParenR";
+            alphaUcPeriod: "alphaUcPeriod";
+            romanLcParenBoth: "romanLcParenBoth";
+            romanLcParenR: "romanLcParenR";
+            romanLcPeriod: "romanLcPeriod";
+            romanUcParenBoth: "romanUcParenBoth";
+            romanUcParenR: "romanUcParenR";
+            romanUcPeriod: "romanUcPeriod";
+            arabicPlain: "arabicPlain";
+        }>;
+        startAt: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>], "type">>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"setStoryParagraphs">;
     storyId: z.ZodString;
     paragraphs: z.ZodArray<z.ZodObject<{
         alignment: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+            r: "r";
             dist: "dist";
             ctr: "ctr";
-            r: "r";
             l: "l";
             just: "just";
             justLow: "justLow";
@@ -1013,6 +1189,11 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     slideId: z.ZodString;
     shapeId: z.ZodString;
     adjustments: z.ZodRecord<z.ZodString, z.ZodNumber>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setShapeRotation">;
+    slideId: z.ZodString;
+    shapeId: z.ZodString;
+    degrees: z.ZodNumber;
 }, z.core.$strict>], "type">;
 export type PptxProposalShapeEdit = z.infer<typeof pptxProposalShapeEditSchema>;
 export type PptxProposalEdit = z.infer<typeof pptxProposalEditSchema>;

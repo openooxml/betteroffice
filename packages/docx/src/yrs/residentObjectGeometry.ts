@@ -1,13 +1,15 @@
 import type { YrsCellLoc, YrsLoc, YrsStickyPosition, YrsStorySegment, YrsTableRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
+import { positionSegments } from './residentPositionSegments';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
-import { createYrsPositionProjection } from './yrsPositionProjection';
+import { cellsInRange } from './storyPlainText';
+import { createYrsPositionProjection, type YrsProjectedTable } from './yrsPositionProjection';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import { deriveDisplayListSelectedCellRects, type DisplayListSelectedCellSpec, type DisplayListTableRegion } from '../layout/render/displayListTables';
 import { findImagePrimitiveByDocPos } from '../layout/render/displayListImages';
 import { rootOf } from './residentCommandTableSelection';
-import type { DisplayPrimitive } from '../layout/render/displayList';
+import type { DisplayList, DisplayPrimitive } from '../layout/render/displayList';
 import { cellStart } from './residentCommandTableSelection';
 
 export interface ResidentObjectRect {
@@ -66,6 +68,24 @@ export function residentCellPlacement(
     exact };
 }
 
+/** The text column of the page a box stands in, counted from 0, of a table that goes on in the next one there. */
+const placeOf = (box: object): { place?: number } => {
+  const { place } = box as { place?: number };
+  return place === undefined ? {} : { place };
+};
+
+/** Which way the columns of a table run and which side of it moves with its width, where the engine says so. */
+const directionOf = (table: object) => {
+  const { rightToLeft, growsLeft } = table as { rightToLeft?: boolean; growsLeft?: boolean };
+  return { ...(rightToLeft ? { rightToLeft } : {}), ...(growsLeft ? { growsLeft } : {}) };
+};
+
+/** The engine names the grid column beside the published one in a table with a row that skips columns. */
+type GridCell = { column: number; gridColumn?: number };
+
+/** The column a cell is drawn in: `column` counts from the first cell of its row, also where the row skips columns. */
+const gridColumn = (cell: GridCell): number => cell.gridColumn ?? cell.column;
+
 export function isFloatingImagePayload(payload: Record<string, unknown>): boolean {
   const wrap = payload.wrapType ?? payload.wrap;
   return payload.displayMode === 'float' || (typeof wrap === 'string' && wrap !== 'inline') || payload.position != null;
@@ -98,7 +118,7 @@ function imageAt(engine: ResidentEngineSession, at: YrsLoc): boolean {
   let offset = 0;
   const index = engine.geometryReader.paragraphSpans(at.story).findIndex(span => span.paraId === at.paraId);
   if (index < 0) return false;
-  const found = engine.paragraphSegments(at.story, [index])[0]?.find(segment => {
+  const found = positionSegments(engine, at.story, [index])[0]?.find(segment => {
     const start = offset;
     offset += segment.kind === 'text' ? segment.text.length : 1;
     return start === at.offset;
@@ -130,50 +150,64 @@ interface ObjectTarget {
   story: string;
 }
 
-interface ObjectRegistry { targets: Map<string, ObjectTarget>; identities: Map<string, string> }
-const registries = new WeakMap<ResidentEngineSession, ObjectRegistry>();
-
-export function resetResidentObjectHandles(engine: ResidentEngineSession): void {
-  registries.set(engine, { targets: new Map(), identities: new Map() });
-}
-
-function registry(engine: ResidentEngineSession): ObjectRegistry {
-  let value = registries.get(engine);
-  if (!value) { value = { targets: new Map(), identities: new Map() }; registries.set(engine, value); }
-  return value;
-}
-
 function identity(position: YrsStickyPosition): string {
   return JSON.stringify([position.story, Array.from(position.encoded)]);
 }
 
-function issue(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: YrsLoc, identityAt = at): string {
-  const position = engine.encodeStickyPosition(identityAt);
-  const entries = registry(engine);
-  const key = JSON.stringify([kind, at.story, identity(position), kind === 'text' ? at.paraId : null]);
-  const existing = entries.identities.get(key);
-  if (existing) return existing;
-  const handle = crypto.randomUUID();
-  entries.targets.set(handle, { kind, position, paraId: at.paraId, story: at.story });
-  entries.identities.set(key, handle);
-  return handle;
+/** The handle of an object says where it is, so a worker that takes over from a lost one reads the handles that one gave out. */
+export function objectHandle(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: YrsLoc, identityAt = at): string {
+  const { story, encoded } = engine.encodeStickyPosition(identityAt);
+  return JSON.stringify([kind, at.story, kind === 'text' ? at.paraId : '', story, ...encoded]);
+}
+
+function handleTarget(handle: string): ObjectTarget | null {
+  let parts: unknown;
+  try { parts = JSON.parse(handle); } catch { return null; }
+  if (!Array.isArray(parts) || parts.length < 5) return null;
+  const [kind, story, paraId, at, ...encoded] = parts as unknown[];
+  if ((kind !== 'text' && kind !== 'cell' && kind !== 'image') || typeof story !== 'string' || typeof paraId !== 'string' || typeof at !== 'string' ||
+    !encoded.every(byte => Number.isInteger(byte) && Number(byte) >= 0 && Number(byte) < 256)) return null;
+  return { kind, story, paraId, position: { story: at, encoded: Uint8Array.from(encoded as number[]) } };
+}
+
+const projections = new WeakMap<ResidentEngineSession, { version: string; roots: Map<string, ReturnType<typeof createYrsPositionProjection>> }>();
+
+/** The projection of `root`, kept until the document changes: every step of a drag over cells reads it several times. */
+function projectionOf(engine: ResidentEngineSession, root: string): ReturnType<typeof createYrsPositionProjection> {
+  const version = engine.proposalEngine.version();
+  let kept = projections.get(engine);
+  if (kept?.version !== version) projections.set(engine, kept = { version, roots: new Map() });
+  let projection = kept.roots.get(root);
+  if (projection === undefined) kept.roots.set(root, projection = createYrsPositionProjection(engine.geometryReader, root));
+  return projection;
+}
+
+/** Where `table` stands: in the paragraph behind it, or without one at the start of its first cell with text, as the engine has it. */
+function tablePlace(engine: ResidentEngineSession, projection: NonNullable<ReturnType<typeof createYrsPositionProjection>>, table: YrsProjectedTable): YrsLoc | null {
+  const behind = projection.blockBoundaryAt(table.start);
+  if (behind) return behind;
+  for (const { story } of table.cells) {
+    const first = engine.geometryReader.hasStory(story) ? engine.geometryReader.paragraphSpans(story)[0] : undefined;
+    if (first) return { story, paraId: first.paraId, offset: 0 };
+  }
+  return null;
 }
 
 function resolveCell(engine: ResidentEngineSession, story: string): { at: YrsLoc; cell: YrsCellLoc } | null {
   const root = rootOf(story);
-  const projection = createYrsPositionProjection(engine.geometryReader, root);
+  const projection = projectionOf(engine, root);
   if (!projection) return null;
   for (const table of projection.allTables()) {
     const cell = table.cells.find(candidate => candidate.story === story);
     if (!cell) continue;
-    const at = projection.blockBoundaryAt(table.start);
+    const at = tablePlace(engine, projection, table);
     return at ? { at, cell: { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.column } } : null;
   }
   return null;
 }
 
 export function resolveResidentObject(engine: ResidentEngineSession, handle: string): (YrsLoc & { kind: ObjectTarget['kind']; cell?: YrsCellLoc }) | null {
-  const target = registry(engine).targets.get(handle);
+  const target = handleTarget(handle);
   if (!target) return null;
   if (!engine.geometryReader.hasStory(target.story) || !engine.geometryReader.hasStory(target.position.story)) return null;
   if (target.kind !== 'image') {
@@ -239,6 +273,20 @@ function builtStoryRanges(frame: RetainedFrame): Map<string, Array<[number, numb
   return roots;
 }
 
+/** Where the tables of `root` are drawn; the primitives of a note stand in for those of its page. */
+function drawnTables(frame: RetainedFrame, root: string): { list: DisplayList; regions: DisplayListTableRegion[] } {
+  const [prefix, id] = root.split(':');
+  if (prefix === 'hf') return { list: frame.displayList, regions: [{ kind: 'header', rId: id }, { kind: 'footer', rId: id }] };
+  if (prefix !== 'fn' && prefix !== 'en') return { list: frame.displayList, regions: [{ kind: 'body' }] };
+  const noteKind = prefix === 'fn' ? 'footnote' : 'endnote';
+  return { list: { ...frame.displayList,
+    pages: frame.displayList.pages.map(page => ({ ...page,
+      primitives: (page.noteAreas ?? []).filter(area => (area.kind ?? 'footnote') === noteKind)
+        .flatMap(area => (area.primitives ?? []).filter(primitive => primitive.groupId === `${noteKind}-${id}`)),
+    })),
+  }, regions: [{ kind: 'body' }] };
+}
+
 /** Page-local boxes of a multi-cell range; null when no multi-cell range is active. */
 export function readResidentCellSelectionRects(
   engine: ResidentEngineSession, frame: RetainedFrame, range: YrsTableRange | null
@@ -246,22 +294,28 @@ export function readResidentCellSelectionRects(
   if (!range || range.anchor.story !== range.head.story || range.anchor.tableIndex !== range.head.tableIndex ||
     (range.anchor.row === range.head.row && range.anchor.column === range.head.column)) return null;
   const root = rootOf(range.anchor.story);
-  if (root !== 'body' || !engine.geometryReader.hasStory(root)) return [];
-  const table = createYrsPositionProjection(engine.geometryReader, root)?.allTables()
+  if (!engine.geometryReader.hasStory(root)) return [];
+  const table = projectionOf(engine, root)?.allTables()
     .find((entry) => entry.story === range.anchor.story && entry.tableIndex === range.anchor.tableIndex);
-  const covering = (at: YrsCellLoc) => table?.cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
+  if (root !== 'body' && table?.cells.some((cell) => cell.gridColumn !== cell.column)) return [];
+  const cells = (table?.cells ?? []).map((cell) => ({ ...cell, column: cell.gridColumn }));
+  const covering = (at: YrsCellLoc) => cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
     cell.column <= at.column && at.column < cell.column + cell.colspan);
   const anchorCell = covering(range.anchor);
   const headCell = covering(range.head);
   if (!anchorCell || !headCell) return [];
+  const { list, regions } = drawnTables(frame, root);
   const ranges: Array<[number, number]> = [];
-  for (const page of frame.displayList.pages) {
+  for (const page of list.pages) {
     if (page.unbuilt) continue;
     let from = Infinity;
     let to = -Infinity;
-    for (const primitive of page.primitives) {
-      from = Math.min(from, primitive.fragmentDocStart ?? primitive.docStart ?? Infinity);
-      to = Math.max(to, primitive.fragmentDocEnd ?? primitive.docEnd ?? primitive.docStart ?? -Infinity);
+    for (const { kind, rId } of regions) {
+      const band = kind === 'header' || kind === 'footer' ? page[kind] : undefined;
+      for (const primitive of rId === undefined ? page.primitives : band?.rId === rId ? band.primitives : []) {
+        from = Math.min(from, primitive.fragmentDocStart ?? primitive.docStart ?? Infinity);
+        to = Math.max(to, primitive.fragmentDocEnd ?? primitive.docEnd ?? primitive.docStart ?? -Infinity);
+      }
     }
     if (Number.isFinite(from) && Number.isFinite(to)) ranges.push([from, to]);
   }
@@ -271,19 +325,14 @@ export function readResidentCellSelectionRects(
     entry.cells.some((cell) => cell.story === anchorCell.story) &&
     entry.cells.some((cell) => cell.story === headCell.story));
   if (!display) return [];
-  const top = Math.min(range.anchor.row, range.head.row);
-  const bottom = Math.max(range.anchor.row, range.head.row);
-  const left = Math.min(range.anchor.column, range.head.column);
-  const right = Math.max(range.anchor.column, range.head.column);
-  const specs: DisplayListSelectedCellSpec[] = (table?.cells ?? [])
-    .filter((cell) => cell.row <= bottom && cell.row + cell.rowspan - 1 >= top &&
-      cell.column <= right && cell.column + cell.colspan - 1 >= left)
+  const drawn = new Map(display.cells.map((cell) => [cell.story, gridColumn(cell)]));
+  const specs: DisplayListSelectedCellSpec[] = cellsInRange(cells, range)
     .map((cell) => ({
-      tableKey: String(display.from), row: cell.row, col: cell.column, rowSpan: cell.rowspan, colSpan: cell.colspan,
+      tableKey: String(display.from), row: cell.row, col: drawn.get(cell.story) ?? cell.column, rowSpan: cell.rowspan, colSpan: cell.colspan,
     }));
   const tableKeyOf = (position: number | undefined) => position === undefined ? null
     : projected.tables.find((entry) => entry.from <= position && position < entry.to)?.from.toString() ?? null;
-  return deriveDisplayListSelectedCellRects(frame.displayList, specs, tableKeyOf, { kind: 'body' })
+  return regions.flatMap((region) => deriveDisplayListSelectedCellRects(list, specs, tableKeyOf, region))
     .filter((box) => frame.pages[box.pageIndex] && !frame.pages[box.pageIndex]!.page.unbuilt)
     .map((box) => ({ pageIndex: box.pageIndex, x: box.x, y: box.y, width: box.w, height: box.h }));
 }
@@ -328,20 +377,12 @@ export async function readResidentFrameGeometry(
     if (range) selected = rects(spans.length - 1);
     const tables = projected.tables;
     const cells = tables.flatMap(table => table.cells.map(cell => ({
-      tableKey: String(table.from), row: cell.row, col: cell.column,
+      tableKey: String(table.from), row: cell.row, col: gridColumn(cell),
       rowSpan: cell.rowspan, colSpan: cell.colspan,
     })));
     const tableKeyOf = (position: number | undefined) => position === undefined ? null
       : tables.find(table => table.from <= position && position < table.to)?.from.toString() ?? null;
-    const noteKind = prefix === 'fn' ? 'footnote' : 'endnote';
-    const list = prefix === 'fn' || prefix === 'en' ? { ...frame.displayList,
-      pages: frame.displayList.pages.map(page => ({ ...page,
-        primitives: (page.noteAreas ?? []).filter(area => (area.kind ?? 'footnote') === noteKind)
-          .flatMap(area => (area.primitives ?? []).filter(primitive => primitive.groupId === `${noteKind}-${id}`)),
-      })),
-    } : frame.displayList;
-    const tableRegions: DisplayListTableRegion[] = prefix === 'hf'
-      ? [{ kind: 'header', rId: id }, { kind: 'footer', rId: id }] : [{ kind: 'body' }];
+    const { list, regions: tableRegions } = drawnTables(frame, root);
     const cellGeometry = new Map<string, ResidentObjectRect[]>();
     const estimated = new Set<string>();
     for (const region of tableRegions) for (const box of deriveDisplayListSelectedCellRects(list, cells, tableKeyOf, region)) {
@@ -349,14 +390,18 @@ export async function readResidentFrameGeometry(
       if (!box.exact) estimated.add(key);
       const bounds = cellGeometry.get(key) ?? [];
       bounds.push({ pageId: frame.pages[box.pageIndex]!.pageId.toString(), pageIndex: box.pageIndex,
-        x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}) });
+        x: box.x, y: box.y, width: box.w, height: box.h, ...(box.repeatedHeader ? { repeatedHeader: true } : {}), ...placeOf(box) });
       cellGeometry.set(key, bounds);
     }
+    const gridColumns = new Map(tables.map((table) => [table, Math.max(0, ...table.cells.map(cell => gridColumn(cell) + cell.colspan))]));
     for (const table of tables) for (const cell of table.cells) {
-      const boxes = cellGeometry.get(`${table.from}:${cell.row}:${cell.column}`) ?? [];
+      const key = `${table.from}:${cell.row}:${gridColumn(cell)}`;
+      const boxes = cellGeometry.get(key) ?? [];
       if (boxes.length) objects.push({ kind: 'cell', story: cell.story,
-        handle: issue(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
-        cell: residentCellPlacement(table, cell, !estimated.has(`${table.from}:${cell.row}:${cell.column}`)) });
+        handle: objectHandle(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
+        cell: Object.assign(residentCellPlacement(table, cell, !estimated.has(key)),
+          (cell as GridCell).gridColumn === undefined ? {} : { grid: { column: gridColumn(cell), columns: gridColumns.get(table)! } },
+          directionOf(table)) });
     }
     const imageStarts: number[] = [];
     if (root === 'body' || prefix === 'hf') for (const page of frame.displayList.pages) {
@@ -373,7 +418,7 @@ export async function readResidentFrameGeometry(
     }
     const segments = new Map<ResidentParagraphGeometry, YrsStorySegment[]>();
     for (const [story, paragraphs] of byStory) {
-      const read = engine.paragraphSegments(story, paragraphs.map(paragraph => paragraph.index));
+      const read = positionSegments(engine, story, paragraphs.map(paragraph => paragraph.index));
       paragraphs.forEach((paragraph, index) => segments.set(paragraph, read[index] ?? []));
     }
     for (const [index, paragraph] of projected.paragraphs.entries()) {
@@ -387,14 +432,14 @@ export async function readResidentFrameGeometry(
         const image = root === 'body' || prefix === 'hf'
           ? findImagePrimitiveByDocPos(frame.displayList, position, prefix === 'hf' ? 'header' : 'body', id)
             ?? (prefix === 'hf' ? findImagePrimitiveByDocPos(frame.displayList, position, 'footer', id) : null) : null;
-        if (image) objects.push({ kind: 'image', story, handle: issue(engine, 'image', at),
+        if (image) objects.push({ kind: 'image', story, handle: objectHandle(engine, 'image', at),
           rects: [{ pageIndex: image.pageIndex, x: image.primitive.x, y: image.primitive.y, width: image.primitive.w,
             height: image.primitive.h, pageId: frame.pages[image.pageIndex]!.pageId.toString() }],
           ...imagePlacement(segment.payload), ...(embedSelected(selection, at) ? { selected: true } : {}), paintOrder: paintOrders.get(image.primitive), ...(story !== root ? { nested: true } : {}) });
       }
       const boxes = rects(index);
       if (boxes.length) objects.push({ kind: 'text', story,
-        handle: issue(engine, 'text', { story, paraId, offset: 0 }, { story, paraId, offset: paragraph.length }), rects: boxes });
+        handle: objectHandle(engine, 'text', { story, paraId, offset: 0 }, { story, paraId, offset: paragraph.length }), rects: boxes });
     }
   }
   return { version: engine.proposalEngine.version(), frameEpoch: frame.frameEpoch, layoutRevision,

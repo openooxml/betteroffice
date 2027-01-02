@@ -15,8 +15,17 @@ try {
     const formats = resolveFormats(values.formats, process.env.BETTEROFFICE_MCP_FORMATS);
     const tools = resolveTools(values.tools, process.env.BETTEROFFICE_MCP_TOOLS);
     const maxEdits = editLimit(values['max-edits'] === undefined ? undefined : Number(values['max-edits']));
+    // stdout carries JSON-RPC only.
+    console.log = console.info = console.debug = console.error;
     const server = await createOfficeMcpServer({ root: values.root, readOnly: values['read-only'], renderer: renderDocxPage, formats, tools, maxEdits });
-    await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 1024 * 1024 }));
+    const transport = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 1024 * 1024 });
+    // The transport closes itself only on input over its limit; a message it cannot read does not end it.
+    transport.onclose = () => {
+      process.stderr.write('The client sent a message over 1 MiB, the most this server takes. The server has stopped; start it again.\n');
+      process.exitCode = 1;
+      process.stdin.destroy();
+    };
+    await server.connect(transport);
   }
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

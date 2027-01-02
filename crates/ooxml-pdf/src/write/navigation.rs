@@ -8,9 +8,11 @@ use pdf_writer::{
 };
 
 use crate::hash::DocumentId;
-use crate::page::{Document, LinkTarget, OutlineItem, Page, Point, Rect as ModelRect};
+use crate::page::{Document, ElementId, LinkTarget, OutlineItem, Page, Point, Rect as ModelRect};
 
 use super::document::{reserve_ids, too_many_objects};
+use super::structure::WrittenTags;
+use super::validate::valid_language_tag;
 use super::{MemoryBudget, MemoryReservation, PdfError, Warning, WarningKind, canonical_number};
 
 const TREE_FANOUT: usize = 64;
@@ -29,8 +31,26 @@ struct Link<'doc> {
     id: Ref,
     page: u32,
     geometry: LinkGeometry,
-    target: &'doc LinkTarget,
+    goal: LinkGoal<'doc>,
 }
+
+/// Where a link leads and the structure element that holds it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct LinkGoal<'doc> {
+    pub(super) target: &'doc LinkTarget,
+    pub(super) element: Option<ElementId>,
+}
+
+/// An annotation of a link, its page and the structure element that holds it.
+#[derive(Clone, Copy)]
+pub(super) struct LinkPlace {
+    pub(super) id: Ref,
+    pub(super) page: u32,
+    pub(super) element: Option<ElementId>,
+}
+
+/// How far apart in points two areas of a link may be to count as one.
+const MAX_LINK_GAP: f32 = 0.1;
 
 struct LinkRect {
     bounds: [f64; 4],
@@ -66,6 +86,30 @@ struct LinkGeometry {
 }
 
 impl LinkGeometry {
+    /// Takes in the area that goes on where this one ends, in the same line.
+    fn join(&mut self, next: &Self) -> bool {
+        let [left, bottom, right, top] = self.bounds;
+        let [next_left, next_bottom, next_right, next_top] = next.bounds;
+        let most = MAX_LINK_GAP.min((top - bottom) * 0.1);
+        let is_near = |a: f32, b: f32| (a - b).abs() <= most;
+        let gap = left.max(next_left) - right.min(next_right);
+        if self.quad.is_some()
+            || next.quad.is_some()
+            || !is_near(bottom, next_bottom)
+            || !is_near(top, next_top)
+            || gap > most
+        {
+            return false;
+        }
+        self.bounds = [
+            left.min(next_left),
+            bottom.min(next_bottom),
+            right.max(next_right),
+            top.max(next_top),
+        ];
+        true
+    }
+
     fn new(bounds: [f64; 4], matrix: [f64; 6]) -> Result<Option<Self>, PdfError> {
         let [a, b, c, d, _, _] = matrix;
         let [left, top, right, bottom] = bounds;
@@ -111,6 +155,14 @@ impl<'doc> Navigation<'doc> {
         self.links.len()
     }
 
+    pub(super) fn places(&self) -> impl ExactSizeIterator<Item = LinkPlace> + '_ {
+        self.links.iter().map(|link| LinkPlace {
+            id: link.id,
+            page: link.page,
+            element: link.goal.element,
+        })
+    }
+
     pub(super) fn annotations(&self, start: usize) -> impl Iterator<Item = Ref> + '_ {
         self.links.iter().skip(start).map(|link| link.id)
     }
@@ -118,13 +170,13 @@ impl<'doc> Navigation<'doc> {
     pub(super) fn links(
         &mut self,
         rects: impl Iterator<Item = &'doc [ModelRect]>,
-        target: &'doc LinkTarget,
+        goal: LinkGoal<'doc>,
         matrix: [f64; 6],
         next: &mut i32,
         page: u32,
         budget: &MemoryBudget,
     ) -> Result<(), PdfError> {
-        if let LinkTarget::Uri(uri) = target
+        if let LinkTarget::Uri(uri) = goal.target
             && !uri.split_once(':').is_some_and(|(scheme, _)| {
                 ["http", "https", "mailto"]
                     .iter()
@@ -151,11 +203,11 @@ impl<'doc> Navigation<'doc> {
                 continue;
             }
             if let Some(done) = current.replace(rect) {
-                self.push_link(done, matrix, target, next, page, budget)?;
+                self.push_link(done, matrix, goal, next, page, budget)?;
             }
         }
         if let Some(done) = current {
-            self.push_link(done, matrix, target, next, page, budget)?;
+            self.push_link(done, matrix, goal, next, page, budget)?;
         }
         Ok(())
     }
@@ -164,19 +216,28 @@ impl<'doc> Navigation<'doc> {
         &mut self,
         rect: LinkRect,
         matrix: [f64; 6],
-        target: &'doc LinkTarget,
+        goal: LinkGoal<'doc>,
         next: &mut i32,
         page: u32,
         budget: &MemoryBudget,
     ) -> Result<(), PdfError> {
         if let Some(geometry) = LinkGeometry::new(rect.bounds, matrix)? {
+            // A reader that goes from place to place says the whole link at each of them.
+            if goal.element.is_some()
+                && let Some(last) = self.links.last_mut()
+                && last.page == page
+                && last.goal == goal
+                && last.geometry.join(&geometry)
+            {
+                return Ok(());
+            }
             let id = Ref::new(reserve_ids(next, 1)?);
             budget.charge(size_of::<Link<'_>>() as u64)?;
             self.links.push(Link {
                 id,
                 page,
                 geometry,
-                target,
+                goal,
             });
         }
         Ok(())
@@ -211,10 +272,12 @@ impl<'doc> Navigation<'doc> {
         doc: &Document,
         catalog: Ref,
         tree: Ref,
+        tags: Option<&WrittenTags>,
     ) -> Result<Vec<Warning>, PdfError> {
         let link_bytes = self.links.len() * size_of::<Link<'_>>();
-        for link in self.links {
-            writer.link(link, &self.destinations, &mut self.warnings)?;
+        for (index, link) in self.links.into_iter().enumerate() {
+            let tag = tags.and_then(|tags| tags.link(index));
+            writer.link(link, tag, &self.destinations, &mut self.warnings)?;
         }
         writer.budget.release(link_bytes as u64);
 
@@ -230,7 +293,7 @@ impl<'doc> Navigation<'doc> {
         drop(self.destinations);
         writer.budget.release(destination_bytes as u64);
         let labels = writer.labels(&doc.pages)?;
-        let lang = doc.lang.as_deref().filter(|lang| !lang.is_empty());
+        let lang = doc.lang.as_deref().filter(|lang| valid_language_tag(lang));
         let display_title = doc
             .metadata
             .as_ref()
@@ -238,7 +301,7 @@ impl<'doc> Navigation<'doc> {
             .is_some_and(|title| !title.is_empty());
         let start = writer.pdf.as_bytes().len();
         let has_navigation = outlines.is_some() || dests.is_some() || labels.is_some();
-        if has_navigation || lang.is_some() || display_title {
+        if has_navigation || lang.is_some() || display_title || tags.is_some() {
             writer
                 .budget
                 .check(256 + lang.map_or(0, |lang| lang.len() as u64))?;
@@ -266,6 +329,13 @@ impl<'doc> Navigation<'doc> {
                 .dict()
                 .pair(Name(b"DisplayDocTitle"), true);
         }
+        if let Some(tags) = tags {
+            dictionary.pair(Name(b"StructTreeRoot"), tags.root);
+            dictionary
+                .insert(Name(b"MarkInfo"))
+                .dict()
+                .pair(Name(b"Marked"), true);
+        }
         dictionary.finish();
         writer.finish(start)?;
         Ok(self.warnings)
@@ -281,7 +351,7 @@ pub(super) struct NavigationWriter<'a, 'budget> {
 }
 
 impl<'budget> NavigationWriter<'_, 'budget> {
-    fn finish(&mut self, start: usize) -> Result<(), PdfError> {
+    pub(super) fn finish(&mut self, start: usize) -> Result<(), PdfError> {
         let bytes = self.pdf.as_bytes();
         (self.check_output)(bytes.len())?;
         if let Some(added) = bytes.get(start..) {
@@ -293,10 +363,11 @@ impl<'budget> NavigationWriter<'_, 'budget> {
     fn link(
         &mut self,
         link: Link<'_>,
+        tag: Option<(i32, &str)>,
         dests: &Destinations<'_>,
         warnings: &mut Vec<Warning>,
     ) -> Result<(), PdfError> {
-        let action = match link.target {
+        let action = match link.goal.target {
             LinkTarget::Uri(uri) => Some((Name(b"URI"), Name(b"URI"), uri)),
             LinkTarget::Dest(name) if dests.contains_key(name.as_str()) => {
                 Some((Name(b"GoTo"), Name(b"D"), name))
@@ -312,7 +383,9 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         } else {
             288
         };
-        self.budget.check(geometry_bytes + action_bytes)?;
+        let tag_bytes = tag.map_or(0, |(_, text)| string_cost(text) + 32);
+        self.budget
+            .check(geometry_bytes + action_bytes + tag_bytes)?;
         let start = self.pdf.as_bytes().len();
         let [left, bottom, right, top] = link.geometry.bounds;
         let mut annotation = self.pdf.annotation(link.id);
@@ -323,6 +396,10 @@ impl<'budget> NavigationWriter<'_, 'budget> {
         annotation.insert(Name(b"Border")).array().items([0, 0, 0]);
         if let Some(quad) = link.geometry.quad {
             annotation.insert(Name(b"QuadPoints")).array().items(quad);
+        }
+        if let Some((key, text)) = tag {
+            annotation.struct_parent(key);
+            annotation.contents(TextStr(text));
         }
         if let Some((kind, key, value)) = action {
             let mut action = annotation.insert(Name(b"A")).dict();

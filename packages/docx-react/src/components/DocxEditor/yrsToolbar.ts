@@ -13,8 +13,10 @@ import {
   cellSelectionContainsCaret,
   cellSelectionRanges,
   compareYrsLocs,
-  listOffAttrs,
+  planResidentListChanges,
+  planTabStopRemoval,
   toggleAcross,
+  writeParagraphRun,
 } from '@betteroffice/docx/yrs';
 import type { YrsStoredFormatting, YrsStoredFormattingAction } from './YrsInput';
 import type { TableContextInfo } from './types';
@@ -95,18 +97,6 @@ export function selectedYrsToolbarCells(session: YrsSession, range: YrsStoryRang
   return cells && cellSelectionContainsCaret(session, cells, range.story) ? cells : null;
 }
 
-function paragraphRange(story: string, paraId: string): YrsStoryRange {
-  return {
-    story,
-    start: { paraId, offset: 0 },
-    end: { paraId, offset: 0 },
-  };
-}
-
-function paragraphNumber(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
-}
-
 function effectiveFontSize(context: YrsSelectionContext): number | null {
   if (context.fontSize != null) return context.fontSize;
   const defaults = context.paragraphProperties.defaultTextFormatting;
@@ -150,70 +140,11 @@ function inOneUndoStep(session: YrsSession, edit: () => void): void {
   }
 }
 
-function paragraphNumPr(value: unknown): { numId?: number; ilvl?: number } | null {
-  if (!value || typeof value !== 'object') return null;
-  const candidate = value as { numId?: unknown; ilvl?: unknown };
-  const numId = typeof candidate.numId === 'number' ? candidate.numId : undefined;
-  const ilvl = typeof candidate.ilvl === 'number' ? candidate.ilvl : undefined;
-  return numId == null && ilvl == null ? null : { numId, ilvl };
-}
-
-function forEachSelectedParagraph(
-  session: YrsSession,
-  selection: YrsToolbarSelection,
-  apply: (range: YrsStoryRange, properties: Record<string, unknown>) => void
-): void {
-  const paragraphs = session
-    .paragraphs(selection.range.story)
-    .slice(selection.startParagraphIndex, selection.endParagraphIndex + 1);
-  for (const paragraph of paragraphs) {
-    apply(paragraphRange(selection.range.story, paragraph.paraId), paragraph.properties);
-  }
-}
-
-function changeIndent(
-  session: YrsSession,
-  selection: YrsToolbarSelection,
-  direction: 'indent' | 'outdent',
-  suggesting?: YrsAuthor
-): void {
-  const startRange = paragraphRange(selection.range.story, selection.context.paraId);
-  const numPr = paragraphNumPr(selection.context.paragraphProperties.numPr);
-  if (numPr?.numId) {
-    const level = numPr.ilvl ?? 0;
-    if (direction === 'indent' && level < 8) {
-      session.setParagraphAttrs(startRange, {
-        numPr: { ...numPr, ilvl: level + 1 },
-        indentLeft: null,
-        indentFirstLine: null,
-        hangingIndent: null,
-      }, suggesting);
-    } else if (direction === 'outdent' && level > 0) {
-      session.setParagraphAttrs(startRange, {
-        numPr: { ...numPr, ilvl: level - 1 },
-        indentLeft: null,
-        indentFirstLine: null,
-        hangingIndent: null,
-      }, suggesting);
-    } else if (direction === 'outdent') {
-      session.setParagraphAttrs(startRange, {
-        ...listOffAttrs(
-          selection.context.paragraphProperties,
-          session.paragraphStyleNumbers?.(selection.range.story, selection.context.paraId)
-        ),
-        indentLeft: null,
-        indentFirstLine: null,
-        hangingIndent: null,
-      }, suggesting);
-    }
-    return;
-  }
-
-  forEachSelectedParagraph(session, selection, (range, properties) => {
-    const current = paragraphNumber(properties.indentLeft);
-    const next = direction === 'indent' ? current + 720 : Math.max(0, current - 720);
-    if (next !== current) session.setParagraphAttrs(range, { indentLeft: next }, suggesting);
-  });
+/** Takes the tab stop at `positionTwips` out of every paragraph of `range`; each keeps its others. */
+export function removeYrsTabStop(session: YrsSession, range: YrsStoryRange, positionTwips: number, suggesting?: YrsAuthor): void {
+  const { parts } = session.paragraphParts(range);
+  const changes = planTabStopRemoval(session, parts.length > 0 ? parts : [range], positionTwips);
+  inOneUndoStep(session, () => changes.forEach(({ at, tabs }) => session.setParagraphAttrs(at, { tabs: tabs.length > 0 ? tabs : null }, suggesting)));
 }
 
 function textColorDelta(
@@ -340,10 +271,13 @@ export function applyYrsToolbarFormatting(
   if (!selection) return false;
   const { context, range } = selection;
   const cells = selectedYrsToolbarCells(session, range);
-  const ranges = cells ? cellSelectionRanges(session, cells) : isCollapsed(range) ? [] : [range];
+  const ranges = (cells ? cellSelectionRanges(session, cells) : isCollapsed(range) ? [] : [range])
+    .flatMap((target) => session.openParts(target)).filter((part) => !isCollapsed(part));
+  // Several texts, or open controls in the place of the locked text around them.
+  const across = cells !== null || session.contentLocked(range.story);
   const format = (edit: () => void): boolean => {
     if (ranges.length === 0) return false;
-    if (cells) inOneUndoStep(session, edit);
+    if (across) inOneUndoStep(session, edit);
     else edit();
     return true;
   };
@@ -356,53 +290,56 @@ export function applyYrsToolbarFormatting(
     action === 'superscript' ||
     action === 'subscript'
   ) {
-    return cells ? format(() => toggleAcross(session, ranges, action))
+    return across ? format(() => toggleAcross(session, ranges, action))
       : each((target) => session.toggleMark(target, { type: action }));
   }
   if (action === 'strikethrough') {
-    return cells ? format(() => toggleAcross(session, ranges, 'strike'))
+    return across ? format(() => toggleAcross(session, ranges, 'strike'))
       : each((target) => session.formatRange(target, { strike: context.strike !== true }));
   }
   if (action === 'clearFormatting') return each((target) => session.clearFormatting(target));
+  const paragraphs = session.openParts(range);
+  if (paragraphs.length === 0) return false;
+  const eachParagraph = (apply: (target: YrsStoryRange) => void): boolean => {
+    if (paragraphs.length > 1) inOneUndoStep(session, () => paragraphs.forEach(apply));
+    else apply(paragraphs[0]!);
+    return true;
+  };
   if (action === 'bulletList' || action === 'numberedList') {
-    applyListToggle(session, range, action === 'bulletList' ? 'bullet' : 'numbered', suggesting);
+    const { parts } = session.paragraphParts(range);
+    inOneUndoStep(session, () => applyListToggle(session, parts, action === 'bulletList' ? 'bullet' : 'numbered', suggesting));
     return true;
   }
   if (action === 'indent' || action === 'outdent') {
-    changeIndent(session, selection, action, suggesting);
+    const changes = session.paragraphParts(range).parts.flatMap((part) => planResidentListChanges(session, part, { direction: action === 'indent' ? 'increase' : 'decrease', suggesting }));
+    inOneUndoStep(session, () => changes.forEach((run) => writeParagraphRun(session, run, suggesting)));
     return true;
   }
   if (action === 'setRtl' || action === 'setLtr') {
-    session.setParagraphAttrs(range, { bidi: action === 'setRtl' }, suggesting);
-    return true;
+    return eachParagraph((target) => session.setParagraphAttrs(target, { bidi: action === 'setRtl' }, suggesting));
   }
 
   if (typeof action !== 'object') return false;
   switch (action.type) {
     case 'alignment':
-      session.setParagraphAttrs(range, { alignment: action.value }, suggesting);
-      return true;
+      return eachParagraph((target) => session.setParagraphAttrs(target, { alignment: action.value }, suggesting));
     case 'lineSpacing':
-      session.setParagraphAttrs(
-        range,
+      return eachParagraph((target) => session.setParagraphAttrs(
+        target,
         { lineSpacing: action.value, lineSpacingRule: 'auto' },
         suggesting
-      );
-      return true;
+      ));
     case 'paragraphSpacing':
-      session.setParagraphAttrs(range, paragraphSpacingAttrs(action), suggesting);
-      return true;
+      return eachParagraph((target) => session.setParagraphAttrs(target, paragraphSpacingAttrs(action), suggesting));
     case 'applyStyle':
-      session.applyParagraphStyle(range, action.value, suggesting);
-      return true;
+      return eachParagraph((target) => session.applyParagraphStyle(target, action.value, suggesting));
     case 'fontFamily':
       return each((target) =>
         session.formatRange(target, { fontFamily: { ascii: action.value, hAnsi: action.value } })
       );
     case 'fontSize':
       if (
-        !cells &&
-        ranges.length > 0 &&
+        !across &&
         effectiveFontSize(context) === action.value * 2 &&
         (context.fontSize != null || !hasExplicitFontSize(session, selection))
       ) {

@@ -2,7 +2,7 @@ import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { YrsCellLoc, YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import { cellSelectionContainsCaret, cellSelectionRanges } from './cellSelectionFormatting';
 import type { DocxCommandSelection, DocxWorkerCommandEngine } from './residentCommandProtocol';
-import { tableAnchors, type TablePayload } from './storyPlainText';
+import { cellsInRange, tableAnchors, type TablePayload } from './storyPlainText';
 import { createYrsPositionProjection, isUnavailableTablePayload, type YrsLocProjection } from './yrsPositionProjection';
 
 export type TableSelectionTarget = 'table' | 'row' | 'column';
@@ -31,7 +31,7 @@ function projectedCells(engine: DocxWorkerCommandEngine, root: string): Projecte
   return { projection, tables: projection.allTables().map((table) => ({
     story: table.story,
     tableIndex: table.tableIndex,
-    cells: table.cells.map((cell) => ({ story: cell.story, row: cell.row, column: cell.column })),
+    cells: table.cells.map((cell) => ({ story: cell.story, row: cell.row, column: cell.gridColumn })),
   })) };
 }
 
@@ -158,24 +158,73 @@ function anchorsOf(engine: DocxWorkerCommandEngine, story: string, tableIndex: n
   return { payload, anchors, columns };
 }
 
-export function tableRangeFor(
-  engine: DocxWorkerCommandEngine, focused: YrsCellLoc, target: TableSelectionTarget
+interface CellSpan { row: number; column: number; rowspan: number; colspan: number }
+
+/**
+ * Two cells whose range covers rows `top`..`bottom` and columns `left`..`right`. The engine keeps only where the two
+ * cells start, so a merged corner cell can stand for too few or too many lines: the pair taken reaches no cell outside
+ * the wanted lines and misses as few inside them as possible. Cells the engine adds for a merged cell count as reached.
+ * The range always holds the cell at `at`, where the caret is: a command drops a range without the caret.
+ */
+function cornerCells(
+  anchors: readonly CellSpan[], at: YrsCellLoc, top: number, bottom: number, left: number, right: number
 ): YrsTableRange | null {
+  const meets = (cell: CellSpan, r0: number, r1: number, c0: number, c1: number) =>
+    cell.row <= r1 && cell.row + cell.rowspan > r0 && cell.column <= c1 && cell.column + cell.colspan > c0;
+  const wanted = anchors.filter((cell) => meets(cell, top, bottom, left, right));
+  const inside = wanted.filter((cell) => cell.row >= top && cell.row + cell.rowspan <= bottom + 1 &&
+    cell.column >= left && cell.column + cell.colspan <= right + 1);
+  const own = anchors.find((cell) => meets(cell, at.row, at.row, at.column, at.column));
+  if (!own) return null;
+  const corners = new Set<CellSpan>();
+  for (const cells of [wanted, inside]) {
+    if (!cells.length) continue;
+    for (const down of [1, -1]) {
+      for (const across of [1, -1]) {
+        const rows = (a: CellSpan, b: CellSpan) => down * (a.row - b.row);
+        const columns = (a: CellSpan, b: CellSpan) => across * (a.column - b.column);
+        corners.add(cells.reduce((best, cell) => (rows(cell, best) || columns(cell, best)) < 0 ? cell : best));
+        corners.add(cells.reduce((best, cell) => (columns(cell, best) || rows(cell, best)) < 0 ? cell : best));
+      }
+    }
+  }
+  corners.add(own);
+  const outside = (cell: CellSpan) => !meets(cell, top, bottom, left, right);
+  let found: YrsTableRange | null = null;
+  let most = 0;
+  let spread = 0;
+  for (const first of corners) {
+    for (const last of corners) {
+      if (last.row < first.row) continue;
+      const covered = anchors.filter((cell) => meets(cell, first.row, last.row,
+        Math.min(first.column, last.column), Math.max(first.column, last.column)));
+      if (covered.some(outside)) continue;
+      const range = { anchor: { ...at, row: first.row, column: first.column }, head: { ...at, row: last.row, column: last.column } };
+      const grown = cellsInRange(anchors, range);
+      if (!grown.includes(own)) continue;
+      const reached = grown.some(outside) ? covered.length : grown.length;
+      if (reached < most || (reached === most && covered.length <= spread)) continue;
+      found = range;
+      most = reached;
+      spread = covered.length;
+    }
+  }
+  return found;
+}
+
+/** The cells `target` covers from the cell `focused` to `reached`, a cell of the same table. */
+export function tableRangeFor(
+  engine: DocxWorkerCommandEngine, focused: YrsCellLoc, target: TableSelectionTarget, reached: YrsCellLoc
+): YrsTableRange | null {
+  if (reached.story !== focused.story || reached.tableIndex !== focused.tableIndex) return null;
   const resolved = anchorsOf(engine, focused.story, focused.tableIndex);
   if (!resolved) return null;
-  const { payload, columns } = resolved;
-  const covered = resolved.anchors.some((entry) => entry.row <= focused.row && focused.row < entry.row + entry.rowspan &&
-    entry.column <= focused.column && focused.column < entry.column + entry.colspan);
-  if (!covered) return null;
-  const endRow = payload.rows.length - 1;
-  const endColumn = columns - 1;
-  if (target === 'row') {
-    return { anchor: { ...focused, column: 0 }, head: { ...focused, column: endColumn } };
-  }
-  if (target === 'column') {
-    return { anchor: { ...focused, row: 0 }, head: { ...focused, row: endRow } };
-  }
-  return { anchor: { ...focused, row: 0, column: 0 }, head: { ...focused, row: endRow, column: endColumn } };
+  const { payload, anchors, columns } = resolved;
+  if (![focused, reached].every((at) => anchors.some((entry) => entry.row <= at.row && at.row < entry.row + entry.rowspan &&
+    entry.column <= at.column && at.column < entry.column + entry.colspan))) return null;
+  const [top, bottom] = target === 'row' ? [Math.min(focused.row, reached.row), Math.max(focused.row, reached.row)] : [0, payload.rows.length - 1];
+  const [left, right] = target === 'column' ? [Math.min(focused.column, reached.column), Math.max(focused.column, reached.column)] : [0, columns - 1];
+  return cornerCells(anchors, focused, top, bottom, left, right);
 }
 
 /** The first caret of a cell: its first block, entering a block control that comes before any paragraph. */
@@ -192,7 +241,7 @@ export function cellStart(engine: Pick<DocxWorkerCommandEngine, 'geometryReader'
 }
 
 /** The selected range of two or more cells in the table holding the caret at `focus`. */
-function multiCellRange(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsTableRange | null {
+export function multiCellRange(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsTableRange | null {
   const active = readCellSelection(engine);
   if (!active || (active.anchor.row === active.head.row && active.anchor.column === active.head.column)) return null;
   const caret = resolveLiveCell(engine, focus.story);
@@ -201,14 +250,14 @@ function multiCellRange(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsTabl
   return active;
 }
 
-/** The whole text of each cell the multi-cell range at `focus` covers, or null without one. */
-export function selectedCellRanges(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsStoryRange[] | null {
+/** The whole text of each cell the multi-cell range at `focus` covers, an empty one only with `empty`, or null without a range. */
+export function selectedCellRanges(engine: DocxWorkerCommandEngine, focus: YrsLoc, empty = false): YrsStoryRange[] | null {
   const active = readCellSelection(engine);
   if (!active || !cellSelectionContainsCaret(engine, active, focus.story) || !resolveLiveCell(engine, focus.story)) return null;
   return cellSelectionRanges({
     tablePayload: (story, index) => engine.tablePayload(story, index),
     paragraphSpans: (story) => engine.geometryReader.paragraphSpans(story),
-  }, active);
+  }, active, empty);
 }
 
 export function cellSelectionHeadPosition(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsLoc | null {

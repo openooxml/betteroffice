@@ -61,6 +61,8 @@ fn defined_name_validation_rejects_table_conflicts_duplicates_and_invalid_formul
         totals_rows: 0,
         columns: vec!["Value".into()],
         style: Vec::new(),
+        filtered: false,
+        created: None,
     });
     for op in [
         set("items", "1", None, None),

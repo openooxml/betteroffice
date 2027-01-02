@@ -64,6 +64,8 @@ export interface PresentationSlideSummary {
   index: number;
   name: string | null;
   layoutPartPath: string | null;
+  /** Left out of the slide show; omitted when it is shown. */
+  hidden?: boolean;
 }
 
 export interface PresentationSlideLayoutSummary {
@@ -89,7 +91,8 @@ export type PresentationSessionState = Omit<SessionState, 'stage'> & {
  * @experimental
  */
 export interface PresentationSessionEvents {
-  changed: { version: number; dirty: boolean };
+  /** `size` comes with a change of the slide size. */
+  changed: { version: number; dirty: boolean; size?: { width: number; height: number } };
 }
 
 /**

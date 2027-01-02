@@ -187,14 +187,21 @@ pub fn serialize_text_formatting(formatting: Option<&TextFormatting>) -> String 
 /// Serialize one run, consuming any active rendered-page-break markers.
 pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<String, ParseError> {
     let rendered_page_breaks = context.take_rendered_page_breaks();
-    let raw_run = match run.content.as_slice() {
-        [RunContent::Shape { shape, .. }] => super::smart_art::replay(shape, context, true)?,
-        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => Some(xml.clone()),
-        _ => None,
+    let (raw_run, text_box) = match run.content.as_slice() {
+        [RunContent::Shape { shape, .. }] => {
+            match super::smart_art::replay(shape, context, true)? {
+                Some(xml) => (Some(xml), false),
+                None => (super::text_box::replay_run(shape, context), true),
+            }
+        }
+        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => {
+            (Some(xml.clone()), false)
+        }
+        _ => (None, false),
     };
     if let Some(xml) = raw_run {
         validate_replayed_fragment(&xml)?;
-        let mut output = replay_run_properties(&xml, run, context)?;
+        let mut output = replay_run_properties(&xml, run, text_box, context)?;
         if rendered_page_breaks > 0 {
             let root = super::splice::root_tag(&output)
                 .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
@@ -209,8 +216,18 @@ pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<Strin
                     ),
                 );
             } else {
+                let at = if super::splice::root_tag(&output[end..])
+                    .is_some_and(|tag| tag.name.rsplit(':').next() == Some("rPr"))
+                {
+                    let span = super::s13::element_span(&output, &[0]).ok_or_else(|| {
+                        ParseError::Canonical("missing drawing run property span".to_owned())
+                    })?;
+                    span.end
+                } else {
+                    end
+                };
                 output.insert_str(
-                    end,
+                    at,
                     &"<w:lastRenderedPageBreak/>".repeat(rendered_page_breaks),
                 );
             }
@@ -218,13 +235,13 @@ pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<Strin
         return Ok(output);
     }
     let mut output = String::from("<w:r>");
-    for _ in 0..rendered_page_breaks {
-        output.push_str("<w:lastRenderedPageBreak/>");
-    }
     output.push_str(&serialize_run_properties(
         run.formatting.as_ref(),
         run.property_changes.as_deref(),
     ));
+    for _ in 0..rendered_page_breaks {
+        output.push_str("<w:lastRenderedPageBreak/>");
+    }
     for content in &run.content {
         output.push_str(&serialize_run_content(content, context)?);
     }
@@ -232,9 +249,12 @@ pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<Strin
     Ok(output)
 }
 
+/// The source run with the properties the model changed. A run without formatting in the model
+/// keeps that of its source, except around a text box, where the model holds it.
 fn replay_run_properties(
     source: &str,
     run: &Run,
+    text_box: bool,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let limits = ParseLimits::default();
@@ -247,7 +267,8 @@ fn replay_run_properties(
         .root()
         .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
     let baseline = crate::inline::parse_run(root, None, None, None).run;
-    let formatting = run.formatting.as_ref().or(baseline.formatting.as_ref());
+    let held = baseline.formatting.as_ref().filter(|_| !text_box);
+    let formatting = run.formatting.as_ref().or(held);
     if baseline.formatting.as_ref() == formatting
         && baseline.property_changes == run.property_changes
     {
@@ -408,7 +429,7 @@ fn patch_run_properties(
             .push_str(&child.to_raw_inline_xml());
     }
     edits.extend(insertions.into_iter().map(|(at, xml)| (at..at, xml)));
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = source.to_owned();
     for (span, replacement) in edits.into_iter().rev() {
         output.replace_range(span, &replacement);
@@ -573,18 +594,19 @@ fn serialize_run_content(
                 .attribute("w:char", char)
                 .end_element();
         }
-        RunContent::FootnoteRef { id, .. } => {
-            writer
-                .start_element("w:footnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
-        RunContent::EndnoteRef { id, .. } => {
-            writer
-                .start_element("w:endnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
+        RunContent::FootnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(
+            &mut writer,
+            "w:footnoteReference",
+            *id,
+            *custom_mark_follows,
+        ),
+        RunContent::EndnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(&mut writer, "w:endnoteReference", *id, *custom_mark_follows),
         RunContent::FootnoteRefMark => {
             writer.start_element("w:footnoteRef").end_element();
         }
@@ -630,7 +652,12 @@ fn serialize_run_content(
             writer.start_element("w:noBreakHyphen").end_element();
         }
         RunContent::Drawing { image, .. } => return serialize_drawing_content(image, context),
-        RunContent::Shape { shape, .. } => return serialize_shape_content(shape, context),
+        RunContent::Shape { shape, .. } => {
+            return match super::text_box::replay_wrapper(shape, context) {
+                Some(xml) => Ok(xml),
+                None => serialize_shape_content(shape, context),
+            };
+        }
         RunContent::HorizontalRule { rule } => {
             validate_replayed_fragment(&rule.xml)?;
             return Ok(rule.xml.clone());
@@ -709,7 +736,7 @@ pub fn serialize_drawing_content(
         .or_else(|| image.filename.as_deref().filter(|value| !value.is_empty()))
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Picture {id}"));
-    let graphic = serialize_picture_graphic(image, &id);
+    let graphic = serialize_picture_graphic(image, &id, context);
     let mut writer = XmlWriter::with_capacity(1024 + graphic.len());
     writer.start_element("w:drawing");
     if floating {
@@ -837,8 +864,16 @@ pub fn serialize_shape_content(
             "uri",
             "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         )
-        .start_element("wps:wsp")
-        .start_element("wps:cNvSpPr");
+        .start_element("wps:wsp");
+    // A shape that no file has held yet can go into a part that declares neither prefix.
+    let new = shape.id.is_none() && shape.name.is_none();
+    if new {
+        graphic.attribute(
+            "xmlns:wps",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        );
+    }
+    graphic.start_element("wps:cNvSpPr");
     if is_text_box {
         graphic.attribute("txBox", "1");
     }
@@ -918,10 +953,17 @@ pub fn serialize_shape_content(
     let graphic = graphic.finish();
 
     let mut writer = XmlWriter::with_capacity(graphic.len() + 512);
-    writer.start_element("w:drawing");
+    writer
+        .start_element("w:drawing")
+        .start_element(if floating { "wp:anchor" } else { "wp:inline" });
+    if new {
+        writer.attribute(
+            "xmlns:wp",
+            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        );
+    }
     if floating {
         let wrap = wrap.expect("floating shapes always have wrap properties");
-        writer.start_element("wp:anchor");
         write_distances(&mut writer, Some(wrap));
         writer
             .attribute("simplePos", "0")
@@ -946,7 +988,6 @@ pub fn serialize_shape_content(
         write_effect_extent(&mut writer, shape.effect_extent.as_ref());
         write_wrap(&mut writer, wrap);
     } else {
-        writer.start_element("wp:inline");
         match wrap {
             Some(wrap) => write_distances(&mut writer, Some(wrap)),
             None => {
@@ -1036,7 +1077,24 @@ fn write_auto_fit(writer: &mut XmlWriter, shape: &Shape) {
     }
 }
 
-fn serialize_picture_graphic(image: &Image, id: &str) -> String {
+/// The place of the note `id`: its number, or none where the text behind it is its `own_mark`.
+fn write_note_reference(
+    writer: &mut XmlWriter,
+    name: &'static str,
+    id: f64,
+    own_mark: Option<bool>,
+) {
+    writer.start_element(name);
+    if own_mark == Some(true) {
+        writer.attribute("w:customMarkFollows", "1");
+    }
+    writer.attribute("w:id", &js_number(id)).end_element();
+}
+
+/// The `a:ext` uri Office writes a blip's SVG relationship under.
+pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContext) -> String {
     let relationship_id = if image.relationship_id.is_empty() {
         "rId1"
     } else {
@@ -1082,6 +1140,21 @@ fn serialize_picture_graphic(image: &Image, id: &str) -> String {
         writer
             .start_element("a:alphaModFix")
             .attribute("amt", &int_attr(Some(amount)))
+            .end_element();
+    }
+    if let Some(svg_id) = context.svg_blips.get(&image.relationship_id) {
+        writer
+            .start_element("a:extLst")
+            .start_element("a:ext")
+            .attribute("uri", SVG_BLIP_EXTENSION_URI)
+            .start_element("asvg:svgBlip")
+            .attribute(
+                "xmlns:asvg",
+                "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+            )
+            .attribute("r:embed", svg_id)
+            .end_element()
+            .end_element()
             .end_element();
     }
     writer.end_element();
@@ -1505,7 +1578,7 @@ fn drawing_id(source: Option<&str>, context: &mut SerializerContext) -> String {
 }
 
 pub(crate) fn normalized_tracked_id(id: f64) -> String {
-    if id.is_finite() && id >= 0.0 && id.fract() == 0.0 {
+    if id.is_finite() && id >= crate::MIN_TRACKED_CHANGE_ID && id.fract() == 0.0 {
         js_number(id)
     } else {
         "0".to_owned()
@@ -1844,15 +1917,34 @@ mod tests {
                 let mut with_break = context();
                 with_break.enter_paragraph(true);
                 let written = serialize_run(&run, &mut with_break).unwrap();
-                let mut expected = source.clone();
-                let root = super::super::splice::root_tag(&source).unwrap();
-                expected.insert_str(root.range.end, "<w:lastRenderedPageBreak/>");
+                let expected = source.replace("</w:rPr>", "</w:rPr><w:lastRenderedPageBreak/>");
                 assert_eq!(
                     canonical_xml_events(&written, true).unwrap(),
                     canonical_xml_events(&expected, true).unwrap()
                 );
             }
         }
+    }
+
+    #[test]
+    fn rendered_page_breaks_follow_run_properties_and_keep_their_text_position() {
+        let source = "<w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t>A</w:t></w:r>";
+        let paragraph = drawing_root(&format!("<w:p>{source}</w:p>"));
+        let element = paragraph.child("w", "r").unwrap();
+        let run = crate::inline::parse_run(element, None, None, None).run;
+        let mut context = context();
+        context.enter_paragraph(crate::paragraph_starts_with_rendered_page_break(&paragraph));
+        assert_eq!(serialize_run(&run, &mut context).unwrap(), source);
+        context.leave_paragraph();
+
+        let raw = "<w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t><w:lastRenderedPageBreak/><w:t>B</w:t><w:drawing/></w:r>";
+        let run = smart_art_run(raw, true);
+        assert_eq!(serialize_run(&run, &mut context).unwrap(), raw);
+        context.enter_paragraph(true);
+        assert_eq!(
+            serialize_run(&run, &mut context).unwrap(),
+            raw.replace("</w:rPr>", "</w:rPr><w:lastRenderedPageBreak/>")
+        );
     }
 
     #[test]

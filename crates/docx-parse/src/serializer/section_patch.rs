@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::context::RecordedParagraphs;
 use super::section::serialize_section_properties;
 use super::xml_writer::{escape_xml, int_attr};
-use crate::paragraph_identity::{Tag, tags, unescaped};
+use crate::paragraph_identity::{Tag, UnusualSpots, tags, unescaped};
 use crate::section::{SectionProperties, parse_section_properties};
 use crate::xml::{ParseBudget, ParseLimits, parse_xml_strict};
 
@@ -36,16 +36,16 @@ pub struct SectionEdit {
     pub properties: Value,
 }
 
-struct Node<'a> {
-    tag: Tag<'a>,
-    span: Range<usize>,
-    close: usize,
-    parent: Option<usize>,
+pub(super) struct Node<'a> {
+    pub(super) tag: Tag<'a>,
+    pub(super) span: Range<usize>,
+    pub(super) close: usize,
+    pub(super) parent: Option<usize>,
     /// Shared with the parent unless this tag declares a namespace.
-    bindings: Rc<BTreeMap<String, String>>,
+    pub(super) bindings: Rc<BTreeMap<String, String>>,
 }
 
-fn expanded<'a>(
+pub(super) fn expanded<'a>(
     name: &'a str,
     bindings: &'a BTreeMap<String, String>,
     attribute: bool,
@@ -59,7 +59,10 @@ fn expanded<'a>(
     (uri, local)
 }
 
-fn nodes<'a>(xml: &'a str, inherited: &BTreeMap<String, String>) -> Option<Vec<Node<'a>>> {
+pub(super) fn nodes<'a>(
+    xml: &'a str,
+    inherited: &BTreeMap<String, String>,
+) -> Option<Vec<Node<'a>>> {
     let mut result: Vec<Node<'a>> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut root = inherited.clone();
@@ -172,6 +175,80 @@ fn section(nodes: &[Node<'_>], ordinal: Option<usize>) -> Option<Option<usize>> 
     }
 }
 
+fn paragraph_section(nodes: &[Node<'_>]) -> Option<usize> {
+    if !is(nodes.first()?, "p") {
+        return None;
+    }
+    let pr = children(nodes, 0, "pPr")??;
+    children(nodes, pr, "sectPr")?
+}
+
+pub(super) fn keep_paragraph_section(
+    source: &str,
+    replacement: &str,
+    properties: &SectionProperties,
+    inherited: &BTreeMap<String, String>,
+) -> Option<String> {
+    let original = nodes(source, inherited)?;
+    let index = paragraph_section(&original)?;
+    let donor = &original[index];
+    let parent = &original[donor.parent?];
+    let changes_scope = |node: &Node<'_>| {
+        node.tag.attributes.iter().any(|(name, _)| {
+            *name == "xmlns"
+                || name.starts_with("xmlns:")
+                || expanded(name, &node.bindings, true).0 == crate::xml::namespaces::MC
+        })
+    };
+    if !parent.tag.attributes.is_empty() || changes_scope(&original[0]) {
+        return None;
+    }
+    let strict_word = crate::xml::strict_namespace(W);
+    for node in original[index..]
+        .iter()
+        .take_while(|node| donor.span.contains(&node.span.start))
+    {
+        let (uri, local) = expanded(node.tag.name, &node.bindings, false);
+        let word = uri == W || strict_word == Some(uri);
+        let marker = matches!(
+            local,
+            "permStart" | "permEnd" | "bookmarkStart" | "bookmarkEnd" | "proofErr"
+        ) || local.ends_with("RangeStart")
+            || local.ends_with("RangeEnd");
+        if changes_scope(node) || (word && !node.tag.name.starts_with("w:")) || marker {
+            return None;
+        }
+    }
+    let written = nodes(replacement, inherited)?;
+    let target = &written[paragraph_section(&written)?];
+    if parent.bindings != written[target.parent?].bindings {
+        return None;
+    }
+    let raw = &source[donor.span.clone()];
+    let limits = ParseLimits::default();
+    let parsed = parse_xml_strict(
+        raw.as_bytes(),
+        "word/document.xml",
+        &mut ParseBudget::new(&limits),
+    )
+    .ok()?;
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
+        return None;
+    }
+    let mut kept = replacement.to_owned();
+    kept.replace_range(target.span.clone(), raw);
+    Some(kept)
+}
+
+/// Whether `properties` are those of an authored section. Different even pages count only when
+/// the section itself holds them, since they are saved in the settings part.
+fn describes(properties: &SectionProperties, mut authored: SectionProperties) -> bool {
+    if authored.even_and_odd_headers.is_none() {
+        authored.even_and_odd_headers = properties.even_and_odd_headers;
+    }
+    authored == *properties
+}
+
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
     let body = body(nodes)?;
     let mut locations = Vec::new();
@@ -196,7 +273,8 @@ fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> 
     Some(locations)
 }
 
-pub(crate) fn splice_source(source: &str) -> Option<String> {
+/// The unusual spots of `source` outside its sections.
+pub(crate) fn unusual_spots_outside_sections(source: &str) -> Option<UnusualSpots> {
     let parsed = nodes(source, &BTreeMap::new())?;
     let mut patches = Vec::new();
     for (_, index) in section_locations(&parsed)? {
@@ -210,7 +288,7 @@ pub(crate) fn splice_source(source: &str) -> Option<String> {
         patches.push((section.span.clone(), format!("<{} />", section.tag.name)));
     }
     let masked = apply(source, patches)?;
-    crate::xml::reads_as_written(masked.as_bytes()).then_some(masked)
+    UnusualSpots::find(&masked)
 }
 
 /// Restores `source`'s sections in `current`, spliced from `serialized` as `recorded` wrote it.
@@ -327,7 +405,7 @@ fn loses_closing_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    if parse_section_properties(Some(parsed.root()?)) != *properties {
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
         return None;
     }
     let current = nodes(written, &BTreeMap::new())?;
@@ -372,8 +450,8 @@ fn loses_closing_section(
     )
 }
 
-fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
+pub(super) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| (range.start, range.end));
     let mut output = String::new();
     let mut cursor = 0;
     for (range, replacement) in edits {
@@ -397,7 +475,7 @@ fn qname(node: &Node<'_>, local: &str) -> Option<String> {
     Some(format!("{prefix}:{local}"))
 }
 
-fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
+pub(super) fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
     if node.tag.empty {
         let slash = xml[node.tag.range.clone()].rfind('/')? + node.tag.range.start;
         apply(
@@ -660,9 +738,11 @@ mod tests {
             .replace("x:", "w:")
             .replace("xmlns:x", "xmlns:w");
         assert!(!crate::xml::reads_as_written(source.as_bytes()));
-        assert!(splice_source(&source).is_some());
+        assert!(unusual_spots_outside_sections(&source).is_some_and(|spots| spots.is_empty()));
         let body_extension = source.replace("<w:t>Kept</w:t>", "<z:opaque/><w:t>Kept</w:t>");
-        assert!(splice_source(&body_extension).is_none());
+        assert!(
+            unusual_spots_outside_sections(&body_extension).is_some_and(|spots| spots.holds(0))
+        );
     }
 
     #[test]

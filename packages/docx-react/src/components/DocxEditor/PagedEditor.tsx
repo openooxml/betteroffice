@@ -14,6 +14,8 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
+import { type ParagraphScroll } from './internals/paragraphScroll';
+import { docxInputText } from '../../../../../shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
@@ -79,6 +81,8 @@ import type {
 import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import {
   breakRefusedWhileSuggesting,
+  isLockedContentRefusal,
+  selectedShape,
   yrsLocToProjectedDisplayPosition,
   type YrsInlineFormatDelta,
   type YrsLoc,
@@ -135,6 +139,7 @@ import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
   currentYrsToolbarSelection,
+  removeYrsTabStop,
   selectedYrsToolbarCells,
   storedYrsToolbarFormatting,
   withStoredYrsFormatting,
@@ -142,13 +147,16 @@ import {
   type YrsToolbarSelection,
 } from './yrsToolbar';
 import {
+  currentYrsTableContext,
   currentYrsTableTarget,
   currentYrsSelectionRange,
-  setYrsTableProperty,
+  setYrsCellTextDirection,
   setYrsSelectionInCell,
+  toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
+  keepsLinkedPageNumber,
   yrsHyperlinkAtSelection,
   yrsSelectionNearTable,
   yrsTableSelectionRange,
@@ -334,8 +342,7 @@ export interface PagedEditorProps {
   onAnchorPositionsChange?: (positions: Map<string, number>) => void;
   /** Comment ids whose sticky yrs coverage should be projected into sidebar anchors. */
   sidebarCommentIds?: readonly (string | number)[];
-  /** yrs-authoritative tracked-change list, emitted while standard yrs input is active. */
-  onYrsTrackedChangesChange?: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead?: () => { deliver(result: TrackedChangesResult): void };
   /** Sticky yrs selection inside the open part, in that part's display positions. */
   onYrsPartSelectionChange?: (part: PartEdit, selection: { from: number; to: number }) => void;
   /**
@@ -461,6 +468,8 @@ export interface PagedEditorRef {
   isWorkerViewer(): boolean;
   /** Reads the display selection from the worker. */
   readViewerSelectionInfo(): Promise<DocxSelectionInfo | null>;
+  /** Collapses a viewer selection at its display head. */
+  collapseViewerSelection(): void;
   readViewerFindMatches(
     searchText: string,
     options: FindOptions
@@ -481,12 +490,13 @@ export interface PagedEditorRef {
   /**
    * Publish a yrs selection/mutation through the direct-input refresh path. `dirtyStories`
    * names every story a mutation changed; the live selection's story by default. `inWorker`
-   * lets the resident worker lay out a host batch, which no caret waits on.
+   * lets the resident worker lay out a host batch, which no caret waits on. `keepInPlace`
+   * shows the session's selection without scrolling to its caret.
    */
   syncYrsInputState(
     docChanged: boolean,
     dirtyStories?: readonly string[],
-    options?: { inWorker?: boolean }
+    options?: { inWorker?: boolean; keepInPlace?: boolean }
   ): boolean;
   /** Schedules layout of the resident worker document. */
   refreshWorkerLayout(): void;
@@ -511,7 +521,7 @@ export interface PagedEditorRef {
    * Scrolls a display position into view without moving focus or selection, saying why not.
    * Aborting `signal` stops following the position while its page is still being built.
    */
-  revealDisplayPosition(position: number, signal?: AbortSignal): RevealPositionOutcome;
+  revealDisplayPosition(position: number, signal?: AbortSignal, alignment?: ParagraphScroll): RevealPositionOutcome;
   /**
    * Scroll to the paragraph identified by Word `w14:paraId`.
    * Pass `options.highlight` to briefly flash rendered paragraph fragments.
@@ -550,6 +560,14 @@ export interface PagedEditorRef {
 // =============================================================================
 // COMPONENT (module-scope helpers live in per-domain files — see imports)
 // =============================================================================
+
+/** Table commands with no revision to review, refused while suggesting. */
+const UNTRACKED_TABLE_COMMANDS: ReadonlySet<YrsEditorCommand['type']> = new Set<YrsEditorCommand['type']>([
+  'tableInsertColumn',
+  'tableDeleteColumn',
+  'tableMergeCells',
+  'tableSplitCell',
+]);
 
 /**
  * PagedEditor - Main paginated editing component.
@@ -602,7 +620,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       onContextMenu,
       onAnchorPositionsChange,
       sidebarCommentIds = [],
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onTotalPagesChange,
       onLayoutComputed,
       layoutInWorker,
@@ -1180,10 +1198,16 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           ) {
             const resolved = yrsStyleResolver.resolveParagraphStyle(action.value);
             const delta = yrsDeltaForTextFormatting(resolved.runFormatting);
-            yrsCore.session.applyParagraphStyle(selection.range, action.value, structuralAuthor);
+            const targets = yrsCore.session.openParts(selection.range);
+            if (targets.length === 0) return false;
+            for (const target of targets) {
+              yrsCore.session.applyParagraphStyle(target, action.value, structuralAuthor);
+            }
             if (selection.context.hasSelection) {
-              if (Object.keys(delta).length > 0) {
-                yrsCore.session.formatRange(selection.range, delta);
+              for (const target of Object.keys(delta).length > 0 ? targets : []) {
+                if (target.start.paraId !== target.end.paraId || target.start.offset !== target.end.offset) {
+                  yrsCore.session.formatRange(target, delta);
+                }
               }
               yrsInputRef.current?.clearStoredFormatting();
             } else if (Object.keys(delta).length > 0) {
@@ -1207,6 +1231,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           yrsInputRef.current?.clearStoredFormatting();
           return syncYrsInputState(true);
         } catch (error) {
+          if (isLockedContentRefusal(error)) return false;
           syncYrsInputState(true);
           throw error;
         }
@@ -1240,7 +1265,46 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const executeYrsCommand = useCallback(
       (command: YrsEditorCommand): boolean => {
         const session = yrsCore.session;
-        if (!session || activeYrsRootStory !== 'body') return false;
+        if (!session) return false;
+        if (command.type === 'insertEquation') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const caretCell = selectedYrsToolbarCells(session, { ...range, end: range.start }) && currentYrsTableTarget(session)?.focused;
+          const landed = session.insertEquation(
+            range,
+            command.omml,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          if (caretCell) session.setCellSelection({ anchor: caretCell, head: caretCell });
+          return syncYrsInputState(true);
+        }
+        if (command.type === 'insertShape') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const landed = session.insertShape(
+            range,
+            command.shape,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          return syncYrsInputState(true);
+        }
+        if (command.type === 'setShape') {
+          const selection = session.selection();
+          const target = command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id };
+          if (collaboration && session.shapeProperties(target).id !== null) {
+            throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+          }
+          const before = session.version();
+          const { revision } = session.storiesChangedSince(Number.MAX_SAFE_INTEGER);
+          session.setShape(target, command.change);
+          // A shape given by its id can stand in another story than the caret.
+          return session.version() !== before && syncYrsInputState(true, 'local', session.storiesChangedSince(revision).stories);
+        }
+        if (activeYrsRootStory !== 'body') return false;
         const displaySelection = yrsInputRef.current?.displaySelection() ?? { anchor: 0, head: 0 };
         const positionProjection = getYrsPositionProjectionRef.current('body');
         if (!positionProjection) return false;
@@ -1302,20 +1366,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             if (command.type === 'paragraphAttrs') {
               session.setParagraphAttrs(selection.range, command.attrs, structuralAuthor);
             } else {
-              const currentTabs = selection.context.paragraphProperties.tabs;
-              const tabs = Array.isArray(currentTabs)
-                ? currentTabs.filter(
-                    (tab) =>
-                      tab != null &&
-                      typeof tab === 'object' &&
-                      Number((tab as { position?: unknown }).position) !== command.positionTwips
-                  )
-                : [];
-              session.setParagraphAttrs(
-                selection.range,
-                { tabs: tabs.length > 0 ? (tabs as never) : null },
-                structuralAuthor
-              );
+              removeYrsTabStop(session, selection.range, command.positionTwips, structuralAuthor);
             }
           } else if (command.type === 'setHyperlink') {
             const selected = currentYrsSelectionRange(session);
@@ -1327,7 +1378,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText) {
+            const keepsText = existing && displayText && keepsLinkedPageNumber(session, existing, displayText);
+            if ((collapsed || existing) && displayText && !keepsText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
@@ -1416,19 +1468,23 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             session.setCellBorders(target.range, command.borders);
+          } else if (command.type === 'tableToggleHeaderRow') {
+            const target = currentYrsTableTarget(session);
+            const context = currentYrsTableContext(session);
+            if (!target || !context) return false;
+            session.setTableHeaderRows(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              toggledHeaderRows(context)
+            );
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;
-            if (
-              !setYrsTableProperty(
-                session,
-                { story: target.focused.story, tableIndex: target.focused.tableIndex },
-                'tblPr',
-                command.properties
-              )
-            ) {
-              return false;
-            }
+            const { width, ...properties } = command.properties;
+            // The dialog takes any number, a file only whole ones.
+            session.setTableProperties(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              { ...properties, ...(width === undefined ? {} : { width: width && Math.max(0, Math.round(width)) }) }
+            );
           } else if (command.type === 'tableRowHeight') {
             const table = positionProjection.tableAtStart(command.pmStart);
             if (!table || command.deltaTwips === 0) return false;
@@ -1461,26 +1517,27 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             for (const target of targets) {
               session.setColumnWidth(target.at, target.widthTwips);
             }
-            setYrsTableProperty(
-              session,
+            session.setTableProperties(
               { story: targets[0].at.story, tableIndex: targets[0].at.tableIndex },
-              'tblPr',
               { tableLayout: 'fixed' }
             );
           } else {
+            if (structuralAuthor && UNTRACKED_TABLE_COMMANDS.has(command.type)) return false;
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             const table = { story: target.focused.story, tableIndex: target.focused.tableIndex };
             const nearTable = yrsSelectionNearTable(session, table);
 
-            if (command.type === 'tableInsertRow') {
+            if (command.type === 'tableInsertRow' || command.type === 'tableInsertColumn') {
               const at = command.at ?? target.focused;
               session.setCellSelection({ anchor: at, head: at });
-              session.insertRow(at, command.side, structuralAuthor);
-            } else if (command.type === 'tableInsertColumn') {
-              const at = command.at ?? target.focused;
-              session.setCellSelection({ anchor: at, head: at });
-              session.insertColumn(at, command.side);
+              try {
+                if (command.type === 'tableInsertRow') session.insertRow(at, command.side, structuralAuthor);
+                else session.insertColumn(at, command.side);
+              } catch (error) {
+                if (isLockedContentRefusal(error)) session.setCellSelection(target.range);
+                throw error;
+              }
             } else if (command.type === 'tableDeleteRow') {
               const receipt = session.deleteRow(target.range, structuralAuthor);
               if (receipt.deletedTable) {
@@ -1498,8 +1555,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
                 setYrsSelectionInCell(session, surviving);
               }
             } else if (command.type === 'tableDelete') {
-              session.deleteTable(table);
-              if (nearTable) session.setSelection(nearTable);
+              const receipt = session.deleteTable(table, structuralAuthor);
+              if (receipt.deletedTable && nearTable) session.setSelection(nearTable);
             } else if (command.type === 'tableMergeCells') {
               if (
                 target.range.anchor.row === target.range.head.row &&
@@ -1514,6 +1571,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               session.splitCell(target.focused, command.rows, command.columns);
             } else if (command.type === 'tableCellShading') {
               session.setCellShading(target.range, command.color);
+            } else if (command.type === 'tableCellTextDirection') {
+              if (!setYrsCellTextDirection(session, command.direction)) return false;
             } else {
               const range = yrsTableSelectionRange(session, target.focused, command.target);
               if (!range) return false;
@@ -1531,6 +1590,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           );
           return true;
         } catch (error) {
+          if (isLockedContentRefusal(error)) return false;
           yrsCore.publishDirectInput();
           handleYrsStateChange(yrsInputRef.current?.displaySelection() ?? displaySelection, true);
           throw error;
@@ -1539,8 +1599,10 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       [
         activeYrsRootStory,
         author,
+        collaboration,
         handleYrsStateChange,
         isSuggesting,
+        syncYrsInputState,
         yrsCore.inputPositionMap,
         yrsCore.publishDirectInput,
         yrsCore.session,
@@ -1905,7 +1967,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       overlayTarget: canvasOverlayTarget,
       document,
       onPositions: onAnchorPositionsChange,
-      onTracked: onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onRanges: onViewerCommentRangesChange,
     });
     const sidebarReadsRef = useRef<SidebarRevisionReads | null>(null);
@@ -1929,10 +1991,11 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         const target = canvasOverlayTarget ?? host?.parentElement ?? null;
         if (!target) return;
         const projectY = sidebarAnchorProjectY(host, target, displayListQueries, zoom);
+        const deliver = beginTrackedChangesRead?.().deliver;
         const { version, revisions } = sidebarReads.revisions(session);
         if (sidebarCommentIds.length === 0 && revisions.length === 0) {
           sidebarReads.deliver(
-            onYrsTrackedChangesChange,
+            deliver,
             EMPTY_TRACKED_CHANGES_RESULT,
             session,
             version
@@ -1947,7 +2010,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           session,
           storySegmentSource(session, currentStorySegments(session))
         );
-        sidebarReads.deliver(onYrsTrackedChangesChange, tracked, session, version);
+        sidebarReads.deliver(deliver, tracked, session, version);
         const hfRegions = new Map<string, 'header' | 'footer'>();
         for (const rId of document?.package?.headers?.keys() ?? []) {
           hfRegions.set(rId, 'header');
@@ -2005,7 +2068,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       displayListQueries,
       document,
       onAnchorPositionsChange,
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       pagesContainerRef,
       sidebarCommentIds,
       yrsCore.session,
@@ -2300,6 +2363,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             id={inputId}
             ref={yrsInputRef}
             enabled
+            shared={!!collaboration}
             readOnly={(readOnly && !holdInput) || (!!partEdit && activeYrsRootStory === 'body')}
             holdInput={holdInput}
             inputScope={inputScope}

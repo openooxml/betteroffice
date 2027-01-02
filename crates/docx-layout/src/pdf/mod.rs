@@ -1,8 +1,13 @@
 mod adapter;
 mod budget;
 mod geometry;
+mod navigation;
 mod pictures;
 mod shapes;
+#[cfg(all(test, feature = "base-latin"))]
+mod split_page_tests;
+mod split_rows;
+mod tags;
 mod text;
 
 #[cfg(test)]
@@ -30,6 +35,11 @@ pub use budget::{
     MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGE_PIXELS, MAX_PAGE_PIXELS, MAX_PAGE_SCRATCH_BYTES_PER_PIXEL,
     MAX_PAGE_SVG_WORK, MAX_WRITER_MEMORY, MIN_PAGE_SCRATCH_BYTES, PATH_SEGMENT_BYTES,
 };
+#[doc(hidden)]
+pub use navigation::Navigation;
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub use split_rows::with_doubled_lines;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdfAdapterError {
@@ -91,12 +101,14 @@ pub enum PdfWarningKind {
     OpUnsupported,
     /// Text of a run could not be mapped.
     TextUnmapped,
+    /// A picture has no alternative text; reported once for each picture.
+    AltTextMissing,
     /// Another recoverable issue was reported.
     Other,
 }
 
 #[doc(hidden)]
-pub const PDF_WARNING_KIND_NAMES: [&str; 14] = [
+pub const PDF_WARNING_KIND_NAMES: [&str; 15] = [
     "text_shadow_dropped",
     "effect_dropped",
     "picture_rasterized",
@@ -110,6 +122,7 @@ pub const PDF_WARNING_KIND_NAMES: [&str; 14] = [
     "vertical_text_unsupported",
     "op_unsupported",
     "text_unmapped",
+    "alt_text_missing",
     "other",
 ];
 
@@ -129,6 +142,7 @@ pub fn pdf_warning_kind_name(kind: &PdfWarningKind) -> &'static str {
         PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
         PdfWarningKind::OpUnsupported => "op_unsupported",
         PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::AltTextMissing => "alt_text_missing",
         PdfWarningKind::Other => "other",
     }
 }
@@ -193,6 +207,12 @@ impl<'a> PdfPainter<'a> {
         }
     }
 
+    /// Leaves the structure of the document out.
+    pub fn untagged(mut self) -> Self {
+        self.resources.tree = None;
+        self
+    }
+
     pub fn paint_page(
         &mut self,
         page: &DisplayPage,
@@ -200,22 +220,36 @@ impl<'a> PdfPainter<'a> {
         fonts: &FontStore,
         chains: &FontChains,
     ) -> Result<()> {
-        let painted = match adapter::paint_page(page, index, fonts, chains, &mut self.resources) {
-            Ok(painted) => painted,
-            Err(error) => {
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    self.resources.next_picture_spent = None;
+        let (painted, held) =
+            match adapter::paint_held(page, index, fonts, chains, &mut self.resources) {
+                Ok(painted) => painted,
+                Err(error) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        self.resources.next_picture_spent = None;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
+        self.resources.navigation.painted(index);
         self.resources.document.pages.push(painted);
+        self.resources.hold(held);
         Ok(())
     }
 
+    #[doc(hidden)]
+    pub fn set_navigation(&mut self, navigation: Navigation) {
+        self.resources.navigation = navigation;
+    }
+
     pub fn finish(self) -> (ooxml_pdf::Document, Vec<PdfWarning>) {
-        (self.resources.document, self.resources.warnings)
+        let mut resources = self.resources;
+        resources.release();
+        let links = resources
+            .navigation
+            .finish(&mut resources.document, &mut resources.warnings);
+        resources.document.structure = resources.tree.map(|tree| tree.finish(&links));
+        (resources.document, resources.warnings)
     }
 
     #[doc(hidden)]

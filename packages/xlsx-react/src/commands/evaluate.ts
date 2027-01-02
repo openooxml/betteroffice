@@ -54,8 +54,10 @@ export interface XlsxCommandEnvironment {
   readOnly: boolean;
   allowHostProposals?: boolean;
   collaborative: boolean;
-  /** `'chart'` while a chart object is selected instead of cells. */
+  /** `'chart'` while a chart or picture is selected instead of cells. */
   selection: XlsxSelectionEnvironment | 'chart' | null;
+  /** The selected object is a picture. */
+  pictureSelected?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   /** Cell or formula text accepted but not yet written. */
@@ -84,6 +86,7 @@ const REASON_KEYS: Record<XlsxCommandFailureCode, TranslationKey> = {
   'no-document': 'commands.reasons.noDocument',
   'read-only': 'commands.reasons.readOnly',
   'cell-selection-required': 'commands.reasons.cellSelectionRequired',
+  'image-selection-required': 'commands.reasons.imageSelectionRequired',
   'unsupported-selection': 'commands.reasons.unsupportedSelection',
   'multiple-cells-required': 'commands.reasons.multipleCellsRequired',
   'multiple-columns-required': 'commands.reasons.multipleColumnsRequired',
@@ -535,6 +538,10 @@ function evaluateSession<K extends XlsxCommandId>(
       return { gate: env.canRedo ? null : 'nothing-to-redo' };
     case 'exportPng':
       return { gate: env.pngExport ? null : 'png-unavailable' };
+    case 'insertImage':
+      return { gate: env.collaborative ? 'collaboration-unsupported' : env.selection === null ? 'cell-selection-required' : null };
+    case 'removeImage':
+      return { gate: env.pictureSelected ? null : 'image-selection-required' };
     case 'copy':
       return { gate: env.selection === null ? 'cell-selection-required' : env.selection === 'chart' ? 'unsupported-selection' : null };
     case 'deleteSheet': {

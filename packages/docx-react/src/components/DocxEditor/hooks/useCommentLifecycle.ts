@@ -22,7 +22,7 @@ export function useCommentLifecycle({
   setComments,
   isLoading,
   trackedChanges,
-  getProposalAnchorKeys,
+  countsForAutoOpen,
   setShowCommentsSidebar,
   trackedChangesLoadedRef,
 }: {
@@ -30,7 +30,7 @@ export function useCommentLifecycle({
   setComments: React.Dispatch<React.SetStateAction<Comment[]>>;
   isLoading: boolean;
   trackedChanges: TrackedChangesResult['entries'];
-  getProposalAnchorKeys: () => Set<string>;
+  countsForAutoOpen: (anchor: string) => boolean;
   setShowCommentsSidebar: React.Dispatch<React.SetStateAction<boolean>>;
   trackedChangesLoadedRef: React.RefObject<boolean>;
 }) {
@@ -58,15 +58,13 @@ export function useCommentLifecycle({
     if (trackedChangesLoadedRef.current) return;
     if (isLoading) return;
     trackedChangesLoadedRef.current = true;
-    const proposed = getProposalAnchorKeys();
-    const trackedChangesCount = trackedChanges.filter(
-      (change) => !proposed.has(`revision-${change.revisionId}`)
-    ).length;
-    if (trackedChangesCount > 0) setShowCommentsSidebar(true);
+    if (trackedChanges.some(change => countsForAutoOpen(`revision-${change.revisionId}`))) {
+      setShowCommentsSidebar(true);
+    }
   }, [
     isLoading,
     trackedChanges,
-    getProposalAnchorKeys,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     trackedChangesLoadedRef,
   ]);

@@ -10,12 +10,14 @@ import { loadRustDisplayListQueryEngine, loadedRustDisplayListQueryEngine } from
 import { DisplayPositionIndex } from './displayPositionIndex';
 import { displayPositionToYrsLoc } from './inputPositionMap';
 import { YrsPositionProjection } from './yrsPositionProjection';
-import { readResidentFrameGeometry, resetResidentObjectHandles } from './residentObjectGeometry';
+import { readResidentFrameGeometry } from './residentObjectGeometry';
 import type { YrsLoc, YrsStoryRange, YrsStorySegment, YrsTableRange } from './index';
 import { mintCommandSelection } from './residentCommandAnchors';
 import { cellSelectionHeadPosition } from './residentCommandTableSelection';
 import { ResidentSessionFonts } from './residentFontEnvironment';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { StagedEchoPages } from './residentStagedEcho';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
 import type { ResidentEngineSession } from './residentEngineSession';
@@ -551,11 +553,12 @@ function workerSelectionHooks(arm: CommandArm, frame: RetainedFrame, buildPages?
     init: { layoutWithRegions: true, layoutInput: '{}', extras: '{}' } as DocxCommandInitRequest,
     retainedFrame: frame, retainedLayoutVersion: null, layoutRevision: 0, commandFrameChanges: null,
     commandInit: null, commandHost: null, releaseCommandHost: null, releaseResidentSelectionReads, fontRequirementsHinted: true,
-    readResidentFrameGeometry, resetResidentObjectHandles, proposals: null, createProposalRegistry, proposalRevisionPreview,
+    readResidentFrameGeometry, proposals: null, createProposalRegistry, proposalRevisionPreview,
     sessionFonts: null, ResidentSessionFonts, scope: { fonts: undefined },
     createResidentCommandHost: (options: DocxCommandHostOptions) => options.hooks,
     displayPositionIndex: () => index, createDisplayListQueries: queryModule.createDisplayListQueries,
-    residentDisplayListQueries, releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries, releaseResidentDisplayListQueries, residentCaretQueries, releaseResidentCaretQueries,
+    StagedEchoPages,
     loadRustDisplayListQueryEngine: async () => {}, loadedRustDisplayListQueryEngine: () => undefined,
     applyFrameDelta: (_frame: RetainedFrame, next: RetainedFrame) => next,
     decodeFrameDelta: (next: RetainedFrame) => next,
@@ -735,6 +738,59 @@ test('d2a_region_navigation_uses_header_footer_and_note_geometry', () => {
   }
 });
 
+test('a_press_names_the_note_it_hits_and_the_page_it_hits_it_on', () => {
+  const arm = fakeArm({ body: ['Body'], 'hf:head': ['Header'], 'fn:7': ['Note'], 'fn:9': ['Other'] });
+  const index = new DisplayPositionIndex({
+    ...arm.engine.geometryReader, selectionText: arm.engine.selectionText, resolveComment: arm.engine.resolveComment,
+  });
+  const pos = (story: string) => index.positionOf({ story, paraId: `${story}-0`, offset: 2 }, story)!;
+  const hits: Record<string, ReturnType<queryModule.DisplayListQueries['hitTestRegions']>> = {
+    body: { region: 'body', pos: pos('body'), target: 'text' },
+    header: { region: 'header', rId: 'head', pos: pos('hf:head'), target: 'text' },
+    note: { region: 'footnote', noteId: 7, pos: pos('fn:7'), target: 'text' },
+    other: { region: 'footnote', noteId: 9, pos: pos('fn:9'), target: 'text' },
+    nothing: null,
+  };
+  const page = (pageIndex: number): DisplayPage => ({ pageIndex, width: 600, height: 800, primitives: [] });
+  const frame = fakeFrame([page(0), page(1)]);
+  let hit = hits.nothing!;
+  const queries = spyOn(queryModule, 'createDisplayListQueries').mockReturnValue(fakeQueries({
+    hitTestRegions: () => hit, visualLinesOnPage: () => [],
+  }));
+  const press = (from: DocxCommandSelection, at: string, pageIndex: number, { shift = false, clickCount = 1, pageId = String(pageIndex + 1) } = {}) => {
+    arm.state.selection = from;
+    hit = hits[at]!;
+    const intent = command(arm, 'selectPoint', {
+      page: { pageId, pageIndex }, x: 50, y: 80, layoutRevision: 0, frameEpoch: 1, clickCount,
+      modifiers: { shift, alt: false, ctrl: false, meta: false },
+    }) as DocxSelectionCommandIntent;
+    return resolveDocxSelectionIntent({ engine: arm.engine, state: arm.state, command: intent, context: context(arm, intent),
+      readLayout: () => ({ frame, layoutRevision: 0 }) });
+  };
+  const body = selection('body-0', 1), header = selection('hf:head-0', 0, 0, 'hf:head'), caret = selection('fn:7-0', 2, 2, 'fn:7');
+  const shift = { shift: true };
+  try {
+    expect(press(caret, 'note', 1).selection).toEqual(caret);
+    for (const [name, resolved, note] of [
+      ['press in a note', press(body, 'note', 0), ['fn:7', 0]],
+      ['Shift press from the body into a note', press(body, 'note', 0, shift), null],
+      ['press in the body', press(caret, 'body', 1), null],
+      ['Shift press in the body', press(caret, 'body', 1, shift), null],
+      ['press exactly at the caret', press(caret, 'note', 0), ['fn:7', 0]],
+      ['press exactly at the caret on the next page', press(caret, 'note', 1), ['fn:7', 1]],
+      ['Shift press on the next page of the note', press(caret, 'note', 1, shift), ['fn:7', 1]],
+      ['press in another note', press(caret, 'other', 1), ['fn:9', 1]],
+      ['Shift press in another note', press(caret, 'other', 1, shift), null],
+      ['press in a note from an open header', press(header, 'note', 1), ['fn:7', 1]],
+      ['Shift press in a note from an open header', press(header, 'note', 1, shift), null],
+      ['press in a header', press(caret, 'header', 0), null],
+      ['press on a page without text', press(caret, 'nothing', 1), null],
+      ['press on a page drawn anew', press(caret, 'note', 5, { pageId: 'gone' }), ['fn:7', 1]],
+      ['double click in a note', press(body, 'note', 1, { clickCount: 2 }), ['fn:7', 1]],
+    ] as const) expect([name, resolved.note ?? null]).toEqual([name, note && { story: note[0], pageIndex: note[1] }]);
+  } finally { queries.mockRestore(); }
+});
+
 test('d2a_character_and_word_navigation_reads_only_the_active_paragraph', () => {
   const arm = fakeArm({ body: ['Start', 'Alpha 😀 beta', 'Last'] });
   const frame = fakeFrame([]);
@@ -850,6 +906,45 @@ test('d2a_click_on_deleted_page_then_typing_lands_at_clamped_caret', async () =>
   }
 }, TIMEOUT);
 
+/** A red and a blue text in a table cell with turned text, below a paragraph; by default on one line. */
+async function turnedCell(direction: string, [red, blue] = ['HHHH', 'HHHH'], height = 4000) {
+  await loadRustDisplayListQueryEngine();
+  const run = (color: string, text: string) => `<w:r><w:rPr><w:color w:val="${color}"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const arm = await openCommandEngine([], { bodyXml:
+    '<w:p><w:r><w:t>above</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1800"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="' + height + '" w:hRule="exact"/></w:trPr>' +
+    `<w:tc><w:tcPr><w:textDirection w:val="${direction}"/></w:tcPr><w:p>${run('FF0000', red!)}${run('0000FF', blue!)}</w:p></w:tc></w:tr></w:tbl><w:p/>`,
+  });
+  const { frame } = layout(arm, true);
+  expect(frame.pages[0]!.page.primitives.filter((primitive) => 'rotationDeg' in primitive && primitive.rotationDeg).length).toBeGreaterThan(1);
+  const story = arm.engine.geometryReader.storyIds().find((id) => id !== 'body')!;
+  const { paraId } = arm.engine.geometryReader.paragraphSpans(story)[0]!;
+  const from = (offset: number, navigation: DocxNavigationIntent) => {
+    arm.state.selection = { anchor: { story, paraId, offset }, focus: { story, paraId, offset } };
+    return runNavigation(arm, frame, navigation).selection.focus;
+  };
+  return { from, story };
+}
+
+for (const direction of ['btLr', 'tbRl']) {
+  test(`home and end take the whole turned line from between its runs (${direction})`, async () => {
+    const { from } = await turnedCell(direction);
+    const reached = (way: 'backward' | 'forward') => [1, 4, 6].map((offset) => from(offset, { unit: 'line', direction: way, extend: false }).offset);
+    expect({ home: reached('backward'), end: reached('forward') }).toEqual({ home: [0, 0, 0], end: [8, 8, 8] });
+  }, TIMEOUT);
+
+  test(`home and end at a wrap take the turned line the caret stands in (${direction})`, async () => {
+    const { from } = await turnedCell(direction, ['HHHH ', 'HHHHHHHH'], 1500);
+    const reached = (['backward', 'forward'] as const).map((way) => from(5, { unit: 'line', direction: way, extend: false }).offset);
+    expect(reached).toEqual([5, 13]);
+  }, TIMEOUT);
+
+  test(`page up leaves a turned line from its lower end (${direction})`, async () => {
+    const { from, story } = await turnedCell(direction);
+    const focus = from(direction === 'btLr' ? 0 : 8, { unit: 'page', direction: 'up', extend: false, goalX: 100, distance: 40 });
+    expect([focus.story, story === 'body']).toEqual(['body', false]);
+  }, TIMEOUT);
+}
+
 test('d2a_tracked_deleted_prefix_keeps_selection_typing_and_navigation_in_raw_offsets', async () => {
   const queries = spyOn(queryModule, 'createDisplayListQueries').mockReturnValue(fakeQueries({
     isReady: () => true, dispose: () => {},
@@ -928,11 +1023,12 @@ test('d2a_worker_vertical_navigation_builds_unbuilt_neighbours_before_chained_ty
     init: { layoutWithRegions: true, layoutInput: '{}', extras: '{}' } as DocxCommandInitRequest,
     retainedFrame: windowed, retainedLayoutVersion: null, layoutRevision: 0, commandFrameChanges: null,
     commandInit: null, commandHost: null, releaseCommandHost: null, releaseResidentSelectionReads, fontRequirementsHinted: true,
-    readResidentFrameGeometry, resetResidentObjectHandles, proposals: null, createProposalRegistry, proposalRevisionPreview,
+    readResidentFrameGeometry, proposals: null, createProposalRegistry, proposalRevisionPreview,
     sessionFonts: null, ResidentSessionFonts, scope: { fonts: undefined },
     createResidentCommandHost: (options: DocxCommandHostOptions) => options.hooks,
     displayPositionIndex: () => index, createDisplayListQueries: queryModule.createDisplayListQueries,
-    residentDisplayListQueries, releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries, releaseResidentDisplayListQueries, residentCaretQueries, releaseResidentCaretQueries,
+    StagedEchoPages,
     loadRustDisplayListQueryEngine, loadedRustDisplayListQueryEngine, applyFrameDelta, decodeFrameDelta,
     retainedPageByKey: (frame: RetainedFrame, pageId: string) => retainedFramePageById(frame, BigInt(pageId)),
   };
@@ -1053,7 +1149,7 @@ test('d2a_worker_navigation_reuses_queries_within_a_frame_and_refreshes_after_in
     for (const direction of ['down', 'up', 'down', 'up'] as const) await navigate(direction);
     expect(queries).toHaveBeenCalledTimes(2);
     expect(disposed).toBe(0);
-    const next = { ...frame, frameEpoch: 2 };
+    const next = { ...frame, displayList: { ...frame.displayList }, frameEpoch: 2 };
     worker.install(next, 1);
     await navigate('down');
     expect(queries).toHaveBeenCalledTimes(4);
@@ -1063,8 +1159,8 @@ test('d2a_worker_navigation_reuses_queries_within_a_frame_and_refreshes_after_in
     expect(disposed).toBe(2);
     worker.install(next, 2);
     await navigate('down');
-    expect(queries).toHaveBeenCalledTimes(5);
-    expect(disposed).toBe(3);
+    expect(queries, 'the same list is not built again for a layout revision').toHaveBeenCalledTimes(4);
+    expect(disposed).toBe(2);
   } finally {
     queries.mockRestore();
   }
@@ -1090,12 +1186,21 @@ test('d2a_repeated_multiline_headers_navigate_within_the_active_rendering', asyn
   }).selection;
   expect(arm.state.selection.focus).toMatchObject({ story: 'hf:head', paraId: 'hf:head-1' });
   const create = queryModule.createDisplayListQueries;
-  const scoped = spyOn(queryModule, 'createDisplayListQueries').mockImplementation((list, ...args) => create(list, ...args));
+  let disposed = 0;
+  const scoped = spyOn(queryModule, 'createDisplayListQueries').mockImplementation((list, ...args) => {
+    const queries = create(list, ...args);
+    const dispose = queries.dispose;
+    return Object.assign(queries, { dispose: () => { disposed += 1; dispose(); } });
+  });
   try {
     expect(runNavigation(arm, frame, { unit: 'line', direction: 'down', extend: false, goalX: 20 }).selection).toEqual(arm.state.selection);
     expect(runNavigation(arm, frame, { unit: 'line', direction: 'up', extend: false, goalX: 20 }).selection.focus.paraId).toBe('hf:head-0');
     expect(runNavigation(arm, frame, { unit: 'page', direction: 'up', extend: false, goalX: 20, distance: 20 }).selection.focus.paraId).toBe('hf:head-0');
     expect(scoped.mock.calls[0]![0].pages.map((page) => page.pageIndex)).toEqual([2]);
+    expect(disposed).toBe(0);
+    arm.state.selection = selection('body-0', 1);
+    runNavigation(arm, { ...frame, displayList: { ...frame.displayList }, frameEpoch: 2 }, { unit: 'line', direction: 'down', extend: false, goalX: 20 });
+    expect(disposed, 'the list of the header is closed once the caret moves in the body').toBe(1);
   } finally {
     scoped.mockRestore();
   }
@@ -1212,10 +1317,10 @@ function pointer(
     visualLinesOnPage: () => lines,
   }));
   releasesAfterTest.push(() => queries.mockRestore());
-  return (position: number | null, kind: 'selectPoint' | 'extendSelection' = 'selectPoint', shift = false, y = 40) => {
+  return (position: number | null, kind: 'selectPoint' | 'extendSelection' = 'selectPoint', shift = false, y = 40, clickCount = 1) => {
     hit = position;
     const intent = command(arm, kind, {
-      page: { pageId: '1', pageIndex: 0 }, x: 0, y, layoutRevision: 0, frameEpoch: 1, clickCount: 1,
+      page: { pageId: '1', pageIndex: 0 }, x: 0, y, layoutRevision: 0, frameEpoch: 1, clickCount,
       modifiers: { shift, alt: false, ctrl: false, meta: false },
     }) as DocxSelectionCommandIntent;
     return resolveDocxSelectionIntent({
@@ -1288,6 +1393,53 @@ test('click_before_and_after_the_only_control_of_a_paragraph_lands_at_the_clicke
   for (const [content, offset] of [[0, 0], [1, 0], [2, 1], [3, 1]] as const) {
     arm.state.selection = selection('body-0', 2);
     expect(click(8 + content).selection, `content unit ${content}`).toEqual(selection('body-1', offset));
+  }
+});
+
+test('selecting_words_behind_a_table_or_a_block_control_leaves_it_out', () => {
+  const block = (embedKind: string, payload: Record<string, unknown>) =>
+    ({ embed: { kind: 'embed', embedKind, attributes: {}, payload } satisfies YrsStorySegment });
+  const table = (story: string) => block('table', { tblPr: {}, grid: [], rows: [{ cells: [{ story }] }] });
+  for (const [name, blocks] of [
+    ['one table', [table('body:t0:r0c0')]], ['two tables', [table('body:t0:r0c0'), table('body:t1:r0c0')]],
+    ['a block control', [block('blockSdt', { story: 'body:sdt0' })]], ['nothing', []],
+  ] as const) for (const text of ['Old words', '']) {
+    const arm = controlArm({ body: [['Before'], [...blocks, text]], 'body:t0:r0c0': [['Cell']], 'body:t1:r0c0': [['Cell']], 'body:sdt0': [['Clause']] });
+    const index = new DisplayPositionIndex({
+      ...arm.engine.geometryReader, selectionText: arm.engine.selectionText, resolveComment: arm.engine.resolveComment,
+    });
+    const first = blocks.length, word = first + (text ? 3 : 0), end = first + text.length;
+    const click = pointer(arm), at = index.positionOf({ story: 'body', paraId: 'body-1', offset: first }, 'body')! + (text ? 1 : 0);
+    const move = (unit: 'character' | 'word' | 'paragraph', from: number) => {
+      arm.state.selection = selection('body-1', from);
+      return runNavigation(arm, fakeFrame([]), { unit, direction: 'backward', extend: true }).selection;
+    };
+    expect(click(at, 'selectPoint', false, 40, 2).selection, `${name}: double click`).toEqual(selection('body-1', first, word));
+    expect(click(at, 'selectPoint', false, 40, 3).selection, `${name}: triple click`).toEqual(selection('body-1', first, end));
+    if (text) for (const unit of ['word', 'paragraph'] as const) {
+      expect(move(unit, word), `${name}: one ${unit} back`).toEqual(selection('body-1', word, first));
+    }
+    for (const unit of ['character', 'word'] as const) expect(move(unit, first), `${name}: one ${unit} back from the start`).toEqual({
+      anchor: selection('body-1', first).anchor, focus: selection('body-0', 6).focus,
+    });
+  }
+  const arm = controlArm({ body: [[table('body:t0:r0c0'), 'Old']], 'body:t0:r0c0': [['Cell']] });
+  arm.state.selection = selection('body-0', 1);
+  expect(runNavigation(arm, fakeFrame([]), { unit: 'character', direction: 'backward', extend: true }).selection).toEqual(selection('body-0', 1));
+});
+
+test('a step over the end of a line stops in front of the break behind it, and a word step goes back', () => {
+  const pause = { embed: { kind: 'embed', embedKind: 'columnBreak', attributes: {}, payload: {} } satisfies YrsStorySegment };
+  const arm = controlArm({ body: [['Front'], [pause, 'Old']] });
+  const at = (paraId: string, offset: number) => ({ story: 'body', paraId, offset });
+  const step = (unit: 'character' | 'word', direction: 'forward' | 'backward') => {
+    arm.state.selection = runNavigation(arm, fakeFrame([]), { unit, direction, extend: true }).selection;
+    return arm.state.selection;
+  };
+  for (const unit of ['character', 'word'] as const) {
+    arm.state.selection = selection('body-0', 5);
+    expect(step('character', 'forward')).toEqual({ anchor: at('body-0', 5), focus: at('body-1', 0) });
+    expect(step(unit, 'backward')).toEqual({ anchor: at('body-0', 5), focus: at('body-0', 5) });
   }
 });
 
@@ -1478,4 +1630,39 @@ test('a range read on a malformed page fails again on the next read, and a read 
   await expect(pagesOf('body-1')).rejects.toThrow('Range highlight layout is unavailable');
   await expect(pagesOf('body-1')).rejects.toThrow('Range highlight layout is unavailable');
   await expect(pagesOf('body-0')).resolves.toEqual([0]);
+}, TIMEOUT);
+
+test('the document edges are reached from every cell and control, and a selection keeps to its own', async () => {
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const table = (content: string) => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${content}</w:tc></w:tr></w:tbl>`;
+  const control = (id: number, content: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const arm = await openCommandEngine([], { bodyXml: paragraph('First') + control(9, paragraph('In control')) +
+    table(paragraph('In cell') + table(paragraph('Nested')) + control(10, paragraph('Cell control')) + paragraph('Cell end')) + paragraph('Last') });
+  const reader = arm.engine.geometryReader;
+  const at = (text: string) => {
+    const story = reader.storyIds().find((id) => arm.engine.paragraphs(id).some((entry) => entry.text === text))!;
+    return { story, paraId: arm.engine.paragraphs(story).find((entry) => entry.text === text)!.paraId };
+  };
+  for (const text of ['First', 'In control', 'In cell', 'Nested', 'Cell control', 'Last']) for (const direction of ['backward', 'forward'] as const) {
+    const { story, paraId } = at(text);
+    for (const extend of [false, true]) {
+      execute(arm, command(arm, 'select', { selection: selection(paraId, 1, 1, story) }));
+      const { focus, anchor } = execute(arm, command(arm, 'navigate', { unit: 'document-boundary', direction, extend })).selection!;
+      if (extend) {
+        expect([text, focus.story, anchor.story]).toEqual([text, story, story]);
+      } else {
+        const edge = at(direction === 'backward' ? 'First' : 'Last');
+        const offset = direction === 'backward' ? 0 : reader.paragraphSpans('body').at(-1)!.length;
+        expect([text, direction, focus]).toEqual([text, direction, expect.objectContaining({ ...edge, offset })]);
+        expect(anchor).toMatchObject({ ...edge, offset });
+      }
+    }
+    // What selecting all sends: the whole of the cell or control that holds the caret.
+    execute(arm, command(arm, 'select', { selection: selection(paraId, 1, 1, story) }));
+    execute(arm, command(arm, 'navigate', { unit: 'story-boundary', direction: 'backward', extend: false }));
+    const { anchor, focus } = execute(arm, command(arm, 'navigate', { unit: 'story-boundary', direction: 'forward', extend: true })).selection!;
+    const spans = reader.paragraphSpans(story);
+    expect([text, anchor, focus]).toEqual([text, expect.objectContaining({ story, paraId: spans[0]!.paraId, offset: 0 }),
+      expect.objectContaining({ story, paraId: spans.at(-1)!.paraId, offset: spans.at(-1)!.length })]);
+  }
 }, TIMEOUT);

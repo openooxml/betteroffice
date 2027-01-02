@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use ooxml_pdf::{Affine, Cluster, Embedding, Font, Glyph, GlyphRun, LineJoin, Op, Paint, TextMode};
-use ooxml_text::FontId;
 use ooxml_text::embolden::EMBOLDEN_EM_PER_SIDE;
+use ooxml_text::{FontId, SYNTHETIC_ITALIC_SHEAR};
 
 use super::PdfWarningKind;
 use super::adapter::Painter;
@@ -20,6 +20,7 @@ struct Segment {
     font: FontId,
     size: f32,
     bold: bool,
+    italic: bool,
     fill: String,
     glyphs: Vec<PlacementGlyph>,
 }
@@ -27,6 +28,7 @@ struct Segment {
 struct EmitText<'a> {
     segments: Vec<Segment>,
     text: &'a str,
+    field_levels: &'a [u8],
     baseline: f32,
     level: u8,
     is_leader: bool,
@@ -66,6 +68,7 @@ impl<'a> Placement<'a> {
                 font: segment.font,
                 size: segment.size,
                 bold: segment.synthetic_bold,
+                italic: segment.skew,
                 fill: segment.fill.to_owned(),
                 glyphs: Vec::new(),
             }),
@@ -118,7 +121,17 @@ impl Painter<'_, '_> {
             placement.emit(event)
         })
         .map_err(Error::Render)?;
-        let segments = placement.segments;
+        let mut segments = placement.segments;
+        if !prepared.field_levels.is_empty() {
+            segments.sort_by_key(|segment| {
+                segment
+                    .glyphs
+                    .first()?
+                    .source
+                    .as_ref()
+                    .map(|range| range.start)
+            });
+        }
         self.text_warnings(
             run.text_shadow.is_some(),
             run.text_outline
@@ -152,6 +165,7 @@ impl Painter<'_, '_> {
         let (pdf_text, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
+            field_levels: &prepared.field_levels,
             baseline,
             level,
             is_leader: leader.is_some(),
@@ -230,8 +244,8 @@ impl Painter<'_, '_> {
                 || run.attrs.leader_glyphs.is_some(),
         );
         let level = run
-            .attrs
-            .bidi_level
+            .field_level_override()
+            .or(run.attrs.bidi_level)
             .unwrap_or(u8::from(run.rtl == Some(true)));
         let painted = segments
             .iter()
@@ -242,6 +256,7 @@ impl Painter<'_, '_> {
         let (_, expected_text) = self.emit_text(EmitText {
             segments,
             text: &run.text,
+            field_levels: &[],
             baseline,
             level,
             is_leader: false,
@@ -265,9 +280,7 @@ impl Painter<'_, '_> {
 
     fn text_clip(&mut self, slot: Option<&ClipRect>, visible: BoxPx) -> Result<BoxPx> {
         let Some(slot) = slot else { return Ok(visible) };
-        let x = optional(slot.x.as_ref(), 0.0)?;
-        let width = optional(slot.w.as_ref(), 0.0)?.max(0.0);
-        let frame = BoxPx::new(x, visible.y, width, visible.h)?.intersect(visible);
+        let frame = in_slot(slot, visible)?;
         self.ops.push(clip(frame.path()));
         Ok(frame)
     }
@@ -316,6 +329,7 @@ impl Painter<'_, '_> {
         let EmitText {
             segments,
             text,
+            field_levels,
             baseline,
             level,
             is_leader,
@@ -342,6 +356,11 @@ impl Painter<'_, '_> {
                 .fonts
                 .advance_scale(segment.font)
                 .map_err(|error| Error::Font(error.to_string()))?;
+            let shear = if segment.italic {
+                -SYNTHETIC_ITALIC_SHEAR
+            } else {
+                0.0
+            };
             let font = self.embed_font(segment.font)?;
             let mut glyphs = Vec::with_capacity(segment.glyphs.len());
             let mut clusters: Vec<Cluster> = Vec::new();
@@ -369,10 +388,15 @@ impl Painter<'_, '_> {
                     }
                 }
                 let position = point(glyph.x, glyph.y);
+                let dy = position.y - origin.y;
+                // Cancel the horizontal displacement introduced by the segment-level
+                // shear anchored at `origin.y` so off-baseline glyphs (such as GPOS
+                // combining marks) preserve their supplied anchor positions, matching
+                // Canvas, PNG, and native output.
                 glyphs.push(Glyph {
                     id,
-                    x: finite((position.x - origin.x) / scale)?,
-                    y: finite(position.y - origin.y)?,
+                    x: finite((position.x - origin.x - shear * dy) / scale)?,
+                    y: finite(dy)?,
                     advance: finite(glyph.advance * PT / scale)?,
                 });
             }
@@ -429,6 +453,7 @@ impl Painter<'_, '_> {
                 }
             };
             let source_len = run_text.len();
+            let level = field_levels.get(source_start).copied().unwrap_or(level);
             let is_written = source_start != usize::MAX
                 && (level & 1 != 0 || !glyphs.iter().all(|glyph| glyph.id == 0));
             if run_text.contains('\u{ad}') {
@@ -462,11 +487,12 @@ impl Painter<'_, '_> {
                 mode,
                 reading_index: 0,
             });
-            if scale != 1.0 {
-                let offset = finite(origin.x * (1.0 - scale))?;
+            let needs_transform = scale != 1.0 || segment.italic;
+            if needs_transform {
+                let offset = finite(origin.x * (1.0 - scale) - shear * origin.y)?;
                 self.ops.push(Op::PushState);
                 self.ops
-                    .push(Op::Transform(Affine([scale, 0.0, 0.0, 1.0, offset, 0.0])));
+                    .push(Op::Transform(Affine([scale, 0.0, shear, 1.0, offset, 0.0])));
             }
             self.reading_runs
                 .push((reading_index, source_start, self.ops.len()));
@@ -478,7 +504,7 @@ impl Painter<'_, '_> {
             } else {
                 run
             });
-            if scale != 1.0 {
+            if needs_transform {
                 self.ops.push(Op::PopState);
             }
         }
@@ -548,6 +574,24 @@ fn drop_soft_hyphens(clusters: Vec<Cluster>, run_text: String) -> (Vec<Cluster>,
         })
         .collect();
     (clusters, text)
+}
+
+/// What a horizontal slot leaves of what is visible.
+pub(super) fn in_slot(slot: &ClipRect, visible: BoxPx) -> Result<BoxPx> {
+    let x = optional(slot.x.as_ref(), 0.0)?;
+    let width = optional(slot.w.as_ref(), 0.0)?.max(0.0);
+    Ok(BoxPx::new(x, visible.y, width, visible.h)?.intersect(visible))
+}
+
+pub(super) fn has_letters(text: &str) -> bool {
+    blanks(text) < text.chars().count()
+}
+
+/// How many characters of it show nothing.
+pub(super) fn blanks(text: &str) -> usize {
+    let characters = text.chars();
+    let blanks = characters.filter(|one| one.is_whitespace() || is_default_ignorable(*one));
+    blanks.count()
 }
 
 fn dark_ink(color: &str, opacity: f32) -> bool {

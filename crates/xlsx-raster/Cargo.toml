@@ -16,18 +16,22 @@ name = "xlsx_raster"
 
 [features]
 fonts = []
+pdf = ["fonts", "dep:ooxml-pdf"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] }
+ooxml-drawingml.workspace = true
+ooxml-pdf = { workspace = true, optional = true }
 ooxml-raster.workspace = true
 ooxml-text.workspace = true
 tiny-skia = "0.12"
-rustybuzz = "0.20"
+skrifa = "0.50"
 unicode-segmentation = "1.12"
 xlsx-render.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libm.workspace = true
+ooxml-raster = { workspace = true, features = ["downscale"] }
 
 [dev-dependencies]
 xlsx-model.workspace = true

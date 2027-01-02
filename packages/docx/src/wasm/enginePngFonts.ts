@@ -47,6 +47,12 @@ function resolvedFace(fonts: Fonts, method: PropertyKey, args: unknown[]): Resol
   return resolve?.(fonts, ...args) ?? { face: undefined, family: String(args[0]) };
 }
 
+/** Whether a supplied face replaces what `method` resolves: the family's own face, its last resort, or the face behind Carlito. */
+function replacedBySupplied(fonts: Fonts, method: PropertyKey, args: unknown[]): boolean {
+  return method === 'resolve' || method === 'resolveFamily' || method === 'resolveLastResort' ||
+    (method === 'resolveGlyphFallback' && resolvedFace(fonts, 'resolveLastResort', args).face?.family === 'Carlito');
+}
+
 /**
  * Wraps `provider` so each face load that fails is recorded and still rejects, leaving the layout to skip the face
  * as it does without the wrapper. A face whose optional pack is not installed is not recorded. Every property of
@@ -107,8 +113,8 @@ export function recordFaceLoads(
       if (!method) {
         method = (...args: unknown[]) => {
           const [family, bold, italic] = args;
-          if ((key === 'resolve' || key === 'resolveFamily' || key === 'resolveLastResort') && typeof family === 'string' &&
-            suppliedFaces.has(faceKey(family, bold === true, italic === true))) return undefined;
+          if (typeof family === 'string' && suppliedFaces.has(faceKey(family, bold === true, italic === true)) &&
+            replacedBySupplied(fonts, key, args)) return undefined;
           const loader: unknown = value.apply(target, args);
           return typeof loader === 'function'
             ? watch(loader as BundledFontLoader, () => resolvedFace(fonts, key, args))

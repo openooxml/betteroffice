@@ -197,10 +197,47 @@ impl EditSessionCore {
     ) -> EngineResult<String> {
         self.on_stack(|| {
             let mut provenance_net = 0;
+            let mut page_numbers = None;
             let plan = self.engine.doc().paragraph_save_plan_with_local_provenance(
                 use_local_provenance,
                 &mut provenance_net,
+                Some(&mut page_numbers),
+                false,
+                true,
             );
+            // Both lists of parts are written by it, so that neither lacks what the other tells.
+            let entry = |part: &crate::identity::SplicedPart| {
+                let mut entry = json!({
+                    "part": part.part,
+                    "sha256": part.sha256,
+                    "paragraphs": part.paragraphs,
+                    "changed": part.changed,
+                    "sectionOnly": part.section_only,
+                    "paragraphPatches": part.paragraph_patches,
+                    "legacyParagraphs": part.legacy_paragraphs,
+                    "tablePatches": part.table_patches,
+                    "formatOnly": part.format_only,
+                    "inserted": part
+                        .inserted
+                        .iter()
+                        .map(|anchor| match anchor {
+                            SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
+                            SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
+                        })
+                        .collect::<Vec<_>>(),
+                    "removed": part.removed,
+                });
+                if !part.stayed.is_empty() {
+                    entry["stayed"] = json!(part.stayed);
+                }
+                if let Some(breaks) = &part.breaks {
+                    entry["breaks"] = json!(breaks);
+                }
+                if !part.replaced.is_empty() {
+                    entry["replaced"] = json!(part.replaced);
+                }
+                entry
+            };
             let mut wire = json!({
                 "assignments": plan
                     .assignments
@@ -217,54 +254,47 @@ impl EditSessionCore {
                 "splicedParts": plan
                     .spliced_parts
                     .iter()
-                    .map(|part| {
-                        json!({
-                            "part": part.part,
-                            "sha256": part.sha256,
-                            "paragraphs": part.paragraphs,
-                            "changed": part.changed,
-                            "sectionOnly": part.section_only,
-                            "paragraphPatches": part.paragraph_patches,
-                            "legacyParagraphs": part.legacy_paragraphs,
-                            "tablePatches": part.table_patches,
-                            "formatOnly": part.format_only,
-                            "inserted": part
-                                .inserted
-                                .iter()
-                                .map(|anchor| match anchor {
-                                    SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
-                                    SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
-                                })
-                                .collect::<Vec<_>>(),
-                            "removed": part.removed,
-                        })
-                    })
+                    .map(entry)
                     .collect::<Vec<_>>(),
-                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| json!({
-                    "part": part,
-                    "touched": touched,
-                })).collect::<Vec<_>>(),
+                "fieldOrigins": plan.field_origins,
+                "breakPlaces": plan.break_places,
+                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| {
+                    let mut entry = json!({ "part": part, "touched": touched });
+                    if let Some((_, lines)) =
+                        plan.unedited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["unedited"] = json!(lines);
+                    }
+                    if let Some((_, lines)) =
+                        plan.edited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["lines"] = json!(lines);
+                    }
+                    entry
+                }).collect::<Vec<_>>(),
                 "wholeParts": plan.whole_parts.iter().map(|part| json!({
                     "part": part.part,
                     "sha256": part.sha256,
                     "paragraphs": part.paragraphs,
                     "changed": part.changed,
                 })).collect::<Vec<_>>(),
-                "sectionSplicedParts": plan.section_spliced_parts.iter().map(|part| json!({
-                    "part": part.part,
-                    "sha256": part.sha256,
-                    "paragraphs": part.paragraphs,
-                    "changed": part.changed,
-                    "sectionOnly": part.section_only,
-                    "tablePatches": part.table_patches,
-                    "formatOnly": part.format_only,
-                    "inserted": part.inserted.iter().map(|anchor| match anchor {
-                        SpliceAnchor::Before(ordinal) => json!({ "before": ordinal }),
-                        SpliceAnchor::After(ordinal) => json!({ "after": ordinal }),
-                    }).collect::<Vec<_>>(),
-                    "removed": part.removed,
-                })).collect::<Vec<_>>(),
+                "sectionSplicedParts": plan
+                    .section_spliced_parts
+                    .iter()
+                    .map(entry)
+                    .collect::<Vec<_>>(),
             });
+            let of_untouched =
+                |(part, _): &&(String, _)| plan.touched_parts.iter().all(|(path, _)| path != part);
+            let unedited: Vec<_> = plan.unedited_parts.iter().filter(of_untouched).collect();
+            if !unedited.is_empty() {
+                let entry =
+                    |(part, lines): &(String, _)| json!({ "part": part, "unedited": lines });
+                wire["uneditedParts"] = unedited.into_iter().map(entry).collect();
+            }
+            if let Some(page_numbers) = page_numbers {
+                wire["pageNumbers"] = json!(page_numbers);
+            }
             if provenance_net > 0 {
                 wire["provenanceNet"] = json!(provenance_net);
             }

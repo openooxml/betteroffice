@@ -1,0 +1,43 @@
+name: Sites
+
+on:
+  pull_request:
+    paths: ["apps/sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sites-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: apps/sites
+
+jobs:
+  build:
+    name: Build the three sites
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.3"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: bun run export

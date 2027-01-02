@@ -91,6 +91,50 @@ fn append(document: &mut Document) {
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
 }
 
+fn delete_after_table(document: &Document) -> EditRequest {
+    let batch = json!({
+        "expectVersion": document.version().as_str(),
+        "steps": [{
+            "op": "deleteParagraphs", "story": "body",
+            "firstParaId": "1A000004", "lastParaId": "1A000004",
+        }],
+    });
+    EditRequest::from_json(&batch.to_string()).unwrap().unwrap()
+}
+
+#[test]
+fn standalone_session_removes_only_the_paragraph_after_a_table() {
+    let after = format!("{AFTER_TABLE}{PRIMARY}");
+    let source = table_package("", &after, "<w:r><w:t>A</w:t></w:r>");
+    let xml = |bytes: &[u8]| {
+        parts_of(bytes)
+            .into_iter()
+            .find_map(|(name, bytes)| (name == "word/document.xml").then_some(bytes))
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+            .unwrap()
+    };
+    let mut doc = Document::open(&source).unwrap();
+    let request = delete_after_table(&doc);
+    assert!(doc.apply_edits(&request).unwrap().unwrap().applied);
+    let expected = xml(&source).replace(AFTER_TABLE, "");
+    assert_eq!(xml(&doc.save().unwrap()), expected);
+}
+
+#[test]
+fn joined_session_refuses_the_whole_part_without_changing_the_document() {
+    let after = format!("{AFTER_TABLE}{PRIMARY}");
+    let source = table_package("", &after, "<w:r><w:t>A</w:t></w:r>");
+    let mut doc = Document::open_collaborative(&source, 42).unwrap();
+    let request = delete_after_table(&doc);
+    assert!(matches!(
+        doc.apply_edits(&request),
+        Err(Error::SessionSave(SessionSaveError::Unsupported(
+            Unsupported::WholePart { part },
+        ))) if part == "word/document.xml"
+    ));
+    assert_eq!(doc.save().unwrap(), source);
+}
+
 #[test]
 fn m1_refuses_range_resolution_of_duplicate_source_revision_ids() {
     let source = package(concat!(
@@ -296,6 +340,12 @@ fn checkpoint_base(doc: &EditingDoc) -> Vec<u8> {
     base
 }
 
+fn document_xml(package: &[u8]) -> String {
+    let mut parts = parts_of(package).into_iter();
+    let (_, xml) = parts.find(|(name, _)| name == "word/document.xml").unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
 fn section_blocks(document: &Document) -> Vec<Vec<BlockContent>> {
     document
         .sections()
@@ -461,18 +511,15 @@ fn mf04_section_blocks_match_the_reopened_document() {
 
     let source = package(&format!("{PRIMARY}{idless_page_break}"));
     let mut document = Document::open(&source).unwrap();
-    let version = document.version();
-    let application = document.apply_edits(&append_request(&document));
-    assert!(
-        matches!(
-            &application,
-            Ok(Err(refusal)) if matches!(refusal.failure.code, EditFailureCode::Unsupported)
-        ),
-        "{application:?}",
-    );
-    assert_eq!(document.version(), version);
-    let reopened = Document::open(&document.save().unwrap()).unwrap();
-    assert_eq!(reopened.body(), Document::open(&source).unwrap().body());
+    append(&mut document);
+    let saved = document.save().unwrap();
+    let mut reopened = Document::open(&saved).unwrap();
+    assert_eq!(section_blocks(&document), section_blocks(&reopened));
+    let expected = |text: &str| document_xml(&source).replacen("Alpha", text, 1);
+    assert_eq!(document_xml(&saved), expected("Alpha appended"));
+    append(&mut reopened);
+    let saved = reopened.save().unwrap();
+    assert_eq!(document_xml(&saved), expected("Alpha appended appended"));
 
     let text_box = concat!(
         r#"<w:p w14:paraId="1A000060"><w:r><w:drawing>"#,
@@ -526,6 +573,49 @@ fn mf04_section_blocks_match_the_reopened_document() {
             .unwrap()
             .contains("<w:t>Edited</w:t>")
     );
+}
+
+#[test]
+fn text_in_a_control_that_ends_in_no_paragraph_is_edited_and_saved() {
+    let inner = r#"<w:p w14:paraId="1A000002"><w:r><w:t>Inner</w:t></w:r></w:p>"#;
+    let control =
+        |content: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{content}</w:sdtContent></w:sdt>");
+    let table = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>"
+    );
+    let page_break = r#"<w:p><w:r><w:t>Before</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    for end in [&table, &control(inner), page_break] {
+        let source = package(&format!(
+            "{}{AFTER_TABLE}",
+            control(&format!("{PRIMARY}{end}"))
+        ));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let edit = |step: Value| {
+            let request = json!({ "expectVersion": version.as_str(), "steps": [step] });
+            EditRequest::from_json(&request.to_string())
+                .unwrap()
+                .unwrap()
+        };
+
+        let paragraph = document.apply_edits(&edit(json!({
+            "op": "insertParagraphs", "at": "end", "paragraphs": [{ "text": "Bravo" }],
+            "target": { "story": "body:sdt0", "paraId": "1A000001" },
+        })));
+        assert!(!matches!(paragraph, Ok(Ok(_))), "{end}: {paragraph:?}");
+        assert_eq!(document.version(), version);
+
+        let text = document.apply_edits(&edit(json!({
+            "op": "insertText", "at": "end", "text": " appended",
+            "target": { "kind": "paragraph", "story": "body:sdt0", "paraId": "1A000001" },
+        })));
+        assert!(matches!(text, Ok(Ok(_))), "{end}: {text:?}");
+        let saved = document.save().unwrap();
+        let reopened = Document::open(&saved).unwrap();
+        assert_eq!(section_blocks(&document), section_blocks(&reopened));
+        let expected = document_xml(&source).replacen("Alpha", "Alpha appended", 1);
+        assert_eq!(document_xml(&saved), expected);
+    }
 }
 
 #[test]
@@ -796,7 +886,7 @@ fn r2_locked_block_control_refuses_retained_text_edits() {
         let saved = document.save().unwrap();
         let result = document.replace_paragraph_text("1A000041", "Updated");
         assert!(
-            matches!(result, Err(Error::SessionSave(_))),
+            matches!(result, Err(Error::Operation(OpError::LockedSdt))),
             "{lock}: {result:?}"
         );
         assert_eq!(document.version(), version);

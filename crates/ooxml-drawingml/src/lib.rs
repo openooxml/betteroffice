@@ -1,5 +1,7 @@
 //! Shared DrawingML models and resolution.
 
+#[doc(hidden)]
+pub mod camera;
 #[cfg(feature = "chart")]
 pub mod chart;
 mod color;
@@ -17,6 +19,9 @@ pub mod symbol_font;
 mod table_grid;
 mod table_style;
 mod theme;
+#[cfg(feature = "tape")]
+#[doc(hidden)]
+pub mod transcode;
 
 pub use color::*;
 pub use emit::*;

@@ -7,7 +7,7 @@ import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { saveYrsDocx, type YrsSession } from './index';
 import {
-  buildFixtureDocx, createEditSession, edit, preloadProjectionWasm, random, seedParityFixtures,
+  buildFixtureDocx, createEditSession, edit, preloadEditGlue, random, seedParityFixtures,
 } from './projectionParity.support';
 import { wrapSession } from './yrsSessionFacade';
 
@@ -135,9 +135,9 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'rtl-cjk': [
+    'body paragraph # holding unprojected Fields/pageBreak',
     'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
+    'body paragraph # holding unprojected Fields/pageBreak',
     'a whole write of word/document.xml',
     'a whole write of word/document.xml',
   ],
@@ -281,7 +281,7 @@ function open(bytes: Uint8Array): { raw: Raw; session: YrsSession } {
 
 beforeAll(async () => {
   const wasm = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
-  await preloadProjectionWasm();
+  await preloadEditGlue();
   await preloadEditWasm(wasm('../wasm/generated/edit/docx_edit_bg.wasm'));
   await preloadOpcWasm(wasm('../wasm/generated/opc/ooxml_opc_bg.wasm'));
 }, 30_000);

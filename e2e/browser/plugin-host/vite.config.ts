@@ -67,6 +67,25 @@ export default defineConfig({
           if (!wrapping.test(source)) this.error('Update the main-thread workbook capture for loader.ts');
           return source.replace(wrapping, '$1 globalThis.__xlsxMainEngineProbe?.capture();');
         }
+        if (file.endsWith('/DocxEditor/peerless/PeerlessDocxEditor.tsx')) {
+          const tracked = 'const trackedChanges = controller.trackedChanges();';
+          if (!source.includes(tracked)) this.error('Update the peerless sidebar probe');
+          return source.replace(tracked, `${tracked}
+            useEffect(() => {
+              if (!globalThis.__proposalSidebar || !commentReview?.value || !trackedChanges ||
+                  trackedChanges !== controller.trackedChanges()) return;
+              if (workerRevisionRequest(commentReview) && revisionRead?.version !== commentReview.version) return;
+              globalThis.__proposalSidebar(trackedChanges.ids.size, trackedChanges.entries.length);
+            }, [commentReview, revisionRead, trackedChanges]);`);
+        }
+        if (file.endsWith('/docx-react/src/components/DocxEditor.tsx')) {
+          const open = 'workerRevisionsRef.current = () => setShowCommentsSidebar(true);';
+          if (!source.includes(open)) this.error('Update the legacy sidebar probe');
+          return source.replace(open, `${open}
+            useEffect(() => {
+              globalThis.__proposalSidebar?.(trackedChanges.length, trackedChanges.length);
+            }, [trackedChanges]);`);
+        }
         if (file.endsWith('/DocxEditor/hooks/useYrsCoreSession.ts')) {
           const creation = /const (\w+) = await yrs\.createYrsSession\([^;]+\);/g;
           if (!creation.test(source)) {

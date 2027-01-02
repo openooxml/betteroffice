@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import {
-  chartResizeEdges,
-  chartResizeRect,
-  chartResizeSpace,
-  type ChartResizeViewport,
-} from './chartResize';
+import { chartResizeEdges, chartResizeRect, chartResizeSpace, type ChartResizeViewport, keepRatio } from './chartResize';
 
 const viewport: ChartResizeViewport = { x: 200, y: 120, frozenRows: 1, frozenCols: 1 };
 
@@ -49,6 +44,20 @@ describe('chart resize geometry', () => {
     // untouched edge staying at 0.5.
     expect(chartResizeRect({ x: 0, y: 0, w: 0.5, h: 0.5 }, 'nw', 10, 10, space))
       .toEqual({ x: 0, y: 0, w: 1, h: 1 });
+  });
+
+  it('keeps the ratio of a picture at the edges of the sheet', () => {
+    const space = { originX: 0, originY: 0, width: 1000, height: 800 };
+    const first = { x: 0, y: 0, w: 120, h: 60 };
+    for (const [handle, dx, dy] of [['ne', 60, 0], ['nw', -60, -60], ['sw', -60, 30]] as const) {
+      expect(keepRatio(handle, first, dx, dy, space).map(Math.abs)).toEqual([0, 0]);
+    }
+    expect(keepRatio('se', first, 60, 0, space)).toEqual([60, 30]);
+    expect(keepRatio('ne', { ...first, y: 15 }, 60, 0, space)).toEqual([30, -15]);
+    expect(keepRatio('se', { ...first, x: 820, y: 700 }, 100, 0, space)).toEqual([60, 30]);
+    expect(keepRatio('se', { ...first, x: 100, y: 780 - 60 }, 100, 0, space)).toEqual([40, 20]);
+    const scrolled = { ...space, originX: 200, originY: 120 };
+    expect(keepRatio('nw', first, -60, 0, scrolled)).toEqual([-60, -30]);
   });
 
   it('treats a chart pinned in a frozen pane as already in sheet space', () => {

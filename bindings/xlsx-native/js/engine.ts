@@ -13,10 +13,12 @@ type Engine = Pick<
   | 'XlsxSnapshotBuilder'
   | 'allocationFailure'
   | 'decodeFontFace'
+  | 'delocalizeFormula'
   | 'displayListCellLimit'
   | 'exportXlsxMarkdownJson'
   | 'exportXlsxStructuredJson'
   | 'install_panic_hook'
+  | 'localizeFormula'
   | 'renderXlsxMarkdownJson'
 >;
 
@@ -50,10 +52,12 @@ export const XlsxSnapshotBuilder = binding.XlsxSnapshotBuilder;
 export type XlsxSnapshotBuilder = Wasm.XlsxSnapshotBuilder;
 export const allocationFailure = binding.allocationFailure;
 export const decodeFontFace = binding.decodeFontFace;
+export const delocalizeFormula = binding.delocalizeFormula;
 export const displayListCellLimit = binding.displayListCellLimit;
 export const exportXlsxMarkdownJson = binding.exportXlsxMarkdownJson;
 export const exportXlsxStructuredJson = binding.exportXlsxStructuredJson;
 export const install_panic_hook = binding.install_panic_hook;
+export const localizeFormula = binding.localizeFormula;
 export const renderXlsxMarkdownJson = binding.renderXlsxMarkdownJson;
 
 export const engineKind: 'wasm' | 'native' = 'native';

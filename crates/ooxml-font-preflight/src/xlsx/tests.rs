@@ -54,7 +54,8 @@ fn alternate(choice: &str, fallback: &str) -> String {
 }
 
 #[test]
-fn package_main_relationship_is_ignored() {
+fn the_linked_workbook_is_read_whatever_its_name() {
+    let types = r#"<Types><Override PartName="/xl/other.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#;
     let package_rels = format!(
         r#"<Relationships><Relationship Id="main" Type="{R}/officeDocument" Target="xl/other.xml"/></Relationships>"#
     );
@@ -62,37 +63,27 @@ fn package_main_relationship_is_ignored() {
         r#"<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="Real" sheetId="1" r:id="real"/></sheets></workbook>"#
     );
     let main_rels = format!(
-        r#"<Relationships><Relationship Id="real" Type="{R}/worksheet" Target="worksheets/real.xml"/></Relationships>"#
-    );
-    let bytes = zip(
-        &[
-            ("_rels/.rels", package_rels.as_bytes()),
-            ("xl/other.xml", workbook.as_bytes()),
-            ("xl/_rels/other.xml.rels", main_rels.as_bytes()),
-        ],
-        false,
-    );
-    assert_eq!(
-        xlsx_font_preflight(&bytes).unwrap_err(),
-        PreflightError::MissingPart
+        r#"<Relationships><Relationship Id="real" Type="{R}/worksheet" Target="worksheets/real.xml"/><Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/></Relationships>"#
     );
     let sheet = worksheet(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#, "");
     let real = worksheet(r#"<row r="1"><c r="A1" s="1"><v>1</v></c></row>"#, "");
-    let bytes = fixture(
-        &sheet,
-        STYLES,
-        None,
-        &[
-            ("_rels/.rels", &package_rels),
-            ("xl/other.xml", &workbook),
-            ("xl/_rels/other.xml.rels", &main_rels),
-            ("xl/worksheets/real.xml", &real),
-        ],
-        false,
-    );
-    let result = xlsx_font_preflight(&bytes).unwrap();
-    assert!(result.complete);
-    assert_eq!(keys(&result), [("Base", false, false)]);
+    let linked = [
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", package_rels.as_str()),
+        ("xl/other.xml", workbook.as_str()),
+        ("xl/_rels/other.xml.rels", main_rels.as_str()),
+        ("xl/worksheets/real.xml", real.as_str()),
+    ];
+    let mut alone: Vec<_> = (linked.iter())
+        .map(|(name, xml)| (*name, xml.as_bytes()))
+        .collect();
+    alone.push(("xl/styles.xml", STYLES.as_bytes()));
+    let beside_the_usual_name = fixture(&sheet, STYLES, None, &linked, false);
+    for bytes in [zip(&alone, false), beside_the_usual_name] {
+        let result = xlsx_font_preflight(&bytes).unwrap();
+        assert!(result.complete);
+        assert_eq!(keys(&result), [("Styled", true, true)]);
+    }
 }
 
 #[test]
@@ -268,6 +259,31 @@ fn opening_viewport_excludes_far_cells_and_hidden_tracks() {
     assert!(result.complete);
     assert_eq!(keys(&result), [("Base", false, false)]);
     assert_eq!((OPENING_VIEWPORT_ROWS, OPENING_VIEWPORT_COLUMNS), (50, 20));
+}
+
+#[test]
+fn a_hidden_row_without_a_number_follows_the_previous_row() {
+    let sheet = worksheet(
+        r#"<row><c r="A1"><v>1</v></c></row><row hidden="1"><c r="A2" s="2"><v>2</v></c></row><row r="5"/><row ht="0"><c r="A6" s="2"><v>3</v></c></row>"#,
+        "",
+    );
+    let result = xlsx_font_preflight(&fixture(&sheet, STYLES, None, &[], false)).unwrap();
+    assert!(result.complete);
+    assert_eq!(keys(&result), [("Base", false, false)]);
+}
+
+#[test]
+fn cells_without_a_reference_follow_the_previous_cell() {
+    let sheet = worksheet(
+        r#"<row><c r="S1"><v>1</v></c><c><v>2</v></c><c s="9999"><v>3</v></c></row><row><c s="2"><v>4</v></c></row>"#,
+        "",
+    );
+    let result = xlsx_font_preflight(&fixture(&sheet, STYLES, None, &[], false)).unwrap();
+    assert!(result.complete);
+    assert_eq!(
+        keys(&result),
+        [("Base", false, false), ("Unused", false, false)]
+    );
 }
 
 #[test]

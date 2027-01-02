@@ -605,10 +605,13 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
   }
   requireOutput(comments.length === 1 && comments[0].type === `${OFFICE_RELS}comments` && comments[0].mode !== 'External' && partName('word/', comments[0].target) === COMMENTS,
     'Saving comments would leave the comments part without a unique internal relationship.');
-  for (const original of source.relationships) {
-    requireOutput(rels.some(rel => rel.id === original.id && rel.type === original.type && rel.target === original.target && rel.mode === original.mode),
-      'Saving comments would change an existing document relationship.');
-  }
+  const holds = (held: readonly Relationship[], original: Relationship) =>
+    held.some(rel => rel.id === original.id && rel.type === original.type && rel.target === original.target && rel.mode === original.mode);
+  const before = baseline ? await readZip(baseline) : source.zip;
+  // That of a header or footer somebody removed is gone without the comment edits too.
+  const relationshipsBefore = relationships(before, DOCUMENT_RELS);
+  requireOutput(source.relationships.every(original => holds(rels, original) || /\/(?:header|footer)$/.test(original.type) && !holds(relationshipsBefore, original)),
+    'Saving comments would change an existing document relationship.');
   const types = readXml(zip, '[Content_Types].xml', TYPES, 'Types');
   for (const [name, contentType] of COMMENT_TYPES) {
     if (name !== COMMENTS && !zip.parts.get(name)) continue;
@@ -681,11 +684,10 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
   }
   verifyCommentCompanions(source.zip, zip, elements, fresh, resolvedParagraphIds, removed.map(comment => comment.element));
   if (previous) {
-    verifyCommentRemoval(baseline ? await readZip(baseline) : source.zip, zip, seeded, previous, deleted, identities);
+    verifyCommentRemoval(before, zip, seeded, previous, deleted, identities);
     return;
   }
   const mutable = new Set(['word/document.xml', '[Content_Types].xml', DOCUMENT_RELS, 'docProps/core.xml', ...COMMENT_TYPES.keys()]);
-  const before = baseline ? await readZip(baseline) : source.zip;
   for (const [name, file] of before.parts) {
     if (mutable.has(name)) continue;
     const original = file.bytes();

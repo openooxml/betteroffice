@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import re
 from contextlib import closing
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 
 from betteroffice_docx import Document, ExportError, PdfWarning, RenderError
-from conftest import PARTS, R, W, _package
+from conftest import PARTS, R, ROOT, W, _package
 
 
 @pytest.fixture
@@ -47,6 +48,7 @@ PDF_WARNING_KINDS = {
     "vertical_text_unsupported",
     "op_unsupported",
     "text_unmapped",
+    "alt_text_missing",
     "other",
 }
 
@@ -116,6 +118,16 @@ def _open(data: bytes, font_bytes: bytes) -> Document:
 def _page_count(pdfium: Any, data: bytes) -> int:
     with closing(pdfium.PdfDocument(data)) as pdf:
         return len(pdf)
+
+
+def test_final_empty_paragraph_in_layout_and_pdf(font_bytes: bytes, pdfium: Any) -> None:
+    fixture = json.loads((ROOT / "crates/docx-edit/tests/fixtures/page-end.json").read_text())
+    for case in fixture["cases"]:
+        parts = {**fixture["parts"], "word/footnotes.xml": case["footnotes"]}
+        document = _open(_package(parts), font_bytes)
+        document.register_font("Calibri", font_bytes)
+        assert document.layout(fixture["input"]).pages == case["pages"]
+        assert _page_count(pdfium, document.export_pdf().bytes) == case["pages"]
 
 
 def test_export_pdf_known_answer(
@@ -195,6 +207,17 @@ def test_export_pdf_destination_missing_warning(font_bytes: bytes) -> None:
     assert "destination_missing" in repr(missing[0])
 
 
+def test_export_pdf_tags_unless_told_not_to(font_bytes: bytes, pdfium: Any) -> None:
+    document = _open(_known_document(), font_bytes)
+    tagged = document.export_pdf().bytes
+    assert b"/ObjStm" in tagged
+    assert document.export_pdf(tagged=True).bytes == tagged
+    plain = document.export_pdf(tagged=False).bytes
+    assert b"/ObjStm" not in plain
+    assert b"/StructTreeRoot" not in plain
+    assert _page_count(pdfium, plain) == _page_count(pdfium, tagged)
+
+
 def test_export_pdf_write_and_len(font_bytes: bytes, tmp_path: Path) -> None:
     document = _open(_known_document(), font_bytes)
     exported = document.export_pdf()
@@ -216,7 +239,7 @@ def test_pdf_warning_kinds_match_stub() -> None:
     literal = re.search(r"Literal\[(.*?)\]", warning_stub, re.DOTALL)
     assert literal is not None
     assert set(re.findall(r'"([^"]+)"', literal.group(1))) == PDF_WARNING_KINDS
-    assert len(re.findall(r'"([^"]+)"', literal.group(1))) == 14
+    assert len(re.findall(r'"([^"]+)"', literal.group(1))) == 15
 
 
 def test_pdf_warning_kind_rust_names_match_stub() -> None:

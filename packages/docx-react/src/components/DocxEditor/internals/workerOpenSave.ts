@@ -1,11 +1,12 @@
 import type { Comment } from '@betteroffice/docx/types/content';
 import type { DocxDocumentRead, YrsSession } from '@betteroffice/docx/yrs';
+import type { DocxEditorSaveInfo } from '../../DocxEditor';
 
 export interface WorkerOpenSave {
   available(): boolean;
   sourceReplaced?(): boolean;
   documentProjection?(comments: Comment[]): Omit<Extract<DocxDocumentRead, { kind: 'document' }>, 'kind'>;
-  save(comments: Comment[], peer?: YrsSession): Promise<ArrayBuffer>;
+  save(comments: Comment[], peer?: YrsSession, onSaveReport?: (info?: DocxEditorSaveInfo) => void): Promise<ArrayBuffer>;
 }
 
 const savers = new WeakMap<YrsSession, WorkerOpenSave>();

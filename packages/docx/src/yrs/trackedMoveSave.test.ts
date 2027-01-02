@@ -16,7 +16,7 @@ const MOVED = 'The indemnity clause relocated by tracked move.';
 
 const MOVE_FROM_START = `<w:moveFromRangeStart w:id="61" ${STAMP} w:name="move1"/>`;
 const MOVE_FROM_END = '<w:moveFromRangeEnd w:id="61"/>';
-const moveFrom = (id: number, text: string) => `<w:moveFrom w:id="${id}" ${STAMP}><w:r><w:delText>${text}</w:delText></w:r></w:moveFrom>`;
+const moveFrom = (id: number, text: string, tag = 't') => `<w:moveFrom w:id="${id}" ${STAMP}><w:r><w:${tag}>${text}</w:${tag}></w:r></w:moveFrom>`;
 const MOVE_FROM = `<w:p>${MOVE_FROM_START}${moveFrom(62, MOVED)}${MOVE_FROM_END}</w:p>`;
 const BETWEEN = '<w:p><w:r><w:t>Paragraph between the move ends.</w:t></w:r></w:p>';
 const MOVE_TO = `<w:p><w:moveToRangeStart w:id="63" ${STAMP} w:name="move1"/><w:moveTo w:id="64" ${STAMP}><w:r><w:t>${MOVED}</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="63"/></w:p>`;
@@ -72,8 +72,9 @@ function expectMove(bytes: Uint8Array, edited: string): void {
 
 const REWRITES: Array<[string, string]> = [
   ['when the paragraphs around it are spliced from source', ''],
-  ['when the body is rewritten for an XML comment', '<!-- note -->'],
-  ['when the body is rewritten for unpreserved leading space', '<w:p><w:r><w:t> Unpreserved.</w:t></w:r></w:p>'],
+  ['when the body is rewritten for an XML comment', '<!-- no--te -->'],
+  ['when the body is rewritten for a bare ampersand', '<w:p><w:r><w:t>Terms & fees.</w:t></w:r></w:p>'],
+  ['beside a paragraph with unpreserved leading space', '<w:p><w:r><w:t> Unpreserved.</w:t></w:r></w:p>'],
 ];
 
 describe('a tracked move', () => {
@@ -94,7 +95,7 @@ describe('a tracked move', () => {
     const firstEdit = 'The annual fee covers support and hosting.';
     const secondEdit = 'The annual fee covers support, hosting and backups.';
     const session = await newSession();
-    session.openDocx(docx(`${EDITED}<!-- note -->${MOVE_FROM}${BETWEEN}${MOVE_TO}`), true);
+    session.openDocx(docx(`${EDITED}<!-- no--te -->${MOVE_FROM}${BETWEEN}${MOVE_TO}`), true);
     const saved = await replacedAndSaved(session, 'The annual fee covers support.', firstEdit);
     expectMove(saved, firstEdit);
 
@@ -107,6 +108,23 @@ describe('a tracked move', () => {
     expect(projected.resolveRawMarks()).toEqual(rangeMarks);
     expectMove(await replacedAndSaved(reopened, firstEdit, secondEdit), secondEdit);
   });
+
+  for (const tag of ['t', 'delText']) {
+    it(`writes moved text as w:t after an edit in its paragraph when the source has w:${tag}`, async () => {
+      const deleted = `<w:del w:id="66" ${STAMP}><w:r><w:delText>Deleted.</w:delText></w:r></w:del>`;
+      const source = `<w:p><w:r><w:t>Start</w:t></w:r>${MOVE_FROM_START}${moveFrom(62, MOVED, tag)}${MOVE_FROM_END}${deleted}</w:p>`;
+      const session = await newSession();
+      session.openDocx(docx(`${source}${MOVE_TO}`), true);
+      const { paraId } = session.paragraphs('body')[0]!;
+      session.insertText({ story: 'body', paraId, offset: 2 }, 'X');
+      const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+      const xml = documentPart(saved.bytes);
+      expect(xml).toContain('<w:t>StXart</w:t>');
+      expect(xml).toContain(`${MOVE_FROM_START}${moveFrom(62, MOVED)}${MOVE_FROM_END}`);
+      expect(xml).toContain(deleted);
+      expect(xml).toContain(MOVE_TO);
+    });
+  }
 
   for (const seeder of ['Rust', 'TypeScript']) {
     it(`keeps an empty move range in order after typing at its offset (${seeder} seeder)`, async () => {
@@ -196,6 +214,6 @@ describe('a tracked move', () => {
     const xml = documentPart((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
     expect(xml).not.toMatch(/<w:moveFromRange(?:Start|End)\b/);
     const contentXml = xml.match(/<w:sdtContent\b[^>]*>([\s\S]*?)<\/w:sdtContent>/)?.[1];
-    expect(contentXml).toMatch(/<w:moveFrom\b[^>]*>[\s\S]*?<w:delText\b[^>]*>B<\/w:delText>[\s\S]*?<\/w:moveFrom>/);
+    expect(contentXml).toMatch(/<w:moveFrom\b[^>]*>[\s\S]*?<w:t\b[^>]*>B<\/w:t>[\s\S]*?<\/w:moveFrom>/);
   });
 });

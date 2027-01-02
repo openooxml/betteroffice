@@ -38,9 +38,9 @@ use crate::identity::{
 use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bounds};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
-    Chunk, ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, adopt_pilcrow,
-    block_embed_at, capture_pilcrow, paragraph_content_before, position_chunks,
-    revision_id_in_range, snapshot_range, snapshot_ranges,
+    Chunk, ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
+    adopt_pilcrow, block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before,
+    position_chunks, revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
     DEL, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, ParagraphId,
@@ -106,7 +106,7 @@ const INHERITED_PARA_ATTRS: [&str; 11] = [
 ];
 
 const BORDERS: &str = "borders";
-const TABS: &str = "tabs";
+pub(super) const TABS: &str = "tabs";
 const INDENT_LEFT: &str = "indentLeft";
 const DEFAULT_TEXT_FORMATTING: &str = "defaultTextFormatting";
 
@@ -128,7 +128,8 @@ pub enum ParaSelector {
     One(ParagraphId),
     /// Resolved in the order given; an unknown id in the list is an error.
     Many(Vec<ParagraphId>),
-    /// Every paragraph whose content or mark intersects the range.
+    /// Every paragraph whose content or mark intersects the range, those in the table cells and
+    /// content controls that it covers too.
     Range(StoryRange),
 }
 
@@ -205,43 +206,48 @@ fn all_targets<T: ReadTxn>(txn: &T) -> Vec<TargetPara> {
     let Some(stories) = txn.get_map(crate::STORIES) else {
         return Vec::new();
     };
-    let mut story_ids: Vec<String> = crate::live_stories(&stories, txn)
-        .map(|(id, _)| id.to_owned())
+    let mut story_ids: Vec<&str> = crate::live_stories(&stories, txn)
+        .map(|(id, _)| id)
         .collect();
-    story_ids.sort();
-    let mut result = Vec::new();
-    for story_id in story_ids {
-        let Some(Out::YText(story)) = stories.get(txn, &story_id) else {
-            continue;
-        };
-        let pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
-        for bounds in para_bounds(&story, txn) {
-            if let Some(map) = pilcrow_maps.get(&bounds.pilcrow) {
-                result.push(TargetPara {
-                    story_id: story_id.clone(),
-                    story: story.clone(),
-                    bounds,
-                    map: map.clone(),
-                });
-            }
-        }
-    }
-    result
+    story_ids.sort_unstable();
+    story_ids
+        .into_iter()
+        .flat_map(|story_id| story_targets(txn, story_id))
+        .collect()
+}
+
+/// The paragraphs of the live story `story_id`, in order.
+fn story_targets<T: ReadTxn>(txn: &T, story_id: &str) -> Vec<TargetPara> {
+    let Some(story) = crate::story_text(txn, story_id) else {
+        return Vec::new();
+    };
+    let mut pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
+    para_bounds(&story, txn)
+        .into_iter()
+        .filter_map(|bounds| {
+            let map = pilcrow_maps.remove(&bounds.pilcrow)?;
+            Some(TargetPara {
+                story_id: story_id.to_owned(),
+                story: story.clone(),
+                bounds,
+                map,
+            })
+        })
+        .collect()
 }
 
 /// Resolves a selector to pilcrow targets, validating BEFORE any mutation.
 fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Vec<TargetPara>> {
-    let all = all_targets(txn);
     match selector {
         ParaSelector::One(id) => {
-            let target = all
+            let target = all_targets(txn)
                 .into_iter()
                 .find(|target| target.bounds.para_id == *id)
                 .ok_or_else(|| crate::empty_cells::unknown_paragraph(txn, id))?;
             Ok(vec![target])
         }
         ParaSelector::Many(ids) => {
-            let mut by_id: HashMap<String, TargetPara> = all
+            let mut by_id: HashMap<String, TargetPara> = all_targets(txn)
                 .into_iter()
                 .map(|target| (target.bounds.para_id.clone(), target))
                 .collect();
@@ -260,14 +266,10 @@ fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Ve
                     end: range.end,
                 });
             }
-            let targets: Vec<TargetPara> = all
-                .into_iter()
-                .filter(|target| {
-                    target.story_id == range.story
-                        && target.bounds.start <= range.end
-                        && target.bounds.pilcrow >= range.start
-                })
-                .collect();
+            let mut targets = story_targets(txn, &range.story);
+            targets.retain(|target| {
+                target.bounds.start <= range.end && target.bounds.pilcrow >= range.start
+            });
             if targets.is_empty() {
                 return Err(match story_ref(txn, &range.story) {
                     Err(error @ crate::EditError::CellHasNoStory(_)) => error.into(),
@@ -382,6 +384,45 @@ fn caret_run_formatting<T: ReadTxn>(
 }
 
 impl EditingDoc {
+    /// The paragraphs of `selector` for a change: those that no content control locks, and a
+    /// refusal when it locks them all.
+    fn paragraphs_to_change<T: ReadTxn>(
+        &self,
+        txn: &T,
+        selector: &ParaSelector,
+    ) -> OpResult<Vec<TargetPara>> {
+        let mut targets = resolve_selector(txn, selector)?;
+        if let ParaSelector::Range(range) = selector {
+            let locked = self.contents_locked_in(txn, &range.story);
+            if locked {
+                targets.clear();
+            }
+            for (story, locked) in crate::format::stories_in(txn, range, locked) {
+                if !locked {
+                    targets.extend(story_targets(txn, &story));
+                }
+            }
+            return if targets.is_empty() {
+                Err(OpError::LockedSdt)
+            } else {
+                Ok(targets)
+            };
+        }
+        let stories: BTreeSet<&str> = targets.iter().map(|target| &*target.story_id).collect();
+        let locked: BTreeSet<String> = stories
+            .into_iter()
+            .filter(|story| self.refuse_locked(txn, story).is_err())
+            .map(str::to_owned)
+            .collect();
+        if !locked.is_empty() {
+            targets.retain(|target| !locked.contains(&*target.story_id));
+            if targets.is_empty() {
+                return Err(OpError::LockedSdt);
+            }
+        }
+        Ok(targets)
+    }
+
     /// Splits a paragraph by inserting exactly ONE pilcrow at `at`.
     ///
     /// The new pilcrow terminates the FIRST half, carrying the source
@@ -410,6 +451,7 @@ impl EditingDoc {
         at: Position,
         next_style: Option<&ResolvedStyleProjection>,
     ) -> OpResult<SplitReceipt> {
+        self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
         self.split_paragraph_in_transaction(ctx, &mut txn, at, next_style, None)
     }
@@ -450,12 +492,14 @@ impl EditingDoc {
         let (first_para_id, mut props) = capture_pilcrow(&orig_map, txn);
         self.mark_provenance_key(txn, &first_para_id);
         self.mark_provenance_key(txn, &second_para_id);
-        // A mark kept before a pending block carries that block's revision; the new mark does not.
+        // A mark kept before a pending block carries that block's revision; the new mark does not,
+        // and a suggested one carries no change but its own. What it does not take, the mark keeps.
         let block_revisions = snapshot_range(&story, txn, orig_index + 1, orig_index + 2)
             .first()
             .and_then(|chunk| chunk.block_revisions(txn))
             .unwrap_or_default();
         props.retain(|(key, value)| match key.as_str() {
+            PPR_INS | PPR_DEL if ctx.is_suggesting() => false,
             PPR_INS => block_revisions[0].as_ref() != Some(value),
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,
@@ -466,12 +510,15 @@ impl EditingDoc {
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let carry = Carry::capture(&story, txn, at.index, at.index, None);
+        let ends =
+            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
         let new_pilcrow = story.insert_embed_with_attributes(
             txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(ins, None),
         );
+        ends.write(txn, &story, at.index + 1);
         new_pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
         new_pilcrow.insert(txn, PARA_ID, first_para_id.as_str());
         for (key, value) in &props {
@@ -569,15 +616,13 @@ impl EditingDoc {
             }
         };
         let boundary = &targets[boundary_index];
+        self.refuse_locked(&txn, &boundary.story_id)?;
         let survivor = &targets[boundary_index + 1];
         let story = boundary.story.clone();
         let pilcrow_index = boundary.bounds.pilcrow;
         let needs_boundary = block_embed_at(&story, &txn, pilcrow_index + 1)
             && paragraph_content_before(&story, &txn, pilcrow_index)
-            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
-                .first()
-                .and_then(|chunk| chunk.block_revisions(&txn))
-                .is_none_or(|revisions| revisions.iter().all(Option::is_none));
+            && needs_mark_before(&story, &txn, pilcrow_index + 1);
         let own_insert = ctx
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
@@ -593,6 +638,27 @@ impl EditingDoc {
                 .unwrap_or_else(|| self.next_id(&txn))
         });
 
+        // Ahead of a break that is itself suggested, the author's own split stays a suggestion.
+        let waits = needs_boundary
+            && own_insert.is_some()
+            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
+                .first()
+                .and_then(|chunk| chunk.block_revisions(&txn))
+                .is_some_and(|revisions| revisions.iter().any(Option::is_some));
+        if waits {
+            let caret = crate::op::loc_range_in_txn(
+                &boundary.story_id,
+                &story,
+                &txn,
+                pilcrow_index,
+                pilcrow_index,
+            )?;
+            return Ok(Receipt {
+                new_para_ids: Vec::new(),
+                revision_ids: Vec::new(),
+                range: Some(caret),
+            });
+        }
         if revision_id.is_some() || own_insert.is_some() || !needs_boundary {
             self.mark_provenance_key(&txn, &boundary.bounds.para_id);
         }
@@ -632,9 +698,16 @@ impl EditingDoc {
                 }
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
-                donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                let mark_revisions = [PPR_INS, PPR_DEL];
+                donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
-                adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+                adopt_pilcrow(
+                    &mut txn,
+                    &survivor.map,
+                    &donor_id,
+                    &donor_props,
+                    &mark_revisions,
+                );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
                 }
@@ -651,7 +724,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }
@@ -740,7 +813,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         let mut snapshots = HashMap::new();
         if restyle.is_some() || ctx.is_suggesting() {
             let mut ranges: HashMap<&str, (&TextRef, Vec<(u32, u32)>)> = HashMap::new();
@@ -771,6 +844,8 @@ impl EditingDoc {
         });
         let mut changed = false;
         let mut inherited = RestyleInheritanceCache::new();
+        let source = self.source_metadata();
+        let mut story_styles = HashMap::new();
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             if !ctx.is_suggesting()
@@ -789,7 +864,7 @@ impl EditingDoc {
                 && !delta.other.contains_key("pStyle")
                 && let Some(num_pr) = numbering_off(previous.get("numPr"))
                 && let Some(Any::String(style)) = previous.get("pStyle")
-                && let Some(source) = self.source_metadata()
+                && let Some(source) = source.as_deref()
             {
                 let original = previous.get("_originalFormatting");
                 let styles = source.story_styles(&target.story_id);
@@ -815,7 +890,24 @@ impl EditingDoc {
                     }
                 }
             }
+            // What is set beside the style goes over what that gives.
+            if let Some(chosen) = delta.other.get("pStyle") {
+                let story = target.story_id.as_str();
+                let styles = match source.as_deref() {
+                    Some(source) => {
+                        let styles = story_styles.entry(story);
+                        Some(&**styles.or_insert_with(|| self.styles_in(source, story)))
+                    }
+                    None => restyle.map(|(_, styles)| styles),
+                };
+                if let Some(styles) = styles {
+                    follow_style(&mut txn, &target.map, &previous, chosen.as_ref(), styles);
+                }
+            }
             apply_para_delta(&mut txn, &target.map, delta);
+            if delta.tabs != Patch::Keep {
+                self.clear_style_tab_stops(&mut txn, target, &previous);
+            }
             let current = paragraph_formatting(&target.map, &txn);
             if previous != current {
                 identity::promote(self, &mut txn, &target.map);
@@ -849,19 +941,18 @@ impl EditingDoc {
         stop: &TabStop,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(stop.pos));
             stops.push(stop.to_any());
-            stops.sort_by(|a, b| {
-                existing_pos(a)
-                    .unwrap_or(f64::MAX)
-                    .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
-            });
+            sort_tab_stops(&mut stops);
             target
                 .map
                 .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
     }
@@ -875,8 +966,9 @@ impl EditingDoc {
         pos: f64,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(pos));
             if stops.is_empty() {
@@ -886,8 +978,60 @@ impl EditingDoc {
                     .map
                     .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
             }
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
+    }
+
+    /// Saves each tab stop of the paragraph's style that `previous` had and the paragraph no
+    /// longer has as cleared: without that entry the style brings the stop back.
+    fn clear_style_tab_stops(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        target: &TargetPara,
+        previous: &HashMap<String, Any>,
+    ) {
+        let Some(Out::Any(Any::Map(original))) = target.map.get(txn, "_originalFormatting") else {
+            return;
+        };
+        let mut stops = read_tab_stops(&target.map, txn);
+        let mut gone = tab_stop_positions(previous.get(TABS));
+        if let Some(Any::Map(saved)) = previous.get("_originalFormatting") {
+            gone.extend(tab_stop_positions(saved.get(TABS)));
+        }
+        gone.retain(|pos| !stops.iter().any(|stop| existing_pos(stop) == Some(*pos)));
+        let Some(source) = self.source_metadata().filter(|_| !gone.is_empty()) else {
+            return;
+        };
+        let style = match target.map.get(txn, "pStyle") {
+            Some(Out::Any(Any::String(style))) => Some(style),
+            _ => None,
+        };
+        let styled = source
+            .story_styles(&target.story_id)
+            .paragraph_defaults(style.as_deref(), None)
+            .remove(TABS)
+            .and_then(|tabs| crate::seed::any_from_value(tabs).ok());
+        let mut cleared = tab_stop_positions(styled.as_ref());
+        cleared.retain(|pos| gone.contains(pos));
+        if cleared.is_empty() {
+            return;
+        }
+        stops.extend(cleared.into_iter().map(|pos| {
+            TabStop {
+                pos,
+                alignment: "clear".to_owned(),
+                leader: None,
+            }
+            .to_any()
+        }));
+        sort_tab_stops(&mut stops);
+        let mut original = (*original).clone();
+        original.insert(TABS.to_owned(), Any::Array(Arc::from(stops)));
+        target
+            .map
+            .insert(txn, "_originalFormatting", Any::Map(Arc::new(original)));
     }
 
     /// Increases `indentLeft` by `step` twips, defaulting to
@@ -900,7 +1044,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             target
@@ -923,7 +1067,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             let next = (current - step).max(0.0);
@@ -951,7 +1095,7 @@ impl EditingDoc {
         formatting: Option<&BTreeMap<String, Any>>,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             match formatting {
                 Some(map) if !map.is_empty() => {
@@ -994,7 +1138,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             target
                 .map
@@ -1079,6 +1223,36 @@ fn present(value: Option<&Any>) -> Option<&Any> {
 fn numbering_off(num_pr: Option<&Any>) -> Option<serde_json::Value> {
     let value = serde_json::to_value(num_pr?).ok()?;
     crate::list_definitions::is_numbering_off(&value).then_some(value)
+}
+
+/// Gives the line that ends in `map`, which looked like `previous`, all that the reader of a file
+/// takes from the style `chosen`, in place of what it had from its style before. A save writes what a
+/// line shows other than its style gives. What the line has of its own stays. The indents are not
+/// among it: a list has its own say in them.
+pub(crate) fn follow_style(
+    txn: &mut TransactionMut<'_>,
+    map: &MapRef,
+    previous: &HashMap<String, Any>,
+    chosen: Option<&Any>,
+    styles: &crate::seed::StyleResolver,
+) {
+    let name = |style: Option<&Any>| match style {
+        Some(Any::String(style)) => Some(style.to_string()),
+        _ => None,
+    };
+    let (was, now) = (name(previous.get("pStyle")), name(chosen));
+    let own = match previous.get("_originalFormatting") {
+        Some(Any::Map(own)) => Some(own),
+        _ => None,
+    };
+    let keys = crate::seed::STYLE_FALLBACK_KEYS.into_iter();
+    for key in keys.filter(|key| *key != "indentRight") {
+        let [before, after] = [&was, &now].map(|style| styles.given(style.as_deref(), key));
+        let noted = own.is_some_and(|own| own.contains_key(key));
+        if !noted && previous.get(key) == before.as_ref() && before != after {
+            set_or_remove(txn, map, key, after);
+        }
+    }
 }
 
 fn inherited_indents(
@@ -2128,8 +2302,11 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         if chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let field_formatting = field_run_formatting(chunk, txn);
-        let formats_run = matches!(chunk.kind, ChunkKind::Text(_))
+        let text = chunk.is_run_text(txn);
+        let field_formatting = (direct_numbering || !text)
+            .then(|| field_run_formatting(chunk, txn))
+            .flatten();
+        let formats_run = text
             || field_formatting.is_some()
             || (direct_numbering && is_note_reference(chunk, txn));
         if !formats_run {
@@ -2497,11 +2674,15 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
         );
     }
     apply(txn, map, "bidi", &delta.bidi, |v| Any::Bool(*v));
+    let stops = map.get(txn, TABS);
     apply(txn, map, TABS, &delta.tabs, |stops| {
         Any::Array(Arc::from(
             stops.iter().map(TabStop::to_any).collect::<Vec<_>>(),
         ))
     });
+    if map.get(txn, TABS) != stops {
+        sync_original_formatting(txn, map, &[TABS], &[]);
+    }
     apply(
         txn,
         map,
@@ -2521,6 +2702,23 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
     for (key, value) in &delta.other {
         set_or_remove(txn, map, key, value.clone());
     }
+    let set = delta.other.keys().map(String::as_str);
+    let set: Vec<&str> = set.filter(|key| WRITTEN_PARA_ATTRS.contains(key)).collect();
+    if !set.is_empty() {
+        sync_original_formatting(txn, map, &set, &[]);
+    }
+    // An editor says by `other` whether the first line hangs.
+    if matches!(delta.indent_first_line, Patch::Set(_))
+        || delta.hanging_indent != Patch::Keep
+        || delta.other.contains_key("hangingIndent")
+    {
+        sync_original_formatting(
+            txn,
+            map,
+            &["indentFirstLine", "hangingIndent"],
+            &["indentFirstLineChars", "hangingIndentChars"],
+        );
+    }
     let moved = before
         .is_some_and(|before| !crate::list_definitions::same_list(&before, &list_keys(txn, map)));
     if moved {
@@ -2539,9 +2737,24 @@ fn list_keys(txn: &TransactionMut<'_>, map: &MapRef) -> BTreeMap<String, Any> {
         .collect()
 }
 
+/// The properties without a field of their own in [`ParaAttrDelta`] that a save takes from the direct
+/// formatting of a line alone. The others it compares with how the line looks.
+const WRITTEN_PARA_ATTRS: [&str; 10] = [
+    "keepNext",
+    "keepLines",
+    "contextualSpacing",
+    "outlineLevel",
+    "borders",
+    "shading",
+    "snapToGrid",
+    "suppressLineNumbers",
+    "suppressAutoHyphens",
+    "frame",
+];
+
 /// Mirrors the current values of `keys` into the pilcrow's `_originalFormatting`, the direct
 /// formatting a save writes, and drops `dropped` from it.
-fn sync_original_formatting(
+pub(super) fn sync_original_formatting(
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     keys: &[&str],
@@ -2567,7 +2780,7 @@ fn sync_original_formatting(
     map.insert(txn, "_originalFormatting", Any::Map(Arc::new(original)));
 }
 
-fn paragraph_formatting<T: ReadTxn>(map: &MapRef, txn: &T) -> HashMap<String, Any> {
+pub(crate) fn paragraph_formatting<T: ReadTxn>(map: &MapRef, txn: &T) -> HashMap<String, Any> {
     map.iter(txn)
         .filter_map(|(key, value)| {
             if crate::is_identity_key(key) || matches!(key.as_ref(), PPR_INS | PPR_DEL | PPR_CHANGE)
@@ -2627,6 +2840,21 @@ fn read_tab_stops<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<Any> {
                 Any::Map(Arc::new(values))
             })
             .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn sort_tab_stops(stops: &mut [Any]) {
+    stops.sort_by(|a, b| {
+        existing_pos(a)
+            .unwrap_or(f64::MAX)
+            .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
+    });
+}
+
+fn tab_stop_positions(tabs: Option<&Any>) -> Vec<f64> {
+    match tabs {
+        Some(Any::Array(stops)) => stops.iter().filter_map(existing_pos).collect(),
         _ => Vec::new(),
     }
 }
@@ -3218,5 +3446,67 @@ mod tests {
             assert_eq!(runs[1].0, "follow");
             assert_eq!(runs[1].1.get("italicCs"), None);
         }
+    }
+
+    #[test]
+    fn tab_stop_edits_keep_a_removed_stop_of_the_style_cleared_in_the_save() {
+        let stop = |pos| TabStop {
+            pos,
+            alignment: "left".to_owned(),
+            leader: None,
+        };
+        let bytes = crate::seed::fixture::Package::new(
+            r#"<w:p><w:pPr><w:pStyle w:val="Stops"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#,
+        )
+        .styles(concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="paragraph" w:styleId="Stops"><w:name w:val="Stops"/><w:pPr><w:tabs>"#,
+            r#"<w:tab w:val="left" w:pos="720"/><w:tab w:val="left" w:pos="1440"/>"#,
+            "</w:tabs></w:pPr></w:style></w:styles>",
+        ))
+        .bytes();
+        let doc = EditingDoc::new(74108);
+        seed_from_docx(&doc, &bytes).unwrap();
+        let paragraph = || doc.paragraphs("body").unwrap().remove(0);
+        let selector = ParaSelector::One(paragraph().para_id);
+        let ctx = EditCtx::local("Ann", "2026-01-01T00:00:00Z");
+        let saved = || {
+            let properties = paragraph().properties;
+            assert!(!properties.contains_key(PPR_CHANGE), "{properties:?}");
+            let Some(Any::Map(original)) = properties.get("_originalFormatting") else {
+                panic!("expected the formatting of the file: {properties:?}");
+            };
+            let Some(Any::Array(stops)) = original.get(TABS) else {
+                return Vec::new();
+            };
+            let entry = |stop: &Any| match stop {
+                Any::Map(stop) => (
+                    existing_pos(&Any::Map(stop.clone())),
+                    stop.get("alignment").cloned(),
+                ),
+                _ => panic!("expected a tab stop: {stop:?}"),
+            };
+            stops.iter().map(entry).collect::<Vec<_>>()
+        };
+        let entry = |pos, alignment: &str| (Some(pos), Some(Any::from(alignment)));
+
+        let unchanged = ParaAttrDelta {
+            tabs: Patch::Set(vec![stop(720.0), stop(1440.0)]),
+            ..Default::default()
+        };
+        doc.set_paragraph_attrs(&ctx.clone().suggesting(), &selector, &unchanged)
+            .unwrap();
+        assert_eq!(saved(), []);
+
+        doc.remove_tab_stop(&ctx, &selector, 720.0).unwrap();
+        doc.add_tab_stop(&ctx, &selector, &stop(2160.0)).unwrap();
+        assert_eq!(
+            saved(),
+            [
+                entry(720.0, "clear"),
+                entry(1440.0, "left"),
+                entry(2160.0, "left")
+            ]
+        );
     }
 }

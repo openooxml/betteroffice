@@ -332,6 +332,22 @@ const rows: Row<Pptx>[] = [
   { method: 'font_preflight', call: ({ engine }) => engine.font_preflight(bytes(), 0) },
   { method: 'rendererVersion', call: ({ engine }) => engine.rendererVersion() },
   { method: 'PptxDocument.snapshotJson', call: ({ doc }) => doc.snapshotJson() },
+  {
+    method: 'PptxDocument.snapshotJson',
+    name: 'PptxDocument.snapshotJson after internal change snapshots',
+    call: ({ doc }) => {
+      doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Pixel', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 }));
+      const internal = doc as Doc & { changeSnapshotJson(slideId?: string): string };
+      const selection = internal.changeSnapshotJson(slideId(doc, 1));
+      const first = internal.changeSnapshotJson();
+      const second = internal.changeSnapshotJson();
+      expect(selection).not.toContain(PNG_BASE64);
+      expect(first).toContain(PNG_BASE64);
+      expect(second).not.toContain(PNG_BASE64);
+      expect(doc.snapshotJson()).toContain(PNG_BASE64);
+      return [selection, first, second];
+    },
+  },
   { method: 'PptxDocument.readContentJson', call: ({ doc }) => [doc.readContentJson('{}'), doc.readContentJson(json({ slideIds: [slideId(doc, 1)] }))] },
   { method: 'PptxDocument.findTextJson', call: ({ doc }) => doc.findTextJson(json({ text: 'parity', limit: 10 })) },
   { method: 'PptxDocument.searchTextJson', call: ({ doc }) => [false, true].map((caseSensitive) => doc.searchTextJson(json({ query: 'Parity', caseSensitive, limit: 10 }))) },
@@ -354,6 +370,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { bold: true, color: '#C00000', fontSizePt: 24 } })),
   },
   { method: 'PptxDocument.setParagraphAlignmentJson', mutates: true, call: ({ doc }) => doc.setParagraphAlignmentJson(json({ storyId: story(doc), start: 0, end: 5, alignment: 'ctr' })) },
+  { method: 'PptxDocument.setParagraphBulletJson', mutates: true, call: ({ doc }) => doc.setParagraphBulletJson(json({ storyId: story(doc), start: 0, end: 5, bullet: { type: 'autoNumber', scheme: 'arabicPeriod' } })) },
   { method: 'PptxDocument.insertParagraphBreakJson', mutates: true, call: ({ doc }) => doc.insertParagraphBreakJson(json({ storyId: story(doc), index: 5 })) },
   {
     method: 'PptxDocument.setStoryParagraphsJson',
@@ -386,6 +403,12 @@ const rows: Row<Pptx>[] = [
     method: 'PptxDocument.setSlideLayoutJson',
     mutates: true,
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
+  },
+  { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
+  {
+    method: 'PptxDocument.setSlideTransitionJson',
+    mutates: true,
+    call: ({ doc }) => doc.setSlideTransitionJson(json({ slideIds: [slideId(doc, 0), slideId(doc, 1)], transition: { effect: { type: 'fade' }, durationMs: 700 } })),
   },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
@@ -422,6 +445,33 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
   },
+  {
+    method: 'PptxDocument.addTableJson',
+    mutates: true,
+    call: ({ doc }) => doc.addTableJson(json({
+      slideId: slideId(doc, 1),
+      draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
+    })),
+  },
+  {
+    method: 'PptxDocument.groupShapesJson',
+    mutates: true,
+    call: ({ doc }) => doc.groupShapesJson(json({
+      slideId: ids(doc, 'Body').slideId,
+      shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+    })),
+  },
+  {
+    method: 'PptxDocument.ungroupShapesJson',
+    mutates: true,
+    call: ({ doc }) => {
+      const group = JSON.parse(doc.groupShapesJson(json({
+        slideId: ids(doc, 'Body').slideId,
+        shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+      })));
+      return doc.ungroupShapesJson(json({ slideId: group.slideId, shapeId: group.shapeId }));
+    },
+  },
   { method: 'PptxDocument.removeShapeJson', mutates: true, call: ({ doc }) => doc.removeShapeJson(json(ids(doc, 'Picture'))) },
   { method: 'PptxDocument.bringShapeToFrontJson', mutates: true, call: ({ doc }) => doc.bringShapeToFrontJson(json(ids(doc, 'Title'))) },
   { method: 'PptxDocument.sendShapeToBackJson', mutates: true, call: ({ doc }) => doc.sendShapeToBackJson(json(ids(doc, 'Picture'))) },
@@ -430,6 +480,7 @@ const rows: Row<Pptx>[] = [
   { method: 'PptxDocument.moveShapeJson', mutates: true, call: ({ doc }) => doc.moveShapeJson(json({ ...ids(doc, 'Body'), x: 500000, y: 600000 })) },
   { method: 'PptxDocument.resizeShapeJson', mutates: true, call: ({ doc }) => doc.resizeShapeJson(json({ ...ids(doc, 'Body'), width: 4000000, height: 800000 })) },
   { method: 'PptxDocument.setShapeRectJson', mutates: true, call: ({ doc }) => doc.setShapeRectJson(json({ ...ids(doc, 'Body'), rect: RECT })) },
+  { method: 'PptxDocument.setShapeRotationJson', mutates: true, call: ({ doc }) => doc.setShapeRotationJson(json({ ...ids(doc, 'Body'), degrees: -45 })) },
   { method: 'PptxDocument.setShapeFillJson', mutates: true, call: ({ doc }) => doc.setShapeFillJson(json({ ...ids(doc, 'Body'), color: '#3367D6' })) },
   {
     method: 'PptxDocument.setShapeStrokeJson',
@@ -468,6 +519,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setCommentStatusJson(json({ commentId: seededComment(doc), resolved: true })),
   },
   { method: 'PptxDocument.removeCommentJson', mutates: true, call: ({ doc }) => removeSeededComment(doc) },
+  { method: 'PptxDocument.setSlideSizeJson', mutates: true, call: ({ doc }) => doc.setSlideSizeJson(json({ width: 12_192_000, height: 6_858_000 })) },
   defineRow({
     method: 'PptxDocument.setCommentFlavorJson',
     mutates: true,
@@ -639,11 +691,23 @@ const notYetCovered: string[] = [
   'PptxDocument.rejectProposalJson', 'PptxDocument.resolveCaretAnchorJson', 'PptxDocument.sessionMetadataJson', 'PptxDocument.setCollaborative',
   'PptxDocument.setShapeAdjustJson', 'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
   'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson', 'PptxRenderer.layoutProposalSlideJson',
-  'compileSlideJson', 'decodeFontFace', 'decodeTiffPng',
+  'decodeFontFace', 'decodeTiffPng',
 ];
 
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS';
 const oneEngineOnly: OneEngineOnly[] = [
+  {
+    name: 'PptxDocument.changeSnapshotJson', side: 'native', reason: 'BY_DESIGN',
+    note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
+  },
+  {
+    name: 'PptxRenderer.exportPdf', side: 'native', reason: 'BY_DESIGN',
+    note: 'Only the native renderer includes the PDF painter.',
+  },
+  {
+    name: 'PptxDocument.applyUpdates', side: 'native', reason: 'BY_DESIGN',
+    note: 'The WASM binding uses skip_typescript and is typed locally in recoveryUpdates.ts.',
+  },
   {
     name: 'PptxRenderer.renderPngTarget', side: 'native', reason: 'BY_DESIGN',
     note: 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/pptx/src/wasm/enginePng.ts',
@@ -652,6 +716,7 @@ const oneEngineOnly: OneEngineOnly[] = [
     name: 'PptxRenderer.registerDefaultFonts', side: 'native', reason: 'BY_DESIGN',
     note: `${FONT_PACKS}: registerDefaults (packages/pptx/src/wasm/enginePngFonts.ts:139) feeds requestedFontFacesJson faces to registerFont/registerFallbackFont`,
   },
+  { name: 'compileSlideJson', side: 'native', reason: 'BY_DESIGN', note: 'Lays out one slide given as JSON; the browser packages lay out the slides of a deck.' },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: `${FONT_PACKS} (packages/pptx/src/wasm/enginePngFonts.ts:139)` },
   { name: 'fontPackDiagnosticsJson', side: 'native', reason: 'BY_DESIGN', note: `${FONT_PACKS} (packages/pptx/src/wasm/enginePngFonts.ts:139)` },
   { name: 'engineVersion', side: 'native', reason: 'PARKED', note: 'engine build version; not exported by the wasm build yet' },
@@ -679,7 +744,7 @@ describe('pptx native and wasm parity table', () => {
   });
 
   test('the not yet covered list only shrinks', () => {
-    expect(notYetCovered.length).toBe(25);
+    expect(notYetCovered.length).toBe(24);
   });
 
   for (const row of rows) {

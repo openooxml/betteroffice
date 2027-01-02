@@ -5,8 +5,7 @@
 //! Group, order and priority are worked out from those on every read and never
 //! stored. No operation edits a rule in place, so a key has one writer's value.
 
-use serde::Deserialize;
-use xlsx_model::{ConditionalFormatRule, DifferentialFormat};
+use xlsx_model::{ConditionalFormatRule, DifferentialFormat, old_text_record};
 
 use super::*;
 
@@ -19,18 +18,24 @@ type RuleId = (u64, u64, u64);
 
 /// One added rule in the shared document. `seq` orders rules and means nothing
 /// else, so two replicas may pick the same one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
 struct AddedRule {
     sqref: String,
-    #[serde(rename = "type")]
+    #[cfg_attr(test, serde(rename = "type"))]
     rule_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default, skip_serializing_if = "Option::is_none"))]
     operator: Option<String>,
     formulas: Vec<String>,
     format: DifferentialFormat,
     seq: u64,
 }
+
+old_text_record!(closed AddedRule {
+    sqref "sqref", rule_type "type", operator "operator" omit, formulas "formulas",
+    format "format", seq "seq",
+});
 
 impl AddedRule {
     /// What a peer has to accept, so the author is held to it before writing.
@@ -61,7 +66,7 @@ impl AddedRule {
     }
 
     fn encode(&self) -> Result<String, String> {
-        let json = serde_json::to_string(self)
+        let json = to_checked_text(self)
             .map_err(|error| format!("cannot encode conditional format: {error}"))?;
         if json.len() > MAX_RULE_ENTRY_BYTES {
             return Err("conditional format exceeds its size limit".to_string());
@@ -73,10 +78,10 @@ impl AddedRule {
         if json.len() > MAX_RULE_ENTRY_BYTES {
             return Err(format!("conditional format {key} exceeds its size limit"));
         }
-        let rule: Self = serde_json::from_str(json)
+        let rule: Self = from_text(json)
             .map_err(|error| format!("invalid conditional format {key}: {error}"))?;
         rule.validate()?;
-        if rule.encode()? != json {
+        if to_text(&rule) != json {
             return Err(format!("conditional format {key} is not in stored form"));
         }
         Ok(rule)
@@ -211,7 +216,7 @@ pub(super) fn baseline_conditional_formats<T: ReadTxn>(
     fallback: &[ConditionalFormatting],
 ) -> Result<Vec<ConditionalFormatting>, String> {
     match sheet.get(txn, CONDITIONAL_FORMATS) {
-        Some(Out::Any(Any::String(json))) => serde_json::from_str(&json)
+        Some(Out::Any(Any::String(json))) => from_text(&json)
             .map_err(|error| format!("sheet conditional formats are invalid: {error}")),
         Some(_) => Err("sheet conditional formats are not a string".to_string()),
         None => Ok(fallback.to_vec()),
@@ -348,6 +353,36 @@ mod tests {
             seq,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn an_added_rule_keeps_its_text_and_refuses_another() {
+        let rule = AddedRule {
+            sqref: "A1:B2".to_string(),
+            rule_type: "cellIs".to_string(),
+            operator: Some("equal".to_string()),
+            formulas: vec!["1".to_string()],
+            format: DifferentialFormat {
+                bold: Some(true),
+                ..DifferentialFormat::default()
+            },
+            seq: 7,
+        };
+        let text = r#"{"sqref":"A1:B2","type":"cellIs","operator":"equal","formulas":["1"],"format":{"bold":true},"seq":7}"#;
+        assert_eq!(rule.encode().as_deref(), Ok(text));
+        assert_eq!(serde_json::to_string(&rule).unwrap(), text);
+        assert_eq!(AddedRule::decode("cf:1:2:3", text), Ok(rule));
+        for (from, to, error) in [
+            ("\"seq\":7", "\"seq\":7,\"more\":1", "unknown field `more`"),
+            ("\"seq\":7", "\"seq\":7,\"seq\":7", "duplicate field `seq`"),
+            (",\"seq\":7", "", "missing field `seq`"),
+            ("\"seq\":7", "\"seq\": 7", "is not in stored form"),
+            ("\"seq\":7}", "\"seq\":7}}", "trailing characters"),
+        ] {
+            let damaged = text.replace(from, to);
+            let refusal = AddedRule::decode("cf:1:2:3", &damaged).unwrap_err();
+            assert!(refusal.contains(error), "{damaged}: {refusal}");
+        }
     }
 
     fn overlay(writes: &[(&str, Any)]) -> Result<RuleOverlay, String> {

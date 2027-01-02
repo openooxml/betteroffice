@@ -194,7 +194,7 @@ pub struct FindRequest {
     /// Restricts the search to one rectangle. Takes precedence over `sheet_ids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<RangeTarget>,
-    /// Omit or pass `values` to search the display text of every stored cell; `formulas`
+    /// Omit or pass `values` to search the formatted text of every stored cell; `formulas`
     /// searches the entered text the formula bar shows, `=` and formula source included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_in: Option<ReplaceLookIn>,
@@ -213,7 +213,7 @@ pub struct FindRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FindMatch {
     pub cell: CellTarget,
-    /// The cell's whole display text.
+    /// The cell's whole formatted text.
     pub text: String,
 }
 
@@ -492,7 +492,7 @@ impl Workbook {
         self.is_worksheet(SheetId(index as u32)) && self.sheet_is_visible(index)
     }
 
-    fn sheet_is_visible(&self, index: usize) -> bool {
+    pub(super) fn sheet_is_visible(&self, index: usize) -> bool {
         let facts = self.source_package.as_ref().map(|slot| slot.facts());
         !matches!(
             crate::structured::sheet_visibility(
@@ -507,9 +507,16 @@ impl Workbook {
     }
 
     pub(super) fn visible_sheet_neighbor(&self, index: usize) -> Option<usize> {
+        self.visible_sheet_candidates(index).next()
+    }
+
+    pub(super) fn visible_sheet_candidates(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
         (index + 1..self.model.sheets.len())
             .chain((0..index).rev())
-            .find(|&neighbor| self.sheet_is_visible(neighbor))
+            .filter(|&neighbor| self.sheet_is_visible(neighbor))
     }
 
     /// `at` when a protected sheet's cell style leaves it locked. `None` on an unprotected
@@ -561,6 +568,7 @@ impl Workbook {
                 )
                 .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::CopyRange { .. }
             | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
             | EditOperation::SetFormulas { .. }
@@ -582,9 +590,9 @@ impl Workbook {
             EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
                 self.layout_protection_refusal(target.sheet, "formatRows")
             }
-            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            EditOperation::MergeCells { .. }
+            | EditOperation::UnmergeCells { .. }
+            | EditOperation::AddTable { .. } => self.sheet_write_refusal(target.sheet),
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
@@ -592,9 +600,9 @@ impl Workbook {
             | EditOperation::SetDefinedName { .. }
             | EditOperation::DeleteDefinedName { .. } => None,
             EditOperation::AddConditionalFormat { .. }
-            | EditOperation::RemoveConditionalFormat { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            | EditOperation::RemoveConditionalFormat { .. }
+            | EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => self.sheet_write_refusal(target.sheet),
             _ => unreachable!("structure steps use their own planner"),
         }
     }
@@ -701,8 +709,9 @@ impl Workbook {
     }
 
     /// Refuses inserting or deleting rows or columns of a protected sheet whose protection does
-    /// not allow it, as Excel does. `staged` and `origins` are the workbook as the ops before
-    /// this one in the batch leave it.
+    /// not allow it, and adding, removing, moving or renaming sheets of a workbook whose structure
+    /// is protected, as Excel does. `staged` and `origins` are the workbook as the ops before this
+    /// one in the batch leave it.
     pub(super) fn ensure_structure_allowed(
         &self,
         staged: &xlsx_model::Workbook,
@@ -710,10 +719,35 @@ impl Workbook {
         op: &Op,
     ) -> Result<()> {
         let (sheet, allowed_by, action) = match *op {
+            Op::AddPicture { sheet, .. }
+            | Op::SetPictureAnchor { sheet, .. }
+            | Op::RemovePicture { sheet, .. } => {
+                if let Some(Some(origin)) = origins.get(sheet.0 as usize)
+                    && self
+                        .source_package
+                        .as_ref()
+                        .is_some_and(|slot| slot.facts().source_sheet_is_protected(*origin))
+                {
+                    let name = staged.sheet(sheet).map_or("", |sheet| sheet.name.as_str());
+                    return Err(Error::LockedTarget(format!("sheet {name:?} is protected")));
+                }
+                return Ok(());
+            }
             Op::InsertRows { sheet, .. } => (sheet, "insertRows", "inserting rows"),
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
             Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
+            Op::AddTable { sheet, .. } => (sheet, "", "adding tables"),
+            Op::AddSheet { .. } => return self.ensure_sheets_editable("adding sheets"),
+            Op::RemoveSheet { .. } => return self.ensure_sheets_editable("deleting sheets"),
+            Op::MoveSheet { from, to } if from != to => {
+                return self.ensure_sheets_editable("moving sheets");
+            }
+            Op::RenameSheet { sheet, ref name }
+                if staged.sheet(sheet).is_none_or(|sheet| sheet.name != *name) =>
+            {
+                return self.ensure_sheets_editable("renaming sheets");
+            }
             _ => return Ok(()),
         };
         let (Some(origin), Some(slot)) = (
@@ -733,6 +767,18 @@ impl Workbook {
         Err(Error::LockedTarget(format!(
             "sheet {name:?} is protected against {action}"
         )))
+    }
+
+    fn ensure_sheets_editable(&self, action: &str) -> Result<()> {
+        let Some(slot) = &self.source_package else {
+            return Ok(());
+        };
+        if slot.structure_is_locked()? {
+            return Err(Error::LockedTarget(format!(
+                "the workbook's structure is protected against {action}"
+            )));
+        }
+        Ok(())
     }
 
     fn protected_sheet(&self, sheet: SheetId) -> Error {
@@ -780,7 +826,7 @@ impl Workbook {
         }
         let mut text_bytes = 0_usize;
         let mut ranges = Vec::with_capacity(resolved.len());
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         for range in resolved {
             let id = range.sheet;
             let sheet = &self.model.sheets[id.0 as usize];
@@ -906,7 +952,7 @@ impl Workbook {
         }
     }
 
-    /// Finds cells whose display text contains `request.text`, ignoring case unless
+    /// Finds cells whose formatted text contains `request.text`, ignoring case unless
     /// `match_case`, with the version they were read at. `Err` is an internal failure.
     pub fn find_text(&self, request: &FindRequest) -> Result<FindOutcome> {
         let version = self.version();
@@ -1019,7 +1065,7 @@ impl Workbook {
         text_bytes: &mut usize,
     ) -> std::result::Result<bool, (EditFailureCode, String)> {
         let FindOptions { request, limit } = *options;
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(sheet));
         for (at, cell) in cells {
             let display = display_text(&self.model.styles, self.model.date_system, cell);

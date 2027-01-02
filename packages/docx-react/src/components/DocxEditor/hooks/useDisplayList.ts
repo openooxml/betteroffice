@@ -40,7 +40,9 @@ import {
   residentCaretSnapshotForFrame,
   ResidentEngineWorkerClient,
   isCellHasNoStoryRefusal,
+  isLockedContentRefusal,
   type DocxDocumentRead,
+  type DocxEngineWorkerResponse,
   ResidentWorkerFailureError,
   preloadResidentEngineWorker,
   retainPreloadedResidentEngineWorker,
@@ -124,7 +126,9 @@ export interface WorkerOpenedDocument extends ResidentEngineWorkerOpened {
   integrateProposalUpdate(update: Uint8Array, stories: readonly string[]): readonly string[] | void;
   canSave(): boolean;
   save(
-    request: Parameters<ResidentEngineWorkerClient['save']>[0],
+    request: Parameters<ResidentEngineWorkerClient['save']>[0] & {
+      onSaveReport?: (report: Extract<DocxEngineWorkerResponse, { ok: true }>['saveReport']) => void;
+    },
     peer?: YrsSession,
     adopt?: (apply: () => void) => void
   ): Promise<ArrayBuffer>;
@@ -1333,8 +1337,8 @@ export function useRustDisplayList(
         } catch (error) {
           suppressWorkerInvalidationRef.current -= 1;
           if (error instanceof Error && error.message.includes('resident input state is not ready')) return null;
-          // A write into a table cell with no story is refused before the engine changes anything.
-          if (version !== null && isCellHasNoStoryRefusal(error) && readSessionVersion(hostEngine) === version) return null;
+          // A write into a table cell with no story or into locked contents is refused before the engine changes anything.
+          if (version !== null && (isCellHasNoStoryRefusal(error) || isLockedContentRefusal(error)) && readSessionVersion(hostEngine) === version) return null;
           throw error;
         }
         suppressWorkerInvalidationRef.current -= 1;

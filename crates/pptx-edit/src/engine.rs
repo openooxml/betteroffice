@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -6,14 +7,14 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{StickyIndex, Subscription};
+use yrs::{StateVector, StickyIndex, Subscription};
 
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
     LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
-    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch,
-    TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TableDraft, TextReceipt, TextStyle,
+    TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -153,6 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
+    published: RefCell<crate::deck::PublishedDeck>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -190,6 +192,13 @@ struct StoryFormattingArgs {
 struct AnchorCaretArgs {
     story_id: String,
     index: u32,
+    /// With this, the range from `index` to it is anchored.
+    to: Option<u32>,
+    /// For a range that is anchored anew: the state it was first made in.
+    seen: Option<String>,
+    /// With this, every unit from `index` on is anchored.
+    #[serde(default)]
+    units: bool,
 }
 
 /// A caret anchor across the JSON boundary: the story and its base64 v1-encoded sticky index.
@@ -200,10 +209,45 @@ struct CaretAnchorJson {
     position: String,
 }
 
+/// A range by its first and its last unit, and the state of the document it was made in.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RangeAnchorJson {
+    story_id: String,
+    first: String,
+    last: String,
+    seen: String,
+    /// To resolve it: the range between the two places it was made from, as they stand now.
+    #[serde(skip_serializing)]
+    within: Option<(u32, u32)>,
+}
+
+/// The units of a story by their ids, in runs of client, clock and length.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnitAnchorsJson {
+    story_id: String,
+    units: Vec<(u64, u32, u32)>,
+    /// To resolve them: which ones.
+    #[serde(default, skip_serializing)]
+    places: Vec<Option<u32>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnchorJson {
+    Range(RangeAnchorJson),
+    Units(UnitAnchorsJson),
+    Caret(CaretAnchorJson),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -228,6 +272,16 @@ struct FormatTextArgs {
     end: u32,
     #[serde(default)]
     patch: TextStylePatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetParagraphBulletArgs {
+    story_id: String,
+    start: u32,
+    end: u32,
+    #[serde(default)]
+    bullet: Option<pptx_parse::Bullet>,
 }
 
 #[derive(Deserialize)]
@@ -324,6 +378,21 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSlideTransitionArgs {
+    slide_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::batch::nullable")]
+    transition: Option<crate::SlideTransition>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -364,6 +433,20 @@ struct AddShapeArgs {
 struct AddLineArgs {
     slide_id: String,
     draft: LineDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddTableArgs {
+    slide_id: String,
+    draft: TableDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +547,14 @@ struct SetShapeAdjustArgs {
     adjustments: BTreeMap<String, f64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetShapeRotationArgs {
+    slide_id: String,
+    shape_id: String,
+    degrees: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryResult {
@@ -536,6 +627,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
+                published: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -646,6 +738,17 @@ impl Document {
         json(self.session.snapshot().map_err(message_error)?)
     }
 
+    #[doc(hidden)]
+    pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
+        match slide_id {
+            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            None => self
+                .session
+                .publish_change(&mut self.published.borrow_mut()),
+        }
+        .map_err(message_error)
+    }
+
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
         json(self.session.session_metadata().map_err(message_error)?)
     }
@@ -735,14 +838,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -778,27 +888,80 @@ impl Document {
     /// Anchors a caret offset so that later edits, undo and remote updates move it.
     pub fn anchor_caret_json(&self, args: &str) -> Result<String, EngineError> {
         let args: AnchorCaretArgs = parse_args(args)?;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        if args.units {
+            let runs = self
+                .session
+                .unit_runs(&args.story_id, args.index)
+                .map_err(message_error)?;
+            return json(runs.map(|units| UnitAnchorsJson {
+                story_id: args.story_id,
+                units,
+                places: Vec::new(),
+            }));
+        }
+        if let Some(to) = args.to {
+            let [first, last] = self
+                .session
+                .range_ends(&args.story_id, args.index, to)
+                .map_err(message_error)?
+                .map(|end| encode(&end.encode_v1()));
+            return json(RangeAnchorJson {
+                story_id: args.story_id,
+                first,
+                last,
+                seen: args
+                    .seen
+                    .unwrap_or_else(|| encode(&self.session.encode_state_vector_v1())),
+                within: None,
+            });
+        }
         let anchor = self
             .session
             .anchor_caret(&args.story_id, args.index)
             .map_err(message_error)?;
         json(CaretAnchorJson {
-            position: base64::engine::general_purpose::STANDARD.encode(anchor.position.encode_v1()),
+            position: encode(&anchor.position.encode_v1()),
             story_id: anchor.story_id,
         })
     }
 
     /// The current offset of an anchor from `anchorCaretJson`, or `null` once its story is gone.
+    /// For a range `[from, to]`, which meet where nothing of it is left, and for units the offset of
+    /// each, or `null` once it is gone.
     pub fn resolve_caret_anchor_json(&self, args: &str) -> Result<String, EngineError> {
-        let args: CaretAnchorJson = parse_args(args)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(args.position)
-            .map_err(message_error)?;
-        let position = StickyIndex::decode_v1(&bytes).map_err(message_error)?;
-        json(self.session.resolve_caret_anchor(&CaretAnchor {
-            story_id: args.story_id,
-            position,
-        }))
+        let decode = |text: &str| {
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(message_error)
+        };
+        let position = |text: &str| StickyIndex::decode_v1(&decode(text)?).map_err(message_error);
+        match parse_args(args)? {
+            AnchorJson::Caret(caret) => {
+                let position = position(&caret.position)?;
+                json(self.session.resolve_caret_anchor(&CaretAnchor {
+                    story_id: caret.story_id,
+                    position,
+                }))
+            }
+            AnchorJson::Units(UnitAnchorsJson {
+                story_id,
+                units,
+                places,
+            }) => {
+                let place = |index: Option<u32>| self.session.unit_place(&story_id, &units, index?);
+                json(places.into_iter().map(place).collect::<Vec<_>>())
+            }
+            AnchorJson::Range(range) => {
+                let ends = [position(&range.first)?, position(&range.last)?];
+                let seen = StateVector::decode_v1(&decode(&range.seen)?).map_err(message_error)?;
+                let within = range.within.unwrap_or((u32::MAX, 0));
+                json(
+                    self.session
+                        .standing_range(&range.story_id, ends, &seen, within),
+                )
+            }
+        }
     }
 
     pub fn media_bytes(&self, part_path: &str) -> Result<Vec<u8>, EngineError> {
@@ -834,6 +997,29 @@ impl Document {
                 .apply_update_v1(update)
                 .map_err(message_error)?,
         )
+    }
+
+    /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
+    /// they are refused, nothing of them is applied.
+    #[doc(hidden)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), EngineError> {
+        let mut rest = updates;
+        let mut parts = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let (part, after) = rest
+                .split_at_checked(*length as usize)
+                .ok_or_else(|| message_error("the updates end before their last one does"))?;
+            parts.push(part);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(message_error("the updates go on after their last one"));
+        }
+        let joined = yrs::merge_updates_v1(parts).map_err(message_error)?;
+        self.session
+            .apply_update_v1(&joined)
+            .map(drop)
+            .map_err(message_error)
     }
 
     pub fn start_update_observation(&mut self) -> Result<(), EngineError> {
@@ -911,6 +1097,21 @@ impl Document {
                     args.start,
                     args.end,
                     &args.patch,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetParagraphBulletArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_paragraph_bullet(
+                    &local_context(),
+                    &args.story_id,
+                    args.start,
+                    args.end,
+                    args.bullet.as_ref(),
                 )
                 .map_err(message_error)?,
         )
@@ -997,6 +1198,15 @@ impl Document {
         json(
             self.session
                 .set_comment_flavor(&local_context(), args.flavor)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_slide_size_json(&self, args: &str) -> Result<String, EngineError> {
+        let size: crate::SlideSize = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_size(&local_context(), size)
                 .map_err(message_error)?,
         )
     }
@@ -1148,6 +1358,24 @@ impl Document {
         json(())
     }
 
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideTransitionArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1198,6 +1426,33 @@ impl Document {
         json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn add_table_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: AddTableArgs = parse_args(args)?;
+        json(
+            self.session
+                .add_table(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }
@@ -1322,6 +1577,20 @@ impl Document {
         )
     }
 
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetShapeRotationArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_shape_rotation(
+                    &local_context(),
+                    &args.slide_id,
+                    &args.shape_id,
+                    args.degrees,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn undo_capture_mode(&self) -> String {
         match self.session.undo_capture_mode() {
             crate::UndoCaptureMode::Auto => "auto",
@@ -1402,6 +1671,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
+            published: RefCell::default(),
             update_observer: None,
             host,
         }
@@ -1412,6 +1682,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),
@@ -1597,6 +1880,37 @@ mod tests {
         ] {
             assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
         }
+    }
+
+    #[test]
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
+        let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
+        assert!(matches!(
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
+        ));
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories[0].plain_text(), "Node");
     }
 
     #[test]

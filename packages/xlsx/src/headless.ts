@@ -18,12 +18,14 @@ export type {
   TextCmd,
   ImageCmd,
   ImageCrop,
+  ImageTurn,
   DrawCmd,
   DisplayList,
   GridMeta,
   HyperlinkRegion,
   ChartRegion,
   ChartA11yAttrs,
+  PictureRegion,
 } from './display-list/types';
 
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';

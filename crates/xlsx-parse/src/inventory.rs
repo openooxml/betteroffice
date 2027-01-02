@@ -6,7 +6,7 @@
 use std::ops::ControlFlow;
 
 use quick_xml::events::Event;
-use xlsx_model::ChartAnchor;
+use xlsx_model::{ChartAnchor, PictureTurn};
 
 use crate::MAX_DEPTH;
 use crate::chart::{
@@ -16,7 +16,8 @@ use crate::chart::{
 use crate::package::PreservedPackage;
 use crate::tree::{Element, exceeds_limits, parse_tree_within};
 use crate::xml::{
-    PartNames, find_part, local_name, next_event, reader, resolve_part_name, resolve_part_path,
+    PartNames, find_entry, find_part, local_name, next_event, own_part_name, reader,
+    resolve_part_name, resolve_part_path,
 };
 
 const NS_MARKUP_COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -76,6 +77,8 @@ pub struct DrawingObject {
     pub hidden: bool,
     /// `None` when the anchor's geometry does not read.
     pub anchor: Option<ChartAnchor>,
+    /// How a picture is turned in its anchor.
+    pub turn: PictureTurn,
     /// The chart or image part its relationship names, resolved.
     pub target: Option<String>,
 }
@@ -162,7 +165,6 @@ impl InspectionBudget {
             return Read::Limited;
         }
         let mut reader = reader(bytes);
-        let mut buffer = Vec::new();
         let mut depth = 0;
         let mut count = 0;
         loop {
@@ -170,7 +172,7 @@ impl InspectionBudget {
                 return Read::Limited;
             };
             self.nodes = left;
-            match next_event(&mut reader, &mut buffer, &mut depth) {
+            match next_event(&mut reader, &mut depth) {
                 Ok(Event::Start(element)) if local_name(&element) == local => count += 1,
                 Ok(Event::Eof) => return Read::Done(count),
                 Ok(_) => {}
@@ -241,16 +243,16 @@ impl PreservedPackage {
             if !seen.push(path.clone()) {
                 continue;
             }
-            let Some(bytes) = find_part(parts, &path) else {
+            let Some((path, bytes)) = find_entry(parts, &path) else {
                 inventory.unreadable_parts.push(path);
                 continue;
             };
             match budget.count(bytes, local) {
                 Read::Done(count) if local == b"comment" => inventory.comments += count,
                 Read::Done(count) => inventory.threaded_comments += count,
-                Read::Malformed => inventory.unreadable_parts.push(path),
+                Read::Malformed => inventory.unreadable_parts.push(path.to_owned()),
                 Read::Limited => {
-                    inventory.limited = Some(path);
+                    inventory.limited = Some(path.to_owned());
                     return inventory;
                 }
             }
@@ -285,7 +287,7 @@ impl PreservedPackage {
         let drawings = relationships
             .iter()
             .filter(|(_, kind, _)| type_is(kind, "drawing"))
-            .map(|(_, _, target)| resolve_part_name(directory, target))
+            .map(|(_, _, target)| own_part_name(parts, resolve_part_name(directory, target)))
             .collect::<PartNames>()
             .into_vec();
         for drawing in drawings {
@@ -334,13 +336,11 @@ impl PreservedPackage {
                 } else {
                     continue;
                 };
-                visit(SourceObject::Object(drawing_object(
-                    &drawing,
-                    ordinal as u32,
-                    index,
-                    anchor,
-                    &resolve,
-                )))?;
+                let mut object = drawing_object(&drawing, ordinal as u32, index, anchor, &resolve);
+                if object.kind == DrawingObjectKind::Chart {
+                    object.target = object.target.map(|chart| own_part_name(parts, chart));
+                }
+                visit(SourceObject::Object(object))?;
             }
         }
         ControlFlow::Continue(())
@@ -404,6 +404,10 @@ fn drawing_object(
             .and_then(|properties| properties.attribute_local("hidden"))
             .is_some_and(|hidden| matches!(hidden, "1" | "true")),
         anchor: anchor_geometry(anchor).ok(),
+        turn: content
+            .filter(|_| kind == DrawingObjectKind::Picture)
+            .map(crate::pictures::turn)
+            .unwrap_or_default(),
         target,
     }
 }

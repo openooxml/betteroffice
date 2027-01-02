@@ -10,7 +10,7 @@ import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { documentToYrs } from './documentToYrs';
 import { saveEditorDocument, type EditorSaveRecord } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
-import { createEditSession, preloadProjectionWasm } from './projectionParity.support';
+import { createEditSession, preloadEditGlue } from './projectionParity.support';
 import { wrapSession } from './yrsSessionFacade';
 import { yrsToDocument } from './yrsToDocument';
 
@@ -416,11 +416,12 @@ describe("a foreign element holding content between 'Hel' and 'lo'", () => {
       expect(JSON.stringify(read.content).split('"kind":"unsupported"')).toHaveLength(reported.length + 1);
     });
 
-    it(`${loader}: typing at the start saves it at its original offset, as on main`, async () => {
+    const patched = loader === 'the Rust loader';
+    it(`${loader}: typing at the start saves it ${patched ? 'in place' : 'at its original offset, as on main'}`, async () => {
       const { session, base } = await load(docx(inner));
       typeAt(0)(session, session.paragraphs('body')[0]!.paraId);
       const [first] = paragraphsOf(await savedAsTheEditorSaves(session, base));
-      expect(first!.split('<x:foo').map(texts)).toEqual(['XHe', 'llo']);
+      expect(first!.split('<x:foo').map(texts)).toEqual(patched ? ['XHel', 'lo'] : ['XHe', 'llo']);
     });
   }
 });
@@ -612,7 +613,7 @@ for (const [name, kept] of KEPT_TEXT) {
     });
 
     it('leaves the source and edited session intact when the native writer refuses the paragraph', async () => {
-      await preloadProjectionWasm();
+      await preloadEditGlue();
       const bytes = docx(inner);
       const original = bytes.slice();
       const raw = createEditSession(++clientId);

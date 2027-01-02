@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DataValidationRule, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -86,7 +86,7 @@ export interface XlsxCellGuard {
   value?: XlsxCellValue;
   /** Formula source without the leading `=`; `null` asserts there is no formula. */
   formula?: string | null;
-  /** The exact text the engine formats the cell as. */
+  /** The formatted text or the structured export's display text. */
   displayText?: string;
 }
 
@@ -123,6 +123,15 @@ export type XlsxEditOperation =
   | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
   | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
   | { op: 'moveRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
+  | {
+      /**
+       * Copies stored values, shifted formulas, formats and contained merges, once for each time the source
+       * fits into the target. Refuses `history: 'none'`.
+       */
+      op: 'copyRange';
+      source: XlsxRangeTarget;
+      target: XlsxRangeTarget;
+    }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }
@@ -138,11 +147,30 @@ export type XlsxEditOperation =
   | { op: 'unmergeCells'; target: XlsxRangeTarget }
   | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
   | {
+      /**
+       * Makes a table of `target`, header and totals rows included. Header cells name the
+       * columns and become unique text. `style` is a built-in style, `null` for none;
+       * default `TableStyleMedium2`.
+       */
+      op: 'addTable';
+      target: XlsxRangeTarget;
+      name: string;
+      /** Default true. */
+      headerRow?: boolean;
+      /** Default false. */
+      totalsRow?: boolean;
+      style?: string | null;
+    }
+  | {
       op: 'addConditionalFormat';
       target: XlsxRangeTarget;
       rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
     }
   | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  /** Puts `rule` on `target`; a rule already on some of its cells keeps the others. */
+  | { op: 'addDataValidation'; target: XlsxRangeTarget; rule: DataValidationRule }
+  /** Leaves the cells of `target` without a rule. */
+  | { op: 'removeDataValidation'; target: XlsxRangeTarget }
   | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
   | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {
@@ -177,7 +205,13 @@ export type XlsxEditOperation =
   | { op: 'moveSheet'; sheetId: string; index: number }
   | { op: 'renameSheet'; sheetId: string; name: string };
 
-export type XlsxEditStep = XlsxEditOperation & { expect?: { cells: XlsxCellGuard[][] } };
+export type XlsxEditStep = XlsxEditOperation & {
+  expect?: {
+    cells?: XlsxCellGuard[][];
+    /** For `copyRange` alone: the inputs its source must still show, exactly the source's shape. */
+    sourceInputs?: string[][];
+  };
+};
 
 /** Requests above 16 MiB and results above 64 MiB are refused with `limit-exceeded`. */
 export interface XlsxEditRequest {
@@ -197,7 +231,8 @@ export interface XlsxEditRequest {
 
 /**
  * `locked-target` covers any write to merged-cell followers, array-formula cells and locked
- * cells of protected sheets, and formats on protected sheets that do not allow formatting cells.
+ * cells of protected sheets, formats on protected sheets that do not allow formatting cells, and
+ * sheets added, removed, moved or renamed in a workbook whose structure is protected.
  * `read-only` comes only from an editor that does not accept edits.
  */
 export type XlsxEditFailureCode =
@@ -239,7 +274,7 @@ export interface XlsxEditReceipt {
   stepIndex: number;
   changed: boolean;
   target: XlsxRangeTarget;
-  /** Row-major. */
+  /** Row-major. Empty for layout steps and `copyRange`. */
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
   sheetId?: string;
@@ -368,7 +403,7 @@ export type XlsxReadResult =
     }
   | XlsxEditRefusal;
 
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
   text: string;
   /** Defaults to every sheet. */
@@ -376,7 +411,7 @@ export interface XlsxFindRequest {
   /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
   range?: XlsxRangeTarget;
   /**
-   * Omit or pass `values` to search the display text of every stored cell; `formulas`
+   * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
    * searches the entered text the formula bar shows, which is what `replaceText` edits.
    */
   lookIn?: 'values' | 'formulas';
@@ -390,7 +425,7 @@ export interface XlsxFindRequest {
 
 export interface XlsxFindMatch {
   cell: XlsxCellAddress;
-  /** The cell's whole display text. */
+  /** The cell's whole formatted text. */
   text: string;
 }
 

@@ -1,4 +1,4 @@
-import type { Document, SectionProperties } from '../types/document';
+import type { Document, Section, SectionProperties } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { YrsLoc, YrsParagraphAttrs, YrsParagraphTabStop } from './index';
 import { resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -62,9 +62,30 @@ export function sectionMarkKey(mark: unknown): string {
 /** Limits a section snapshot's `paragraphs` to these paragraphs. */
 export type ResidentSectionParagraphs = readonly { story: string; paraId: string }[];
 
-export function readSectionSnapshot(engine: ResidentEngineSession, base: Document, margins: Record<string, DocxSectionMargins>, seeded: ReadonlyMap<string, string>, nativeSections = false, only?: ResidentSectionParagraphs): ResidentSectionSnapshot {
+/**
+ * Adding or removing a part changes the stored section only, so a changed mark takes over what became of parts added since opening.
+ * A removed part has lost its story; one that is only missing from `base` lost out to a colleague's change.
+ */
+function sessionReferences(engine: ResidentEngineSession, mark: SectionProperties, stored: SectionProperties, base: Document, opened: Document): Partial<SectionProperties> {
+  const changed: Partial<SectionProperties> = {};
+  const live = (rId: string) => engine.geometryReader.hasStory(engine.partStory(rId));
+  for (const [key, parts] of [['headerReferences', 'headers'], ['footerReferences', 'footers']] as const) {
+    const own = mark[key] ?? [];
+    const known = stored[key] ?? [];
+    const added = known.filter(({ type, rId }) => base.package[parts]?.has(rId) && !opened.package[parts]?.has(rId) && live(rId) &&
+      !own.some(ref => ref.rId === rId || (ref.type === type && live(ref.rId))));
+    const kept = own.filter(({ type, rId }) => !added.some(ref => ref.type === type) &&
+      (opened.package[parts]?.has(rId) || base.package[parts]?.has(rId) || known.some(ref => ref.rId === rId) || live(rId)));
+    if (added.length || kept.length !== own.length) changed[key] = [...kept, ...added];
+  }
+  return changed;
+}
+
+/** Without `opened`, changed marks read as they are stored, leaving out parts added or removed since opening. */
+export function readSectionSnapshot(engine: ResidentEngineSession, base: Document, opened: Document | undefined, margins: Record<string, DocxSectionMargins>, seeded: ReadonlyMap<string, string>, nativeSections = false, only?: ResidentSectionParagraphs): ResidentSectionSnapshot {
   const sections: ResidentSectionSnapshot['sections'] = [];
   const paragraphs: ResidentSectionSnapshot['paragraphs'] = [];
+  const storedSections = new Map(base.package.document.sections?.map(section => [section.id, section.properties]));
   const wanted = only && new Set(only.map(({ story, paraId }) => `${story}\n${paraId}`));
   const stories = only && new Set(['body', ...only.map(({ story }) => story)]);
   for (const story of engine.geometryReader.storyIds()) {
@@ -75,9 +96,9 @@ export function readSectionSnapshot(engine: ResidentEngineSession, base: Documen
       }
       const properties = (paragraph.properties.sectPr ?? paragraph.properties._sectionProperties) as SectionProperties | undefined;
       if (story === 'body' && properties) {
-        const source = !nativeSections && seeded.get(paragraph.paraId) === sectionMarkKey(properties)
-          ? base.package.document.sections?.find(section => section.id === paragraph.paraId)?.properties
-          : undefined;
+        const stored = storedSections.get(paragraph.paraId);
+        const source = !nativeSections && seeded.get(paragraph.paraId) === sectionMarkKey(properties) ? stored
+          : stored && opened && sessionReferences(engine, properties, stored, base, opened);
         sections.push({ section: paragraph.paraId,
           properties: { ...properties, ...source, ...margins[paragraph.paraId] } });
       }
@@ -94,6 +115,38 @@ export function withSectionIds(document: Document, closing: readonly string[]): 
   return { ...document, package: { ...document.package, document: { ...body,
     sections: body.sections.map((section, index) => index < closing.length ? { ...section, id: closing[index] } : section),
   } } };
+}
+
+/** A paragraph that closes a section, and what its mark says. */
+export interface SectionMark { paraId: string; mark: SectionProperties }
+
+/** `document` with its earlier sections as their marks say. Which headers and footers each shows is what the list says. */
+export function withSectionMarks(document: Document, closing: readonly SectionMark[]): Document {
+  const body = document.package.document, marks = new Map(closing.map(({ paraId, mark }) => [paraId, mark]));
+  if (!body.sections || marks.size === 0) return document;
+  return { ...document, package: { ...document.package, document: { ...body,
+    sections: body.sections.map((section, index, all) => {
+      const mark = index === all.length - 1 || section.id === undefined ? undefined : marks.get(section.id);
+      const { headerReferences, footerReferences } = section.properties;
+      return mark ? { ...section, properties: { ...mark, headerReferences, footerReferences } } : section;
+    }),
+  } } };
+}
+
+/** `document` with the sections of its text: those that `closing` closes with their marks, and the end. Each takes over the headers and footers it does not name. */
+export function withTextSections(document: Document, closing: readonly SectionMark[]): Document {
+  const body = document.package.document;
+  const sections: Section[] = [];
+  const assumed: SectionProperties = { ...body.sections?.at(-1)?.properties, headerReferences: undefined, footerReferences: undefined };
+  for (const { id, properties } of [...closing.map(({ paraId, mark }) => ({ id: paraId, properties: mark })), { id: undefined, properties: body.finalSectionProperties ?? assumed }]) {
+    const before = sections.at(-1)?.properties, takenOver: Partial<SectionProperties> = {};
+    for (const key of ['headerReferences', 'footerReferences'] as const) {
+      const missing = before?.[key]?.filter(({ type }) => !properties[key]?.some(ref => ref.type === type));
+      if (missing?.length) takenOver[key] = [...properties[key] ?? [], ...missing];
+    }
+    sections.push({ ...(id === undefined ? {} : { id }), properties: { ...properties, ...takenOver }, content: [] });
+  }
+  return { ...document, package: { ...document.package, document: { ...body, sections } } };
 }
 
 export function withSectionNames(document: Document, names: ReadonlyMap<string, string>): Document {

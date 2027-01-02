@@ -42,7 +42,7 @@ async function open(page: Page, arm: string) {
     buffer: await documentBytes(),
   });
   const surface = page.locator('.canvas-page, .paged-editor__page').first();
-  await expect(surface.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await surface.click({ position: { x: 110, y: 105 } });
   const input = page.locator(INPUT).first();
   await expect(input).toBeFocused();
@@ -202,7 +202,7 @@ for (const [arm, label] of [['', 'worker'], ['&peerless=0', 'non-worker']] as co
   test(`docx comment hover survives scrolling (${label})`, async ({ page }) => {
     await open(page, arm);
     const card = page.locator('.docx-comment-card', { hasText: 'Scroll comment' });
-    if (!await card.isVisible()) await page.getByRole('button', { name: 'Toggle comments sidebar' }).click();
+    // The sidebar opens by itself for a document with comments, and its button would close it again.
     await expect(card).toBeVisible();
     await card.click();
     const resolve = card.getByTitle('Resolve', { exact: true });

@@ -22,12 +22,15 @@ export type RunEditV1 = {
   target: Attrs;
   inherit: Attrs;
 };
+export type AtomEditV1 = { at: number; payload: Attrs };
 export type ParagraphPatchV1 = {
   ordinal: number;
   sessionKey: string;
   seed: SeedV1;
+  controlText?: string;
   textEdits: TextEditV1[];
   runEdits: RunEditV1[];
+  atomEdits?: AtomEditV1[];
   paraDeltas: AttrDeltaV1[];
   paraInherit: Attrs;
   markInherit?: Attrs;

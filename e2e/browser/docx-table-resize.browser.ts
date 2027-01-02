@@ -9,27 +9,28 @@ const COLUMN_HANDLE = '.layout-table-resize-handle';
 const RIGHT_HANDLE = '.layout-table-edge-handle-right';
 const ROW_HANDLE = '.layout-table-row-resize-handle';
 
-function documentXml(borders: boolean, rowCount: number): string {
+/** With `held`, the table stands in a content control that ends with it. */
+function documentXml(borders: boolean, rowCount: number, held = false): string {
   const border = (side: string) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`;
   const tableBorders = borders ? `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders>` : '';
   const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="${COLUMN}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
   const header = rowCount > 3 ? '<w:trPr><w:tblHeader/></w:trPr>' : '';
   const rows = Array.from({ length: rowCount }, (_, row) => `<w:tr>${row === 0 ? header : ''}${[0, 1, 2].map((column) => cell(`R${row}C${column}`)).join('')}</w:tr>`).join('');
   return '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
-    `<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblW w:w="${COLUMN * 3}" w:type="dxa"/>${tableBorders}</w:tblPr>` +
-    `<w:tblGrid>${`<w:gridCol w:w="${COLUMN}"/>`.repeat(3)}</w:tblGrid>${rows}</w:tbl><w:p><w:r><w:t>After</w:t></w:r></w:p>` +
+    `<w:p><w:r><w:t>Before</w:t></w:r></w:p>${held ? '<w:sdt><w:sdtPr><w:id w:val="9"/></w:sdtPr><w:sdtContent>' : ''}<w:tbl><w:tblPr><w:tblW w:w="${COLUMN * 3}" w:type="dxa"/>${tableBorders}</w:tblPr>` +
+    `<w:tblGrid>${`<w:gridCol w:w="${COLUMN}"/>`.repeat(3)}</w:tblGrid>${rows}</w:tbl>${held ? '</w:sdtContent></w:sdt>' : ''}<w:p><w:r><w:t>After</w:t></w:r></w:p>` +
     '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>';
 }
 
-async function open(page: Page, arm: Arm, borders = true, rowCount = 3): Promise<Locator> {
+async function open(page: Page, arm: Arm, borders = true, rowCount = 3, held = false): Promise<Locator> {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDoc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file('word/document.xml', documentXml(borders, rowCount));
+  zip.file('word/document.xml', documentXml(borders, rowCount, held));
   await page.goto('/?format=docx' + arm.query);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'table-resize.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.canvas-page canvas, .paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   const input = page.locator('[data-testid=yrs-input], .paged-editor__input');
   await input.focus();
   await expect(input).toBeEditable();
@@ -86,8 +87,10 @@ async function rowCenters(page: Page) {
 }
 
 async function pageBox(page: Page) {
-  const box = await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().boundingBox();
+  const box = await page.locator('.canvas-page').first().boundingBox();
+  const canvas = await page.locator('canvas[data-page-index]').first().boundingBox();
   expect(box).not.toBeNull();
+  for (const key of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(canvas![key] - box![key])).toBeLessThan(1);
   return box!;
 }
 
@@ -152,6 +155,24 @@ for (const arm of ARMS) {
       expect((await savedTable(page, info, 'borderless-row')).rowRules[0]).toBe('atLeast');
     });
 
+    test('a table that ends its content control is dragged at a column, at its right side and at a row', async ({ page }, info) => {
+      await open(page, arm, true, 3, true);
+      await expect(page.locator(COLUMN_HANDLE)).toHaveCount(2);
+      const columns = await centers(page, COLUMN_HANDLE);
+      await drag(page, columns[0]!, 60, 0);
+      await expect.poll(async () => (await centers(page, COLUMN_HANDLE))[0]?.x ?? 0).toBeGreaterThan(columns[0]!.x + 55);
+      const [right] = await centers(page, RIGHT_HANDLE);
+      await drag(page, right!, -40, 0);
+      await expect.poll(async () => (await centers(page, RIGHT_HANDLE))[0]?.x ?? Infinity).toBeLessThan(right!.x - 35);
+      const rows = await rowCenters(page);
+      await drag(page, rows[0]!, 0, 30);
+      await expect.poll(async () => (await rowCenters(page))[1]?.y ?? 0).toBeGreaterThan(rows[1]!.y + 25);
+      const saved = await savedTable(page, info, 'held');
+      expect(saved.grid).toEqual([COLUMN + 900, COLUMN - 900, COLUMN - 600]);
+      expect(saved.rowRules[0]).toBe('atLeast');
+      expect(saved.texts.flat()).toEqual([0, 1, 2].flatMap((row) => [0, 1, 2].map((column) => `R${row}C${column}`)));
+    });
+
     test('dragging a column border saves both column widths and undoes in one step', async ({ page }, info) => {
       const input = await open(page, arm);
       await expect(page.locator(COLUMN_HANDLE)).toHaveCount(2);
@@ -171,7 +192,7 @@ for (const arm of ARMS) {
       await input.focus();
       await input.press('ControlOrMeta+z');
       await expect.poll(async () => (await centers(page, COLUMN_HANDLE))[0]?.x ?? 0).toBeLessThan(before[0]!.x + 2);
-      expect((await savedTable(page, info, 'column-undo')).grid).toEqual([COLUMN, COLUMN, COLUMN]);
+      expect(await savedTable(page, info, 'column-undo')).toMatchObject({ grid: [COLUMN, COLUMN, COLUMN], layout: null });
     });
 
     if (arm.name === 'worker') {
@@ -180,7 +201,7 @@ for (const arm of ARMS) {
         await expect(page.locator(COLUMN_HANDLE)).toHaveCount(2);
         const [border] = await centers(page, COLUMN_HANDLE);
         const box = await pageBox(page);
-        await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
+        await page.locator('.canvas-page').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
         await page.keyboard.type('Q');
         await expect.poll(async () => (await savedTable(page, info, 'click')).texts.flat().filter((text) => text.includes('Q')).length).toBe(1);
         const saved = await savedTable(page, info, 'click-grid');
@@ -193,7 +214,7 @@ for (const arm of ARMS) {
         await expect(page.locator(ROW_HANDLE)).toHaveCount(3);
         const [border] = await rowCenters(page);
         const box = await pageBox(page);
-        await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
+        await page.locator('.canvas-page').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
         await page.keyboard.type('Q');
         await expect.poll(async () => (await savedTable(page, info, 'row-click')).texts.flat().filter((text) => text.includes('Q')).length).toBe(1);
         expect((await savedTable(page, info, 'row-click-height')).rowHeights).toEqual([null, null, null]);

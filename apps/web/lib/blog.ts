@@ -1,3 +1,4 @@
+import { BLOG_PATH } from "../../../shared/sites";
 import { BLOG, SITE } from "../app/content";
 
 export type BlogAuthor = { name: string; url?: string };
@@ -24,7 +25,7 @@ export const TEXT_TYPE = "text/plain; charset=utf-8";
 export const FEED_TYPE = "application/atom+xml; charset=utf-8";
 export const OG_SIZE = { width: 1200, height: 630 };
 
-export const BLOG_PATH = "/blog";
+export { BLOG_PATH };
 export const BLOG_URL = `${SITE}${BLOG_PATH}`;
 export const BLOG_MARKDOWN_URL = `${SITE}/blog.md`;
 export const BLOG_TEXT_URL = `${SITE}/blog.txt`;

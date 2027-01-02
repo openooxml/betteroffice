@@ -5,7 +5,6 @@ import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import JSZip from 'jszip';
 import * as wasm from '../../packages/xlsx/src/wasm/loader';
 import { FORMATS } from '../../scripts/api-surface';
 import { expectSavedPartsEqual } from '../native-parity';
@@ -120,6 +119,18 @@ async function compare<T>(script: (workbook: WorkbookHandle) => T, bytes: Uint8A
 }
 
 describe('xlsx native/wasm package parity', () => {
+  test('only native workbook handles expose PDF export', () => {
+    const nativeWorkbook = native.openWorkbook(fixture, { calculation });
+    const wasmWorkbook = wasm.openWorkbook(fixture, { calculation });
+    try {
+      expect(typeof nativeWorkbook.exportPdf).toBe('function');
+      expect('exportPdf' in wasmWorkbook).toBe(false);
+    } finally {
+      nativeWorkbook.dispose();
+      wasmWorkbook.dispose();
+    }
+  });
+
   test('each entry exports the names of the matching @betteroffice/xlsx entry', async () => {
     const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
     expect(Object.keys(FORMATS.xlsx.entries)).toEqual(Object.keys(manifest.exports));
@@ -207,6 +218,26 @@ describe('xlsx native/wasm package parity', () => {
     }, locked);
   });
 
+  test('a locked structure says which sheet edit it refuses', async () => {
+    const zip = await JSZip.loadAsync(fixture);
+    const book = await zip.file('xl/workbook.xml')!.async('string');
+    zip.file('xl/workbook.xml', book.replace('<sheets>', '<workbookProtection lockStructure="1"/><sheets>'));
+    const locked = await zip.generateAsync({ type: 'uint8array' });
+    await compare((workbook) => {
+      const version = workbook.version();
+      for (const [op, action] of [
+        [{ type: 'addSheet', index: 0, name: 'New' }, 'adding sheets'],
+        [{ type: 'removeSheet', index: 0 }, 'deleting sheets'],
+        [{ type: 'moveSheet', from: 0, to: 1 }, 'moving sheets'],
+        [{ type: 'renameSheet', sheet: 0, name: 'New' }, 'renaming sheets'],
+      ] as const) {
+        expect(() => workbook.applyOps([op])).toThrow(`the workbook's structure is protected against ${action}`);
+      }
+      expect(workbook.version()).toBe(version);
+      return workbook.editCell(0, 2, 1, '1');
+    }, locked);
+  });
+
   test('protectedSheets refuse and allow agree on direct writes', async () => {
     const zip = await JSZip.loadAsync(fixture);
     const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
@@ -281,6 +312,11 @@ describe('xlsx native/wasm package parity', () => {
       return [cells, workbook.sheetInfo()];
     });
     expect(await native.exportXlsxMarkdown(fixture)).toEqual(await wasm.exportXlsxMarkdown(fixture));
+    const options = { blockMarkers: false };
+    const plain = await native.exportXlsxMarkdown(fixture, {}, options);
+    expect(plain).toEqual(await wasm.exportXlsxMarkdown(fixture, {}, options));
+    expect(plain.anchors).toEqual([]);
+    expect(plain.markdown).not.toContain('<!-- xlsx-export:');
     expect(await native.exportXlsxStructured(fixture)).toEqual(await wasm.exportXlsxStructured(fixture));
   });
 

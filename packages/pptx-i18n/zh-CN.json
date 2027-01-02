@@ -6,6 +6,9 @@
     "failed": "无法编辑。请下载恢复的演示文稿。",
     "disabled": "此编辑模式下无法使用此功能。",
     "recovery": "下载恢复的演示文稿",
+    "recoveryFailed": "无法下载恢复的演示文稿。请重试。",
+    "recoveryIncomplete": "您最近的更改可能缺失。",
+    "recoveryOlder": "无法恢复最近的更改。您可以下载 {time} 时的演示文稿。",
     "image": "正在准备图片"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "已选择 {name}",
     "editingText": "正在编辑 {name}"
   },
+  "connection": {
+    "ended": "连接已断开。",
+    "notShared": "其他人看不到您现在输入的内容。",
+    "saveCopy": "请先保存副本。",
+    "connectAgain": "重新连接"
+  },
   "editor": {
     "appLabel": "演示文稿幻灯片编辑器",
     "opening": "正在打开演示文稿…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "无法编辑。请下载恢复的演示文稿以保留更改。",
     "loadError": "编辑器无法加载",
     "loadErrorDescription": "请检查网络连接，然后重新加载页面。",
+    "browserTooOld": "此浏览器版本过旧，无法使用编辑器。",
+    "failedToSave": "无法保存演示文稿。您的更改还在。",
     "reloadPage": "重新加载页面",
     "showDetails": "显示详细信息",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "布局已更改",
     "backgroundChanged": "背景已更改",
+    "slideHidden": "已隐藏幻灯片",
+    "slideShown": "已显示幻灯片",
+    "transitionChanged": "切换已更改",
     "rowInserted": "已插入行",
     "rowDeleted": "已删除行",
     "columnInserted": "已插入列",

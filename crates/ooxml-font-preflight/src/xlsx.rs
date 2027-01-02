@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::Faces;
 use crate::xml::Node;
-use crate::{FontPreflight, Parts, PreflightError, xml, zip::Zip};
+use crate::{
+    FontPreflight, Parts, PreflightError, Relationship, relationships_from, xml, zip::Zip,
+};
 
 pub const OPENING_VIEWPORT_ROWS: u32 = 50;
 pub const OPENING_VIEWPORT_COLUMNS: u32 = 20;
@@ -398,20 +400,37 @@ impl Styles {
     }
 }
 
+/// The workbook the package links, or else the one of the usual name.
+fn main_part(parts: &mut Parts<'_>, complete: &mut bool) -> Result<(String, Node), PreflightError> {
+    let package = parts.part("_rels/.rels", &mut true)?;
+    let links = relationships_from(package.as_ref(), "", &mut true);
+    let linked = links.into_iter().find(|link| link.kind == "officeDocument");
+    if let Some(Relationship { target, .. }) = linked
+        && let Some(workbook) = parts.part(&target, complete)?
+        && workbook.name == "s:workbook"
+    {
+        return Ok((target, workbook));
+    }
+    let usual = "xl/workbook.xml";
+    let workbook = parts.part(usual, complete)?;
+    Ok((
+        usual.to_owned(),
+        workbook.ok_or(PreflightError::MissingPart)?,
+    ))
+}
+
 pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError> {
     let mut parts = Parts {
         zip: Zip::new(bytes)?,
         nodes: xml::MAX_NODES,
     };
     let mut complete = true;
-    let mut workbook = parts
-        .part("xl/workbook.xml", &mut complete)?
-        .ok_or(PreflightError::MissingPart)?;
+    let (main, mut workbook) = main_part(&mut parts, &mut complete)?;
     resolve_alternate_content(&mut workbook, AlternateMode::Unsupported, &mut complete);
     if workbook.name != "s:workbook" {
         return Err(PreflightError::Xml);
     }
-    let rels = parts.rels("xl/workbook.xml", &mut complete)?;
+    let rels = parts.rels(&main, &mut complete)?;
     let sheets: Vec<_> = workbook
         .child("s:sheets")
         .into_iter()
@@ -546,12 +565,18 @@ pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     let mut candidates = BTreeMap::new();
     let mut hidden_rows = [false; OPENING_VIEWPORT_ROWS as usize];
     if let Some(data) = sheet.child("s:sheetData") {
+        let mut next_row = Some(0_usize);
         for row in &data.children {
             if row.name != "s:row" {
                 continue;
             }
             let height = row.attr("ht").and_then(|value| value.parse::<f64>().ok());
-            let index = number(row, "r", &mut complete).unwrap_or(1).checked_sub(1);
+            let index = if row.attr("r").is_some() {
+                number(row, "r", &mut complete).unwrap_or(1).checked_sub(1)
+            } else {
+                next_row
+            };
+            next_row = index.and_then(|index| index.checked_add(1));
             if let Some(index) = index {
                 if let Some(hidden) = hidden_rows.get_mut(index) {
                     if flag(row.attr("hidden")) || height == Some(0.0) {
@@ -563,14 +588,22 @@ pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             } else {
                 complete = false;
             }
+            let mut next_column = 0_u32;
             for cell in &row.children {
                 if cell.name != "s:c" {
                     continue;
                 }
-                let Some((r, c)) = cell.attr("r").and_then(address) else {
+                let at = match cell.attr("r") {
+                    Some(at) => address(at),
+                    None => index
+                        .and_then(|index| u32::try_from(index).ok())
+                        .map(|index| (index, next_column)),
+                };
+                let Some((r, c)) = at else {
                     complete = false;
                     continue;
                 };
+                next_column = c.saturating_add(1);
                 if r >= OPENING_VIEWPORT_ROWS || c >= OPENING_VIEWPORT_COLUMNS {
                     continue;
                 }

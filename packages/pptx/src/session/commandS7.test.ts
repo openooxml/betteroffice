@@ -76,6 +76,7 @@ test.each([
   ['infinite rectangle height', 'setShapeRect', { rect: { ...rect, height: Number.NEGATIVE_INFINITY } }],
   ['infinite stroke width', 'setShapeStroke', { stroke: { widthPt: Number.POSITIVE_INFINITY } }],
   ['NaN adjustment value', 'setShapeAdjust', { adjustments: { adj: Number.NaN } }],
+  ['NaN rotation', 'setShapeRotation', { degrees: Number.NaN }],
   ['non-finite range start', 'replaceText', { start: Number.POSITIVE_INFINITY }],
   ['non-finite range end', 'replaceText', { end: Number.NaN }],
 ])('%s is refused without closing the command connection', async (_, type, fields) => {
@@ -264,6 +265,46 @@ test('comment payload validation refuses without poisoning the session', async (
   } finally { await session.dispose(); }
 });
 
+test('a new slide size repaints every slide and reports the size', async () => {
+  const session = await open(await deck());
+  try {
+    const slideIds = session.handle().snapshot().slides.map((slide) => slide.id).sort();
+    let state: PresentationCommandAck = session.state;
+    for (const args of [[914_399, 6_858_000], [9_144_000], [9_144_000.5, 6_858_000]]) {
+      state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: { ...input, method: 'setSlideSize', args } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+    state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: {
+      ...input, method: 'setSlideSize', args: [9_144_000, 9_144_000] } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    const painted = () => JSON.parse(new TextDecoder().decode(state.frame!.displayList)) as SlideDisplayList;
+    expect(painted().width).toBe(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: state.version, steps: [{ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } }] } } });
+    expect(state.editResult).toMatchObject({ ok: true, applied: true, receipts: [{ target: { kind: 'deck' } }] });
+    expect(state.size).toEqual({ width: 9_906_000, height: 6_858_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    expect(painted().width).toBeGreaterThan(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'undo', payload: input });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect(painted().width).toBe(painted().height);
+    const batch = async (...before: object[]) => {
+      const notes = { op: 'setSlideNotes', target: { slideId: slideIds[0]! }, text: `${before.length} steps before` };
+      state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input,
+        request: { expectVersion: state.version, steps: [...before, notes] } } } as Parameters<typeof session.command>[2]);
+      expect(state.editResult).toMatchObject({ ok: true, applied: true });
+      return state.dirtySlideIds;
+    };
+    const alone = await batch();
+    expect(await batch({ op: 'setSlideSize', size: { width: 9_144_000, height: 9_144_000 } })).toEqual(alone);
+    expect(state.size).toBeUndefined();
+    expect((await batch({ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } })).length).toBe(slideIds.length);
+    expect(state.size).toEqual({ width: 9_906_000, height: 6_858_000 });
+  } finally { await session.dispose(); }
+});
+
 async function open(bytes?: Uint8Array) {
   const pair = createInProcessPair();
   const registration = registerPresentationCommandHandlers({ initWasm: async () => {
@@ -371,14 +412,33 @@ test('insertion_preflight_refuses_without_mutation', async () => {
       { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: 1_000_000_000_000_001 } },
       { name: 'box', rect, text: 'hi', style: {}, textInsets: { left: -1 } },
       { name: 'box', rect, text: 'hi', style: {}, autofit: 'invalid' as never },
+      { name: 'box', rect, text: 'hi', style: {}, textAnchor: 'middle' as never },
     ]) {
       state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId, draft } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+      expect(state.version).toBe(session.state.version);
+    }
+    for (const fields of [
+      { textAnchor: 'ctr' as const },
+      { style: { bold: true } },
+      { text: 'ok', textAnchor: 'middle' as never },
+      { text: 'ok', style: { bold: 1 } as never },
+    ]) {
+      state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+        draft: { name: 'shape', geometry: 'roundRect', rect, ...fields } } });
       expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
       expect(state.version).toBe(session.state.version);
     }
     state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
       draft: { name: 'box', rect, text: 'ok', style: {}, autofit: 'normal', textInsets: { left: 0, top: 0, right: 0, bottom: 0 } } } });
     expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+      draft: { name: 'card', geometry: 'roundRect', rect, text: 'Node', style: { fontSizePt: 14 }, textAnchor: 'ctr' } } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    state = await session.command(state, ++seq, { kind: 'insertShape', payload: { ...input, slideId: session.story.slideId,
+      draft: { name: 'empty card', geometry: 'roundRect', rect, text: '', style: { bold: true, fontSizePt: 20 } } } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(state.editState.toolbar.formatting).toMatchObject({ bold: true, fontSizePt: 20 });
     state = await session.command(state, ++seq, { kind: 'setReadOnly', payload: { ...input, readOnly: true } });
     state = await session.command(state, ++seq, { kind: 'insertTextBox', payload: { ...input, slideId: session.story.slideId,
       draft: { name: 'box', rect, text: '', style: {} } } });
@@ -752,5 +812,29 @@ test('worker reorderShape resolves slide and shape refs created in the same prop
     await session.command(state, 3, { kind: 'undo', payload: input });
     expect(session.handle().snapshot()).toEqual(before);
     expect(session.handle().canUndo()).toBe(false);
+  } finally { await session.dispose(); }
+});
+
+test('worker transitions reach the listed slides, with undo and proposals', async () => {
+  const bytes = await readFile(new URL('../../../../crates/pptx-edit/tests/fixtures/proposal-slide-props.pptx', import.meta.url));
+  const session = await open(bytes);
+  try {
+    const before = session.handle().snapshot();
+    const ids = before.slides.map((slide) => slide.id);
+    const transition = { effect: { type: 'wipe', direction: 'down' }, speed: 'fast' };
+    let seq = 0;
+    let state = await session.command(session.state, ++seq, { kind: 'invoke', payload: { ...input, method: 'setSlideTransition', args: [ids, transition] } });
+    expect(state.outcomes[0]!.status).toBe('applied');
+    const after = { ...transition, advanceOnClick: true };
+    expect(session.handle().snapshot().slides.map((slide) => slide.transition)).toEqual(ids.map(() => after) as never);
+    state = await session.command(state, ++seq, { kind: 'undo', payload: input });
+    expect(session.handle().snapshot()).toEqual(before);
+    const edit = { type: 'setSlideTransition', slideId: ids[0]!, transition };
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'propose', args: ['Writer', null, [edit]] } });
+    expect(state.outcomes[0]!.status).toBe('applied');
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'acceptProposal', args: [session.handle().listProposals()[0]!.id] } });
+    expect(session.handle().snapshot().slides[0]!.transition).toEqual(after as never);
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'propose', args: ['Writer', null, [{ ...edit, transition: { effect: { type: 'other', name: 'vortex' } } }]] } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
   } finally { await session.dispose(); }
 });

@@ -1,5 +1,6 @@
 import { engines } from '#agents-engines';
-import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
+import type { BlockContent } from '@betteroffice/docx/types/document';
+import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxMarkdownOptions, DocxCommentSaveBaseline, DocxCommentSaveIdentity, DocxParagraphInput, DocxParagraphTarget, DocxProposalInput, DocxProposalRecord, DocxProposalSnapshot, DocxProposalResult, DocxProposalStateRequest, DocxTextMarks, DocxTextRun, YrsInlineFormatDelta, YrsSession, YrsStorySegment } from '@betteroffice/docx/yrs';
 import { initializeEngine, type Engine, type EngineModules } from './engine-loader';
 import { bindEngine, engineFor } from './handle-engine';
 import { readCommentPart, readSavedCommentIdentities, verifyCommentOutput, type CommentSource } from './comment-output';
@@ -100,6 +101,7 @@ type EditStep = (draft: YrsSession) => { result: Omit<DocxEditOutcome, 'index' |
 
 interface HeldProposal {
   value: Proposal;
+  fills?: { ref: string; story: string; paraId: string; newText: string }[];
   splices: ProposalChange[];
   spliceGroups: { splices: ProposalChange[]; pendingSpan: ReturnType<typeof spliceSpan>; oldText: string; insertionContext?: ProposalChange }[];
   targets: Map<string, { story: string; paraId: string; fingerprint: string }>;
@@ -112,6 +114,127 @@ interface HeldProposal {
 
 const MAX_TEXT = 16_000;
 const MAX_OWN_STATE_VERSIONS = 256;
+
+const UNSUPPORTED_PARAGRAPH = 'This paragraph may hold or touch content without plain text, such as a page break, table, picture, field, control or tracked change. Typing into it is not supported.';
+
+function plainSourceParagraphs(session: YrsSession) {
+  const source = session.materializeDocx()?.package;
+  if (!source) return () => false;
+  const plain = new Map<string, boolean>();
+  const visit = (story: string, blocks: BlockContent[]) => {
+    let paragraph = 0, table = 0, sdt = 0;
+    for (const block of blocks) {
+      if (block.type === 'paragraph') {
+        const ordinal = paragraph++;
+        const id = (!block.repeatedParaId && block.paraId) || `${story}:p${ordinal}`;
+        const key = JSON.stringify([story, id]);
+        plain.set(key, !plain.has(key) && Array.isArray(block.content) && block.content.every(child =>
+          child.type === 'bookmarkStart' || child.type === 'bookmarkEnd' ||
+          child.type === 'run' && Array.isArray(child.content) && child.content.length > 0 && child.content.every(item =>
+            item.type === 'text' && typeof item.text === 'string' && item.text.length > 0)));
+      } else if (block.type === 'table') {
+        const id = `${story}:t${table++}`;
+        for (const [r, row] of block.rows.entries()) {
+          for (const [c, cell] of row.cells.entries()) {
+            // Seeding can omit vertical continuations, shifting every following cell in the row.
+            if (cell.formatting?.vMerge === 'continue') break;
+            visit(`${id}:r${r}c${c}`, cell.content);
+          }
+        }
+      } else if (block.type !== 'rawXml') {
+        const id = `${story}:sdt${sdt++}`;
+        if (block.type === 'blockSdt') visit(id, block.content);
+      }
+    }
+  };
+  visit('body', source.document.content);
+  for (const parts of [source.headers, source.footers]) {
+    for (const [id, part] of parts ?? []) visit(`hf:${id}`, part.content);
+  }
+  for (const note of source.footnotes ?? []) visit(`fn:${note.id}`, note.content);
+  for (const note of source.endnotes ?? []) visit(`en:${note.id}`, note.content);
+  let authored: Set<string> | undefined;
+  return ({ story, paraId }: DocxParagraphTarget) => {
+    const key = JSON.stringify([story, paraId]);
+    if (plain.has(key)) return plain.get(key)!;
+    authored ??= new Set(session.paragraphIdentities().paragraphs.flatMap(p =>
+      p.origin === 'authored' && p.session ? [JSON.stringify([p.session.story, p.session.paraId])] : []));
+    return authored.has(key);
+  };
+}
+
+function fillGuards(session: YrsSession) {
+  const parents = new Map(session.listStories().stories.map(info => [info.story, info.parent]));
+  const guards = new Map<string, { fields: Set<string>; breaks: Set<string> }>();
+  const read = (story: string) => {
+    const cached = guards.get(story);
+    if (cached) return cached;
+    const fields = new Set<string>(), breaks = new Set<string>();
+    const segments = session.storySegments(story);
+    const positions = new Map<string, number>();
+    const children = new Map<number, string[]>();
+    for (const [i, segment] of segments.entries()) {
+      if (segment.kind === 'pilcrow') {
+        positions.set(segment.paraId, i);
+        const next = segments[i + 1];
+        if (segment.properties.pageBreakBeforeRun || next?.kind === 'embed' && (next.embedKind === 'pageBreak' || next.embedKind === 'columnBreak')) breaks.add(segment.paraId);
+      } else if (segment.kind === 'embed' && segment.embedKind === 'blockSdt' && typeof segment.payload.story === 'string') {
+        positions.set(segment.payload.story, i);
+        children.set(i, [segment.payload.story]);
+      } else if (segment.kind === 'embed' && segment.embedKind === 'table') {
+        const cells = [...tableCells(story, [segment]).keys()];
+        children.set(i, cells);
+        if (typeof segment.payload.blockId === 'string') positions.set(segment.payload.blockId, i);
+        for (const cell of cells) positions.set(cell.replace(/:r\d+c\d+(?:~\d+)?$/, ''), i);
+      }
+    }
+    let end = -1;
+    for (const [i, segment] of segments.entries()) {
+      if (segment.kind === 'embed' && segment.embedKind === 'field' && Array.isArray(segment.payload.fieldSpanBlocks)) {
+        for (const id of segment.payload.fieldSpanBlocks) end = Math.max(end, positions.get(id) ?? -1);
+      }
+      if (i > end) continue;
+      if (segment.kind === 'pilcrow') fields.add(segment.paraId);
+      for (const child of children.get(i) ?? []) fields.add(child);
+    }
+    guards.set(story, { fields, breaks });
+    return { fields, breaks };
+  };
+  return ({ ref, story, paraId }: DocxParagraphTarget & { ref: string }) => {
+    const guard = read(story);
+    let inFieldSpan = guard.fields.has(paraId);
+    const seen = new Set<string>();
+    let child = story;
+    for (let parent = parents.get(child); parent; parent = parents.get(child)) {
+      if (seen.has(child)) throw new DocumentToolError('UNSUPPORTED_TARGET', UNSUPPORTED_PARAGRAPH, { ref });
+      seen.add(child);
+      if (read(parent).fields.has(child)) inFieldSpan = true;
+      child = parent;
+    }
+    if (inFieldSpan) throw new DocumentToolError('PROTECTED_CONTENT', 'This paragraph is in a field that spans several paragraphs; typing into it is not supported.', { ref });
+    if (guard.breaks.has(paraId)) throw new DocumentToolError('UNSUPPORTED_TARGET', UNSUPPORTED_PARAGRAPH, { ref });
+  };
+}
+
+function validateFills(session: YrsSession, fills: NonNullable<HeldProposal['fills']>, plain?: ReturnType<typeof plainSourceParagraphs>) {
+  const check = fillGuards(session);
+  // In an editor with a document worker, session.version() is the worker's and this check runs here.
+  const { version } = session.listStories();
+  for (const fill of fills) {
+    const { ref, story, paraId, newText } = fill;
+    check(fill);
+    if (plain && !plain(fill)) throw new DocumentToolError('UNSUPPORTED_TARGET', UNSUPPORTED_PARAGRAPH, { ref });
+    const validation = session.validateEdits({ expectVersion: version, steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId }, at: 'start', text: newText }] });
+    if (validation.ok) continue;
+    if (validation.failure.code === 'locked-target') {
+      throw new DocumentToolError('PROTECTED_CONTENT', 'This paragraph is in a content control whose content is locked.', { ref });
+    }
+    if (validation.failure.code === 'tracked-revision-conflict') {
+      throw new DocumentToolError('PROTECTED_CONTENT', 'A pending tracked change affects this paragraph. Accept or reject that change first.', { ref });
+    }
+    throw new DocumentToolError('UNSUPPORTED_TARGET', 'The document engine cannot insert text into this paragraph.', { ref });
+  }
+}
 
 function integer(value: number, min: number, max: number, name: string): number {
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -190,6 +313,8 @@ export class DocxAgentDocument {
   private readonly cursors = new Map<string, { epoch: number; signature: string; paragraph: number; offset: number }>();
   private readonly unsubscribe: () => void;
   private readonly unsubscribeProposals: () => void;
+  private readonly prefix = crypto.randomUUID().slice(0, 8);
+  /** For the ids that are stored in the document, which others may hold too. */
   private readonly proposalPrefix = crypto.randomUUID();
   private nextRef = 1;
   private nextProposal = 1;
@@ -330,7 +455,7 @@ export class DocxAgentDocument {
         const end = start + match[0].length;
         if (p.runs.some(run => run.protected && run.start < end && run.end > start)) continue;
         if (matches.length === limit || (matches.length > 0 && size + match[0].length + 160 > MAX_TEXT)) {
-          const nextCursor = `c${this.nextCursor++}`;
+          const nextCursor = `${this.prefix}:cursor${this.nextCursor++}`;
           if (this.cursors.size >= 64) this.cursors.delete(this.cursors.keys().next().value!);
           this.cursors.set(nextCursor, { epoch: this.epoch, signature, paragraph: i, offset: start });
           return { matches, nextCursor, version: this.epoch };
@@ -338,7 +463,7 @@ export class DocxAgentDocument {
         const contextStart = Math.max(0, start - 80);
         const context = p.text.slice(contextStart, end + 80);
         size += context.length;
-        const id = `m${this.nextMatch++}`;
+        const id = `${this.prefix}:match${this.nextMatch++}`;
         if (this.matches.size >= 1024) this.matches.delete(this.matches.keys().next().value!);
         this.matches.set(id, { ref: p.ref, revision: p.revision, oldText: match[0], start });
         matches.push({ ...this.reference(p), match: id, start, end, text: match[0], context, contextStart });
@@ -446,18 +571,32 @@ export class DocxAgentDocument {
     }
     const changes: ProposalChange[] = [];
     const targets: HeldProposal['targets'] = new Map();
+    let fills: HeldProposal['fills'];
     let size = 0;
     for (const inputEdit of input.edits) {
       let edit: ExactTextEdit;
+      let emptyParagraph = false;
       if ('oldText' in inputEdit) edit = inputEdit;
-      else {
-        const target = this.matches.get(inputEdit.match);
-        if (!target) throw unknownMatchError(inputEdit.match, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
-        edit = { ...target, newText: inputEdit.newText };
+      else if (!('match' in inputEdit) && typeof inputEdit.paragraph === 'string') {
+        emptyParagraph = true;
+        const target = this.get(inputEdit.paragraph);
+        if (target.revision === inputEdit.revision && target.text) {
+          if (target.runs.length > 0 && target.runs.every(run => run.protected)) {
+            fillGuards(this.session)(target);
+            throw new DocumentToolError('UNSUPPORTED_TARGET', UNSUPPORTED_PARAGRAPH, { ref: target.ref });
+          }
+          throw new DocumentToolError('TEXT_MISMATCH', 'This paragraph holds text. Grep the text to change and propose with its match ID.', { ref: target.ref });
+        }
+        edit = { ref: target.ref, revision: inputEdit.revision, start: 0, oldText: '', newText: inputEdit.newText };
+      } else {
+        const match = (inputEdit as { match?: unknown }).match;
+        const target = typeof match === 'string' ? this.matches.get(match) : undefined;
+        if (!target) throw unknownMatchError(match as string, `${this.prefix}:match1`, /^(?:[^:\s]+:match|m)\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
+        edit = { ...target, newText: (inputEdit as { newText: string }).newText };
       }
       const p = this.get(edit.ref);
       if (p.revision !== edit.revision) this.stale([p.ref]);
-      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText)) {
+      if (typeof edit.oldText !== 'string' || typeof edit.newText !== 'string' || /[\r\n\ufffc\ufffe\uffff\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(edit.newText) || emptyParagraph && /[\u2028\u2029]/u.test(edit.newText)) {
         throw new DocumentToolError('INVALID_ARGUMENT', 'Edits replace plain text inside one paragraph; paragraph breaks, embeds, and control characters are unsupported.');
       }
       if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(edit.newText)) {
@@ -478,7 +617,7 @@ export class DocxAgentDocument {
       }
       const end = start + edit.oldText.length;
       if (!boundary(p.text, start) || !boundary(p.text, end)) throw new DocumentToolError('INVALID_RANGE', 'Text ranges must not split a Unicode character.');
-      if (edit.oldText === edit.newText) throw new DocumentToolError('NO_CHANGE', 'oldText and newText are identical.');
+      if (edit.oldText === edit.newText) throw new DocumentToolError('NO_CHANGE', emptyParagraph ? 'newText is empty, so there is no change to propose.' : 'oldText and newText are identical.');
       if (p.runs.some(run => run.protected && (run.start < end && run.end > start || start === end && run.start <= start && start < run.end))) {
         if (this.attached) {
           const conflicts = this.revisionConflicts([{ ...this.reference(p), start, oldText: edit.oldText, newText: edit.newText }]);
@@ -489,10 +628,12 @@ export class DocxAgentDocument {
       if (changes.some(change => change.ref === p.ref && start <= change.start + change.oldText.length && end >= change.start)) {
         throw new DocumentToolError('OVERLAPPING_EDITS', 'Edits within one proposal must have separate, non-touching ranges.');
       }
+      if (emptyParagraph) (fills ??= []).push({ ref: p.ref, story: p.story, paraId: p.paraId, newText: edit.newText });
       changes.push({ ...this.reference(p), start, oldText: edit.oldText, newText: edit.newText });
       targets.set(p.ref, { story: p.story, paraId: p.paraId, fingerprint: p.fingerprint });
     }
-    const value: Proposal = { id: `proposal${this.nextProposal++}`, author: input.author, note: input.note ?? '', status: 'pending', changes, staleRefs: [] };
+    if (fills) validateFills(this.session, fills, plainSourceParagraphs(this.session));
+    const value: Proposal = { id: `${this.prefix}:proposal${this.nextProposal++}`, author: input.author, note: input.note ?? '', status: 'pending', changes, staleRefs: [] };
     const split = changes.map(spliceChange);
     const trimmed = changes.map(change => trimChange(change));
     const records = split.slice();
@@ -513,7 +654,7 @@ export class DocxAgentDocument {
       return { splices, pendingSpan: spliceSpan([trim.oldText ? trim : change]), oldText: change.oldText.slice(start - change.start, end - change.start),
         insertionContext: trim.oldText ? undefined : change };
     });
-    return { value, splices: records.flat(), spliceGroups, targets, engine: [], registered: new Set(), editorDecisions: new Map() };
+    return { value, fills, splices: records.flat(), spliceGroups, targets, engine: [], registered: new Set(), editorDecisions: new Map() };
   }
 
   propose(input: { author: string; note?: string; edits: TextEdit[] }): Proposal {
@@ -609,6 +750,7 @@ export class DocxAgentDocument {
     const release = cleanupGuard(() => draft.destroy());
     try {
       this.checkPending(held);
+      if (held.fills) validateFills(this.session, held.fills);
       const vector = draft.encodeStateVector();
       this.apply(draft, held, options.tracked ? { name: held.value.author, date: options.date ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z') } : undefined);
       this.checkPending(held);
@@ -627,6 +769,16 @@ export class DocxAgentDocument {
     this.checkPending(held);
     if (!this.proposalPeer) return this.acceptAttached(held, options);
     await Promise.resolve();
+    if (held.fills) {
+      const version = this.session.version();
+      const trial = await this.fork();
+      try {
+        this.checkPending(held);
+        this.projectProposals(trial);
+        validateFills(trial, held.fills);
+        if (version !== this.session.version()) this.stale(held.fills.map(fill => fill.ref));
+      } finally { trial.destroy(); }
+    }
     this.synchronizeProposals(this.session.getProposals());
     this.checkEditorDecision(held);
     this.checkPending(held);
@@ -648,7 +800,8 @@ export class DocxAgentDocument {
     const { snapshot } = this.proposalDecision(held, 'accepted');
     const ids = held.engine.map(record => record.id);
     const author = options.tracked ? { name: held.value.author, date: options.date ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z') } : undefined;
-    const trial = await this.fork();
+    const source = held.fills ? this.session.materializeDocx()?.originalBuffer ?? null : undefined;
+    const trial = await this.fork(undefined, source);
     const trialRelease = cleanupGuard(() => trial.destroy());
     try {
       this.checkPending(held);
@@ -659,9 +812,10 @@ export class DocxAgentDocument {
       } });
       trial.mirrorWorkerDocument(null);
       this.proposalResult(trial.withdrawProposals({ ids, expectVersion: trial.version(), expectPreviewVersion: snapshot.previewVersion, keepRevisions: false }), held.splices);
+      if (held.fills) validateFills(trial, held.fills);
       this.apply(trial, held, author);
     } catch (error) { throw trialRelease.failed(error); } finally { trialRelease.run(); }
-    const draft = await this.fork();
+    const draft = await this.fork(undefined, source);
     const release = cleanupGuard(() => draft.destroy());
     let withdrawn = false;
     let applied = false;
@@ -767,20 +921,20 @@ export class DocxAgentDocument {
     return this.exportBytes(proposalId);
   }
 
-  async exportMarkdown(options: Partial<DocxExportOptions> = {}): Promise<MarkdownExport<'docx'>> {
+  async exportMarkdown(options: Partial<DocxExportOptions> = {}, markdownOptions?: DocxMarkdownOptions): Promise<MarkdownExport<'docx'>> {
     if (this.closed) throw new DocumentToolError('CLOSED', 'This document is closed. Open it again.');
     const exportOptions: DocxExportOptions = { ...options, revisionView: options.revisionView ?? 'accepted' };
     const snapshot = this.attached ? this.session.getProposals() : undefined;
     if (snapshot) this.synchronizeProposals(snapshot);
     const pending = snapshot && this.previewDecisions(this.proposalSnapshot ?? snapshot, true);
-    if (!pending?.size) return this.session.exportMarkdown(exportOptions);
+    if (!pending?.size) return this.session.exportMarkdown(exportOptions, markdownOptions);
     const draft = await this.fork();
     const release = cleanupGuard(() => draft.destroy());
     try {
       const current = this.session.getProposals();
       this.synchronizeProposals(current);
       this.projectProposals(draft, undefined, this.previewDecisions(this.proposalSnapshot ?? current, true));
-      return draft.exportMarkdown(exportOptions);
+      return draft.exportMarkdown(exportOptions, markdownOptions);
     } catch (error) { throw release.failed(error); } finally { release.run(); }
   }
 
@@ -866,7 +1020,7 @@ export class DocxAgentDocument {
       const paragraphs = reopened.overview().paragraphs;
       const source = this.session.materializeDocx()?.originalBuffer;
       if (!structure || !source || !after) return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen'], unchecked: ['visual fidelity', 'semantic correctness', ...(structure ? [] : ['structure'])], structureDropped: dropped, keptUnchanged: kept };
-      const original = new Uint8Array(source);
+      const original = await this.underUsualPartNames(new Uint8Array(source));
       this.sourceCounts ??= await sourceModelCounts(original, engine.module);
       const report = await compareDocxStructure(original, bytes, this.sourceCounts, after);
       return { reopened: true, bytes: bytes.length, paragraphs, checks: ['save', 'reopen', 'structure'], structure: report, unchecked: ['visual fidelity', 'semantic correctness'], structureDropped: dropped, keptUnchanged: kept };
@@ -1022,12 +1176,12 @@ export class DocxAgentDocument {
     throw new DocumentToolError('STALE_TARGET', 'Target text or formatting changed. Read these refs and propose again.', { refs });
   }
 
-  private async fork(clientId?: number): Promise<YrsSession> {
+  private async fork(clientId?: number, sourceBuffer?: ArrayBuffer | null): Promise<YrsSession> {
     this.index();
     const engine = await engineFor(this.session, 'docx');
     const draft = await engine.module.yrs.createYrsSession({ clientId });
     try {
-      const source = this.session.materializeDocx()?.originalBuffer;
+      const source = sourceBuffer === undefined ? this.session.materializeDocx()?.originalBuffer : sourceBuffer;
       const state = this.session.encodeState();
       if (source) {
         const bytes = new Uint8Array(source);
@@ -1628,9 +1782,12 @@ export class DocxAgentDocument {
         return outcomes;
       } catch (error) { throw release.failed(error); } finally { release.run(); }
     } catch (error) {
+      const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
       const failure = error instanceof DocumentToolError ? error
-        : error instanceof Error && (error as Error & { code?: unknown }).code === 'table-unavailable'
+        : error instanceof Error && code === 'table-unavailable'
           ? new DocumentToolError('TABLE_UNAVAILABLE', error.message)
+        : error instanceof Error && code === 'locked-target'
+          ? new DocumentToolError('PROTECTED_CONTENT', error.message)
           : new DocumentToolError('INVALID_EDIT', error instanceof Error ? error.message : String(error));
       throw new DocumentToolError(failure.code, `${failure.message} No batch edits were applied.`, { ...failure.details, ...(failed === undefined ? {} : { failedIndex: failed }) });
     }
@@ -1724,8 +1881,12 @@ export class DocxAgentDocument {
     if (edit.op === 'set_language' && edit.match === undefined) {
       const slots = { lang: edit.lang, eastAsia: edit.eastAsia, bidi: edit.bidi };
       if (edit.style !== undefined || edit.defaults) {
-        if (edit.defaults && !this.session.materializeDocx()?.package.styles) {
-          throw new DocumentToolError('UNSUPPORTED', 'The styles part word/styles.xml is missing; document-default language cannot be changed.');
+        if (edit.defaults) {
+          const styles = this.session.materializeDocx()?.package.styles;
+          const run = styles?.docDefaults?.rPr;
+          if (!styles || (styles.styles?.length === 0 && run && Object.keys(run).length === 0)) {
+            throw new DocumentToolError('UNSUPPORTED', 'The styles part word/styles.xml is missing; document-default language cannot be changed.');
+          }
         }
         const styleId = edit.style !== undefined ? resolveStyle(this.languageStyles(), edit.style) : null;
         return draft => {
@@ -1742,7 +1903,7 @@ export class DocxAgentDocument {
     }
     if (edit.op === 'format_text' || edit.op === 'add_comment' || edit.op === 'set_language') {
       const held = this.matches.get(edit.match!);
-      if (!held) throw unknownMatchError(edit.match!, 'm1', /^m\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
+      if (!held) throw unknownMatchError(edit.match!, `${this.prefix}:match1`, /^(?:[^:\s]+:match|m)\d+$/u, 'Match expired or belongs to another document. Run grep again and copy its match ID.');
       const p = this.get(held.ref);
       if (p.revision !== held.revision) throw new DocumentToolError('STALE_TARGET', 'The matched paragraph changed. Grep again and use a fresh match ID.', { refs: [p.ref] });
       const start = held.start ?? 0;
@@ -1884,16 +2045,25 @@ export class DocxAgentDocument {
     }
   }
 
+  /** `bytes` with the part names a save gives, which a source may not have. */
+  private async underUsualPartNames(bytes: Uint8Array): Promise<Uint8Array> {
+    const { module } = await engineFor(this.session, 'docx');
+    return module.yrs.withUsualPartNames(bytes);
+  }
+
   private async checkCommentPart(allowLegacy = false): Promise<CommentSource | undefined> {
     const source = this.session.materializeDocx()?.originalBuffer;
     if (!source) return;
-    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) this.commentPartCheck = { source, allowLegacy, check: readCommentPart(source, allowLegacy) };
+    if (!this.commentPartCheck || this.commentPartCheck.source !== source || this.commentPartCheck.allowLegacy !== allowLegacy) {
+      const check = this.underUsualPartNames(new Uint8Array(source)).then(bytes => readCommentPart(new Uint8Array(bytes).buffer, allowLegacy));
+      this.commentPartCheck = { source, allowLegacy, check };
+    }
     return this.commentPartCheck.check;
   }
 
   private commentBaselineBytes(version: number, deletion = false): Promise<Uint8Array> {
     if (this.commentPackageBaseline?.version !== version || this.commentPackageBaseline.deletion !== deletion) {
-      this.commentPackageBaseline = { version, deletion, bytes: deletion ? this.exportBytes(undefined, false) : this.export() };
+      this.commentPackageBaseline = { version, deletion, bytes: (deletion ? this.exportBytes(undefined, false) : this.export()).then(bytes => this.underUsualPartNames(bytes)) };
     }
     return this.commentPackageBaseline.bytes;
   }

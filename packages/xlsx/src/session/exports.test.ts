@@ -7,6 +7,7 @@ import { isHostMessage } from '../../../../shared/office-session/protocol';
 import { xlsxSessionPaint, xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import type { XlsxExportResult } from '../exports';
 import { engineKind } from '../wasm/engine';
+import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 import * as wasm from '../wasm/loader';
 import { createWorkbookSession } from './client';
 import { createWorkbookSessionHost } from './host';
@@ -203,7 +204,9 @@ test('structured and Markdown exports match stored results, anchors and limits a
     expect(content(exported)).toEqual(content(main.exportStructured(options)));
     expect(content(exported)).toMatchObject({ anchorScope: 'session',
       calculation: { policy: 'asStored', freshness: 'unverified' } });
-    for (const limits of [{}, { maxRows: 1 }, { maxColumns: 1 }, { maxCells: 1 }, { maxBytes: 128 }]) {
+    for (const limits of [
+      {}, { maxRows: 1 }, { maxColumns: 1 }, { maxCells: 1 }, { maxBytes: 128 }, { blockMarkers: false },
+    ]) {
       const markdown = await session.call.exportMarkdown(options, limits);
       expect(markdown.version).toBe(exported.version);
       expect(markdown).toEqual({ ...main.exportMarkdown(options, limits), version: exported.version });
@@ -242,7 +245,7 @@ test('export anchors keep command catalog identities after removing a sheet', as
   } finally { main.dispose(); await session.dispose(); }
 });
 
-test('exports budget command sheet identities after adding a sheet', async () => {
+test('only structured JSON counts command sheet identities toward maxBytes', async () => {
   const { session } = await opened();
   const main = wasm.openWorkbook(bytes);
   try {
@@ -263,23 +266,23 @@ test('exports budget command sheet identities after adding a sheet', async () =>
     const maxBytes = encoder.encode(JSON.stringify(raw)).byteLength + 512;
     expect(content(main.exportStructured({ scope, maxBytes }))).toEqual(raw);
     expect(encoder.encode(JSON.stringify(translated)).byteLength).toBeGreaterThan(maxBytes);
-    for (const method of ['exportStructured', 'exportMarkdown'] as const) {
-      expect(main[method]({ scope, maxBytes }).ok).toBe(true);
-      expect(await session.call[method]({ scope, maxBytes })).toMatchObject({
-        ok: false, version: session.confirmedBasis.version,
-        failure: { code: 'limit-exceeded', target: null },
-      });
-      const result = await session.call[method]({ scope, maxBytes: encoder.encode(JSON.stringify(translated)).byteLength });
-      const expected = translateWorkbookSheetIds(main[method]({ scope }), main.sheetInfo().sheetIds, ids);
-      expect(result).toEqual({ ...expected, version: session.confirmedBasis.version });
-    }
+    expect(await session.call.exportStructured({ scope, maxBytes })).toMatchObject({
+      ok: false, version: session.confirmedBasis.version,
+      failure: { code: 'limit-exceeded', target: null },
+    });
+    const result = await session.call.exportStructured({ scope, maxBytes: encoder.encode(JSON.stringify(translated)).byteLength });
+    expect(content(result)).toEqual(translated);
+    const expected = translateWorkbookSheetIds(main.exportMarkdown({ scope }), main.sheetInfo().sheetIds, ids);
+    expect(await session.call.exportMarkdown({ scope, maxBytes })).toEqual({
+      ...expected, version: session.confirmedBasis.version,
+    });
     expect(session.failure).toBeUndefined();
   } finally { main.dispose(); await session.dispose(); }
 });
 
 for (const method of ['exportStructured', 'exportMarkdown'] as const) {
   for (const maxBytes of [NaN, Infinity]) {
-    test(`${method} budgets expanded sheet identities with maxBytes ${maxBytes}`, async () => {
+    test(`${method} uses its default byte limit with maxBytes ${maxBytes}`, async () => {
       const { session } = await opened();
       const main = wasm.openWorkbook(bytes);
       try {
@@ -307,10 +310,15 @@ for (const method of ['exportStructured', 'exportMarkdown'] as const) {
         const translated = translateWorkbookSheetIds(raw, main.sheetInfo().sheetIds, ids);
         expect(encoder.encode(JSON.stringify(translated)).byteLength).toBeGreaterThan(defaultMaxBytes);
         expect(main[method]({ scope, maxBytes }).ok).toBe(true);
-        expect(await session.call[method]({ scope, maxBytes })).toMatchObject({
-          ok: false, version: session.confirmedBasis.version,
-          failure: { code: 'limit-exceeded', target: null },
-        });
+        const result = await session.call[method]({ scope, maxBytes });
+        if (method === 'exportMarkdown') {
+          expect(result).toMatchObject({ ok: true, content: { truncated: false } });
+        } else {
+          expect(result).toMatchObject({
+            ok: false, version: session.confirmedBasis.version,
+            failure: { code: 'limit-exceeded', target: null },
+          });
+        }
         expect(session.failure).toBeUndefined();
       } finally { main.dispose(); await session.dispose(); }
     }, 30_000);
@@ -398,6 +406,31 @@ test.skipIf(engineKind === 'native')('workbook range PNG rejects an unavailable 
     unavailable.mockRestore();
     handle.dispose();
   }
+});
+
+test('a session passes on which pictures a PNG leaves out', async () => {
+  const diagnostic = { code: 'picture-unavailable' as const, pictures: [{ id: 'xl/media/image1.png', reason: 'decode-failed' as const }] };
+  const open = wasm.openWorkbook;
+  const available = spyOn(wasm, 'isPngExportAvailable').mockReturnValue(true);
+  const opening = spyOn(wasm, 'openWorkbook').mockImplementation((...args) => Object.assign(open(...args), {
+    async renderPng(target: XlsxPngTarget, options?: XlsxPngOptions) {
+      if (target.sheet === 1) options?.onDiagnostic?.(diagnostic);
+      return new Uint8Array([1, 2, 3]);
+    },
+  }));
+  try {
+    const { session, transferred } = await opened();
+    try {
+      const told: unknown[] = [];
+      const onDiagnostic = (given: unknown) => { told.push(given); };
+      for (const sheet of [0, 1]) {
+        expect(await session.call.renderPng({ sheet, range: 'A1' }, { onDiagnostic })).toEqual(new Uint8Array([1, 2, 3]));
+        expect(told).toEqual(sheet ? [diagnostic] : []);
+      }
+      expect(await session.call.renderPng({ sheet: 1, range: 'A1' })).toEqual(new Uint8Array([1, 2, 3]));
+      expect(transferred.every((buffer) => buffer.byteLength === 0)).toBe(true);
+    } finally { await session.dispose(); }
+  } finally { opening.mockRestore(); available.mockRestore(); }
 });
 
 test('PNG unavailability is typed and leaves the session usable', async () => {

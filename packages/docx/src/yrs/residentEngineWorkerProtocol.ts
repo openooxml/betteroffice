@@ -14,6 +14,7 @@ import type { DocxSavedDocument } from './saveYrsDocx';
 import type { Checkpoint } from '../../../../shared/office-session/commands/types';
 import type { ReplyError } from '../../../../shared/office-session/protocol';
 import type { SessionFailureCode } from '../../../../shared/office-session/types';
+import type { DocxShapeProperties } from './shapeDraft';
 import type {
   DocxCommandAck,
   DocxCommandEnvelope,
@@ -130,6 +131,7 @@ export type DocxDocumentRead =
   | { kind: 'collabDiffChunks'; stateVector: Uint8Array; maxChunkBytes: number }
   | { kind: 'collabPresence'; peers: DocxPresencePeer[]; pages: [number, number]; expectVersion: string; expectFrameEpoch: number; expectLayoutRevision: number }
   | { kind: 'validateEdits'; request: DocxEditRequest }
+  | { kind: 'isInContents'; story: string; paraId: string }
   | { kind: 'contentControlHandles' }
   | { kind: 'partSnapshot' }
   | { kind: 'fontOutlinesInstalled' }
@@ -137,6 +139,8 @@ export type DocxDocumentRead =
   | { kind: 'sectionProperties'; paragraphs?: { story: string; paraId: string }[] }
   | { kind: 'exportStructuredWithPages'; options: DocxPageExportOptions; currentRequest: string; workerFonts?: boolean }
   | { kind: 'listContentControls'; options: DocxContentControlsOptions }
+  /** The shape with a drawing ID, or the selected one. */
+  | { kind: 'shape'; id?: string; selection?: DocxCommandSelection | null }
   | { kind: 'findContentControls'; query: DocxContentControlQuery; options: DocxContentControlsOptions }
   | { kind: 'rangeHighlights'; ranges: YrsStoryRange[]; expectVersion: string; expectFrameEpoch?: number; expectLayoutRevision?: number }
   | { kind: 'reviewSnapshot'; expectPreviewVersion?: number }
@@ -163,7 +167,13 @@ export type DocxDocumentRead =
   | { kind: 'findMatches'; searchText: string; options: FindOptions; expectVersion: string }
   | { kind: 'searchText'; query: string; caseSensitive: boolean; carry?: YrsStickyPosition | null }
   | ({ kind: 'findParagraphs'; query: string } & DocxFindParagraphsOptions)
-  | { kind: 'stickyAnchors'; locs: YrsLoc[]; version: string }
+  | {
+      kind: 'stickyAnchors';
+      locs: YrsLoc[];
+      version: string;
+      /** @internal The words to stand at each place, a unit for a letter: where they do not, there is no anchor. */
+      words?: readonly (string | null)[];
+    }
   | { kind: 'navigationTarget'; story: string; paraId: string }
   | { kind: 'bookmarkTarget'; story: string; name: string }
   | { kind: 'anchorTargets'; targets: Exclude<AnchorGeometryTarget, { kind: 'proposal' }>[] }
@@ -195,6 +205,7 @@ export interface DocxDocumentReadValues {
   collabDiffChunks: Uint8Array[];
   collabPresence: DocxPresenceGeometry | null;
   validateEdits: DocxValidationResult;
+  isInContents: boolean;
   contentControlHandles: ResidentControlSnapshot;
   partSnapshot: { metadata: ResidentPartMetadata; geometry: ResidentPartGeometry[]; frameEpoch: number | null; layoutRevision: number };
   /** Settles once every outline requested so far is installed; counts installs that arrived after their frame painted. */
@@ -204,6 +215,7 @@ export interface DocxDocumentReadValues {
   exportStructuredWithPages: string;
   listContentControls: DocxContentControlsResult;
   findContentControls: DocxContentControlsResult;
+  shape: DocxShapeProperties | null;
   rangeHighlights: DocxRangeHighlights | null;
   reviewSnapshot: DocxReviewSnapshot | null;
   commentInsertionRange: ResidentCommentInsertionRange;

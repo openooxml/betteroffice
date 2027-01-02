@@ -12,6 +12,7 @@ use docx_raster::{
 use serde_json::Number;
 
 use crate::font::BackstopFonts;
+use crate::kept_layout::{KeptLayout, KeptLayouts};
 use crate::render_layout::display_font_chains;
 use crate::{Document, Error, Result};
 
@@ -55,6 +56,13 @@ pub(crate) struct ImageRegistry {
 }
 
 impl ImageRegistry {
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            ..Self::default()
+        }
+    }
+
     fn register(&mut self, scope: ImageScope<'_>, rel_id: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(Error::ResourceLimit(format!(
@@ -103,7 +111,7 @@ fn page_pixels(number: &Number, scale: f32) -> Option<u32> {
     Some(value.ceil().min(f64::from(u32::MAX)) as u32)
 }
 
-fn validate_scale(options: &RenderOptions) -> Result<()> {
+pub(crate) fn validate_scale(options: &RenderOptions) -> Result<()> {
     if !options.scale.is_finite() || options.scale <= 0.0 {
         return Err(Error::Render("scale must be finite and positive".into()));
     }
@@ -111,37 +119,45 @@ fn validate_scale(options: &RenderOptions) -> Result<()> {
 }
 
 impl Document {
+    /// Rasterizes one page. From the second picture on, the layout of the whole document is kept
+    /// for the next page, until the document, its fonts or the font policy change; with the fonts
+    /// of a `FontSource::Provider` nothing is kept.
     pub fn render_png(&self, target: PngTarget, options: &RenderOptions) -> Result<RenderedPage> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if !self.renders_from_model() {
                 return self.render_png_saved(target, options);
             }
             validate_scale(options)?;
-            let Some(rendered) = self.render_png_from_model(target, options).transpose() else {
+            let layout = self.kept_model_layout(options.fonts)?;
+            let Some(rendered) = self.render_png_from_model(&layout, target, options) else {
+                drop(layout);
+                self.forget(KeptLayouts::model);
                 return self.render_png_saved(target, options);
             };
             #[cfg(feature = "render-path-counter")]
             MODEL_RENDERS.with(|renders| renders.set(renders.get() + 1));
-            rendered
+            rendered.inspect(|_| self.keep(KeptLayouts::model, layout))
         })
     }
 
     /// The page laid out from the model, or `None` when its conversion failed or omitted content.
     fn render_png_from_model(
         &self,
+        layout: &KeptLayout<docx_edit::LaidOutPages>,
         target: PngTarget,
         options: &RenderOptions,
-    ) -> Result<Option<RenderedPage>> {
-        let (converted, aliases, report) =
-            self.model_display_list(options.fonts, &|page| page == target.page)?;
-        let Some((display_list, unreadable)) = converted else {
-            return Ok(None);
-        };
-        if !unreadable.is_empty() {
-            return Ok(None);
-        }
-        self.render_display_list_scaled(&display_list, target.page, options, aliases, Some(report))
-            .map(Some)
+    ) -> Option<Result<RenderedPage>> {
+        let (display_list, unreadable) =
+            self.model_display_list(&layout.pages, &|page| page == target.page)?;
+        unreadable.is_empty().then(|| {
+            self.render_display_list_scaled(
+                &display_list,
+                target.page,
+                options,
+                layout.aliases.clone(),
+                Some(layout.report.clone()),
+            )
+        })
     }
 
     /// [`Document::render_png`] through a save and a parse of the saved bytes, in every state.
@@ -153,15 +169,15 @@ impl Document {
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
         validate_scale(options)?;
-        self.with_saved_display_list(options.fonts, |display_list, aliases, report| {
-            self.render_display_list_scaled(
-                display_list,
-                target.page,
-                options,
-                aliases,
-                Some(report),
-            )
-        })
+        let layout = self.kept_saved_layout(options.fonts)?;
+        let rendered = self.render_display_list_scaled(
+            &layout.pages,
+            target.page,
+            options,
+            layout.aliases.clone(),
+            Some(layout.report.clone()),
+        );
+        rendered.inspect(|_| self.keep(KeptLayouts::saved, layout))
     }
 
     /// How many [`Document::render_png`] calls on this thread laid out from the model.
@@ -223,7 +239,7 @@ impl Document {
         })
     }
 
-    fn render_display_list_scaled(
+    pub(crate) fn render_display_list_scaled(
         &self,
         display_list: &DisplayList,
         page_ordinal: usize,

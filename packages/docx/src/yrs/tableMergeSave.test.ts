@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { beforeAll, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -8,8 +8,6 @@ import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createYrsSession, saveYrsDocx, type YrsSession, type YrsTableRange } from './index';
 import { documentToYrs } from './documentToYrs';
-import { captureSessionSave, writeSessionSave } from './saveYrsDocx';
-import { yrsToDocument } from './yrsToDocument';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
 
@@ -59,39 +57,17 @@ async function opened(bytes: Uint8Array): Promise<YrsSession> {
   return session;
 }
 
-async function saveLegacyTable(session: YrsSession, fallback = true) {
-  const diagnostic = spyOn(console, 'debug').mockImplementation(() => {});
-  try {
-    expect(session.paragraphSavePlan().splicedParts?.flatMap(
-      ({ tablePatches }) => tablePatches ?? []
-    ) ?? []).toHaveLength(0);
-    let baseline: (() => Promise<Uint8Array>) | undefined;
-    if (fallback) {
-      const base = session.materializeDocx()!;
-      expect(session.paragraphSavePlan().splicedParts?.find(
-        ({ part }) => part === 'word/document.xml'
-      )).toBeUndefined();
-      const capture = captureSessionSave(session);
-      const document = yrsToDocument(session, base);
-      baseline = async () => (await writeSessionSave(
-        session, document, capture, base.originalBuffer!, { updateModifiedDate: false },
-        () => false, true
-      )).bytes;
-    }
-    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
-    if (baseline) {
-      const expected = await baseline();
-      expect(unzipContainer(saved.bytes)['word/document.xml']).toEqual(
-        unzipContainer(expected)['word/document.xml']
-      );
-    }
-    expect(diagnostic.mock.calls.filter(([warning]) =>
-      typeof warning === 'string' && warning.startsWith('DOCX_MINIMAL_PATCH replace counts')
-    )).toEqual([]);
-    return saved;
-  } finally {
-    diagnostic.mockRestore();
-  }
+const tablePatches = (session: YrsSession) =>
+  session.paragraphSavePlan().splicedParts?.flatMap(({ tablePatches }) => tablePatches ?? []) ?? [];
+
+/** Saves an edit of the first table, which must leave `after`, the rest of the body, as it was. */
+async function saveOneTable(session: YrsSession, after = '') {
+  expect(tablePatches(session)).toHaveLength(1);
+  const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+  expect(new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml'])).toContain(
+    `</w:tbl>${after}<w:sectPr>`
+  );
+  return saved;
 }
 
 async function reopenedStoryTexts(bytes: Uint8Array): Promise<Record<string, string[]>> {
@@ -110,6 +86,185 @@ async function reopenedStoryTexts(bytes: Uint8Array): Promise<Record<string, str
 
 describe('saving merged table cells after an earlier save', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
+
+  const documentXml = (bytes: Uint8Array) =>
+    new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  const numbers = (xml: string, pattern: RegExp) => Array.from(xml.matchAll(pattern), (match) => Number(match[1]));
+  const cellWidths = (xml: string) => numbers(xml, /<w:tcW\b[^>]*w:w="(\d+)"/g);
+  const gridWidths = (xml: string) => numbers(xml, /<w:gridCol\b[^>]*w:w="(\d+)"/g);
+
+  for (const [left, right, expected] of [
+    ['', '', ['']], ['', 'B', ['B']], ['A', '', ['A']], ['A', 'B', ['A', 'B']],
+  ] as const) {
+    it(`merges "${left}" and "${right}" without a blank line for an empty cell`, async () => {
+      const session = await opened(docx(table(paragraph(left), paragraph(right))));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const saved = await saveYrsDocx(session);
+        expect(await reopenedStoryTexts(saved.bytes)).toEqual({ 'body:t0:r0c0': [...expected] });
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const props of [
+    '<w:spacing w:after="0"/>', '<w:pStyle w:val="Normal"/>', '<w:rPr><w:lang w:val="en-GB"/></w:rPr>',
+    '<w:jc w:val="center"/>', '<w:keepNext/>',
+  ]) {
+    it(`merges empty cells formatted with ${props} into one paragraph that keeps it`, async () => {
+      const blank = `<w:p><w:pPr>${props}</w:pPr></w:p>`;
+      const session = await opened(docx(table(blank, blank)));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const xml = documentXml((await saveYrsDocx(session)).bytes);
+        expect(xml.match(/<w:p(?=[\s/>])/g)).toHaveLength(1);
+        expect(xml).toContain(props);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const [label, content, marker] of [
+    ['numbering', '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>', '<w:numId w:val="1"'],
+    ['a bookmark', '<w:bookmarkStart w:id="7" w:name="Here"/><w:bookmarkEnd w:id="7"/>', 'w:name="Here"'],
+    ['a permission range', '<w:permStart w:id="7" w:edGrp="everyone"/><w:permEnd w:id="7"/>', '<w:permStart w:id="7" w:edGrp="everyone"/><w:permEnd w:id="7"/></w:p></w:tc>'],
+    ['a tracked change of its mark', '<w:pPr><w:rPr><w:b/><w:rPrChange w:id="8" w:author="Ada"><w:rPr/></w:rPrChange></w:rPr></w:pPr>', '<w:rPrChange w:id="8" w:author="Ada">'],
+  ] as const) {
+    it(`keeps an empty paragraph with ${label} in a merge`, async () => {
+      const session = await opened(docx(table(paragraph('First'), `<w:p>${content}</w:p>`)));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const xml = documentXml((await saveYrsDocx(session)).bytes);
+        expect(xml.match(/<w:p(?=[\s/>])/g)).toHaveLength(2);
+        expect(xml).toContain(marker);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  it('keeps an empty paragraph with a comment in a merge', async () => {
+    const session = await opened(docx(table(paragraph('First'), '<w:p/>')));
+    try {
+      const story = 'body:t0:r0c1';
+      const at = { paraId: session.paragraphs(story)[0]!.paraId, offset: 0 };
+      session.addComment([{ story, start: at, end: at }], 'Ada', '2026-01-02', 'Fill in');
+      session.mergeCells(FIRST_ROW);
+      expect(session.paragraphs('body:t0:r0c0')).toHaveLength(2);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  for (const row of [0, 1]) {
+    it(`gives a merged cell in row ${row} the width of its columns and restores unequal ones on split`, async () => {
+      const widths = [1800, 3000, 4200];
+      const cells = widths.map((width) => cell('<w:p/>').replace('4680', String(width))).join('');
+      const body = '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' +
+        widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('') + '</w:tblGrid>' + `<w:tr>${cells}</w:tr>`.repeat(3) + '</w:tbl>';
+      const session = await opened(docx(body));
+      const anchor = { ...FIRST_ROW.anchor, row };
+      let merged: Uint8Array;
+      try {
+        session.mergeCells({ anchor, head: { ...FIRST_ROW.head, row } });
+        merged = (await saveYrsDocx(session)).bytes;
+      } finally {
+        session.destroy();
+      }
+      expect(cellWidths(documentXml(merged)).slice(row * 3, row * 3 + 2)).toEqual([4800, 4200]);
+      const again = await opened(merged);
+      try {
+        again.splitCell(anchor, 1, 2);
+        const xml = documentXml((await saveYrsDocx(again)).bytes);
+        expect(gridWidths(xml)).toEqual(widths);
+        expect(cellWidths(xml)).toEqual([...widths, ...widths, ...widths]);
+      } finally {
+        again.destroy();
+      }
+    });
+  }
+
+  it('saves all three columns when splitting a merged cell whose last column is one twip wide', async () => {
+    const body = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2999"/><w:gridCol w:w="1"/></w:tblGrid>' +
+      '<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>';
+    const session = await opened(docx(body));
+    try {
+      session.splitCell(FIRST_ROW.anchor, 1, 3);
+      const xml = documentXml((await saveYrsDocx(session)).bytes);
+      expect(gridWidths(xml)).toEqual([1000, 1000, 1000]);
+      expect(cellWidths(xml)).toEqual([1000, 1000, 1000]);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('keeps the preferred width of a cell that is split into rows only', async () => {
+    const session = await opened(docx(table(paragraph('A'), paragraph('B')).replace('w:w="4680" w:type', 'w:w="4000" w:type')));
+    try {
+      session.splitCell(FIRST_ROW.anchor, 2, 1);
+      expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([4000, 4680, 4000, 4680]);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  for (const [type, merged, pieces] of [['dxa', 5000, [2500, 2500]], ['pct', 1667, [1667, 1667]]] as const) {
+    it(`merges and splits written ${type} widths of a table whose grid has other ones`, async () => {
+      const cells = [1667, 3333].map((width) => cell('<w:p/>').replace('w:w="4680" w:type="dxa"', `w:w="${width}" w:type="${type}"`));
+      const body = `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="100"/>'.repeat(2)}</w:tblGrid><w:tr>${cells.join('')}</w:tr></w:tbl>`;
+      const session = await opened(docx(body));
+      try {
+        session.mergeCells(FIRST_ROW);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([merged]);
+        session.splitCell(FIRST_ROW.anchor, 1, 2);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([...pieces]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const [width, columns] of [[201, [201, 201]], [2500, [50, 2450]]] as const) {
+    it(`keeps a width of ${width} in percent when its cell is split and merged back`, async () => {
+      const merged = cell('<w:p/>').replace('w:w="4680" w:type="dxa"/>', `w:w="${width}" w:type="pct"/><w:gridSpan w:val="2"/>`);
+      const grid = columns.map((column) => `<w:gridCol w:w="${column}"/>`).join('');
+      const session = await opened(docx(`<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid><w:tr>${merged}</w:tr></w:tbl>`));
+      try {
+        session.splitCell(FIRST_ROW.anchor, 1, 2);
+        session.mergeCells(FIRST_ROW);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([width]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const rows of [2, 3]) {
+    for (const second of ['', 'A2']) {
+      it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {
+        const row = (left: string, right: string) => `<w:tr>${cell(paragraph(left))}${cell(paragraph(right))}</w:tr>`;
+        const body = table(paragraph('A1'), paragraph('B1')).replace(
+          '</w:tbl>', row(second, 'B2') + (rows > 2 ? row('A3', 'B3') : '') + '</w:tbl>');
+        const session = await opened(docx(body));
+        try {
+          session.mergeCells({ anchor: FIRST_ROW.anchor, head: { ...FIRST_ROW.anchor, row: 1 } });
+          const deleted = { ...FIRST_ROW.head, row: 1 };
+          session.deleteRow({ anchor: deleted, head: deleted });
+          const { bytes } = await saveYrsDocx(session);
+          expect(documentXml(bytes).match(/<w:tr[ >]/g)).toHaveLength(rows - 1);
+          expect(await reopenedStoryTexts(bytes)).toEqual({
+            'body:t0:r0c0': second ? ['A1', second] : ['A1'],
+            'body:t0:r0c1': ['B1'],
+            ...(rows > 2 ? { 'body:t0:r1c0': ['A3'], 'body:t0:r1c1': ['B3'] } : {}),
+          });
+        } finally {
+          session.destroy();
+        }
+      });
+    }
+  }
 
   it('keeps the merged-in cell text', async () => {
     const session = await opened(
@@ -142,10 +297,7 @@ describe('saving merged table cells after an earlier save', () => {
       expect(session.paragraphs(nested).map((p) => p.text)).toEqual(['Inner']);
       await saveYrsDocx(session);
       session.mergeCells(FIRST_ROW);
-      expect(session.paragraphSavePlan().splicedParts?.find(
-        ({ part }) => part === 'word/document.xml'
-      )?.tablePatches ?? []).toHaveLength(0);
-      await saveLegacyTable(session);
+      await saveOneTable(session);
       const [inner] = session.paragraphs(nested);
       session.insertText({ story: nested, paraId: inner!.paraId, offset: 5 }, ' edited');
       const saved = await saveYrsDocx(session);
@@ -186,7 +338,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 0, column: 1 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 2 },
       });
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, unrelated + tail);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain('<w:tblCaption w:val="caption"/>');
       expect(xml).toContain('<w:tblDescription w:val="description"/>');
@@ -205,7 +357,7 @@ describe('saving untouched vertical merges after reseeding', () => {
     }
   });
 
-  it('uses the base fallback for vertical cell merges', async () => {
+  it('keeps the paragraphs of another continuation when merging vertically', async () => {
     const owner = (text: string) => '<w:tc><w:tcPr><w:vMerge w:val="restart"/>' +
       `</w:tcPr>${paragraph(text)}</w:tc>`;
     const hidden = '<w:tc><w:tcPr><w:vMerge/><w:shd w:fill="778899"/></w:tcPr>' +
@@ -228,7 +380,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 0, column: 0 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 1 },
       });
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, unrelated + tail);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain('Unrelated');
       expect(xml).toContain('Tail');
@@ -257,7 +409,8 @@ describe('saving untouched vertical merges after reseeding', () => {
     ));
     try {
       session.insertRow({ story: 'body', tableIndex: 0, row: 2, column: 0 }, 'below');
-      const saved = await saveLegacyTable(session, false);
+      expect(tablePatches(session)).toHaveLength(0);
+      const saved = await saveYrsDocx(session);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain(hidden);
       expect(xml).toContain('Unrelated');
@@ -370,7 +523,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 1, column: 2 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 3 },
       }, '112233');
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, table(paragraph('Unrelated')) + paragraph('Tail'));
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       const rows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
       expect(rows[0]).toContain('<w:gridBefore w:val="1"/>');
@@ -462,6 +615,35 @@ describe('saving table rows with grid offsets', () => {
       resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm')
     )));
   }, 30_000);
+
+  it('saves the skipped columns after inserting a row, splitting a cell and deleting a column', async () => {
+    const grid = '<w:gridCol w:w="4680"/>'.repeat(4);
+    const body = `<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid>` +
+      `<w:tr>${['A', 'B', 'C', 'D'].map((text) => cell(paragraph(text))).join('')}</w:tr>` +
+      '<w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/>' +
+      '<w:wBefore w:w="4680" w:type="dxa"/><w:wAfter w:w="4680" w:type="dxa"/></w:trPr>' +
+      `${cell(paragraph('E'))}${cell(paragraph('F'))}</w:tr></w:tbl>${paragraph('Tail')}`;
+    const session = await opened(docx(body));
+    try {
+      session.insertRow({ ...FIRST_ROW.head, row: 1 }, 'below');
+      session.splitCell(FIRST_ROW.anchor, 1, 2);
+      const last = { ...FIRST_ROW.anchor, column: 4 };
+      session.deleteColumn({ anchor: last, head: last });
+      const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+      const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+      const rows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(rows).toHaveLength(3);
+      for (const row of rows.slice(1)) {
+        expect(row.match(/<w:tc>/g)).toHaveLength(2);
+        expect(row).toContain('<w:gridBefore w:val="2"/>');
+        expect(row).toContain('<w:wBefore w:w="4680" w:type="dxa"/>');
+        expect(row).not.toContain('gridAfter');
+        expect(row).not.toContain('wAfter');
+      }
+    } finally {
+      session.destroy();
+    }
+  });
 
   it('keeps row grid offsets and their widths when another row is rewritten', async () => {
     const offsets = '<w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/>' +
@@ -565,6 +747,86 @@ describe('saving table row header and cant-split flags', () => {
       ]);
     } finally {
       session.destroy();
+    }
+  });
+
+  for (const [name, total, grid, heading] of [
+    ['added', 8000, [2000, 2000, 2000, 2000], 6000], ['deleted', 4000, [2000, 2000], 2000]] as const) {
+    it(`saves the widths of a table with a column ${name} under a heading`, async () => {
+      const wide = (width: number, span = '') => `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${span}</w:tcPr><w:p/></w:tc>`;
+      const session = await opened(docx('<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>' +
+        `<w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid><w:tr>${wide(4000, '<w:gridSpan w:val="2"/>')}${wide(2000)}</w:tr>` +
+        `<w:tr>${wide(2000).repeat(3)}</w:tr></w:tbl>${paragraph('Tail')}`));
+      try {
+        const at = { story: 'body', tableIndex: 0, row: 1, column: 0 };
+        if (name === 'added') session.insertColumn(at, 'right');
+        else session.deleteColumn({ anchor: at, head: at });
+        const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+        const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+        const widths = (pattern: RegExp) => [...xml.matchAll(pattern)].map((match) => Number(match[1]));
+        expect([widths(/<w:tblW [^>]*w:w="(\d+)"/g), widths(/<w:gridCol w:w="(\d+)"/g), widths(/<w:tcW [^>]*w:w="(\d+)"/g).slice(0, 2)])
+          .toEqual([[total], [...grid], [heading, 2000]]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  it('saves and reopens turned cell text', async () => {
+    const rows = [row('', 'Turned'), row('', 'Untouched')];
+    const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    const session = await opened(docx(flagTable(rows) + paragraph('Tail')));
+    let bytes: Uint8Array;
+    try {
+      session.setCellTextFormat({ anchor: at, head: at }, { textDirection: 'btLr' });
+      bytes = (await saveYrsDocx(session, { updateModifiedDate: false })).bytes;
+      const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+      const savedRows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(savedRows[0]).toContain('<w:textDirection w:val="btLr"/>');
+      expect(savedRows[1]).toBe(rows[1]);
+    } finally {
+      session.destroy();
+    }
+    const reopened = await opened(bytes);
+    try {
+      reopened.setCellTextFormat({ anchor: at, head: at }, { textDirection: null });
+      const cleared = await saveYrsDocx(reopened, { updateModifiedDate: false });
+      expect(new TextDecoder().decode(unzipContainer(cleared.bytes)['word/document.xml'])).not.toContain('w:textDirection');
+    } finally {
+      reopened.destroy();
+    }
+  });
+
+  it('saves and reopens the rows set to repeat', async () => {
+    const rows = [
+      row('', 'First'),
+      row('<w:trPr><w:cantSplit/></w:trPr>', 'Second'),
+      row('<w:trPr><w:tblHeader/></w:trPr>', 'Third'),
+      row('', 'Untouched'),
+    ];
+    const session = await opened(docx(flagTable(rows) + paragraph('Tail')));
+    const table = { story: 'body', tableIndex: 0 };
+    let bytes: Uint8Array;
+    try {
+      session.setTableHeaderRows(table, 2);
+      bytes = (await saveYrsDocx(session, { updateModifiedDate: false })).bytes;
+      const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+      const savedRows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(savedRows[0]).toContain('<w:trPr><w:tblHeader/></w:trPr>');
+      expect(savedRows[1]).toContain('<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>');
+      expect(savedRows[2]).not.toContain('w:tblHeader');
+      expect(savedRows[3]).toBe(rows[3]);
+    } finally {
+      session.destroy();
+    }
+    const reopened = await opened(bytes);
+    try {
+      expect((await savedFlags(bytes)).map(([header]) => header)).toEqual([true, true, undefined, undefined]);
+      reopened.setTableHeaderRows(table, 0);
+      const cleared = await saveYrsDocx(reopened, { updateModifiedDate: false });
+      expect((await savedFlags(cleared.bytes)).some(([header]) => header)).toBe(false);
+    } finally {
+      reopened.destroy();
     }
   });
 });

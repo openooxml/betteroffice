@@ -1,5 +1,6 @@
 import { test, expect, type Page } from 'playwright/test';
 import { resolve } from 'node:path';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -39,7 +40,10 @@ test('xlsx: a narrow toolbar keeps every control in a keyboard menu inside the v
   const wasBold = await menu.locator('[data-label="Bold"]').getAttribute('aria-checked');
 
   await page.keyboard.press('End');
-  await expect(page.locator(':focus')).toHaveAttribute('data-label', 'Text wrapping');
+  for (const label of ['Remove image', 'Insert image', 'Text wrapping']) {
+    await expect(page.locator(':focus')).toHaveAttribute('data-label', label);
+    if (label !== 'Text wrapping') await page.keyboard.press('ArrowUp');
+  }
   await page.keyboard.press('ArrowRight');
   const wrapping = page.getByRole('menu', { name: 'Text wrapping' });
   await expect(wrapping).toBeVisible();
@@ -86,7 +90,8 @@ for (const source of ['cell', 'formula'] as const) {
     await expect(page.getByRole('gridcell').filter({ hasText: 'abかな' })).toHaveCount(1);
     await expect(bold).toHaveAttribute('aria-pressed', wasBold === 'true' ? 'false' : 'true');
     await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('abかな');
-    await expect(page.getByTestId(source === 'cell' ? 'xlsx-scroll' : 'xlsx-formula-input')).toBeFocused();
+    if (source === 'cell') await expect(sheetKeyboard(page)).toHaveCount(1);
+    else await expect(page.getByTestId('xlsx-formula-input')).toBeFocused();
     if (source === 'cell') {
       await page.keyboard.press('F2');
       await expect(input).toHaveValue('abかな');

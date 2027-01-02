@@ -105,6 +105,8 @@ fn unsafe_ranges_and_duplicate_sources_refuse_without_changes() {
                 totals_rows: 0,
                 columns: vec!["A".into(), "B".into()],
                 style: Vec::new(),
+                filtered: false,
+                created: None,
             });
         }
         let before = workbook.clone();

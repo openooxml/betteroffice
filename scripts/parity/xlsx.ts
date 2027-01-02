@@ -63,6 +63,9 @@ export const xlsx: Format = {
         sheetInfo: () => workbook.sheetInfo(),
         listDefinedNames: (args) => workbook.listDefinedNames(args as XlsxDefinedNamesRequest),
         conditionalFormats: (args) => workbook.conditionalFormats(Number(args.sheet)),
+        dataValidations: (args) => workbook.dataValidations(
+          Number(args.sheet), args.range === undefined ? undefined : String(args.range)
+        ),
         calculationStatus: () => workbook.calculationStatus(),
         cell: (args) => workbook.cell(Number(args.sheet), Number(args.row), Number(args.col)),
         rangeCells: (args) => workbook.rangeCells(Number(args.sheet), String(args.range)),

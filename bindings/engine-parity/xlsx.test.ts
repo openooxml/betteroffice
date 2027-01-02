@@ -1,7 +1,8 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
+import { testPicture } from '../../packages/xlsx/src/testPicture';
 import initWasm, * as wasmXlsx from '../../packages/xlsx/src/wasm/generated/xlsx_wasm.js';
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/xlsx/src/wasm/generated/preflight/xlsx_preflight.js';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
@@ -241,6 +242,11 @@ function scoped<R>(doc: Doc, read: (doc: Doc) => R): R {
 }
 
 const json = (value: unknown) => JSON.stringify(value);
+const picture = { sheet: 0, picture: 'parity-picture' };
+function addPicture(doc: Doc) {
+  const { bytes, ...draft } = testPicture();
+  return doc.addPictureJson(json({ ...picture, at: 'B2', ...draft }), bytes);
+}
 const editCell = (doc: Doc, row: number, col: number, input: string) => doc.editCellJson(json({ sheet: 0, row, col, input }));
 const propose = (doc: Doc) => (JSON.parse(doc.proposeJson(json({ agentId: 'parity-agent', note: 'parity', edits: [{ sheet: 0, row: 3, col: 1, input: '5' }] }))) as { id: string }).id;
 const editRequest = (doc: Doc) => json({
@@ -413,6 +419,11 @@ const CHECKPOINT_SEQ = 3;
 const recoveredClientShape = (client: number) => ({ type: typeof client, safeInteger: Number.isSafeInteger(client), sourceClient: client === CLIENT });
 // workbook/recovery.rs:716-740 writes the 8 byte magic and the codec byte, then a digest over everything after it.
 const RECOVERY_DIGEST = { name: 'digest', offset: 9, length: 32 };
+/** A checkpoint holds the clock of the last calculation, so those that are compared are opened at one time. */
+const atOneTime = <T>(open: () => T): T => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 2, 12));
+  try { return open(); } finally { clock.mockRestore(); }
+};
 const recoveryRandomRanges = (bytes: Uint8Array, nonce: string) => {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const offset = buffer.indexOf(nonce);
@@ -482,7 +493,7 @@ const rows: Row<Xlsx>[] = [
   },
   {
     method: 'XlsxDocument.recoveryCheckpoint',
-    call: ({ engine }) => scoped(collab(engine), (d) => {
+    call: ({ engine }) => scoped(atOneTime(() => collab(engine)), (d) => {
       const bytes = d.recoveryCheckpoint(CHECKPOINT_SEQ);
       return maskedBytes(bytes, recoveryRandomRanges(bytes, versionNonce(d)));
     }),
@@ -868,6 +879,23 @@ const rows: Row<Xlsx>[] = [
     throws: { name: 'string', reason: 'no picture draws xl/media/image1.png' },
     call: ({ doc }) => doc.mediaBytes('xl/media/image1.png'),
   },
+  { method: 'XlsxDocument.addPictureJson', mutates: true, call: ({ doc }) => addPicture(doc) },
+  {
+    method: 'XlsxDocument.picturesJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.picturesJson(0); },
+  },
+  {
+    method: 'XlsxDocument.movePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.movePictureJson(json({ ...picture, dx: 40, dy: 20 })); },
+  },
+  {
+    method: 'XlsxDocument.resizePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.resizePictureJson(json({ ...picture, right: 40, bottom: 20 })); },
+  },
+  {
+    method: 'XlsxDocument.removePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.removePictureJson(json(picture)); },
+  },
   { method: 'XlsxDocument.cellRectJson', call: ({ doc }) => doc.cellRectJson(json({ sheet: 0, row: 4, col: 1 })) },
   { method: 'XlsxDocument.cellPositionJson', call: ({ doc }) => doc.cellPositionJson(json({ sheet: 0, row: 4, col: 0 })) },
   {
@@ -883,6 +911,8 @@ const rows: Row<Xlsx>[] = [
     call: ({ engine }) => engine.renderXlsxMarkdownJson(wasmEngine.exportXlsxStructuredJson(fixture, '{}'), '{}'),
   },
   { method: 'displayListCellLimit', call: ({ engine }) => engine.displayListCellLimit() },
+  { method: 'localizeFormula', call: ({ engine }) => engine.localizeFormula('=SUM(A1,1.5)', 'nl') },
+  { method: 'delocalizeFormula', call: ({ engine }) => engine.delocalizeFormula('=SOM(A1;1,5)', 'nl') },
   { method: 'font_preflight', call: ({ engine }) => engine.font_preflight(fixture) },
   { method: 'decodeFontFace', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.sfnt.zst'), 'zstd') },
   { method: 'decodeFontFace', name: 'decodeFontFace (uncompressed bytes)', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.ttf'), 'zstd') },
@@ -903,6 +933,7 @@ const exclusions: Exclusion[] = [
   { method: 'XlsxDocument.captureFormatJson', reason: GOLDEN },
   { method: 'XlsxDocument.chartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.conditionalFormatsJson', reason: GOLDEN },
+  { method: 'XlsxDocument.dataValidationsJson', reason: GOLDEN },
   { method: 'XlsxDocument.editChartsJson', reason: GOLDEN },
   { method: 'XlsxDocument.findTextJson', reason: GOLDEN },
   { method: 'XlsxDocument.historyStateJson', reason: GOLDEN },
@@ -920,7 +951,9 @@ const notYetCovered: string[] = [];
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/xlsx/src/wasm/enginePng.ts';
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS (packages/xlsx/src/wasm/enginePngFonts.ts:11)';
 const oneEngineOnly: OneEngineOnly[] = [
+  { name: 'XlsxDocument.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'Only the native workbook includes the PDF painter.' },
   { name: 'XlsxDocument.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
+  { name: 'XlsxDocument.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },
   { name: 'fontPackDiagnosticsJson', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },
   { name: 'engineHeapLiveBytes', side: 'native', reason: 'PARKED', note: 'heap accounting of the native allocator; no wasm counterpart yet' },
@@ -998,7 +1031,7 @@ describe('xlsx native and wasm parity table', () => {
   test('the recovery checkpoint differs between two openings only in its digest and version nonce on each engine', () => {
     const layouts = Object.fromEntries(ENGINES.map(([side, engine]) => {
       const [first, second] = [0, 1].map(() =>
-        scoped(collab(engine), (d) => ({ bytes: Uint8Array.from(d.recoveryCheckpoint(CHECKPOINT_SEQ)), nonce: versionNonce(d) })));
+        scoped(atOneTime(() => collab(engine)), (d) => ({ bytes: Uint8Array.from(d.recoveryCheckpoint(CHECKPOINT_SEQ)), nonce: versionNonce(d) })));
       expect(second!.bytes.length).toBe(first!.bytes.length);
       const ranges = differingRanges(first!.bytes, second!.bytes);
       for (const { offset, length } of ranges) console.log(`RECOVERY-CHECKPOINT-PROBE ${side} offset=${offset} length=${length}`);

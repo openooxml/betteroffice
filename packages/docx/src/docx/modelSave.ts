@@ -1,11 +1,21 @@
-import type { Document, HeaderFooter } from '../types/document';
-import { isWrittenByCanonical } from './headerFooterAliasProjection';
+import type { Document } from '../types/document';
+import { headerFooterSaveEntries } from './headerFooterAliasProjection';
 import { parseDocumentWithRust } from './rustParseFacade';
 import type { RustSaveDeterminism } from './rustSaveFacade';
 import { isSessionRevisionInfo, withSessionRevisionIds } from './sessionRevisionIds';
-import { unzipContainer } from './wasm';
+import { rezipContainer, unzipContainer } from './wasm';
 
 const MODEL_PARTS_REWRITTEN = 'DOCX_MODEL_PARTS_REWRITTEN';
+const PERMISSION_RANGES_DROPPED = 'DOCX_PERMISSION_RANGES_DROPPED';
+const PERMISSION_MARKER = new RegExp(
+  [
+    String.raw`<!--[\s\S]*?(?:-->|$)`,
+    String.raw`<!\[CDATA\[[\s\S]*?(?:\]\]>|$)`,
+    String.raw`<(\/?)(?:[\w.-]+:)?(permStart|permEnd|Fallback)(?=[\s/>])((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>`,
+  ].join('|'),
+  'g'
+);
+const XML_ATTRIBUTE = /\s*(?:[^\s=/:]+:)?([^\s=/:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gy;
 const CORE_PROPERTIES = 'docProps/core.xml';
 const CONTENT_TYPES = '[Content_Types].xml';
 const ZIP_FOOTER_SIZE = 22;
@@ -32,14 +42,6 @@ function plainSaveMap<K, V>(entries: Map<K, V> | undefined): Map<K, V> | undefin
     throw new TypeError('Cannot compare custom save maps');
   }
   return entries;
-}
-
-function headerFooterSaveEntries(
-  entries: Map<string, HeaderFooter> | undefined
-): Array<[string, HeaderFooter]> {
-  return entries
-    ? [...entries].filter(([, part]) => !isWrittenByCanonical(part, entries))
-    : [];
 }
 
 function snapshot(value: unknown, active: WeakSet<object>): unknown {
@@ -252,7 +254,7 @@ function readZipName(
   ).join('');
 }
 
-export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMember> | undefined {
+export function readModelSaveDirectory(buffer: ArrayBuffer, maxEntries = Infinity): Map<string, ZipMember> | undefined {
   const view = new DataView(buffer);
   const last = view.byteLength - ZIP_FOOTER_SIZE;
   const first = Math.max(0, last - 0xffff);
@@ -268,7 +270,7 @@ export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMemb
   if (footer < first) return undefined;
 
   const directory = zipDirectoryLocation(view, footer);
-  if (!directory || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
+  if (!directory || directory.count > maxEntries || directory.count * ZIP_ENTRY_SIZE > directory.size) return undefined;
   let offset = directory.end - directory.size;
   const archiveOffset = offset - directory.offset;
   if (archiveOffset < 0) return undefined;
@@ -301,7 +303,7 @@ export function readModelSaveDirectory(buffer: ArrayBuffer): Map<string, ZipMemb
   return undefined;
 }
 
-function sameBytes(before: Uint8Array, after: Uint8Array): boolean {
+export function sameBytes(before: Uint8Array, after: Uint8Array): boolean {
   return before.byteLength === after.byteLength && before.every((byte, index) => byte === after[index]);
 }
 
@@ -362,25 +364,73 @@ function unpackZipPayload(member: ZipMember, payload: Uint8Array): Uint8Array | 
   return bytes?.byteLength === member.uncompressedSize ? bytes : undefined;
 }
 
+export function readModelSaveMember(view: DataView<ArrayBuffer>, member: ZipMember): Uint8Array | undefined {
+  if (member.duplicate) return undefined;
+  try {
+    const payload = readZipPayload(view, member);
+    return payload && unpackZipPayload(member, payload);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The package `buffer` with `content` as its part `path`, and every other part copied as it is packed. Undefined
+ * where the package is not a plain archive with that part.
+ */
+export function replaceModelSaveMember(buffer: ArrayBuffer, path: string, content: Uint8Array): ArrayBuffer | undefined {
+  const directory = readModelSaveDirectory(buffer);
+  const old = directory?.get(path);
+  const packed = rezipContainer({ [path]: content }).slice().buffer;
+  const made = readModelSaveDirectory(packed)?.get(path);
+  if (!directory || !old || !made) return undefined;
+  const members = [...directory.values()];
+  const recordOf = (source: ArrayBuffer, { centralOffset }: ZipMember) => {
+    const [view, sizes] = [new DataView(source), centralOffset + 28];
+    return new Uint8Array(source, centralOffset, ZIP_ENTRY_SIZE + view.getUint16(sizes, true) + view.getUint16(sizes + 2, true) + view.getUint16(sizes + 4, true)).slice();
+  };
+  const central = members[0]!.centralOffset;
+  const last = members.at(-1)!;
+  const footer = last.centralOffset + recordOf(buffer, last).byteLength;
+  const view = new DataView(buffer);
+  if (
+    members.some(({ duplicate }) => duplicate) || buffer.byteLength + packed.byteLength >= ZIP64_SENTINEL ||
+    footer + ZIP_FOOTER_SIZE > buffer.byteLength || view.getUint32(footer, true) !== 0x06054b50 || view.getUint32(footer + 16, true) !== central
+  ) return undefined;
+  const end = Math.min(central, ...members.map(({ localOffset }) => localOffset).filter((offset) => offset > old.localOffset));
+  const local = new Uint8Array(packed, made.localOffset, made.centralOffset - made.localOffset);
+  const shift = local.byteLength - (end - old.localOffset);
+  const records = members.map((member) => {
+    const record = member === old ? recordOf(packed, made) : recordOf(buffer, member);
+    new DataView(record.buffer).setUint32(42, member.localOffset + (member.localOffset > old.localOffset ? shift : 0), true);
+    return record;
+  });
+  const tail = new Uint8Array(buffer, footer).slice();
+  const fields = new DataView(tail.buffer);
+  fields.setUint32(12, records.reduce((size, record) => size + record.byteLength, 0), true);
+  fields.setUint32(16, central + shift, true);
+  const chunks = [new Uint8Array(buffer, 0, old.localOffset), local, new Uint8Array(buffer, end, central - end), ...records, tail];
+  const output = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output.buffer;
+}
+
+/** Whether `written` has the types, links and core properties of `original`, whose parts a save gives their usual names. */
 export function sameModelSavePackageMetadata(original: ArrayBuffer, written: ArrayBuffer): boolean {
   try {
-    const before = readModelSaveDirectory(original);
-    const after = readModelSaveDirectory(written);
-    if (!before || !after) return false;
-    const originalView = new DataView(original);
-    const writtenView = new DataView(written);
-    for (const path of new Set([...before.keys(), ...after.keys()])) {
-      if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) continue;
-      const old = before.get(path);
-      const current = after.get(path);
-      if (!old || !current || old.duplicate || current.duplicate) return false;
-      const oldPayload = readZipPayload(originalView, old);
-      const currentPayload = readZipPayload(writtenView, current);
-      const oldBytes = oldPayload && unpackZipPayload(old, oldPayload);
-      const currentBytes = currentPayload && unpackZipPayload(current, currentPayload);
-      if (!oldBytes || !currentBytes || !sameBytes(oldBytes, currentBytes)) return false;
-    }
-    return true;
+    if (!readModelSaveDirectory(original) || !readModelSaveDirectory(written)) return false;
+    const after = partReader(written);
+    const sameAs = (before: PartReader) => [...new Set([...before.paths, ...after.paths])].every((path) => {
+      if (path !== CORE_PROPERTIES && path !== CONTENT_TYPES && !path.endsWith('.rels')) return true;
+      const old = before.read(path);
+      const current = after.read(path);
+      return !!old && !!current && sameBytes(old, current);
+    });
+    return sameAs(partReader(original)) || sameAs(unpackedReader(original));
   } catch {
     return false;
   }
@@ -419,5 +469,85 @@ export function modelPartsRewrittenWarning(
     return paths.length ? `${MODEL_PARTS_REWRITTEN} ${JSON.stringify(paths)} ${guidance}` : undefined;
   } catch {
     return unavailable;
+  }
+}
+
+/** How often each permission range marker stands in a part, outside `mc:Fallback` copies. */
+function permissionMarkers(part: Uint8Array | undefined): Map<string, { id: string; count: number }> {
+  const markers = new Map<string, { id: string; count: number }>();
+  let fallbacks = 0;
+  for (const [, close, name, attributes] of new TextDecoder().decode(part).matchAll(PERMISSION_MARKER)) {
+    if (!name) continue;
+    if (name === 'Fallback') {
+      if (!attributes.endsWith('/')) fallbacks += close ? -1 : 1;
+    } else if (!close && fallbacks === 0) {
+      const [, , double, single] =
+        [...attributes.matchAll(XML_ATTRIBUTE)].find(([, attribute]) => attribute === 'id') ?? [];
+      const id = double ?? single ?? '';
+      const marker = markers.get(`${name} ${id}`);
+      if (marker) marker.count++;
+      else markers.set(`${name} ${id}`, { id, count: 1 });
+    }
+  }
+  return markers;
+}
+
+export interface PartReader {
+  paths: string[];
+  read: (path: string) => Uint8Array | undefined;
+  checksum: (path: string) => string | undefined;
+}
+
+/** The parts of `buffer` under their usual names, as the engine reads them. */
+function unpackedReader(buffer: ArrayBuffer): PartReader {
+  const parts = new Map(Object.entries(unzipContainer(new Uint8Array(buffer))));
+  return { paths: [...parts.keys()], read: (path) => parts.get(path), checksum: () => undefined };
+}
+
+/** The parts of `buffer` under the names they have in it. */
+export function partReader(buffer: ArrayBuffer): PartReader {
+  const directory = readModelSaveDirectory(buffer);
+  if (!directory) return unpackedReader(buffer);
+  const view = new DataView(buffer);
+  return {
+    paths: [...directory.keys()],
+    read: (path) => {
+      const member = directory.get(path);
+      return member && readModelSaveMember(view, member);
+    },
+    checksum: (path) => {
+      const member = directory.get(path);
+      return member && !member.duplicate ? `${member.crc32} ${member.uncompressedSize}` : undefined;
+    },
+  };
+}
+
+/** Names the permission ranges of `original` that lost a marker in `written`. */
+export function permissionRangesDroppedWarning(
+  original: ArrayBuffer,
+  written: ArrayBuffer
+): string | undefined {
+  try {
+    const after = partReader(written);
+    const droppedFrom = (before: PartReader) => {
+      const dropped: Array<{ part: string; ids: string[] }> = [];
+      for (const part of before.paths.filter((path) => /\.xml$/i.test(path)).sort()) {
+        const checksum = before.checksum(part);
+        if (checksum && checksum === after.checksum(part)) continue;
+        const source = permissionMarkers(before.read(part));
+        if (!source.size) continue;
+        const kept = permissionMarkers(after.read(part));
+        const ids = [...source]
+          .filter(([marker, { count }]) => (kept.get(marker)?.count ?? 0) < count)
+          .map(([, { id }]) => id);
+        if (ids.length) dropped.push({ part, ids: [...new Set(ids)] });
+      }
+      return dropped;
+    };
+    let dropped = droppedFrom(partReader(original));
+    if (dropped.some(({ part }) => !after.paths.includes(part))) dropped = droppedFrom(unpackedReader(original));
+    return dropped.length ? `${PERMISSION_RANGES_DROPPED} ${JSON.stringify(dropped)}` : undefined;
+  } catch {
+    return undefined;
   }
 }

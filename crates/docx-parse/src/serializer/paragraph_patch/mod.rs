@@ -1,6 +1,6 @@
 mod drawing;
 pub mod language;
-mod lower;
+pub(super) mod lower;
 mod properties;
 mod text;
 mod verify;
@@ -45,10 +45,14 @@ use crate::paragraph_patch::{
     result_sha256, unit_sha256,
 };
 
+pub(super) use properties::paragraph_rank;
+
 pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
     pub package_depth: usize,
+    /// Whether this is a header that still has the picture watermark its source shows.
+    pub keeps_picture: bool,
 }
 
 impl PatchContext {
@@ -58,6 +62,7 @@ impl PatchContext {
             part: "word/document.xml".to_owned(),
             namespaces: BTreeMap::from([("w".to_owned(), lower::WORD.to_owned())]),
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 }
@@ -125,6 +130,7 @@ impl NamespaceScopes {
             part: part.to_owned(),
             namespaces,
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 
@@ -206,6 +212,17 @@ impl ParagraphPatchSource {
     pub fn paragraph_xml(&self, start: usize) -> Option<&str> {
         let paragraph = self.xml.get(start..)?;
         Some(&paragraph[super::s13::element_span(paragraph, &[])?])
+    }
+
+    /// The paragraph that starts at `start` as `patch` writes it, `None` where it cannot.
+    #[doc(hidden)]
+    pub fn patched(&self, start: usize, patch: &ParagraphPatchV1, depth: usize) -> Option<String> {
+        let mut context = self
+            .scopes
+            .get_or_init(|| NamespaceScopes::new(&self.xml))
+            .context("", start);
+        context.package_depth = depth;
+        patch_paragraph_v1(self.paragraph_xml(start)?, patch, &context).ok()
     }
 
     pub fn base_preserving_more_runs(
@@ -360,12 +377,9 @@ fn patch_inner(
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
 ) -> Result<String, Failure> {
-    let mut lowered = lower::lower(
-        source,
-        context,
-        &patch.seed.units,
-        properties::language_only(patch),
-    )?;
+    let source = &*lower::cdata_as_text(source);
+    let language_only = properties::language_only(patch) && !text::sets_boxes(patch);
+    let mut lowered = lower::lower(source, context, &patch.seed.units, language_only)?;
     drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
     drawing::validate_edits(source, &lowered, patch, context.package_depth)?;
     let source_units: Vec<_> = lowered.cells.iter().map(|cell| cell.unit.clone()).collect();
@@ -376,6 +390,11 @@ fn patch_inner(
             PatchErrorCode::SeedMismatch,
             "source units differ from seed",
         ));
+    }
+    if !patch.atom_edits.is_empty() {
+        let (source, patch) =
+            drawing::apply_atom_edits(source, &lowered, patch, context.package_depth)?;
+        return patch_inner(&source, &patch, context, preview);
     }
     verify::markers(
         source,
@@ -416,7 +435,7 @@ fn patch_inner(
             "result digest differs from plan",
         ));
     }
-    let verified = lower::lower(&output, context, &units, properties::language_only(patch))?;
+    let verified = lower::lower(&output, context, &units, language_only)?;
     drawing::bind(&output, &verified, &units, context.package_depth)?;
     verify::visible_text(source, &lowered, &patch.text_edits, &output, &verified)?;
     verify::markers(
@@ -755,7 +774,7 @@ fn attr_deltas(before: &Attrs, after: &Attrs) -> Vec<AttrDeltaV1> {
 }
 
 fn apply_bytes(source: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, Failure> {
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = String::new();
     let mut cursor = 0;
     for (span, replacement) in edits {

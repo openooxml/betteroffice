@@ -11,10 +11,135 @@ pub struct Document {
     pub images: Vec<ImageData>,
     /// Top-level outline entries.
     pub outline: Vec<OutlineItem>,
-    /// The document's BCP 47 language tag.
+    /// The document's BCP 47 language tag. Anything else is left out of the file.
     pub lang: Option<String>,
     /// Optional document metadata.
     pub metadata: Option<Metadata>,
+    /// What the content is and in which order it reads, for a tagged PDF.
+    #[doc(hidden)]
+    pub structure: Option<Structure>,
+}
+
+/// The logical structure of a document. What no element holds is written as an artifact.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Structure {
+    /// The elements by [`ElementId`]. An element comes before those it holds.
+    pub elements: Vec<Element>,
+    /// The elements that stand directly in the document, in reading order.
+    pub kids: Vec<ElementId>,
+    /// The parts of glyph runs in another language than the element that holds the run. They change
+    /// nothing in what is painted.
+    pub languages: Vec<Language>,
+}
+
+/// The language of a part of a left-to-right glyph run.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Language {
+    /// The zero-based page index.
+    pub page: u32,
+    /// The index of the glyph run among the page's top-level operations.
+    pub op: usize,
+    /// The byte range into the run's text.
+    pub text: Range<u32>,
+    /// The BCP 47 language tag.
+    pub lang: String,
+}
+
+/// An index into the elements of a structure.
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct ElementId(
+    /// The zero-based element index.
+    pub u32,
+);
+
+/// A part of a document with a role, such as a heading.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    /// What the element is.
+    pub role: Role,
+    /// The BCP 47 language tag, where it is not the one around the element.
+    pub lang: Option<String>,
+    /// The text that stands for the element's content.
+    pub alt: Option<String>,
+    /// The words of the element as they are read, where its content is drawn in another order.
+    pub words: Option<String>,
+    /// How many rows a table cell takes.
+    pub row_span: u32,
+    /// How many columns a table cell takes.
+    pub col_span: u32,
+    /// What the element holds, in reading order.
+    pub kids: Vec<Kid>,
+}
+
+impl Element {
+    /// An element without content.
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            lang: None,
+            alt: None,
+            words: None,
+            row_span: 1,
+            col_span: 1,
+            kids: Vec::new(),
+        }
+    }
+}
+
+/// The role of an element.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// A heading of a level from 1. Levels past 6 are written as 6.
+    Heading(u8),
+    /// A paragraph.
+    Paragraph,
+    /// A part of a paragraph.
+    Span,
+    /// A picture or drawing.
+    Figure,
+    /// A footnote or endnote.
+    Note,
+    /// A link, which holds what is shown of it and its places.
+    Link,
+    /// A table, which holds rows.
+    Table,
+    /// A row, which holds cells.
+    Row,
+    /// A cell that heads its columns.
+    ColumnHeader,
+    /// A cell that heads its rows.
+    RowHeader,
+    /// Any other cell.
+    Cell,
+}
+
+/// Something an element holds.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kid {
+    /// Another element. Each element has one place.
+    Element(ElementId),
+    /// Operations of a page.
+    Content {
+        /// The zero-based page index.
+        page: u32,
+        /// The range into the page's top-level operations.
+        ops: Range<usize>,
+    },
+    /// The place of a link: an [`Op::Link`] among the page's top-level operations.
+    Link {
+        /// The zero-based page index.
+        page: u32,
+        /// The index of the operation.
+        op: usize,
+    },
 }
 
 /// An index into the document's fonts.

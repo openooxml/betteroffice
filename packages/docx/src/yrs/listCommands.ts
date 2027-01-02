@@ -1,4 +1,5 @@
 import type { YrsAuthor, YrsParagraphAttrs, YrsSession, YrsStoryRange } from './index';
+import { paragraphRuns, writeParagraphRun } from './paragraphRuns';
 
 /** The attributes that take a paragraph off its list. @internal */
 export const LIST_OFF_ATTRS: Readonly<YrsParagraphAttrs> = Object.freeze({
@@ -42,33 +43,57 @@ export function listOffAttrs(properties: Readonly<Record<string, unknown>>, styl
 }
 
 /**
- * Bullets or Numbering over the paragraphs of `range`: every paragraph off its list when the first
- * is on a list of `kind`, otherwise the first onto the list `ensureListDefinition` gives it and the
- * others onto that list after it.
+ * Bullets or Numbering over the paragraphs of `range`, or of each range of selected table cells: every
+ * paragraph off its list when the first of each range is on a list of `kind`, otherwise the first onto
+ * the list `ensureListDefinition` gives it and the others onto that list after it.
  * @internal
  */
 export function applyListToggle(
-  engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs'>
+  engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs' | 'storySegments'>
     & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>,
-  range: YrsStoryRange,
+  range: YrsStoryRange | readonly YrsStoryRange[],
   kind: 'bullet' | 'numbered',
   suggesting?: YrsAuthor
 ): void {
-  const remove = isOnListOfKind(engine.selectionContext(range).paragraphProperties, kind);
-  const paragraphs = engine.paragraphs(range.story);
-  const start = paragraphs.findIndex(paragraph => paragraph.paraId === range.start.paraId);
-  const end = paragraphs.findIndex(paragraph => paragraph.paraId === range.end.paraId);
-  const lead = paragraphs[start]?.paraId;
-  const styleNumbers = styleNumbering(engine, range.story);
+  const ranges = 'story' in range ? [range] : range;
+  const remove = ranges.every(target => isOnListOfKind(engine.selectionContext(target).paragraphProperties, kind));
   let first: YrsParagraphAttrs | undefined;
-  for (const { paraId, properties } of paragraphs.slice(start, end + 1)) {
-    const at = { story: range.story, start: { paraId, offset: 0 }, end: { paraId, offset: 0 } };
-    let attrs: YrsParagraphAttrs;
-    if (remove) attrs = listOffAttrs(properties, styleNumbers(paraId, properties));
-    else if (paraId === lead) attrs = first = engine.ensureListDefinition(range.story, paraId, kind);
-    else attrs = first && properties.numPr == null ? first : engine.ensureListDefinition(range.story, paraId, kind, lead);
-    engine.setParagraphAttrs(at, attrs, suggesting);
+  let lead: string | undefined;
+  // For a paragraph after the first, the engine's answer depends only on its list level, if it has one.
+  const joined = new Map<unknown, YrsParagraphAttrs>();
+  const done = new Set<string>();
+  const runs = paragraphRuns(engine, (run) => writeParagraphRun(engine, run, suggesting));
+  // The engine reads the list of the paragraphs in front.
+  const ensure = (story: string, paraId: string, after?: string) => {
+    runs.flush();
+    return engine.ensureListDefinition(story, paraId, kind, after);
+  };
+  for (const { story, start: from, end: to } of ranges) {
+    const paragraphs = engine.paragraphs(story);
+    const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
+    const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
+    const styleNumbers = styleNumbering(engine, story);
+    for (const [index, { paraId, properties }] of paragraphs.slice(start, end + 1).entries()) {
+      // A range can lie in an earlier one.
+      if (done.has(`${story} ${paraId}`)) continue;
+      done.add(`${story} ${paraId}`);
+      let attrs: YrsParagraphAttrs;
+      if (remove) attrs = listOffAttrs(properties, styleNumbers(paraId, properties));
+      else if (lead === undefined) {
+        lead = paraId;
+        attrs = first = ensure(story, paraId);
+      } else if (properties.numPr == null) attrs = first!;
+      else {
+        const level = isOnList(properties) ? (properties.numPr as { ilvl?: unknown }).ilvl ?? 0 : JSON.stringify(properties.numPr);
+        attrs = joined.get(level) ?? ensure(story, paraId, lead);
+        joined.set(level, attrs);
+      }
+      runs.add(story, start + index, paraId, attrs);
+      // A suggestion is decided paragraph by paragraph.
+      if (suggesting) runs.flush();
+    }
   }
+  runs.flush();
 }
 
 /**

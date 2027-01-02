@@ -91,15 +91,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
-name = "betteroffice-base-latin"
-version = "0.7.0"
+name = "betteroffice-agents"
+version = "0.8.1"
 dependencies = [
- "skrifa 0.44.0",
+ "betteroffice-docx",
+ "betteroffice-docx-edit",
+ "betteroffice-docx-layout",
+ "betteroffice-docx-parse",
+ "betteroffice-drawingml",
+ "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-raster",
+ "betteroffice-opc",
+ "betteroffice-pptx",
+ "betteroffice-pptx-edit",
+ "betteroffice-pptx-parse",
+ "betteroffice-xlsx",
+ "betteroffice-xlsx-calc",
+ "betteroffice-xlsx-model",
+ "betteroffice-xlsx-parse",
+ "betteroffice-xlsx-render",
+ "png",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "betteroffice-base-latin"
+version = "0.8.1"
+dependencies = [
+ "skrifa 0.50.0",
 ]
 
 [[package]]
 name = "betteroffice-docx"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-edit",
@@ -120,8 +147,9 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-edit"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
@@ -158,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-layout"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -166,6 +194,7 @@ dependencies = [
  "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "foldhash",
+ "hyperfly-core",
  "image",
  "js-sys",
  "libm",
@@ -180,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-parse"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -203,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-docx-raster"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-docx-layout",
@@ -221,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-drawingml"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -230,13 +259,14 @@ dependencies = [
  "png",
  "proptest",
  "serde",
+ "serde_json",
  "tiff",
  "weezl",
 ]
 
 [[package]]
 name = "betteroffice-fonts"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-fonts-cjk",
  "betteroffice-fonts-intl",
@@ -257,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts-cjk"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-fonts-cjk-jp",
  "betteroffice-fonts-cjk-kr",
@@ -269,56 +299,56 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-fonts-cjk-jp"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-kr"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-sc"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-serif-sc"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-cjk-tc"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-intl"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-fonts-latin"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "betteroffice-metafile"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -329,11 +359,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-diff"
-version = "0.7.0"
+version = "0.8.1"
 
 [[package]]
 name = "betteroffice-ooxml-fidelity"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-ooxml-diff",
  "quick-xml",
@@ -343,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-font-preflight"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-ooxml-text",
  "miniz_oxide 0.9.1",
@@ -355,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-pdf"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "flate2",
  "image",
@@ -365,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-raster"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-text",
@@ -380,16 +410,17 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-ooxml-text"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
  "betteroffice-fonts",
+ "harfrust 0.16.2",
  "i_overlay",
- "rustybuzz",
+ "read-fonts 0.47.0",
  "serde",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -397,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-opc"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "js-sys",
  "quick-xml",
@@ -408,10 +439,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
+ "betteroffice-ooxml-pdf",
  "betteroffice-opc",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
@@ -425,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-edit"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -462,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-parse"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -477,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-pptx-raster"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -488,18 +520,17 @@ dependencies = [
  "betteroffice-pptx-render",
  "image",
  "png",
- "serde_json",
  "tiny-skia",
- "unicode-properties",
 ]
 
 [[package]]
 name = "betteroffice-pptx-render"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-metafile",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-pptx-edit",
@@ -511,11 +542,12 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-segmentation",
+ "yrs",
 ]
 
 [[package]]
 name = "betteroffice-redact"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-opc",
@@ -544,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-opc",
@@ -559,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-bench"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-vsdx",
  "betteroffice-vsdx-eval",
@@ -572,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-edit"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
@@ -589,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-eval"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -600,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-export"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
@@ -614,11 +646,11 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-formula"
-version = "0.7.0"
+version = "0.8.1"
 
 [[package]]
 name = "betteroffice-vsdx-parse"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-opc",
@@ -629,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-raster"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-ooxml-raster",
@@ -638,14 +670,14 @@ dependencies = [
  "betteroffice-vsdx-render",
  "image",
  "png",
- "rustybuzz",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 
 [[package]]
 name = "betteroffice-vsdx-render"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "base64 0.22.1",
  "betteroffice-drawingml",
@@ -653,17 +685,18 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
+ "unicode-script",
 ]
 
 [[package]]
 name = "betteroffice-vsdx-resolve"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-vsdx-formula",
@@ -675,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-vsdx-validate"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-vsdx-formula",
  "betteroffice-vsdx-parse",
@@ -686,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-wasm-no-js-tests"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-docx",
  "betteroffice-docx-edit",
@@ -698,11 +731,13 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",
@@ -711,6 +746,7 @@ dependencies = [
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-raster",
  "betteroffice-xlsx-render",
+ "flate2",
  "png",
  "proptest",
  "serde",
@@ -721,9 +757,10 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-calc"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-xlsx-model",
+ "hashbrown 0.17.2",
  "libm",
 ]
 
@@ -743,8 +780,9 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-model"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
+ "betteroffice-drawingml",
  "libm",
  "serde",
  "serde_json",
@@ -752,21 +790,24 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-ops"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-parse"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-ooxml-text",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "memchr",
@@ -776,24 +817,26 @@ dependencies = [
 
 [[package]]
 name = "betteroffice-xlsx-raster"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
+ "betteroffice-drawingml",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "betteroffice-xlsx-render"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
@@ -802,6 +845,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+ "unicode-bidi",
  "unicode-segmentation",
 ]
 
@@ -865,9 +909,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "6.3.1"
+version = "6.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75c74c9c51b9140663e196b5fb88bc94c334d7a497c8311cb759d8557874747f"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
 dependencies = [
  "alloc-no-stdlib",
 ]
@@ -918,9 +962,9 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cc"
-version = "1.11.3"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -982,15 +1026,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
-name = "core_maths"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
-dependencies = [
- "libm",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1010,9 +1045,9 @@ dependencies = [
 
 [[package]]
 name = "crc32fast"
-version = "1.5.5"
+version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
@@ -1150,9 +1185,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "flate2"
@@ -1310,6 +1345,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1343,6 +1391,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "hyperfly-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a58244d411e27d3bd52d023a3042bcd813800b7f3b190aa21338386bf0edf846"
+dependencies = [
+ "hyperfly-derive",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "hyperfly-derive"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6ff97e760bece77495e1d71107b3712a2f9ae1d9ac3313572b1b11a4b40bf5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "i_float"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,9 +1429,9 @@ checksum = "14269ee362009550495e20650ff3c2bca14a8147fe251e216760381ffed90b6f"
 
 [[package]]
 name = "i_overlay"
-version = "9.2.0"
+version = "9.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e19f30f6631721dcdfdd424da135bde0ffb0f6aca1036947eff2137527f5e926"
+checksum = "a30d80d539888b17422f35c3a7d9ab85d535975860c91cca17d01d24616bc363"
 dependencies = [
  "i_float",
  "i_key_sort",
@@ -1848,13 +1918,16 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.42.1"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c69341f5f744623061a258e9d06a0213783a89ec23b6efb88a1c0c4ed285559"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
+ "foldhash",
  "font-types",
  "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -1989,24 +2062,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustybuzz"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702"
-dependencies = [
- "bitflags",
- "bytemuck",
- "core_maths",
- "log",
- "smallvec",
- "ttf-parser",
- "unicode-bidi-mirroring",
- "unicode-ccc",
- "unicode-properties",
- "unicode-script",
-]
-
-[[package]]
 name = "ruzstd"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2050,9 +2105,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -2060,18 +2115,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2141,12 +2196,15 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.45.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59c8f89e824f1cff425e9452ae023727e6608266cc247ea1bd44c4d752b392b1"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
- "read-fonts 0.42.1",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -2187,6 +2245,12 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
+
+[[package]]
+name = "stable_deref_trait"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stacker"
@@ -2249,13 +2313,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "synstructure"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2376,15 +2451,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ttf-parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-dependencies = [
- "core_maths",
-]
-
-[[package]]
 name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2413,18 +2479,6 @@ name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
-
-[[package]]
-name = "unicode-bidi-mirroring"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe"
-
-[[package]]
-name = "unicode-ccc"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e"
 
 [[package]]
 name = "unicode-ident"
@@ -2505,7 +2559,7 @@ dependencies = [
  "base64 0.23.1",
  "data-url",
  "fontdb",
- "harfrust",
+ "harfrust 0.12.0",
  "imagesize",
  "kurbo",
  "log",
@@ -2850,9 +2904,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
+name = "yoke"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3"
+dependencies = [
+ "stable_deref_trait",
+ "yoke-derive",
+ "zerofrom",
+]
+
+[[package]]
+name = "yoke-derive"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "synstructure",
+]
+
+[[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=5349f4e11ec46a5ad842f08415b315cb6d5c53af#5349f4e11ec46a5ad842f08415b315cb6d5c53af"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=1bef88b99037fdd05488d788fe68bf79d8845246#1bef88b99037fdd05488d788fe68bf79d8845246"
 dependencies = [
  "arc-swap",
  "async-lock",
@@ -2884,6 +2961,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "zerofrom"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272"
+dependencies = [
+ "zerofrom-derive",
+]
+
+[[package]]
+name = "zerofrom-derive"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "synstructure",
 ]
 
 [[package]]
@@ -2939,27 +3037,27 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd"
-version = "0.14.4"
+version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5020ab8f27bfc0024ad0a07aed6bf022a16208f479686fbed4fdd0c85eb0b3"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
 dependencies = [
  "zstd-safe",
 ]
 
 [[package]]
 name = "zstd-safe"
-version = "8.3.0"
+version = "8.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a9ea9cc2576c2fcc104e9cec04f46e3ede564f4fbc206831e4ef7e859a4140d"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.1.3+zstd.1.5.7"
+version = "2.2.0+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f729a06d0257428fd9d997ac8db7e1407bd0262ab016b085b36bc52957c0052d"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",

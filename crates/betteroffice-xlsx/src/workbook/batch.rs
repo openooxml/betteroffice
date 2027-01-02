@@ -8,17 +8,17 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::LazyLock;
 
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
-use xlsx_model::numfmt::format_renders_date;
+use xlsx_model::numfmt::{format_renders_date, format_value};
 use xlsx_model::{
-    CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
-    SheetId,
+    CellRange, CellRef, CellValue, DataValidationRule, DifferentialFormat, FreezePane, MAX_COLS,
+    MAX_ROWS, Sheet, SheetId,
 };
 use xlsx_ops::{
     CapturedFormat, CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty,
@@ -27,29 +27,42 @@ use xlsx_ops::{
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
 use xlsx_render::{display_text, format_code_for_cell};
 
+use super::proposal_preview::{recalculated_cells, written_cells};
+use super::rich_text::ExportText;
 use super::staging::CommitHistory;
+use super::state::spilled;
 use super::target::{
     CellTarget, FindRequest, ProtectedSheets, RangeAddress, RangeTarget, ReadRequest, Resolved,
     cell_target, parse_cell, parse_range,
 };
 use super::{
-    ActiveSheetHistory, CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry,
-    HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
+    CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes,
+    PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
     cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
     current_cell_state, edit_cell_state, entered_formula, entered_text, reached_sheets,
-    refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
+    refuse_collaborative_structure, refuse_rule_growth, typed_error, typed_formula_fails,
     validate_cell_input_state, validate_model_sheets, validate_op, validate_sheet_name,
     written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
-use crate::fill::{FillError, validate_fill_geometry};
+use crate::data_validation::FileRules;
+use crate::fill::{FillError, tiled_source, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
-use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
+use crate::sorted_json::tagged_json;
+use crate::{
+    CalculationOptions, CellAddress, Error, MutationResult, ProposedCellChange, RecalculatedCell,
+    Result,
+};
 
 const MAX_STEPS: usize = 128;
 /// Most target cells, guards and layout writes per batch.
 const MAX_CELL_VISITS: u64 = 100_000;
 const MAX_MERGE_WRITES: usize = 4096;
+/// Most merge writes of one copy in a shared workbook, and most merge edits its sheet holds with
+/// them: what four people copy apart from each other stays readable once it is joined.
+const MAX_SHARED_COPY_MERGES: usize = 256;
+const MAX_SHARED_SHEET_MERGES: usize = 1024;
+const SOURCE_GUARD_MISPLACED: &str = "only copyRange takes sourceInputs";
 /// Most UTF-16 units of inputs, formulas and guard text one batch may carry.
 const MAX_TEXT_UNITS: u64 = 1_048_576;
 /// Largest encoded authority a batch stages a copy of.
@@ -135,7 +148,7 @@ pub struct CellGuard {
         skip_serializing_if = "Option::is_none"
     )]
     pub formula: Option<Option<String>>,
-    /// The exact text the engine formats the cell as.
+    /// The formatted text or the structured export's display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 }
@@ -146,11 +159,27 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-/// Row-major guards shaped exactly like the step's target.
+/// Row-major conditions on a step's cells.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StepGuard {
+    /// Shaped exactly like the step's target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cells: Vec<Vec<CellGuard>>,
+    /// For `copyRange` alone: the inputs its source must still show, shaped exactly like it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_inputs: Option<Vec<Vec<String>>>,
+}
+
+impl StepGuard {
+    /// Whether `cells` counts: a guard without either condition has the wrong shape.
+    fn guards_target(&self) -> bool {
+        self.source_inputs.is_none() || !self.cells.is_empty()
+    }
 }
 
 /// Which formula cells `replaceText` rewrites. Both modes search each cell's entered text;
@@ -179,15 +208,47 @@ impl ReplaceWithin {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-#[non_exhaustive]
-pub enum EditOperation {
+/// One definition for both directions. Reading goes through a second enum with the tag outside:
+/// serde would read one tagged by its own field from a buffer, with another set of readers for
+/// everything in it.
+macro_rules! edit_operation {
+    ($($variants:tt)*) => {
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        #[serde(
+            tag = "op",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[non_exhaustive]
+        pub enum EditOperation { $($variants)* }
+
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationDef { $($variants)* }
+
+        /// The reading serde derives for the wire form, which the other one has to equal.
+        #[cfg(test)]
+        #[derive(Deserialize)]
+        #[serde(
+            tag = "op",
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationTagged { $($variants)* }
+    };
+}
+
+edit_operation! {
     /// What a user would type into each cell, parsed against the cell's current number format.
     SetCellInputs {
         target: RangeTarget,
@@ -238,6 +299,12 @@ pub enum EditOperation {
         source: RangeTarget,
         target: RangeTarget,
     },
+    /// Copies stored contents, shifting formulas, with formats and contained merges, once for
+    /// each time the source fits into the target. Refuses `history: "none"`.
+    CopyRange {
+        source: RangeTarget,
+        target: RangeTarget,
+    },
     #[serde(rename = "setColumnWidth")]
     SetColumnWidth {
         target: RangeTarget,
@@ -282,6 +349,19 @@ pub enum EditOperation {
         target: RangeTarget,
         enabled: bool,
     },
+    /// Makes a table of the target, header and totals rows included.
+    #[serde(rename = "addTable")]
+    AddTable {
+        target: RangeTarget,
+        name: String,
+        #[serde(rename = "headerRow", default = "enabled")]
+        header_row: bool,
+        #[serde(rename = "totalsRow", default)]
+        totals_row: bool,
+        /// A built-in style; null draws none.
+        #[serde(default = "default_table_style")]
+        style: Option<String>,
+    },
     AddConditionalFormat {
         target: RangeTarget,
         #[serde(with = "conditional_rule")]
@@ -291,6 +371,15 @@ pub enum EditOperation {
         #[serde(rename = "sheetId", with = "sheet_anchor")]
         target: RangeTarget,
         rule_id: String,
+    },
+    /// Puts `rule` on the target, taking its cells from the rules they had.
+    AddDataValidation {
+        target: RangeTarget,
+        rule: Box<DataValidationRule>,
+    },
+    /// Leaves the target's cells without a data validation.
+    RemoveDataValidation {
+        target: RangeTarget,
     },
     SetDefinedName {
         name: String,
@@ -377,6 +466,56 @@ pub enum EditOperation {
     },
 }
 
+impl<'de> Deserialize<'de> for EditOperation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+
+        impl<'de> Visitor<'de> for Fields {
+            type Value = EditOperation;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("internally tagged enum EditOperation")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(field) = map.next_key::<String>()? {
+                    if fields.contains_key(&field) {
+                        let twice = format!("duplicate field `{field}`");
+                        return Err(A::Error::custom(twice));
+                    }
+                    fields.insert(field, map.next_value()?);
+                }
+                let name = fields.remove("op");
+                read_operation(name, Value::Object(fields), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let name = list.next_element()?;
+                let mut items = Vec::new();
+                while let Some(item) = list.next_element()? {
+                    items.push(item);
+                }
+                read_operation(name, Value::Array(items), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_any(Fields)
+    }
+}
+
 impl EditOperation {
     /// Returns the operation's target.
     /// Sheet removal, movement and renaming use a whole-sheet target.
@@ -395,6 +534,7 @@ impl EditOperation {
             | Self::ApplyFormat { target, .. }
             | Self::FillRange { target, .. }
             | Self::MoveRange { target, .. }
+            | Self::CopyRange { target, .. }
             | Self::SetColumnWidth { target, .. }
             | Self::SetRowHeight { target, .. }
             | Self::SetColumnsHidden { target, .. }
@@ -403,8 +543,11 @@ impl EditOperation {
             | Self::MergeCells { target, .. }
             | Self::UnmergeCells { target }
             | Self::SetAutoFilter { target, .. }
+            | Self::AddTable { target, .. }
             | Self::AddConditionalFormat { target, .. }
             | Self::RemoveConditionalFormat { target, .. }
+            | Self::AddDataValidation { target, .. }
+            | Self::RemoveDataValidation { target }
             | Self::ReplaceText { target, .. }
             | Self::InsertRows { target, .. }
             | Self::InsertColumns { target, .. }
@@ -451,12 +594,27 @@ impl EditOperation {
         )
     }
 
+    fn is_data_validation(&self) -> bool {
+        matches!(
+            self,
+            Self::AddDataValidation { .. } | Self::RemoveDataValidation { .. }
+        )
+    }
+
     fn is_conditional_format(&self) -> bool {
         matches!(
             self,
             Self::AddConditionalFormat { .. } | Self::RemoveConditionalFormat { .. }
         )
     }
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn default_table_style() -> Option<String> {
+    Some(xlsx_model::table_style::DEFAULT_TABLE_STYLE.to_owned())
 }
 
 fn optional_sheet_index<'de, D: Deserializer<'de>>(
@@ -577,7 +735,7 @@ fn number_format<'de, D: Deserializer<'de>>(
         Value::String(kind) => serde_json::json!({ "type": kind }),
         value => value,
     };
-    serde_json::from_value(value).map_err(D::Error::custom)
+    read_value(value).map_err(D::Error::custom)
 }
 
 #[doc(hidden)]
@@ -607,7 +765,6 @@ impl CopyFrom {
 
 #[derive(Deserialize)]
 #[serde(
-    tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
@@ -639,6 +796,12 @@ impl EditStep {
             expect: None,
         }
     }
+
+    fn guards_source(&self) -> bool {
+        self.expect
+            .as_ref()
+            .is_some_and(|guard| guard.source_inputs.is_some())
+    }
 }
 
 impl Serialize for EditStep {
@@ -656,18 +819,22 @@ impl Serialize for EditStep {
 
 impl<'de> Deserialize<'de> for EditStep {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let mut value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("an edit step must be an object"))?;
-        let expect = object.remove("expect").unwrap_or(Value::Null);
-        let expect = serde_json::from_value(expect).map_err(D::Error::custom)?;
-        let operation = if object.contains_key("copyFrom")
+        let Value::Object(mut fields) = Value::deserialize(deserializer)? else {
+            return Err(D::Error::custom("an edit step must be an object"));
+        };
+        let expect = fields.remove("expect").unwrap_or(Value::Null);
+        let expect = read_value(expect).map_err(D::Error::custom)?;
+        let name = fields.remove("op");
+        let operation = if fields.contains_key("copyFrom")
             && matches!(
-                object.get("op").and_then(Value::as_str),
+                name.as_ref().and_then(Value::as_str),
                 Some("setCellInputs" | "setFormulas")
             ) {
-            match serde_json::from_value(value).map_err(D::Error::custom)? {
+            match read_operation(name, Value::Object(fields), |text| {
+                CopiedEdit::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
+            {
                 CopiedEdit::SetCellInputs {
                     target,
                     inputs,
@@ -688,7 +855,10 @@ impl<'de> Deserialize<'de> for EditStep {
                 },
             }
         } else {
-            serde_json::from_value(value).map_err(D::Error::custom)?
+            read_operation(name, Value::Object(fields), |text| {
+                EditOperationDef::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
         };
         Ok(Self { operation, expect })
     }
@@ -827,7 +997,7 @@ pub struct EditReceipt {
     pub step_index: u32,
     pub changed: bool,
     pub target: RangeTarget,
-    /// Row-major.
+    /// Row-major. Empty for layout steps and `copyRange`.
     pub changed_cells: Vec<CellTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<ReplaceStats>,
@@ -886,14 +1056,124 @@ pub type EditOutcome = std::result::Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &std::result::Result<T, EditRefusal>,
 ) -> serde_json::Result<String> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
+    match outcome {
+        Ok(body) => tagged_json(body, true),
+        Err(refusal) => tagged_json(refusal, false),
     }
-    serde_json::to_string(&value)
+}
+
+/// Reads `value` by way of its text. Read straight from a [`Value`] it would need the readers of
+/// everything in it a second time. A tree takes many times the room of its text, so it goes before
+/// the text is read.
+fn read_value<T: DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
+    let text = value.to_string();
+    drop(value);
+    serde_json::from_str(&text).map_err(|error| read_error(&error, &text))
+}
+
+/// Reads the operation `name` with the `fields` that stand beside its `op`, or after it in a list.
+fn read_operation<T>(
+    name: Option<Value>,
+    mut fields: Value,
+    read: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'_>>,
+    ) -> serde_json::Result<T>,
+) -> std::result::Result<T, String> {
+    let name = match name {
+        Some(name) if name.is_string() => name,
+        Some(name) => return Err(unexpected(&name, "variant identifier")),
+        None => return Err("missing field `op`".to_owned()),
+    };
+    name_kinds(&mut fields);
+    let text = format!("{{{name}:{fields}}}");
+    drop(fields);
+    read(&mut serde_json::Deserializer::from_str(&text)).map_err(|error| read_error(&error, &text))
+}
+
+/// Writes the names of ranges and values whose `kind` is given by its number, as a request may.
+fn name_kinds(fields: &mut Value) {
+    fn name(tagged: Option<&mut Value>, kinds: &[&str]) {
+        let kind = match tagged {
+            Some(Value::Object(fields)) => fields.get_mut("kind"),
+            Some(Value::Array(items)) => items.first_mut(),
+            _ => None,
+        };
+        let Some(kind) = kind else { return };
+        let index = kind.as_u64().and_then(|index| usize::try_from(index).ok());
+        if let Some(name) = index.and_then(|index| kinds.get(index)) {
+            *kind = Value::from(*name);
+        }
+    }
+    fn in_target(target: &mut Value) {
+        let range = match target {
+            Value::Object(target) => target.get_mut("range"),
+            Value::Array(target) => target.get_mut(1),
+            _ => None,
+        };
+        name(range, &["a1", "rowCol"]);
+    }
+    fn in_rows(rows: &mut Value) {
+        let rows = rows.as_array_mut().into_iter().flatten();
+        for cell in rows.filter_map(Value::as_array_mut).flatten() {
+            name(Some(cell), &["empty", "number", "text", "bool", "error"]);
+        }
+    }
+    match fields {
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                match field.as_str() {
+                    "target" | "source" => in_target(value),
+                    "values" => in_rows(value),
+                    _ => {}
+                }
+            }
+        }
+        // in a list a target begins with the id of its sheet, values begin with a row
+        Value::Array(items) => {
+            for item in items {
+                let row = item.get(0).is_some_and(Value::is_array);
+                if row { in_rows(item) } else { in_target(item) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The words of an `error` in `text`, which nobody sees, so without its place there. Where a name
+/// was expected they say what stood there, as they do for a value.
+fn read_error(error: &serde_json::Error, text: &str) -> String {
+    let words = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    let words = words.strip_suffix(&place).unwrap_or(&words);
+    let rest = text.get(error.column().saturating_sub(1)..).unwrap_or("");
+    if words != "expected value" {
+        return words.to_owned();
+    }
+    if rest.starts_with('}') {
+        return "invalid value: map, expected map with a single key".to_owned();
+    }
+    match Value::deserialize(&mut serde_json::Deserializer::from_str(rest)) {
+        Ok(found) => unexpected(&found, "string or map"),
+        Err(_) => words.to_owned(),
+    }
+}
+
+/// serde's words for `found` where `expected` should stand.
+fn unexpected(found: &Value, expected: &str) -> String {
+    use serde::de::Unexpected;
+    let found = match found {
+        Value::Null => Unexpected::Unit,
+        Value::Bool(value) => Unexpected::Bool(*value),
+        Value::Number(value) => match (value.as_u64(), value.as_i64()) {
+            (Some(value), _) => Unexpected::Unsigned(value),
+            (_, Some(value)) => Unexpected::Signed(value),
+            _ => Unexpected::Float(value.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(value) => Unexpected::Str(value),
+        Value::Array(_) => Unexpected::Seq,
+        Value::Object(_) => Unexpected::Map,
+    };
+    serde_json::Error::invalid_type(found, &expected).to_string()
 }
 
 /// The properties a style patch writes, clears included.
@@ -934,6 +1214,8 @@ enum LayoutClaim {
     Merge,
     AutoFilter,
     ConditionalFormat,
+    DataValidation,
+    Table,
 }
 
 impl LayoutClaim {
@@ -946,8 +1228,11 @@ impl LayoutClaim {
             EditOperation::SetFreezePanes { .. } => Self::FreezePane,
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
             EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
+            EditOperation::AddTable { .. } => Self::Table,
             EditOperation::AddConditionalFormat { .. }
             | EditOperation::RemoveConditionalFormat { .. } => Self::ConditionalFormat,
+            EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => Self::DataValidation,
             _ => return None,
         })
     }
@@ -957,7 +1242,7 @@ impl LayoutClaim {
             Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
             Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter | Self::ConditionalFormat => true,
-            Self::Merge => left.overlaps(&right),
+            Self::Merge | Self::Table | Self::DataValidation => left.overlaps(&right),
         }
     }
 }
@@ -993,8 +1278,10 @@ impl Claims {
                 style: style_claims(patch),
                 ..Self::default()
             },
-            EditOperation::ApplyFormat { .. } | EditOperation::FillRange { .. } => Self {
-                content: matches!(operation, EditOperation::FillRange { .. }),
+            EditOperation::ApplyFormat { .. }
+            | EditOperation::FillRange { .. }
+            | EditOperation::CopyRange { .. } => Self {
+                content: !matches!(operation, EditOperation::ApplyFormat { .. }),
                 number_format: true,
                 all_style: true,
                 ..Self::default()
@@ -1024,6 +1311,11 @@ impl Claims {
             && ((self.content && other.content)
                 || (self.content && other.layout == Some(LayoutClaim::Merge))
                 || (other.content && self.layout == Some(LayoutClaim::Merge))
+                || matches!(
+                    (self.layout, other.layout),
+                    (Some(LayoutClaim::Table), Some(LayoutClaim::Merge))
+                        | (Some(LayoutClaim::Merge), Some(LayoutClaim::Table))
+                )
                 || (self.number_format && other.number_format)
                 || (self.all_style && !other.style.is_empty())
                 || (other.all_style && !self.style.is_empty())
@@ -1042,9 +1334,15 @@ enum Effect {
     Style(Option<StylePatch>),
     ApplyFormat(Option<CapturedFormat>),
     FillRange(Vec<Op>),
+    CopyRange {
+        ops: Vec<Op>,
+        /// The source, when the target repeats it onto its own cells.
+        unmoved: Option<CellRange>,
+    },
     MoveRange {
         ops: Vec<Op>,
         answers: Vec<MovedAnswer>,
+        destination: CellRange,
     },
     Layout(Vec<Op>),
 }
@@ -1054,6 +1352,7 @@ struct EditBudget {
     visits: u64,
     format_sources: u64,
     units: u64,
+    single_copy: bool,
 }
 
 struct Planned {
@@ -1065,14 +1364,56 @@ struct Planned {
     replace: Option<ReplaceStats>,
 }
 
+impl Planned {
+    fn merge_writes(&self) -> usize {
+        let (Effect::CopyRange { ops, .. } | Effect::Layout(ops)) = &self.effect else {
+            return 0;
+        };
+        ops.iter()
+            .filter(|op| matches!(op, Op::MergeCells { .. } | Op::UnmergeCells { .. }))
+            .count()
+    }
+}
+
 struct Plan {
     base_version: DocumentVersion,
     source: EditSource,
+    history: EditHistory,
     keys: Vec<String>,
     steps: Vec<Planned>,
     changed: Vec<StepChanges>,
     /// `None` when no step changes anything.
     staged: Option<super::staging::PreparedCommit>,
+}
+
+struct StagedEdits {
+    application: EditApplication,
+    steps: Vec<Planned>,
+    changed: Vec<StepChanges>,
+    /// `None` when no step changes anything.
+    outcome: Option<StagedOutcome>,
+}
+
+struct CopyCalculation {
+    recalculated: (DepGraph, RecalcResult),
+    /// Whether the graph still matches the workbook once the copy is in it.
+    keeps_graph: bool,
+}
+
+type StagedOutcome = (
+    super::staging::PreparedCommit,
+    Option<(DepGraph, RecalcResult)>,
+);
+
+/// What applying a batch would do; see [`Workbook::preview_edits`].
+///
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditsPreview {
+    pub application: EditApplication,
+    pub cells: Vec<ProposedCellChange>,
+    pub recalculated: Vec<RecalculatedCell>,
 }
 
 struct StructurePlan {
@@ -1242,6 +1583,20 @@ fn layout_ops(
             sheet,
             range: enabled.then_some(range),
         }],
+        EditOperation::AddTable {
+            name,
+            header_row,
+            totals_row,
+            style,
+            ..
+        } => vec![Op::AddTable {
+            sheet,
+            range,
+            name: name.clone(),
+            header_row: *header_row,
+            totals_row: *totals_row,
+            style: style.clone(),
+        }],
         EditOperation::AddConditionalFormat {
             rule: (kind, operator, formulas, format),
             ..
@@ -1273,6 +1628,14 @@ fn layout_ops(
                 id: rule_id.clone(),
             }]
         }
+        EditOperation::AddDataValidation { rule, .. } => vec![Op::AddDataValidation {
+            sheet,
+            range,
+            rule: (**rule).clone(),
+        }],
+        EditOperation::RemoveDataValidation { .. } => {
+            vec![Op::RemoveDataValidation { sheet, range }]
+        }
         _ => unreachable!("only layout operations lower to layout ops"),
     })
 }
@@ -1303,8 +1666,21 @@ fn layout_changed(model: &xlsx_model::Workbook, sheet: SheetId, inverse: &[Op]) 
             sheet.is_some_and(|sheet| sheet.auto_filter != *filter)
         }
         Op::SetDefinedNames { defined_names } => model.defined_names != *defined_names,
+        Op::SetDataValidations { from, edits, .. } => {
+            sheet.is_some_and(|sheet| sheet.data_validation_edits[*from as usize..] != *edits)
+        }
         _ => true,
     })
+}
+
+/// Whether `ops` only take data validations from cells that have none.
+fn operation_clears_nothing(workbook: &Workbook, ops: &[Op]) -> Result<bool> {
+    match ops {
+        [Op::RemoveDataValidation { sheet, range }] => {
+            Ok(workbook.data_validations(*sheet, Some(*range))?.is_empty())
+        }
+        _ => Ok(false),
+    }
 }
 
 fn layout_failure(error: &Error) -> Option<EditFailureCode> {
@@ -1322,7 +1698,9 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
         Error::InvalidOperation(_)
         | Error::Operation(
             OpError::InvalidAutoFilter(_)
+            | OpError::InvalidTable(_)
             | OpError::InvalidConditionalFormat(_)
+            | OpError::InvalidDataValidation(_)
             | OpError::InvalidDefinedName(_),
         ) => EditFailureCode::InvalidStep,
         _ => return None,
@@ -1395,7 +1773,7 @@ fn fold_case(text: &str) -> (String, Vec<(usize, usize)>) {
     let mut bounds = Vec::with_capacity(text.len() + 1);
     for (at, ch) in text.char_indices() {
         bounds.push((folded.len(), at));
-        folded.extend(ch.to_lowercase());
+        folded.extend(super::caseless(ch));
     }
     bounds.push((folded.len(), text.len()));
     (folded, bounds)
@@ -1550,6 +1928,7 @@ impl Workbook {
         at: CellRef,
         guard: &CellGuard,
         names: FormulaNames<'_>,
+        export: &ExportText<'_>,
     ) -> Option<&'static str> {
         let stored = self.model.sheet(sheet).and_then(|sheet| sheet.cell(at));
         if let Some(value) = &guard.value
@@ -1568,10 +1947,13 @@ impl Workbook {
             return Some("formula");
         }
         if let Some(text) = &guard.display_text {
-            let current = stored.map_or_else(String::new, |cell| {
-                display_text(&self.model.styles, self.model.date_system, cell)
+            let matches = stored.map_or(text.is_empty(), |cell| {
+                let code = format_code_for_cell(&self.model.styles, cell);
+                let current = format_value(&cell.value, &code, self.model.date_system);
+                current.text == *text
+                    || export.symbol_text(sheet, at, cell, &current).as_ref() == Some(text)
             });
-            if current != *text {
+            if !matches {
                 return Some("display text");
             }
         }
@@ -1620,7 +2002,7 @@ impl Workbook {
             let existing = self.model.defined_names.iter().find(|defined| {
                 defined.local_sheet == scope && defined.name.eq_ignore_ascii_case(name)
             });
-            let names = DefinedFunctionNames::new(&self.model.defined_names);
+            let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
             Op::SetDefinedName {
                 name: name.clone(),
                 refers_to: committed_formula(
@@ -1762,8 +2144,14 @@ impl Workbook {
                 return refuse(EditFailureCode::LimitExceeded, text_limit());
             }
         }
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         if let Some(guard) = &step.expect {
+            if guard.source_inputs.is_some() {
+                return refuse(
+                    EditFailureCode::InvalidStep,
+                    SOURCE_GUARD_MISPLACED.to_owned(),
+                );
+            }
             if !matrix_fits(&guard.cells, requested) {
                 return refuse(
                     EditFailureCode::InvalidStep,
@@ -1775,8 +2163,9 @@ impl Workbook {
                 );
             }
             let names = defined.visible_from(Some(sheet));
+            let text = self.export_text();
             for (cell, guard) in requested.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names, &text) {
                     return refuse(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -1842,9 +2231,104 @@ impl Workbook {
             resolved: requested,
             target: requested.target(keys),
             claims: Claims::of(&step.operation),
-            effect: Effect::MoveRange { ops, answers },
+            effect: Effect::MoveRange {
+                ops,
+                answers,
+                destination,
+            },
             replace: None,
         }))
+    }
+
+    fn copy_merges(
+        &self,
+        source: Resolved,
+        target: Resolved,
+        requested: &RangeTarget,
+        allow_protected: bool,
+        (keys, planned): (&[String], &[Planned]),
+    ) -> std::result::Result<Vec<Op>, EditFailure> {
+        let at = |code, message| failure(code, message, Some(requested.clone()));
+        let limit = || {
+            at(
+                EditFailureCode::LimitExceeded,
+                format!("a step makes at most {MAX_MERGE_WRITES} merge writes"),
+            )
+        };
+        let unmerge = EditOperation::UnmergeCells {
+            target: requested.clone(),
+        };
+        let sheet = target.sheet;
+        let mut ops = layout_ops(
+            &unmerge,
+            target,
+            &self.model.sheets[sheet.0 as usize],
+            MAX_MERGE_WRITES + 1,
+            self.is_collaborative(),
+        )
+        .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+        if ops.len() > MAX_MERGE_WRITES {
+            return Err(limit());
+        }
+        let mut incoming = BTreeSet::new();
+        for merge in &self.model.sheets[source.sheet.0 as usize].merges {
+            if !source.range.contains(merge.start) || !source.range.contains(merge.end) {
+                continue;
+            }
+            for row in (target.range.start.row..=target.range.end.row).step_by(source.rows()) {
+                for col in (target.range.start.col..=target.range.end.col).step_by(source.cols()) {
+                    let shift = |cell: CellRef| {
+                        (
+                            row + (cell.row - source.range.start.row),
+                            col + (cell.col - source.range.start.col),
+                        )
+                    };
+                    incoming.insert((shift(merge.start), shift(merge.end)));
+                    if incoming.len() > MAX_MERGE_WRITES {
+                        return Err(limit());
+                    }
+                }
+            }
+        }
+        ops.retain(|op| match op {
+            Op::UnmergeCells { range, .. } => !incoming.remove(&(
+                (range.start.row, range.start.col),
+                (range.end.row, range.end.col),
+            )),
+            _ => unreachable!(),
+        });
+        let writes = ops.len() + incoming.len();
+        if writes > MAX_MERGE_WRITES {
+            return Err(limit());
+        }
+        if writes > 0 && self.is_collaborative() {
+            let authority = self
+                .authority()
+                .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+            let steps = planned.iter().filter(|step| step.resolved.sheet == sheet);
+            let held = authority.merge_edits(&keys[sheet.0 as usize])
+                + steps.map(Planned::merge_writes).sum::<usize>();
+            if writes > MAX_SHARED_COPY_MERGES || held + writes > MAX_SHARED_SHEET_MERGES {
+                return Err(at(
+                    EditFailureCode::LimitExceeded,
+                    format!(
+                        "a copy in a shared workbook makes at most {MAX_SHARED_COPY_MERGES} merge writes, on a sheet with at most {MAX_SHARED_SHEET_MERGES}"
+                    ),
+                ));
+            }
+        }
+        ops.reverse();
+        ops.extend(incoming.into_iter().map(|(start, end)| Op::MergeCells {
+            sheet,
+            range: CellRange::new(CellRef::new(start.0, start.1), CellRef::new(end.0, end.1)),
+        }));
+        if !ops.is_empty()
+            && let Some((code, message)) =
+                self.step_write_refusal(&unmerge, target, allow_protected, None)
+        {
+            return Err(at(code, message));
+        }
+        Ok(ops)
     }
 
     /// Resolves one step against the current state; `planned` are the steps before it.
@@ -1864,16 +2348,23 @@ impl Workbook {
             visits,
             format_sources,
             units,
+            single_copy,
         } = budget;
         let (now_serial, allow_protected) = policy;
         let requested = step.operation.target();
         let at = |code, message: String| failure(code, message, Some(requested.clone()));
         let resolved = self.resolve_target(keys, requested)?;
         let target = resolved.target(keys);
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
         let mut claims = Claims::of(&step.operation);
+        if step.guards_source() && !matches!(step.operation, EditOperation::CopyRange { .. }) {
+            return Err(at(
+                EditFailureCode::InvalidStep,
+                SOURCE_GUARD_MISPLACED.to_owned(),
+            ));
+        }
         if let EditOperation::FillRange { source, .. } = &step.operation {
             let source = self.resolve_target(keys, source)?;
             if source.sheet != resolved.sheet {
@@ -1903,7 +2394,7 @@ impl Workbook {
         // large target that holds a handful of cells.
         if !replaces && !layout {
             let mut addressed = resolved.cells();
-            if step.expect.is_some() {
+            if step.expect.as_ref().is_some_and(StepGuard::guards_target) {
                 addressed *= 2;
             }
             *visits = visits.saturating_add(addressed);
@@ -1989,6 +2480,17 @@ impl Workbook {
                     .map(|source| utf16_units(source))
                     .sum::<u64>();
             }
+            EditOperation::AddDataValidation { rule, .. } => {
+                text += rule
+                    .formulas()
+                    .chain(&rule.values)
+                    .chain(&rule.error_title)
+                    .chain(&rule.error)
+                    .chain(&rule.prompt_title)
+                    .chain(&rule.prompt)
+                    .map(|source| utf16_units(source))
+                    .sum::<u64>();
+            }
             EditOperation::SetNumberFormat {
                 format: NumberFormatMutation::Custom { pattern },
                 ..
@@ -2016,6 +2518,7 @@ impl Workbook {
             ));
         }
         if let Some(guard) = &step.expect
+            && guard.guards_target()
             && !matrix_fits(&guard.cells, resolved)
         {
             return Err(at(
@@ -2061,7 +2564,10 @@ impl Workbook {
         if !replaces
             && !layout
             && claims.fill_source.is_none()
-            && !matches!(step.operation, EditOperation::ApplyFormat { .. })
+            && !matches!(
+                step.operation,
+                EditOperation::ApplyFormat { .. } | EditOperation::CopyRange { .. }
+            )
             && let Some((cell, reason)) = write_lock(sheet, resolved.range)
         {
             return Err(at(
@@ -2070,8 +2576,10 @@ impl Workbook {
             ));
         }
         if let Some(guard) = &step.expect {
+            let text = self.export_text();
             for (cell, guard) in resolved.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names, &text)
+                {
                     return Err(at(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -2104,8 +2612,7 @@ impl Workbook {
         } else {
             None
         };
-        let shift = |source: &str, origin: CellRef, cell: CellRef| {
-            let destination = resolved.range.start;
+        let shift = |source: &str, origin: CellRef, destination: CellRef, cell: CellRef| {
             if cell.row - destination.row >= MAX_ROWS - origin.row
                 || cell.col - destination.col >= MAX_COLS - origin.col
             {
@@ -2124,6 +2631,32 @@ impl Workbook {
                 )
             })
         };
+        let mut format_source = |source: &RangeTarget| {
+            let from = self.resolve_target(keys, source)?;
+            if matches!(step.operation, EditOperation::CopyRange { .. })
+                && (!resolved.rows().is_multiple_of(from.rows())
+                    || !resolved.cols().is_multiple_of(from.cols()))
+            {
+                return Err(at(
+                    EditFailureCode::InvalidStep,
+                    "the target must hold the source a whole number of times".to_owned(),
+                ));
+            }
+            let at_source = |code, message| failure(code, message, Some(source.clone()));
+            *format_sources = format_sources.saturating_add(from.cells());
+            if *format_sources > MAX_CELL_VISITS {
+                return Err(at_source(
+                    EditFailureCode::LimitExceeded,
+                    format!("a batch captures at most {MAX_CELL_VISITS} source cells"),
+                ));
+            }
+            if let Some((EditFailureCode::Unsupported, message)) =
+                self.sheet_write_refusal(from.sheet)
+            {
+                return Err(at_source(EditFailureCode::Unsupported, message));
+            }
+            Ok(from)
+        };
         let mut replace = None;
         let effect = match &step.operation {
             EditOperation::SetCellInputs { inputs, .. }
@@ -2135,7 +2668,7 @@ impl Workbook {
                     let translated = input
                         .strip_prefix('=')
                         .zip(copy_origin)
-                        .map(|(formula, origin)| shift(formula, origin, cell))
+                        .map(|(formula, origin)| shift(formula, origin, resolved.range.start, cell))
                         .transpose()?
                         .map(|formula| format!("={formula}"));
                     let (mut state, format) = edit_cell_state(
@@ -2219,7 +2752,7 @@ impl Workbook {
                 for (cell, source) in resolved.iter().zip(formulas.iter().flatten()) {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
                     let source = if let Some(origin) = copy_origin {
-                        let source = shift(source, origin, cell)?;
+                        let source = shift(source, origin, resolved.range.start, cell)?;
                         validate_formula(&source, &self.model, resolved.sheet).map_err(
                             |problem| {
                                 at(
@@ -2270,24 +2803,224 @@ impl Workbook {
                 Effect::Style((!claims.style.is_empty()).then(|| patch.clone()))
             }
             EditOperation::ApplyFormat { source, .. } => {
-                let resolved = self.resolve_target(keys, source)?;
+                let resolved = format_source(source)?;
                 let at_source = |code, message| failure(code, message, Some(source.clone()));
-                *format_sources = format_sources.saturating_add(resolved.cells());
-                if *format_sources > MAX_CELL_VISITS {
-                    return Err(at_source(
-                        EditFailureCode::LimitExceeded,
-                        format!("a batch captures at most {MAX_CELL_VISITS} source cells"),
-                    ));
-                }
-                if let Some((EditFailureCode::Unsupported, message)) =
-                    self.sheet_write_refusal(resolved.sheet)
-                {
-                    return Err(at_source(EditFailureCode::Unsupported, message));
-                }
                 let format = self
                     .capture_format(resolved.sheet, resolved.range)
                     .map_err(|error| at_source(EditFailureCode::InvalidStep, error.to_string()))?;
                 Effect::ApplyFormat(Some(format))
+            }
+            EditOperation::CopyRange { source, .. } => {
+                let from = format_source(source)?;
+                let at_source = |code, message| failure(code, message, Some(source.clone()));
+                if let Some(earlier) = planned.iter().find(|earlier| {
+                    earlier.resolved.sheet == from.sheet
+                        && earlier
+                            .claims
+                            .conflicts(&claims, earlier.resolved.range, from.range)
+                }) {
+                    let mut conflict = at_source(
+                        EditFailureCode::OverlappingSteps,
+                        format!(
+                            "step {index} copies cells written by step {}",
+                            earlier.index
+                        ),
+                    );
+                    conflict.conflicting_step_index = Some(earlier.index);
+                    return Err(conflict);
+                }
+                let source_sheet = &self.model.sheets[from.sheet.0 as usize];
+                if *single_copy {
+                    let tiles = resolved.cells() / from.cells();
+                    let mut bytes = 0;
+                    for cell in from.iter().filter_map(|at| source_sheet.cell(at)) {
+                        let text = match (&cell.formula, &cell.value) {
+                            (Some(formula), _) => formula.len(),
+                            (None, CellValue::Text { value }) => value.len(),
+                            _ => 0,
+                        };
+                        bytes += tiles * text as u64;
+                        if bytes > MAX_REQUEST_BYTES as u64 {
+                            return Err(at(
+                                EditFailureCode::LimitExceeded,
+                                format!("a request carries at most {MAX_REQUEST_BYTES} bytes"),
+                            ));
+                        }
+                    }
+                }
+                let expected = step.expect.as_ref();
+                if let Some(rows) = expected.and_then(|guard| guard.source_inputs.as_ref()) {
+                    if !matrix_fits(rows, from) {
+                        return Err(at_source(
+                            EditFailureCode::InvalidStep,
+                            "sourceInputs must have the shape of the source".to_owned(),
+                        ));
+                    }
+                    let source_names = defined.visible_from(Some(from.sheet));
+                    for (cell, input) in from.iter().zip(rows.iter().flatten()) {
+                        let matches = match source_sheet.cell(cell) {
+                            Some(xlsx_model::Cell {
+                                formula: None,
+                                value: CellValue::Number { value },
+                                ..
+                            }) => input
+                                .parse::<f64>()
+                                .is_ok_and(|number| number.to_bits() == value.to_bits()),
+                            _ => {
+                                let (shown, _) = super::shown_input_ref(
+                                    &self.model,
+                                    from.sheet,
+                                    cell,
+                                    source_names,
+                                    None,
+                                );
+                                shown.as_ref() == input
+                            }
+                        };
+                        if !matches {
+                            return Err(at_source(
+                                EditFailureCode::ContentMismatch,
+                                format!("the input of {} has changed", cell.to_a1()),
+                            ));
+                        }
+                    }
+                }
+                for (area, target) in [(from, source), (resolved, requested)] {
+                    let at_area = |code, message| failure(code, message, Some(target.clone()));
+                    if self
+                        .model
+                        .tables
+                        .iter()
+                        .any(|table| table.sheet == area.sheet && table.range.overlaps(&area.range))
+                    {
+                        return Err(at_area(
+                            EditFailureCode::Unsupported,
+                            "a copy cannot overlap an Excel table".to_owned(),
+                        ));
+                    }
+                    if self.model.sheets[area.sheet.0 as usize]
+                        .array_formulas()
+                        .any(|(_, spill)| spill.overlaps(&area.range))
+                    {
+                        return Err(at_area(
+                            EditFailureCode::LockedTarget,
+                            "a copy cannot overlap an array formula".to_owned(),
+                        ));
+                    }
+                }
+                let sheets = (keys, planned);
+                let merges =
+                    self.copy_merges(from, resolved, requested, allow_protected, sheets)?;
+                let mut styles = xlsx_model::workbook::ColumnDefaults::new(source_sheet);
+                let mut destination = xlsx_model::workbook::ColumnDefaults::new(sheet);
+                let check_styles =
+                    self.model.styles.cell_xfs.len() > 1 || self.model.styles.xf_has_extra_xml(0);
+                let mut formatted = false;
+                // A picture in a cell is no part of its value: writing over one always counts.
+                let pictures = self.known_pictures(resolved.sheet);
+                let mut ops = Vec::new();
+                for cell in resolved.iter() {
+                    let origin = tiled_source(
+                        from.range,
+                        cell.row - resolved.range.start.row,
+                        cell.col - resolved.range.start.col,
+                    );
+                    if check_styles && !formatted {
+                        let src = styles.effective_style(origin).unwrap_or(0);
+                        let dst = destination.effective_style(cell).unwrap_or(0);
+                        if src != dst {
+                            let a = self.model.styles.resolved_format(Some(src));
+                            let b = self.model.styles.resolved_format(Some(dst));
+                            formatted = a.font != b.font
+                                || a.fill != b.fill
+                                || a.border != b.border
+                                || a.alignment != b.alignment
+                                || a.number_format != b.number_format;
+                        }
+                    }
+                    let current = current_cell_state(&self.model, resolved.sheet, cell);
+                    let mut state = current_cell_state(&self.model, from.sheet, origin);
+                    if let Some(formula) = state.formula.take() {
+                        state.formula = Some(committed_formula(
+                            shift(&formula, origin, cell, cell)?,
+                            current.formula.as_deref(),
+                            names,
+                        ));
+                        state.value = CellValue::Empty;
+                    }
+                    state.style = super::written_style(
+                        sheet.cell(cell),
+                        || destination.inherited_style(cell),
+                        state.formula.is_none() && state.value == CellValue::Empty,
+                    );
+                    if !*single_copy {
+                        if let Some(formula) = &state.formula {
+                            *units += utf16_units(formula);
+                        } else if let CellValue::Text { value } = &state.value {
+                            *units += utf16_units(value);
+                        }
+                        if *units > MAX_TEXT_UNITS {
+                            return Err(at(
+                                EditFailureCode::LimitExceeded,
+                                format!(
+                                    "a batch carries at most {MAX_TEXT_UNITS} UTF-16 units of text"
+                                ),
+                            ));
+                        }
+                    }
+                    validate_cell_input_state(&state, false)
+                        .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+                    let unmoved = from.sheet == resolved.sheet && origin == cell;
+                    if !cell_states_semantically_equal(&current, &state)
+                        || !unmoved && pictures.contains(&cell)
+                    {
+                        ops.push(Op::SetCell {
+                            sheet: resolved.sheet,
+                            at: cell,
+                            cell: state,
+                        });
+                    }
+                }
+                if formatted {
+                    if !allow_protected {
+                        self.ensure_cells_formattable(resolved.sheet, ProtectedSheets::Refuse)
+                            .map_err(|error| {
+                                at(EditFailureCode::LockedTarget, error.to_string())
+                            })?;
+                    }
+                    let mut format =
+                        self.capture_format(from.sheet, from.range)
+                            .map_err(|error| {
+                                at_source(EditFailureCode::InvalidStep, error.to_string())
+                            })?;
+                    format.kept.resize(
+                        format.formats.len(),
+                        xlsx_ops::KeptFacets {
+                            protection: true,
+                            xf_id: true,
+                            quote_prefix: true,
+                            pivot_button: true,
+                            ..Default::default()
+                        },
+                    );
+                    ops.push(Op::ApplyRangeFormat {
+                        sheet: resolved.sheet,
+                        range: resolved.range,
+                        format,
+                    });
+                }
+                ops.extend(merges);
+                let same = |source: u32, target: u32, size| {
+                    source
+                        .checked_sub(target)
+                        .is_some_and(|offset| (offset as usize).is_multiple_of(size))
+                };
+                let (source, target) = (from.range.start, resolved.range.start);
+                let unmoved = (from.sheet == resolved.sheet
+                    && same(source.row, target.row, from.rows())
+                    && same(source.col, target.col, from.cols()))
+                .then_some(from.range);
+                Effect::CopyRange { ops, unmoved }
             }
             EditOperation::FillRange { .. } => Effect::FillRange(Vec::new()),
             EditOperation::MoveRange { .. } => {
@@ -2384,7 +3117,7 @@ impl Workbook {
                         continue;
                     }
                     let place = format!("{}!{}", sheet_ref.name, cell.to_a1());
-                    if self.cell_text_may_be_rich(resolved.sheet, cell, &rich_texts) {
+                    if self.cell_text_may_be_rich(resolved.sheet, cell, stored, &rich_texts) {
                         let reason = if self
                             .cell_text_runs(resolved.sheet, cell)
                             .is_some_and(|runs| !runs.is_empty())
@@ -2396,6 +3129,9 @@ impl Workbook {
                         refuse_cell(&mut stats, cell, reason);
                         continue;
                     }
+                    // a text `#N/A` keeps only another such word a text
+                    let freed = typed_error(&entered).is_some() && typed_error(&next).is_none();
+                    let prefix = if freed { "" } else { prefix };
                     let input = format!("{prefix}{next}");
                     let header =
                         table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
@@ -2527,7 +3263,13 @@ impl Workbook {
                         }
                     }
                 }
-                Effect::Layout(ops)
+                let nothing = operation_clears_nothing(self, &ops)
+                    .map_err(|error| at(EditFailureCode::Unsupported, error.to_string()))?;
+                if nothing {
+                    Effect::Layout(Vec::new())
+                } else {
+                    Effect::Layout(ops)
+                }
             }
         };
         Ok(Planned {
@@ -2671,15 +3413,6 @@ impl Workbook {
         options: CalculationOptions,
         allow_protected: bool,
     ) -> Result<Option<PreparedOps>> {
-        let active = match op {
-            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => self
-                .visible_sheet_neighbor(index)
-                .map(|next| ActiveSheetHistory {
-                    before: SheetId(index as u32),
-                    after: SheetId((next - usize::from(next > index)) as u32),
-                }),
-            _ => None,
-        };
         let mut ops = vec![op];
         self.check_ops_available(&ops)?;
         let mut preview = self.model.clone();
@@ -2696,11 +3429,7 @@ impl Workbook {
             }
             return Ok(None);
         }
-        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
-        if let Some(active) = active {
-            prepared.active_sheet = Some(active.after);
-            prepared.active_sheet_history = Some(active);
-        }
+        let prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
         self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
         if let Some(update) = prepared.commit.update() {
             let authority = self.authority()?;
@@ -2782,7 +3511,7 @@ impl Workbook {
             let options = CalculationOptions {
                 now_serial: request.calculation.now_serial,
             };
-            let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
+            let result = self.commit_ops(prepared, options, &[], true, &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
                 Op::AddSheet { index, .. } => Some(SheetId(index as u32)),
@@ -2851,8 +3580,11 @@ impl Workbook {
         }
         let history_step = request.steps.iter().position(|step| {
             step.operation.is_structure()
+                || matches!(step.operation, EditOperation::CopyRange { .. })
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || step.operation.is_data_validation()
+                || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
             && (history_step.is_some() || request.expect_version == version)
@@ -2868,6 +3600,18 @@ impl Workbook {
         {
             let message = if request.steps[index].operation.is_structure() {
                 "structure edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::AddTable { .. }
+            ) {
+                "addTable edits must be recorded in history"
+            } else if request.steps[index].operation.is_data_validation() {
+                "data-validation edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::CopyRange { .. }
+            ) {
+                "copyRange edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -2901,7 +3645,12 @@ impl Workbook {
         let version = self.version();
         let refuse = |failure: EditFailure| Ok(Err(refusal(version.clone(), failure)));
         let keys = self.sheet_keys();
-        let mut budget = EditBudget::default();
+        let single_copy = request.steps.len() == 1
+            && matches!(request.steps[0].operation, EditOperation::CopyRange { .. });
+        let mut budget = EditBudget {
+            single_copy,
+            ..Default::default()
+        };
         let mut steps: Vec<Planned> = Vec::with_capacity(request.steps.len());
         let protection = if allow_protected {
             ProtectedSheets::Allow
@@ -2951,8 +3700,9 @@ impl Workbook {
                         );
                     }
                 };
-                let defined = DefinedFunctionNames::new(&self.model.defined_names);
+                let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
                 let names = defined.visible_from(Some(sheet));
+                let pictures = self.known_pictures(sheet);
                 ops.retain_mut(|op| {
                     let Op::SetCell { sheet, at, cell } = op else {
                         return true;
@@ -2961,7 +3711,7 @@ impl Workbook {
                     cell.formula = cell.formula.take().map(|formula| {
                         committed_formula(formula, current.formula.as_deref(), names)
                     });
-                    *cell != current
+                    *cell != current || pictures.contains(at)
                 });
                 planned.effect = Effect::FillRange(ops);
             }
@@ -2984,11 +3734,10 @@ impl Workbook {
                     }
                 }
             }
-            if let Effect::FillRange(fill) = &mut planned.effect {
-                let fill = std::mem::take(fill);
-                ops.extend(fill.into_iter().map(|op| (planned.index, op)));
-            }
-            if let Effect::MoveRange { ops: moved, .. } = &mut planned.effect {
+            if let Effect::FillRange(moved)
+            | Effect::CopyRange { ops: moved, .. }
+            | Effect::MoveRange { ops: moved, .. } = &mut planned.effect
+            {
                 ops.extend(
                     std::mem::take(moved)
                         .into_iter()
@@ -3047,6 +3796,7 @@ impl Workbook {
             Ok(Ok(Plan {
                 base_version: version.clone(),
                 source: request.source,
+                history: request.history,
                 changed: vec![StepChanges::default(); steps.len()],
                 keys: keys.clone(),
                 steps,
@@ -3056,24 +3806,32 @@ impl Workbook {
         if ops.is_empty() {
             return unchanged(steps);
         }
-        let baseline = self.authority()?.encode_state_as_update_v1();
-        if baseline.len() > MAX_STAGING_BYTES {
-            return refuse(failure(
-                EditFailureCode::LimitExceeded,
-                format!(
-                    "the workbook is too large to stage a batch: {} bytes",
-                    baseline.len()
-                ),
-                None,
-            ));
-        }
+        let baseline = if single_copy {
+            None
+        } else {
+            let baseline = self.authority()?.encode_state_as_update_v1();
+            if baseline.len() > MAX_STAGING_BYTES {
+                return refuse(failure(
+                    EditFailureCode::LimitExceeded,
+                    format!(
+                        "the workbook is too large to stage a batch: {} bytes",
+                        baseline.len()
+                    ),
+                    None,
+                ));
+            }
+            Some(baseline)
+        };
         let mut preview = self.model.clone();
         let mut changed = vec![StepChanges::default(); steps.len()];
         let mut pending = Vec::with_capacity(ops.len());
-        for (step, op) in ops {
+        let mut file_rules = FileRules::default();
+        for (step, mut op) in ops {
             let planned = &steps[step as usize];
             let change = &mut changed[step as usize];
-            let layout = planned.claims.layout.is_some() || name_table_operation(&op);
+            let layout = planned.claims.layout.is_some()
+                || name_table_operation(&op)
+                || matches!(op, Op::MergeCells { .. } | Op::UnmergeCells { .. });
             let moving = matches!(planned.effect, Effect::MoveRange { .. });
             let formats = preview.styles.cell_xfs.len();
             let staged = (|| -> Result<_> {
@@ -3083,8 +3841,13 @@ impl Workbook {
                         preview.sheets.len(),
                     )?;
                 }
-                if !layout {
+                if !layout || matches!(planned.effect, Effect::CopyRange { .. }) {
                     validate_op(&preview, &op)?;
+                }
+                let (origins, axes) = (&self.preserved.origins, &self.preserved.axes);
+                let read = |sheet| self.file_data_validations(&preview, sheet, origins, axes);
+                if let Some(taken) = file_rules.taken_over(&preview, &op, read)? {
+                    op = taken;
                 }
                 if let Op::SetCell { sheet, at, cell } = &op
                     && table_header_at(&preview.tables, *sheet, *at).is_some()
@@ -3152,7 +3915,10 @@ impl Workbook {
             if inverse.is_empty()
                 && matches!(
                     planned.effect,
-                    Effect::ApplyFormat(_) | Effect::FillRange(_) | Effect::MoveRange { .. }
+                    Effect::ApplyFormat(_)
+                        | Effect::FillRange(_)
+                        | Effect::CopyRange { .. }
+                        | Effect::MoveRange { .. }
                 )
             {
                 continue;
@@ -3162,6 +3928,14 @@ impl Workbook {
                     continue;
                 }
                 change.layout = true;
+                if matches!(op, Op::AddTable { .. }) {
+                    change
+                        .cells
+                        .extend(inverse.iter().filter_map(|undone| match undone {
+                            Op::SetCell { sheet, at, .. } => Some((*sheet, at.row, at.col)),
+                            _ => None,
+                        }));
+                }
             } else if let Op::SetCell { sheet, at, .. } = &op {
                 if moving
                     && current_cell_state(&self.model, *sheet, *at)
@@ -3186,9 +3960,10 @@ impl Workbook {
                 let sheet = planned.resolved.sheet.0 as usize;
                 let before = &self.model.sheets[sheet];
                 let after = &preview.sheets[sheet];
+                let pictures = self.known_pictures(planned.resolved.sheet);
                 change.cells.retain(|&(_, row, col)| {
                     let at = CellRef::new(row, col);
-                    before.cell(at) != after.cell(at)
+                    before.cell(at) != after.cell(at) || pictures.contains(&at)
                 });
             }
         }
@@ -3243,7 +4018,7 @@ impl Workbook {
             StagedApply::new(preview, inverse),
             SyncOrigin::User,
             history,
-            Some(&baseline),
+            baseline.as_deref(),
         ) {
             Ok(prepared) => prepared,
             Err(error @ Error::CollaborationDataTooLarge { .. }) => {
@@ -3274,7 +4049,9 @@ impl Workbook {
         if prepared.ops.iter().any(|op| {
             matches!(
                 op,
-                Op::AddConditionalFormat { .. } | Op::RemoveConditionalFormat { .. }
+                Op::AddConditionalFormat { .. }
+                    | Op::RemoveConditionalFormat { .. }
+                    | Op::SetDataValidations { .. }
             )
         }) && let Some(package) = &self.source_package
             && let Err(error) = xlsx_parse::serialize_workbook_with_package_and_axes(
@@ -3287,8 +4064,10 @@ impl Workbook {
                     changed: true,
                     moved_references: self.moved_references_since_open,
                 },
+                None,
                 self.active_sheet,
                 false,
+                &self.picture_plan(&prepared.model),
             )
         {
             if matches!(error, xlsx_parse::ParseError::UnsupportedEdit(_)) {
@@ -3300,15 +4079,16 @@ impl Workbook {
             }
             return Err(error.into());
         }
-        if !self
-            .authority()?
-            .rehearse_local_update(
-                &baseline,
-                prepared.update().ok_or_else(|| {
-                    Error::CollaborativeState("a staged edit batch has no update".to_owned())
-                })?,
-            )
-            .map_err(authority_error)?
+        if let Some(baseline) = &baseline
+            && !self
+                .authority()?
+                .rehearse_local_update(
+                    baseline,
+                    prepared.update().ok_or_else(|| {
+                        Error::CollaborativeState("a staged edit batch has no update".to_owned())
+                    })?,
+                )
+                .map_err(authority_error)?
         {
             return Err(Error::CollaborativeState(
                 "a staged edit batch does not integrate into this replica".to_owned(),
@@ -3317,6 +4097,7 @@ impl Workbook {
         Ok(Ok(Plan {
             base_version: version,
             source: request.source,
+            history: request.history,
             keys,
             changed,
             steps,
@@ -3372,15 +4153,8 @@ impl Workbook {
                 needs_full_edit_recalculation(&plan.steps, &plan.changed),
                 move_answers(&plan.steps),
             );
-            match self.validate_alternate_preview(&prepared.model, &self.preserved) {
-                Ok(()) => {}
-                Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
-                    return Ok(Err(refusal(
-                        plan.base_version,
-                        failure(EditFailureCode::Unsupported, error.to_string(), None),
-                    )));
-                }
-                Err(error) => return Err(error),
+            if let Err(refusal) = self.check_alternate_preview(&plan.base_version, prepared)? {
+                return Ok(Err(refusal));
             }
         }
         Ok(Ok(EditValidation {
@@ -3410,6 +4184,23 @@ impl Workbook {
         self.apply_edits_with_policy(request, false)
     }
 
+    /// Ends the pictures in the cells `steps` wrote. `undoable` where the last step of the history
+    /// is that write.
+    fn end_pictures_under(&mut self, steps: &[Planned], undoable: bool) {
+        let written = |step: &&Planned| step.claims.content && step.replace.is_none();
+        for step in steps.iter().filter(written) {
+            let range = match step.effect {
+                Effect::MoveRange { destination, .. } => destination,
+                _ => step.resolved.range,
+            };
+            let kept = match step.effect {
+                Effect::CopyRange { unmoved, .. } => unmoved,
+                _ => step.claims.fill_source,
+            };
+            self.end_overwritten_pictures(step.resolved.sheet, range, kept, undoable);
+        }
+    }
+
     fn apply_edits_with_policy(
         &mut self,
         request: &EditRequest,
@@ -3429,6 +4220,174 @@ impl Workbook {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        let options = CalculationOptions {
+            now_serial: request.calculation.now_serial,
+        };
+        self.apply_edit_plan(plan, options)
+    }
+
+    fn apply_edit_plan(
+        &mut self,
+        mut plan: Plan,
+        options: CalculationOptions,
+    ) -> Result<EditOutcome> {
+        let Some((copy, unevaluated)) = self.calculate_copy(&mut plan, options)? else {
+            return self.commit_edit_plan(plan, options, None);
+        };
+        let outcome = self.commit_edit_plan(plan, options, Some(copy));
+        if !matches!(outcome, Ok(Ok(_)))
+            && let Some(unevaluated) = unevaluated
+        {
+            self.graph = Some(self.copy_cell_graph(Some(&unevaluated)));
+            self.mark_graph_current();
+        }
+        outcome
+    }
+
+    /// Recalculates a batch of one copy on the workbook's own graph, as typed cells are. Also
+    /// gives what the graph taken for it knew of unevaluated cells. `None` leaves the batch to
+    /// [`Workbook::recalculate_planned_edits`].
+    fn calculate_copy(
+        &mut self,
+        plan: &mut Plan,
+        options: CalculationOptions,
+    ) -> Result<Option<(CopyCalculation, Option<DepGraph>)>> {
+        let ([step], Some(prepared)) = (plan.steps.as_slice(), &mut plan.staged) else {
+            return Ok(None);
+        };
+        if !matches!(step.effect, Effect::CopyRange { .. })
+            || self.needs_cell_alternate_preview(
+                std::iter::once(step.resolved.sheet),
+                prepared.model.styles != self.model.styles,
+            )?
+        {
+            return Ok(None);
+        }
+        let touched = prepared
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::SetCell { sheet, at, cell } => Some((*sheet, *at, cell.formula.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let unevaluated = self.graph.as_ref().map(|graph| {
+            let kept = DepGraph::build(&Default::default());
+            kept.adopt_unevaluated(graph);
+            kept
+        });
+        self.ensure_graph();
+        let keeps_graph = self.keeps_graph_current(&touched);
+        let mut graph = self.graph.take().expect("graph initialized");
+        let result = super::recalculate_changed_cell_inputs(
+            &mut prepared.model,
+            &mut graph,
+            &touched,
+            &edit_seeds(&plan.steps, &plan.changed),
+            options,
+            self.rand_seed,
+        );
+        let calculation = CopyCalculation {
+            recalculated: (graph, result),
+            keeps_graph,
+        };
+        Ok(Some((calculation, unevaluated)))
+    }
+
+    fn commit_edit_plan(
+        &mut self,
+        plan: Plan,
+        options: CalculationOptions,
+        copy: Option<CopyCalculation>,
+    ) -> Result<EditOutcome> {
+        let is_copy = copy.is_some();
+        let undoable = plan.history == EditHistory::Separate;
+        let keeps_graph = copy.as_ref().is_none_or(|copy| copy.keeps_graph);
+        let calculated = copy.map(|copy| copy.recalculated);
+        let StagedEdits {
+            application,
+            steps,
+            outcome,
+            ..
+        } = match self.stage_plan(plan, options.now_serial, calculated)? {
+            Ok(staged) => staged,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let Some((prepared, recalculated)) = outcome else {
+            return Ok(Ok(application));
+        };
+        let moved_answers = move_answers(&steps);
+        if self.version() != application.base_version {
+            return Ok(Err(refusal(
+                self.version(),
+                failure(
+                    EditFailureCode::StaleVersion,
+                    "the workbook changed while the batch was staged".to_owned(),
+                    None,
+                ),
+            )));
+        }
+        let committed = if is_copy {
+            self.commit_prepared_cell_inputs(prepared)
+        } else {
+            self.commit_prepared(prepared)
+        };
+        let update = match committed {
+            Ok(update) => update,
+            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
+                return Ok(Err(refusal(
+                    self.version(),
+                    failure(EditFailureCode::Unsupported, error.to_string(), None),
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+        self.end_pictures_under(&steps, undoable);
+        match (recalculated, moved_answers) {
+            (Some((graph, result)), Some(_)) => {
+                self.adopt_calculated_preview(graph, &result, options);
+            }
+            (None, Some(answers)) => {
+                if let Some(graph) = &self.graph {
+                    graph.carry_answers(answers);
+                }
+                self.recalculate_scope(CalculationScope::Kept, &[], options);
+            }
+            (Some((graph, result)), None) => {
+                self.dirty_geometry_cells(&result.changed);
+                self.graph = Some(graph);
+                if keeps_graph {
+                    self.mark_graph_current();
+                }
+                self.last_calculation = calculation_result(&result);
+                self.calculated_now = options.now_serial;
+            }
+            (None, None) => {}
+        }
+        self.publish(update);
+        Ok(Ok(application))
+    }
+
+    /// Carries a batch out on a copy, up to the commit.
+    fn stage_edits(
+        &self,
+        request: &EditRequest,
+        allow_protected: bool,
+    ) -> Result<std::result::Result<StagedEdits, EditRefusal>> {
+        let plan = match self.plan(request, allow_protected)? {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        self.stage_plan(plan, request.calculation.now_serial, None)
+    }
+
+    /// `calculated` is the outcome of a plan already recalculated.
+    fn stage_plan(
+        &self,
+        plan: Plan,
+        now_serial: Option<f64>,
+        calculated: Option<(DepGraph, RecalcResult)>,
+    ) -> Result<std::result::Result<StagedEdits, EditRefusal>> {
         let Plan {
             base_version,
             source,
@@ -3436,6 +4395,7 @@ impl Workbook {
             steps,
             changed,
             staged,
+            ..
         } = plan;
         let receipts = steps
             .iter()
@@ -3444,16 +4404,20 @@ impl Workbook {
                 step_index: planned.index,
                 changed: change.any(),
                 target: planned.target.clone(),
-                changed_cells: change
-                    .cells
-                    .iter()
-                    .map(|&(sheet, row, col)| cell_target(&keys, sheet, CellRef::new(row, col)))
-                    .collect(),
+                changed_cells: if matches!(planned.effect, Effect::CopyRange { .. }) {
+                    Vec::new()
+                } else {
+                    change
+                        .cells
+                        .iter()
+                        .map(|&(sheet, row, col)| cell_target(&keys, sheet, CellRef::new(row, col)))
+                        .collect()
+                },
                 replace: planned.replace.clone(),
             })
             .collect();
         let Some(mut prepared) = staged else {
-            return Ok(Ok(EditApplication {
+            let application = EditApplication {
                 version: base_version.clone(),
                 base_version,
                 applied: false,
@@ -3461,23 +4425,30 @@ impl Workbook {
                 receipts,
                 changed_sheets: Vec::new(),
                 calculation: EditCalculation::default(),
+            };
+            return Ok(Ok(StagedEdits {
+                application,
+                steps,
+                changed,
+                outcome: None,
             }));
         };
         let seeds = edit_seeds(&steps, &changed);
-        let moved_answers = move_answers(&steps);
-        let recalculated = self.recalculate_planned_edits(
-            &mut prepared,
-            &seeds,
-            request.calculation.now_serial,
-            needs_full_edit_recalculation(&steps, &changed),
-            moved_answers,
-        );
+        let recalculated = calculated.or_else(|| {
+            self.recalculate_planned_edits(
+                &mut prepared,
+                &seeds,
+                now_serial,
+                needs_full_edit_recalculation(&steps, &changed),
+                move_answers(&steps),
+            )
+        });
         let changed_sheets = steps
             .iter()
             .zip(&changed)
             .filter(|(planned, change)| {
                 change.any()
-                    && (!change.layout || planned.claims.layout.is_some())
+                    && (!change.layout || planned.claims.layout.is_some() || planned.claims.content)
                     && !matches!(planned.effect, Effect::MoveRange { .. })
             })
             .map(|(planned, _)| planned.resolved.sheet)
@@ -3522,50 +4493,127 @@ impl Workbook {
                 ),
             )));
         }
-        if self.version() != application.base_version {
-            return Ok(Err(refusal(
-                self.version(),
-                failure(
-                    EditFailureCode::StaleVersion,
-                    "the workbook changed while the batch was staged".to_owned(),
-                    None,
-                ),
-            )));
+        Ok(Ok(StagedEdits {
+            application,
+            steps,
+            changed,
+            outcome: Some((prepared, recalculated)),
+        }))
+    }
+
+    /// What [`Workbook::apply_edits`] would do, with the cells it would write and the others it
+    /// would recalculate. A step on whole sheets, rows or columns lists no cells. Nothing changes.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn preview_edits(
+        &self,
+        request: &EditRequest,
+    ) -> Result<std::result::Result<EditsPreview, EditRefusal>> {
+        if let Err(refusal) = self.check_edit_request(request) {
+            return Ok(Err(refusal));
         }
-        let update = match self.commit_prepared(prepared) {
-            Ok(update) => update,
-            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
-                return Ok(Err(refusal(
-                    self.version(),
-                    failure(EditFailureCode::Unsupported, error.to_string(), None),
-                )));
-            }
-            Err(error) => return Err(error),
-        };
-        let options = CalculationOptions {
-            now_serial: request.calculation.now_serial,
-        };
-        match (recalculated, moved_answers) {
-            (Some((graph, result)), Some(_)) => {
-                self.adopt_calculated_preview(graph, &result, options);
-            }
-            (None, Some(answers)) => {
-                if let Some(graph) = &self.graph {
-                    graph.carry_answers(answers);
+        if let Some(step) = request
+            .steps
+            .first()
+            .filter(|step| step.operation.is_structure())
+        {
+            let version = self.version();
+            return Ok(self.plan_structure(request, step, false)?.map(|plan| {
+                let applied = plan.prepared.is_some();
+                EditsPreview {
+                    application: EditApplication {
+                        base_version: version.clone(),
+                        version,
+                        applied,
+                        source: request.source,
+                        receipts: vec![EditReceipt {
+                            step_index: 0,
+                            changed: applied,
+                            target: plan.target,
+                            changed_cells: Vec::new(),
+                            replace: None,
+                        }],
+                        changed_sheets: Vec::new(),
+                        calculation: EditCalculation::default(),
+                    },
+                    cells: Vec::new(),
+                    recalculated: Vec::new(),
                 }
-                self.recalculate_scope(CalculationScope::Kept, &[], options);
-            }
-            (Some((graph, result)), None) => {
-                self.dirty_geometry_cells(&result.changed);
-                self.graph = Some(graph);
-                self.mark_graph_current();
-                self.last_calculation = calculation_result(&result);
-                self.calculated_now = options.now_serial;
-            }
-            (None, None) => {}
+            }));
         }
-        self.publish(update);
-        Ok(Ok(application))
+        let StagedEdits {
+            application,
+            changed,
+            outcome,
+            ..
+        } = match self.stage_edits(request, false)? {
+            Ok(staged) => staged,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let Some((prepared, recalculated)) = outcome else {
+            return Ok(Ok(EditsPreview {
+                application,
+                cells: Vec::new(),
+                recalculated: Vec::new(),
+            }));
+        };
+        if self.needs_alternate_preview()
+            && let Err(refusal) =
+                self.check_alternate_preview(&application.base_version, &prepared)?
+        {
+            return Ok(Err(refusal));
+        }
+        let after = &prepared.model;
+        let mut written: BTreeSet<_> = changed.into_iter().flat_map(|step| step.cells).collect();
+        for (sheet, at) in prepared.rewritten_table_cells() {
+            if super::stored_formula(&self.model, sheet, at)
+                != super::stored_formula(after, sheet, at)
+            {
+                written.insert((sheet, at.row, at.col));
+            }
+        }
+        let written = || {
+            let cells = written.iter();
+            cells.map(|&(sheet, row, col)| (sheet, CellRef::new(row, col)))
+        };
+        let recalc = recalculated.map(|(_, result)| result);
+        let mut cells = written_cells(&self.model, after, written());
+        for group in cells.chunk_by_mut(|a, b| a.address.sheet == b.address.sheet) {
+            let sheet = group[0].address.sheet.0 as usize;
+            let filled = [&self.model, after].map(|model| spilled(&model.sheets[sheet]));
+            for change in group {
+                let inputs = [&mut change.input_before, &mut change.input_after];
+                for (filled, input) in filled.iter().zip(inputs) {
+                    if filled.contains(&change.address.cell) {
+                        input.clear();
+                    }
+                }
+            }
+        }
+        Ok(Ok(EditsPreview {
+            application,
+            cells,
+            recalculated: recalculated_cells(&self.model, after, recalc, &written().collect()),
+        }))
+    }
+
+    /// Refuses a batch whose outcome the save cannot write next to alternate content.
+    fn check_alternate_preview(
+        &self,
+        base_version: &DocumentVersion,
+        prepared: &super::staging::PreparedCommit,
+    ) -> Result<std::result::Result<(), EditRefusal>> {
+        match self.validate_alternate_preview(&prepared.model, &self.preserved) {
+            Ok(()) => Ok(Ok(())),
+            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
+                Ok(Err(refusal(
+                    base_version.clone(),
+                    failure(EditFailureCode::Unsupported, error.to_string(), None),
+                )))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn recalculate_planned_edits(
@@ -3619,13 +4667,14 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let names_changed = self.model.defined_names != prepared.model.defined_names
             && prepared.ops.iter().any(writes_filter_or_name);
-        let tracks_changed = prepared.ops.iter().any(|op| {
+        let tracks_or_filter_changed = prepared.ops.iter().any(|op| {
             matches!(
                 op,
                 Op::SetColWidth { .. }
                     | Op::SetColVisibility { .. }
                     | Op::SetRowHeight { .. }
                     | Op::SetRowVisibility { .. }
+                    | Op::SetAutoFilter { .. }
             )
         });
         let model = &mut prepared.model;
@@ -3637,7 +4686,7 @@ impl Workbook {
             Some(previous) => graph.adopt_unevaluated(previous),
             None => super::assume_unevaluated(&graph, &self.last_calculation),
         }
-        let recalculated = if tables_changed || tracks_changed || names_changed {
+        let recalculated = if tables_changed || tracks_or_filter_changed || names_changed {
             xlsx_calc::engine::recalc_all_kept(model, &mut graph, now_serial, self.rand_seed)
         } else {
             recalc_after_with_seed(model, &mut graph, seeds, now_serial, self.rand_seed)
@@ -3713,8 +4762,7 @@ impl Workbook {
                 ));
             }
         };
-        let request: EditRequest = serde_json::from_value(value)
-            .map_err(|error| Error::InvalidRequest(error.to_string()))?;
+        let request: EditRequest = read_value(value).map_err(Error::InvalidRequest)?;
         if allow && (request.source != EditSource::Agent || self.is_collaborative()) {
             return Err(Error::InvalidRequest(
                 super::target::PROTECTED_SHEETS_STANDALONE.to_owned(),
@@ -3844,6 +4892,10 @@ fn capped_targets(keys: &[String], cells: &[(SheetId, CellRef)]) -> (Vec<CellTar
         .collect();
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
+
+#[cfg(test)]
+#[path = "batch_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4184,6 +5236,75 @@ mod tests {
             workbook.model.value(sheet, b1),
             CellValue::Number { value: 2.0 }
         );
+    }
+
+    #[test]
+    fn a_stale_copy_leaves_later_calculations_as_they_were() {
+        let options = CalculationOptions::default();
+        let sheet = SheetId(0);
+        let run = |stale: bool| {
+            let mut data = Sheet::new("Data");
+            for (col, (value, formula)) in [
+                (1.0, None),
+                (2.0, Some("A1*2")),
+                (42.0, Some("TYPO(1)")),
+                (7.0, Some("3+4")),
+                (43.0, Some("C1+A1")),
+                (2.0, Some("IFERROR(TYPO(1),B1)")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cell = xlsx_model::Cell {
+                    value: CellValue::Number { value },
+                    formula: formula.map(str::to_owned),
+                    ..Default::default()
+                };
+                data.set_cell(CellRef::new(0, col as u32), cell);
+            }
+            let mut model = xlsx_model::Workbook::default();
+            model.sheets.push(data);
+            let mut workbook = Workbook::from_model(model).unwrap();
+            workbook.recalculate_all(options);
+            let edit = |workbook: &mut Workbook, col: u32, input: &str| {
+                workbook
+                    .edit_cell(sheet, CellRef::new(0, col), input, options)
+                    .unwrap();
+            };
+            edit(&mut workbook, 6, "=IFERROR(TYPO(1),A1)");
+            workbook.recalculate_all(options);
+            let request = serde_json::from_value(json!({
+                "expectVersion": workbook.version(),
+                "steps": [{
+                    "op": "copyRange",
+                    "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "D1"}},
+                    "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B1:C1"}},
+                }],
+            }))
+            .unwrap();
+            let plan = workbook.plan(&request, false).unwrap().unwrap();
+            edit(&mut workbook, 0, "2");
+            let counts = workbook.graph_reuse_counts();
+            if stale {
+                let refusal = workbook
+                    .apply_edit_plan(plan, options)
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(refusal.failure.code, EditFailureCode::StaleVersion);
+                assert!(workbook.graph_current());
+            }
+            edit(&mut workbook, 0, "3");
+            workbook.recalculate_all(options);
+            assert_eq!(workbook.graph_reuse_counts(), (counts.0 + 1, counts.1));
+            (0..7)
+                .map(|col| workbook.model.value(sheet, CellRef::new(0, col)))
+                .collect::<Vec<_>>()
+        };
+        // a stored value that rests on an unknown function stays; a typed one follows its inputs
+        let expected =
+            [3.0, 6.0, 42.0, 7.0, 43.0, 2.0, 3.0].map(|value| CellValue::Number { value });
+        assert_eq!(run(false), expected);
+        assert_eq!(run(true), expected);
     }
 
     #[test]

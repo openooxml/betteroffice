@@ -47,6 +47,8 @@ fn workbook() -> Workbook {
             .map(|name| name.to_string())
             .collect(),
         style: Vec::new(),
+        filtered: false,
+        created: None,
     });
     workbook
 }
@@ -326,6 +328,8 @@ fn spaced_workbook() -> Workbook {
         totals_rows: 0,
         columns: columns.iter().map(|name| name.to_string()).collect(),
         style: Vec::new(),
+        filtered: false,
+        created: None,
     });
     workbook
 }
