@@ -218,7 +218,7 @@ pub(crate) fn unequal_column_rectangles(
         .collect()
 }
 
-pub(crate) fn column_rectangle_at(
+pub fn column_rectangle_at(
     page_width: f64,
     left_margin: f64,
     right_margin: f64,
@@ -339,6 +339,7 @@ pub struct Paginator {
     page_start_column: usize,
     numbering_parity_offset: bool,
     pub pages: Vec<Page>,
+    pub(crate) float_frames: Option<Vec<(BlockId, crate::types::HorizontalFrame)>>,
     pub(crate) fragment_column_widths: Option<Vec<(BlockId, f64)>>,
     states: Vec<FlowState>,
     section_mark_counts: Vec<usize>,
@@ -418,6 +419,7 @@ impl Paginator {
             page_start_column: 0,
             numbering_parity_offset: false,
             pages: Vec::new(),
+            float_frames: None,
             fragment_column_widths: None,
             states: Vec::new(),
             section_mark_counts: Vec::new(),
