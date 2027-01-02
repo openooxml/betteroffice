@@ -6,6 +6,8 @@ import initWasmModule, {
   engineKind,
   exportPptxMarkdownJson,
   exportPptxStructuredJson,
+  hitTest,
+  hitTestSlide,
   parsePptxJson,
   parsePptxJsonWithoutMedia,
   PptxDocument,
@@ -1067,7 +1069,7 @@ function openPresentationInternal(
       return jsonWasmCall(() => renderer.layoutSlideProfiledJson(doc, slideIndex));
     },
     hitTest(x: number, y: number): HitTestResult | null {
-      return jsonWasmCall(() => renderer.hitTestJson(x, y));
+      return wasmCall(() => hitTest(renderer, x, y));
     },
     mediaBytes(partPath: string): Uint8Array {
       return wasmCall(() => doc.mediaBytes(partPath));
@@ -1492,7 +1494,7 @@ function openPresentationInternal(
       activate: (slideId: string, key: string): boolean =>
         wasmCall(() => renderer.setActiveSlide(doc, slideId, key)),
       hitTest: (slideId: string, x: number, y: number): HitTestResult | null =>
-        jsonWasmCall(() => renderer.hitTestSlideJson(doc, slideId, x, y)),
+        wasmCall(() => hitTestSlide(renderer, doc, slideId, x, y)),
     },
   });
   if (peer) {

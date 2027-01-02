@@ -690,6 +690,7 @@ jobs:
           cargo test --locked -p betteroffice-pptx-render --features pdf --lib pdf::
           cargo test --locked -p betteroffice-pptx --no-default-features --features pdf --test pdf
           cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling
+          cargo test -p betteroffice-pptx-edit -p betteroffice-pptx-engine --features betteroffice-pptx-edit/messages,betteroffice-pptx-engine/messages --lib messages::
           cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling
           cargo test -p betteroffice-vsdx-edit --features wasm
           cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::

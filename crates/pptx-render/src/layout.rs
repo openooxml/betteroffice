@@ -1211,6 +1211,7 @@ fn collect_autofit_edited_shapes(
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -6234,6 +6235,7 @@ fn case_segments(text: &str) -> Vec<(bool, &str)> {
 }
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(feature = "messages", derive(hyperfly_core::typed::Encode))]
 #[doc(hidden)]
 pub struct RequestedFontFace {
     pub family: String,

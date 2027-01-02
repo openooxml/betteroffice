@@ -7,6 +7,7 @@ import initWasm, * as wasm from '../../packages/pptx/src/wasm/generated/pptx_was
 import type { SlideDisplayList } from '../../packages/pptx/src/types';
 import { expectSavedPartsEqual } from '../native-parity';
 import { expectFontFace, fontCases, fontErrorCases } from '../font-fixtures';
+import { hitTest, hitTestSlide, requestedFontFaces } from '../engine-parity/pptxMessages';
 
 type Engine = Pick<typeof wasm,
   | 'PptxDocument'
@@ -134,11 +135,11 @@ function runScript(engine: Engine) {
     expect(normalized(doc.snapshotJson())).toEqual(normalized(snapshot));
     const layouts = slides.map((slide, index) => {
       const layout = renderer.layoutSlideJson(doc, index);
-      const hit = renderer.hitTestJson(40.5, 40.25);
+      const hit = hitTest(renderer, 40.5, 40.25);
       const key = renderer.slideLayoutKey(doc, index);
       const active = renderer.setActiveSlide(doc, slide.id, key);
       expect(active).toBe(true);
-      const slideHit = renderer.hitTestSlideJson(doc, slide.id, 40.5, 40.25);
+      const slideHit = hitTestSlide(renderer, doc, slide.id, 40.5, 40.25);
       return { layout: normalized(layout), hit: normalized(hit), key, active, slideHit: normalized(slideHit) };
     });
     const anchor = doc.anchorCaretJson(JSON.stringify({ storyId: id, index: 0 }));
@@ -262,9 +263,9 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         const slides = (JSON.parse(doc.snapshotJson()) as Snapshot).slides;
-        const deck = renderer.requestedFontFacesJson(doc);
-        expect(JSON.parse(deck).faces.length).toBeGreaterThan(0);
-        const perSlide = slides.map((slide) => renderer.requestedFontFacesJson(doc, slide.id));
+        const deck = requestedFontFaces(renderer, doc);
+        expect(JSON.parse(deck).length).toBeGreaterThan(0);
+        const perSlide = slides.map((slide) => requestedFontFaces(renderer, doc, slide.id));
         return { deck, perSlide };
       } finally {
         renderer.free();
@@ -278,8 +279,8 @@ describe('pptx native engine parity', () => {
     const nativeRenderer = new native.PptxRenderer();
     try {
       expectThrownParity(
-        () => wasmRenderer.requestedFontFacesJson(wasmDoc, 'missing-slide'),
-        () => nativeRenderer.requestedFontFacesJson(nativeDoc, 'missing-slide'),
+        () => requestedFontFaces(wasmRenderer, wasmDoc, 'missing-slide'),
+        () => requestedFontFaces(nativeRenderer, nativeDoc, 'missing-slide'),
       );
     } finally {
       wasmRenderer.free();
@@ -310,9 +311,9 @@ describe('pptx native engine parity', () => {
       const renderer = new engine.PptxRenderer();
       try {
         const slide = (JSON.parse(doc.snapshotJson()) as Snapshot).slides[0];
-        const deck = JSON.parse(renderer.requestedFontFacesJson(doc));
-        expect(deck.faces).toEqual(faces.map(({ text: _text, ...face }) => face));
-        expect(JSON.parse(renderer.requestedFontFacesJson(doc, slide.id))).toEqual(deck);
+        const deck = JSON.parse(requestedFontFaces(renderer, doc));
+        expect(deck).toEqual(faces.map(({ text: _text, ...face }) => face));
+        expect(JSON.parse(requestedFontFaces(renderer, doc, slide.id))).toEqual(deck);
         return deck;
       } finally {
         renderer.free();
@@ -767,7 +768,7 @@ describe('pptx native engine parity', () => {
     }
     renderer.free();
     for (const call of [
-      () => renderer.hitTestJson(0, 0), () => renderer.layoutSlideJson(doc, 0),
+      () => hitTest(renderer, 0, 0), () => renderer.layoutSlideJson(doc, 0),
       () => renderer.saveBytes(doc), () => renderer.setActiveSlide(doc, 'slide', 'key'),
       () => renderer.registerFont('Arial', false, false, new Uint8Array()),
       () => renderer.setBrowserCoverageFallback(true),

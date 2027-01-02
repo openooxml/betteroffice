@@ -22,6 +22,9 @@ mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
+#[cfg(feature = "messages")]
+#[doc(hidden)]
+pub mod messages;
 mod metafile;
 mod model;
 mod outline_gradients;

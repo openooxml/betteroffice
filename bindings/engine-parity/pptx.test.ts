@@ -6,6 +6,7 @@ import JSZip from 'jszip';
 import initWasm, * as wasmPptx from '../../packages/pptx/src/wasm/generated/pptx_wasm.js';
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/pptx/src/wasm/generated/preflight/pptx_preflight.js';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
+import { pptxExtras, pptxWasmOnly } from '../native-extras';
 import {
   coverageProblems,
   defineRow,
@@ -24,6 +25,7 @@ import {
   type OneEngineOnly,
   type Row,
 } from './harness';
+import { hitTest, hitTestSlide, requestedFontFaces } from './pptxMessages';
 
 type PptxEngine = typeof wasmPptx & { font_preflight: typeof wasmFontPreflight };
 type Doc = wasmPptx.PptxDocument;
@@ -615,17 +617,17 @@ const rows: Row<Pptx>[] = [
   },
   { method: 'PptxRenderer.exportSlideJson', call: ({ doc, renderer }) => renderer.exportSlideJson(doc, 0) },
   defineRow({
-    method: 'PptxRenderer.hitTestJson',
+    method: 'hitTest',
     setup: layout,
-    call: ({ renderer }) => [[100, 60], [200, 200], [5, 5]].map(([x, y]) => renderer.hitTestJson(x!, y!)),
+    call: ({ renderer }) => [[100, 60], [200, 200], [5, 5]].map(([x, y]) => hitTest(renderer, x!, y!)),
   }),
   {
-    method: 'PptxRenderer.hitTestSlideJson',
-    call: ({ doc, renderer }) => [[100, 60], [5, 5]].map(([x, y]) => renderer.hitTestSlideJson(doc, slideId(doc, 0), x!, y!)),
+    method: 'hitTestSlide',
+    call: ({ doc, renderer }) => [[100, 60], [5, 5]].map(([x, y]) => hitTestSlide(renderer, doc, slideId(doc, 0), x!, y!)),
   },
   { method: 'PptxRenderer.slideLayoutKey', call: ({ doc, renderer }) => [0, 1].map((index) => renderer.slideLayoutKey(doc, index)) },
   { method: 'PptxRenderer.snapshotWithLayoutKeysJson', call: ({ doc, renderer }) => renderer.snapshotWithLayoutKeysJson(doc) },
-  { method: 'PptxRenderer.requestedFontFacesJson', call: ({ doc, renderer }) => [renderer.requestedFontFacesJson(doc, null), renderer.requestedFontFacesJson(doc, slideId(doc, 1))] },
+  { method: 'requestedFontFaces', call: ({ doc, renderer }) => [requestedFontFaces(renderer, doc), requestedFontFaces(renderer, doc, slideId(doc, 1))] },
   defineRow({
     method: 'PptxRenderer.setActiveSlide',
     setup: ({ doc, renderer }: Pptx) => {
@@ -634,7 +636,7 @@ const rows: Row<Pptx>[] = [
     },
     call: ({ doc, renderer }) => {
       const result = renderer.setActiveSlide(doc, slideId(doc, 1), renderer.slideLayoutKey(doc, 1));
-      return { result, hits: [[100, 160], [5, 5]].map(([x, y]) => renderer.hitTestJson(x!, y!)) };
+      return { result, hits: [[100, 160], [5, 5]].map(([x, y]) => hitTest(renderer, x!, y!)) };
     },
   }),
   {
@@ -696,6 +698,10 @@ const notYetCovered: string[] = [
 
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS';
 const oneEngineOnly: OneEngineOnly[] = [
+  ...['hitTestJson', 'hitTestSlideJson', 'requestedFontFacesJson'].map((name): OneEngineOnly => (
+    { name: `PptxRenderer.${name}`, side: 'native', reason: 'BY_DESIGN', note: pptxExtras.members.PptxRenderer.hitTestJson.reason })),
+  ...Object.entries(pptxWasmOnly).map(([path, { reason }]): OneEngineOnly => (
+    { name: path.replace('.prototype.', '.'), side: 'wasm', reason: 'BY_DESIGN', note: reason })),
   {
     name: 'PptxDocument.changeSnapshotJson', side: 'native', reason: 'BY_DESIGN',
     note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
@@ -714,7 +720,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   },
   {
     name: 'PptxRenderer.registerDefaultFonts', side: 'native', reason: 'BY_DESIGN',
-    note: `${FONT_PACKS}: registerDefaults (packages/pptx/src/wasm/enginePngFonts.ts:139) feeds requestedFontFacesJson faces to registerFont/registerFallbackFont`,
+    note: `${FONT_PACKS}: registerDefaults (packages/pptx/src/wasm/enginePngFonts.ts:139) feeds requestedFontFaces to registerFont/registerFallbackFont`,
   },
   { name: 'compileSlideJson', side: 'native', reason: 'BY_DESIGN', note: 'Lays out one slide given as JSON; the browser packages lay out the slides of a deck.' },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: `${FONT_PACKS} (packages/pptx/src/wasm/enginePngFonts.ts:139)` },
@@ -736,7 +742,8 @@ function pptxSurfaces() {
 
 describe('pptx native and wasm parity table', () => {
   test('every method on both engines is a row, an exclusion or not yet covered', () => {
-    const { surface, oneEngine } = pptxSurfaces();
+    const { surface: shared, oneEngine } = pptxSurfaces();
+    const surface = [...shared, 'hitTest', 'hitTestSlide', 'requestedFontFaces'];
     const plan = { rows, exclusions, notYetCovered, knownDifferences, oneEngineOnly };
     printParityCounts('pptx', surface, plan);
     expect(coverageProblems(surface, plan)).toEqual([]);
