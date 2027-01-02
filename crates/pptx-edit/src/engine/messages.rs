@@ -411,8 +411,8 @@ mod tests {
     use yrs::{Any, Map, ReadTxn, Transact, WriteTxn};
 
     use super::super::{Document, Host};
-    use super::{CHANGE, COMMAND, DECK, METADATA, RECEIPT};
-    use crate::{EditCtx, EditError};
+    use super::{CHANGE, COMMAND, Command, DECK, METADATA, RECEIPT};
+    use crate::{EditCtx, EditError, SlideSize};
 
     const DEMO: &[u8] = include_bytes!("../../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -437,7 +437,7 @@ mod tests {
         (document, slide.id, group.unwrap())
     }
 
-    /// What another person's engine sends that gives `group` a frame of `width`, and a guide.
+    /// What another person's engine sends that gives `group` a frame of `width`, and guides.
     fn with_frame(state: &[u8], group: &str, width: &str) -> Vec<u8> {
         let peer =
             Document::open_collaborative_from_update(state, 92.0, Some(DEMO.to_vec()), host())
@@ -448,18 +448,19 @@ mod tests {
         let frame = format!(r#"{{"x":0,"y":0,"width":{width},"height":1}}"#);
         let entry = entry.unwrap();
         entry.insert(&mut txn, "childFrameJson", frame);
-        entry.insert(&mut txn, "adjustValuesJson", r#"{"adj":1e16}"#);
+        let guides = r#"{"adj":1e16,"whole":10000000000000000}"#;
+        entry.insert(&mut txn, "adjustValuesJson", guides);
         drop(txn);
         peer.encode_state_as_update()
     }
 
-    /// The width of that frame, beside the guide, which is no whole number and stays as it is.
+    /// The width of that frame, beside the guides, which are decimal numbers and stay as they are.
     fn width_of(snapshot: &[u8], group: &str) -> Option<i64> {
         let deck = DECK.read(snapshot).unwrap();
         let shapes = deck.slides.iter().flat_map(|slide| &slide.shapes);
         let mut frames = shapes
             .filter(|shape| shape.id == group)
-            .inspect(|shape| assert_eq!(shape.adjust_values["adj"], 1e16));
+            .inspect(|shape| assert!(shape.adjust_values.values().eq(&[1e16, 1e16])));
         frames
             .next()
             .and_then(|shape| shape.child_frame)
@@ -570,8 +571,8 @@ mod tests {
     }
 
     /// The file of a deck is stored with it, and its texts may have such margins.
-    #[test]
-    fn a_margin_that_nothing_bounds_is_shown() {
+    /// The demo as the page gets it when its size stands in the stored package alone, which `change` changes.
+    fn shown_with_package(change: impl FnOnce(&mut Value)) -> crate::DeckSnapshot {
         let (document, _, _) = grouped(91.0);
         {
             let mut txn = document.session().doc.transact_mut();
@@ -580,14 +581,42 @@ mod tests {
                 panic!("no package");
             };
             let mut package: Value = serde_json::from_slice(&package).unwrap();
-            let bodies = widen(&mut package);
-            assert!(bodies > 0);
+            change(&mut package);
             let package = serde_json::to_vec(&package).unwrap();
             meta.insert(&mut txn, "packageJson", Any::Buffer(package.into()));
+            meta.remove(&mut txn, "widthEmu");
+            meta.remove(&mut txn, "heightEmu");
         }
         let update = document.encode_state_as_update();
         let opened = Document::open_collaborative_from_update(&update, 93.0, None, host()).unwrap();
-        let deck = DECK.read(&opened.snapshot_message().unwrap()).unwrap();
+        DECK.read(&opened.snapshot_message().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_slide_size_that_nothing_bounds_is_shown() {
+        let largest = (1 << 53) - 1;
+        let deck = shown_with_package(|package| {
+            for side in ["widthEmu", "heightEmu"] {
+                assert!(package["presentation"][side].is_i64());
+                package["presentation"][side] = (1_i64 << 53).into();
+            }
+        });
+        assert_eq!((deck.width_emu, deck.height_emu), (largest, largest));
+
+        let size = SlideSize {
+            width: 1 << 53,
+            height: i64::MAX,
+        };
+        let sent = COMMAND.write(&Command::SetSlideSize(size)).unwrap();
+        let Command::SetSlideSize(size) = COMMAND.read(&sent).unwrap() else {
+            panic!("another command");
+        };
+        assert_eq!((size.width, size.height), (largest, largest));
+    }
+
+    #[test]
+    fn a_margin_that_nothing_bounds_is_shown() {
+        let deck = shown_with_package(|package| assert!(widen(package) > 0));
         let shapes = deck.slides.iter().flat_map(|slide| &slide.shapes);
         let mut insets = shapes.filter_map(|shape| shape.text_insets?.left);
         assert!(insets.any(|left| left == (1 << 53) - 1));
