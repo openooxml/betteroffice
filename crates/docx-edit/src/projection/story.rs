@@ -474,6 +474,7 @@ fn lower_items(
     offsets.push(live.len());
     let mapped = runs::MappedSourceRuns::new(&authored, live);
     let live_range = |start: usize, end: usize| offsets[start]..offsets[end];
+    let opened = source;
     let mut fallback = SourceInlines::new(source);
     let mut content = Vec::new();
     let paragraph_end = story.state.offset;
@@ -717,6 +718,12 @@ fn lower_items(
                             let own =
                                 runs::make_run(context, &story.state, attrs, "", &marks, kept)?;
                             run.formatting = own.formatting;
+                            let next = items.get(index + 1).map(|next| &next.segment.content);
+                            let behind = match next {
+                                Some(SegmentContent::Text(text)) => text.chars().next(),
+                                _ => None,
+                            };
+                            keep_own_mark(run, opened, behind);
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
@@ -926,6 +933,41 @@ fn can_replay_field_run(field: &ComplexField) -> bool {
         ended = field_char(child, "end");
     }
     ended
+}
+
+/// Leaves `run`, the place of a note, the mark it has instead of a number only where the character
+/// `behind` it is the one that stands there in `opened`.
+fn keep_own_mark(run: &mut Run, opened: Option<&Paragraph>, behind: Option<char>) {
+    let mut entries = opened
+        .into_iter()
+        .flat_map(|line| &line.content)
+        .filter_map(|content| match content {
+            ParagraphContent::Inline(InlineNode::Run(run)) => Some(&run.content),
+            _ => None,
+        })
+        .flatten();
+    let found = entries.find(|entry| run.content.first() == Some(*entry));
+    let mark = match found.and_then(|_| entries.next()) {
+        Some(RunContent::Text { text, .. }) => text.chars().next(),
+        Some(RunContent::Symbol { char: hex, .. }) => {
+            u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+        }
+        _ => None,
+    };
+    if (mark.is_none() || mark != behind)
+        && let Some(
+            RunContent::FootnoteRef {
+                custom_mark_follows,
+                ..
+            }
+            | RunContent::EndnoteRef {
+                custom_mark_follows,
+                ..
+            },
+        ) = run.content.first_mut()
+    {
+        *custom_mark_follows = None;
+    }
 }
 
 /// Whether `source` is the run of the note `payload` refers to.

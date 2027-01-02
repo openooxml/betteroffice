@@ -594,18 +594,19 @@ fn serialize_run_content(
                 .attribute("w:char", char)
                 .end_element();
         }
-        RunContent::FootnoteRef { id, .. } => {
-            writer
-                .start_element("w:footnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
-        RunContent::EndnoteRef { id, .. } => {
-            writer
-                .start_element("w:endnoteReference")
-                .attribute("w:id", &js_number(*id))
-                .end_element();
-        }
+        RunContent::FootnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(
+            &mut writer,
+            "w:footnoteReference",
+            *id,
+            *custom_mark_follows,
+        ),
+        RunContent::EndnoteRef {
+            id,
+            custom_mark_follows,
+        } => write_note_reference(&mut writer, "w:endnoteReference", *id, *custom_mark_follows),
         RunContent::FootnoteRefMark => {
             writer.start_element("w:footnoteRef").end_element();
         }
@@ -1074,6 +1075,20 @@ fn write_auto_fit(writer: &mut XmlWriter, shape: &Shape) {
         }
         _ => {}
     }
+}
+
+/// The place of the note `id`: its number, or none where the text behind it is its `own_mark`.
+fn write_note_reference(
+    writer: &mut XmlWriter,
+    name: &'static str,
+    id: f64,
+    own_mark: Option<bool>,
+) {
+    writer.start_element(name);
+    if own_mark == Some(true) {
+        writer.attribute("w:customMarkFollows", "1");
+    }
+    writer.attribute("w:id", &js_number(id)).end_element();
 }
 
 /// The `a:ext` uri Office writes a blip's SVG relationship under.

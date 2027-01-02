@@ -23,7 +23,10 @@ const MARKS: Record<string, (note: Note) => string> = {
   'no properties': () => '',
 };
 const words = (shown: string) => `<w:r><w:t>${shown}</w:t></w:r>`;
-const markRun = (note: Note, properties: string, id: number) => `<w:r>${properties && `<w:rPr>${properties}</w:rPr>`}<w:${note}Reference w:id="${id}"/></w:r>`;
+const run = (properties: string, held: string) => `<w:r>${properties && `<w:rPr>${properties}</w:rPr>`}${held}</w:r>`;
+const markRun = (note: Note, properties: string, id: number) => run(properties, `<w:${note}Reference w:id="${id}"/>`);
+/** A note with a star of its own in place of a number, as Word writes it. */
+const ownReference = (note: Note, id: number) => `<w:${note}Reference w:customMarkFollows="1" w:id="${id}"/>`;
 /** Where a picture goes, and whether the save then writes the whole text from the document or that line alone. */
 const WAYS = {
   'its line is written anew': { into: 'Line', whole: false },
@@ -34,8 +37,9 @@ const WAYS = {
 /** A line with something a save leaves out where it writes it anew. */
 const SPELLED = '<w:p><w:proofErr w:type="spellStart"/><w:r><w:t>Last</w:t></w:r><w:proofErr w:type="spellEnd"/></w:p>';
 
-function file(note: Note, properties: string): Uint8Array {
-  const line = (shown: string, id?: number) => `<w:p>${words(shown)}${id === undefined ? '' : markRun(note, properties, id)}</w:p>`;
+function file(note: Note, properties: string, own = false): Uint8Array {
+  const mark = (id: number) => own ? run(properties, `${ownReference(note, id)}<w:t>*</w:t>`) : markRun(note, properties, id);
+  const line = (shown: string, id?: number) => `<w:p>${words(shown)}${id === undefined ? '' : mark(id)}</w:p>`;
   const body = `${line('Else')}${line('Line', 1)}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line('Cell', 2)}</w:tc></w:tr></w:tbl>${SPELLED}`;
   const style = (name: string, id: string) => `<w:style w:type="character" w:styleId="${id}"><w:name w:val="${name}"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>`;
   const notes = [1, 2].map((id) => `<w:${note} w:id="${id}"><w:p>${words(`Note ${id}`)}</w:p></w:${note}>`).join('');
@@ -67,8 +71,8 @@ function lineOf(session: YrsSession, shown: string) {
   throw new Error(`no line ${shown}`);
 }
 
-/** The file after `edit`, by who opened it or by somebody who joined. */
-async function saved(bytes: Uint8Array, { joined, whole }: { joined: boolean; whole: boolean }, edit: (session: YrsSession) => void): Promise<string> {
+/** The document `bytes` are opened as, by who opened it or by somebody who joined with the file `own`. */
+async function open(bytes: Uint8Array, joined: boolean, own = bytes): Promise<YrsSession> {
   let session = await createYrsSession({ clientId: 900 + opened.length });
   opened.push(session);
   session.openDocx(bytes.slice(), true);
@@ -76,22 +80,29 @@ async function saved(bytes: Uint8Array, { joined, whole }: { joined: boolean; wh
     const state = session.encodeStateAsUpdate();
     session = await createYrsSession({ clientId: 900 + opened.length });
     opened.push(session);
-    session.openDocx(bytes.slice(), false);
+    session.openDocx(own.slice(), false);
     session.loadState(state);
   }
+  return session;
+}
+/** The file after `edit`. */
+async function saved(bytes: Uint8Array, { joined, whole, own = bytes }: { joined: boolean; whole: boolean; own?: Uint8Array }, edit: (session: YrsSession) => void): Promise<string> {
+  const session = await open(bytes, joined, own);
   edit(session);
-  const written = new Uint8Array(whole ? await savedWhole(session, bytes) : (await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
-  const xml = new TextDecoder().decode(unzipContainer(written)['word/document.xml']);
+  const written = new Uint8Array(whole ? await savedWhole(session, own) : (await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+  const xml = textOf(written);
   expect(xml.includes('<w:proofErr')).toBe(!whole);
   return xml;
 }
-/** As the editor saves once the settings of a section were changed: every part from the document. */
-async function savedWhole(session: YrsSession, bytes: Uint8Array): Promise<ArrayBuffer> {
+const textOf = (bytes: Uint8Array) => new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+async function baseOf(session: YrsSession, bytes: Uint8Array) {
   const parsed = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
   const live = session.materializeDocx();
-  const document = yrsToDocument(session, live ? mergeDocxHostMetadata(live, parsed) : parsed);
-  return saveEditorDocument(session, document, [], { full: true });
+  return live ? mergeDocxHostMetadata(live, parsed) : parsed;
 }
+/** As the editor saves once the settings of a section were changed: every part from the document. */
+const savedWhole = async (session: YrsSession, bytes: Uint8Array) =>
+  saveEditorDocument(session, yrsToDocument(session, await baseOf(session, bytes)), [], { full: true });
 const savedMark = (xml: string, note: Note, id: number) => new RegExp(`<w:r>(?:(?!<w:r>)[^])*?<w:${note}Reference [^>]*w:id="${id}"[^>]*/></w:r>`).exec(xml)?.[0];
 const picture = (into: string) => (session: YrsSession) => {
   const { story, paraId, at } = lineOf(session, into);
@@ -106,6 +117,41 @@ for (const joined of [false, true]) describe(joined ? 'saved by somebody who joi
       for (const id of [1, 2]) expect(savedMark(xml, note, id)).toBe(markRun(note, properties(note), id));
     });
   }
+
+  for (const [name, note] of Object.entries(NOTES)) for (const [when, { into, whole }] of Object.entries(WAYS)) test(`a star that stands for the number of ${name} stays one when ${when}`, async () => {
+    const properties = MARKS['the style Word gives it']!(note);
+    const xml = await saved(file(note, properties, true), { joined, whole }, picture(into));
+    expect(xml).toContain('<pic:pic');
+    const star = '<w:t(?: [^>]*)?>\\*</w:t>';
+    for (const id of [1, 2]) expect(xml).toMatch(new RegExp(`${run(properties, `${ownReference(note, id)}${star}`)}|${run(properties, ownReference(note, id))}${run(properties, star)}`));
+  });
+
+  const WORD = MARKS['the style Word gives it']!('footnote');
+  test('a note whose star is deleted has its number again when its line is written anew', async () => {
+    const xml = await saved(file('footnote', WORD, true), { joined, whole: false }, (session) => {
+      const { story, paraId, at } = lineOf(session, 'Line');
+      session.deleteRange({ story, start: { paraId, offset: at + 5 }, end: { paraId, offset: at + 6 } });
+      picture('Line')(session);
+    });
+    expect(xml).toContain(markRun('footnote', WORD, 1));
+    expect(xml).toContain(ownReference('footnote', 2));
+  });
+  if (joined) test('a number stays one where somebody joined with another version of the file, which has a star there', async () => {
+    const xml = await saved(file('footnote', WORD), { joined, whole: false, own: file('footnote', WORD, true) }, picture('Line'));
+    expect(xml).toContain(markRun('footnote', WORD, 1));
+  });
+  test('a star that is deleted, saved without and brought back by undo is one again', async () => {
+    const bytes = file('footnote', WORD, true), session = await open(bytes, joined);
+    session.beginUndoCapture();
+    const { story, paraId, at } = lineOf(session, 'Line');
+    session.deleteRange({ story, start: { paraId, offset: at + 4 }, end: { paraId, offset: at + 6 } });
+    const without = yrsToDocument(session, await baseOf(session, bytes));
+    without.originalBuffer = await saveEditorDocument(session, without, [], { full: true });
+    expect(textOf(new Uint8Array(without.originalBuffer))).not.toContain(ownReference('footnote', 1));
+    expect(session.undo()).toBe(true);
+    const back = textOf(new Uint8Array(await saveEditorDocument(session, yrsToDocument(session, without), [], { full: true })));
+    for (const id of [1, 2]) expect(back).toContain(ownReference('footnote', id));
+  });
 
   for (const [name, note] of Object.entries(NOTES)) test(`the number of ${name} made bold keeps its style when its line is written anew`, async () => {
     const xml = await saved(file(note, MARKS['the style Word gives it']!(note)), { joined, whole: false }, (session) => {
