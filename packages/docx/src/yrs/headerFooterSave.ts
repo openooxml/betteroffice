@@ -200,28 +200,9 @@ export function withLivingHeadersFooters(listed: HeadersFooters, opened: Headers
   return { headers: living('headers'), footers: living('footers') };
 }
 
-/**
- * The headers and footers of `opened` that `listed` lacks and whose text is gone. One that several of the opened `sections` name themselves
- * stays, because it was taken away in one of them only.
- */
-export function removedHeadersFooters(
-  opened: HeadersFooters,
-  listed: HeadersFooters,
-  sections: () => readonly (SectionProperties | null | undefined)[],
-  storyOf: (rId: string) => string,
-  hasStory: (story: string) => boolean,
-): Set<string> {
-  const removed = new Set<string>();
-  let named: ReturnType<typeof sections> | undefined;
-  for (const [kind, key] of [['headers', 'headerReferences'], ['footers', 'footerReferences']] as const) {
-    for (const id of listed[kind] ? opened[kind]?.keys() ?? [] : []) {
-      const story = storyOf(id);
-      if (listed[kind]!.has(id) || hasStory(story)) continue;
-      named ??= sections();
-      if (named.filter(section => section?.[key]?.some(({ rId }) => storyOf(rId) === story)).length < 2) removed.add(id);
-    }
-  }
-  return removed;
+/** The headers and footers of `opened` that `listed` lacks and whose text is gone. */
+export function removedHeadersFooters(opened: HeadersFooters, listed: HeadersFooters, hasText: (rId: string) => boolean): Set<string> {
+  return new Set((['headers', 'footers'] as const).flatMap(kind => [...opened[kind]?.keys() ?? []].filter(id => listed[kind]?.has(id) === false && !hasText(id))));
 }
 
 /** Whether the text of an opened document ends in a section break in its file: its list of sections has no entry for the end of the text then. */

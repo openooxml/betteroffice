@@ -54,7 +54,7 @@ import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
-import { endsInSectionBreak, lackingReferences, listedSections, mainDocument, missingHeadersFooters, namedReferences, removedHeadersFooters, withLivingHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, listedSections, mainDocument, missingHeadersFooters, removedHeadersFooters, withLivingHeadersFooters, withoutMissingHeadersFooters, writtenHeadersFooters, type HeadersFooters } from './headerFooterSave';
 import type { SectionInfo } from './sections';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
@@ -575,18 +575,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
     const same = !endsInBreak && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
-    const storyOf = (id: string) => `hf:${Object.hasOwn(aliases, id) ? aliases[id] : id}`;
-    const hasStory = (story: string) => geometryReader.hasStory(story);
-    // Of the opened document, because who joins later finds sections that others have split or joined since.
-    const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
-      : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
-    const removed = !endsInBreak ? removedHeadersFooters(partBase.package, withLivingHeadersFooters(current, partBase.package, id => hasStory(storyOf(id))), () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
-    const gone = [...savedParts].filter(id => !hasStory(storyOf(id)));
+    const hasText = (id: string) => geometryReader.hasStory(`hf:${Object.hasOwn(aliases, id) ? aliases[id] : id}`);
+    const removed = !endsInBreak ? removedHeadersFooters(partBase.package, withLivingHeadersFooters(current, partBase.package, hasText), hasText) : new Set<string>();
+    const gone = [...savedParts].filter(id => !hasText(id));
     // One that went when its text was in the file already stays in that file whole, with the settings that belong to it, if a section names it.
     const kept = endsInBreak ? new Set<string>() : writtenHeadersFooters(saved, gone.filter(id => added.has(id)), main);
     if (!endsInBreak) for (const id of gone) if (!kept.has(id)) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
-      added, id => kept.has(id) || hasStory(storyOf(id))) : null;
+      added, id => kept.has(id) || hasText(id)) : null;
     const missing = missingHeadersFooters(saved, opened, main());
     // One that the opened file names without its part stays unless a section names it now. Reading all paragraphs for that is dear in a long document.
     const source = missing.size ? partBase.originalBuffer : undefined, broken = source ? missingHeadersFooters(source, opened) : new Set<string>();

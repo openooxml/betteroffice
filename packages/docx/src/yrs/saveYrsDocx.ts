@@ -1073,15 +1073,14 @@ function withAddedHeadersFooters(document: Document, listed: ResidentPartMetadat
 function headerFooterChanges(session: YrsSession, source: Document, listed: ResidentPartMetadata) {
   if (endsInSectionBreak(source)) return null;
   const { headers, footers } = source.package;
-  const storyOf = (rId: string) => headerFooterStory(session, rId);
-  const hasStory = (story: string) => session.hasStory(story);
+  const hasText = (rId: string) => session.hasStory(headerFooterStory(session, rId));
   const added = new Set([...(listed.headers ?? []), ...(listed.footers ?? [])].map(([id]) => id).filter((id) => !headers?.has(id) && !footers?.has(id)));
   const removed = removedHeadersFooters({ headers, footers }, withLivingHeadersFooters({
     headers: listed.headers && new Map(listed.headers), footers: listed.footers && new Map(listed.footers),
-  }, { headers, footers }, (rId) => hasStory(storyOf(rId))), () => authoredSections(source), storyOf, hasStory);
-  for (const id of added) if (!hasStory(storyOf(id))) removed.add(id);
+  }, { headers, footers }, hasText), hasText);
+  for (const id of added) if (!hasText(id)) removed.add(id);
   const lacking = added.size ? lackingReferences((session.listSections?.() ?? []).slice(0, -1),
-    listedSections(listed.body), added, (rId) => hasStory(storyOf(rId))) : null;
+    listedSections(listed.body), added, hasText) : null;
   return removed.size || lacking ? { removed, lacking } : null;
 }
 

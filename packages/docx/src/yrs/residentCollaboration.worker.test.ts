@@ -1201,7 +1201,7 @@ for (const kind of ['header', 'footer'] as const) test(`a_${kind}_added_to_an_ea
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
-for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 'stays_in_the_server_file_when_two_sections_name_it' : 'is_gone_from_the_server_file'}`, async () => {
+for (const twice of [false, true]) test(`a_header_removed_in_the_page_is_gone_from_the_server_file${twice ? '_when_two_sections_name_it' : ''}`, async () => {
   const reference = '<w:headerReference w:type="default" r:id="rIdH1"/>';
   const files = unzipContainer(documentBytes('Header', `<w:p><w:pPr><w:sectPr>${reference}</w:sectPr></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`));
   const xml = new TextDecoder().decode(files['word/document.xml']);
@@ -1216,11 +1216,11 @@ for (const twice of [false, true]) test(`a_header_removed_in_the_page_${twice ? 
       { kind: 'header', section: page.engine.paragraphs('body')[0]!.paraId, page: 0, expectVersion: page.engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
     const read = await savedParts(server);
-    // The last section always follows the page, and held nothing but the reference; the first keeps naming the header.
-    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual(twice ? [true] : [false, false]);
-    expect(read('word/header1.xml') !== '').toBe(twice);
-    expect(read('word/_rels/document.xml.rels').includes('rIdH1')).toBe(twice);
-    expect(read('[Content_Types].xml').includes('header1.xml')).toBe(twice);
+    // Settings of the last section that held nothing but the reference go with it.
+    expect(read('word/document.xml').match(/<w:sectPr\b(?:[^>]*\/>|[\s\S]*?<\/w:sectPr>)/g)!.map(mark => mark.includes('rIdH1'))).toEqual(twice ? [false] : [false, false]);
+    expect(read('word/header1.xml')).toBe('');
+    expect(read('word/_rels/document.xml.rels')).not.toContain('rIdH1');
+    expect(read('[Content_Types].xml')).not.toContain('header1.xml');
     expect(read('word/document.xml')).toContain('Section one');
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

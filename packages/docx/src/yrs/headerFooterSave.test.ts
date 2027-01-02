@@ -149,17 +149,14 @@ test('a section lacks only a new header that it shows itself and does not name',
   expect(lacking([headers()], [headers(['default', 'opened'])])).toBeUndefined();
 });
 
-test('a header is taken for removed only when the list lacks it, its text is gone and one section at most named it', () => {
+test('a header is taken for removed only when the list lacks it and its text is gone', () => {
   const headers = (...ids: string[]) => ({ headers: new Map(ids.map(id => [id, null])) });
-  const names = (...ids: string[]) => ({ headerReferences: ids.map(rId => ({ type: 'default' as const, rId })) });
-  const removed = (listed: Parameters<typeof removedHeadersFooters>[1], sections: ReturnType<typeof names>[], texts: string[] = []) =>
-    [...removedHeadersFooters(headers('one', 'alias', 'kept'), listed, () => sections, id => id === 'alias' ? 'one' : id, story => texts.includes(story))];
-  expect(removed(headers('kept'), [names('one'), names('kept')])).toEqual(['one', 'alias']);
-  expect(removed(headers('kept'), [])).toEqual(['one', 'alias']);
-  expect(removed(headers('kept'), [names('one'), names('alias')])).toEqual([]);
-  expect(removed(headers('kept'), [names('one')], ['one'])).toEqual([]);
-  expect(removed({}, [names('one')])).toEqual([]);
-  expect(removed({ footers: new Map() }, [names('one')])).toEqual([]);
+  const removed = (listed: Parameters<typeof removedHeadersFooters>[1], texts: string[] = []) => [...removedHeadersFooters(headers('one', 'two', 'kept'), listed, id => texts.includes(id))];
+  expect(removed(headers('kept'))).toEqual(['one', 'two']);
+  expect(removed(headers('kept'), ['one'])).toEqual(['two']);
+  expect(removed(headers('one', 'two', 'kept'))).toEqual([]);
+  expect(removed({})).toEqual([]);
+  expect(removed({ footers: new Map() })).toEqual([]);
 });
 
 const none: SectionReferences = { headerReferences: [], footerReferences: [] };
@@ -204,11 +201,6 @@ test('of a kind the list says nothing about, the headers and footers whose text 
   expect(living({})).toEqual({ headers: ['one'], footers: ['foot'] });
   expect(living({ headers: parts('gone', 'new') })).toEqual({ headers: ['gone', 'new'], footers: ['foot'] });
   expect(withLivingHeadersFooters({}, {}, () => true)).toEqual({ headers: undefined, footers: undefined });
-});
-
-test('the settings of the opened sections are only read for a header the list lacks', () => {
-  const kept = { headers: new Map([['one', null]]) };
-  expect(removedHeadersFooters(kept, kept, () => { throw new Error('read'); }, id => id, () => false).size).toBe(0);
 });
 
 test('a new header takes the place of a header, not of a footer whose id sounds like one', () => {
