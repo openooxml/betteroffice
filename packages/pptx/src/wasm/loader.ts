@@ -1,3 +1,4 @@
+import { sha256 } from '../../../../shared/sha256';
 import { upgradeExportFaces } from './exportFaces';
 import { fontFaceBytes } from './fontFaceBytes';
 import initWasmModule, {
@@ -1528,12 +1529,12 @@ function openPresentationInternal(
           stage = 'registering';
           const entries = [];
           for (const face of faces) {
-            const digest = await globalThis.crypto.subtle.digest('SHA-256', face.bytes);
+            const fingerprint = await sha256(face.bytes.buffer);
             requireStage('registering');
             entries.push({
               family: face.family, bold: face.bold ?? false, italic: face.italic ?? false,
               fallback: face.fallback,
-              fingerprint: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+              fingerprint,
             });
           }
           manifest = JSON.stringify(entries);

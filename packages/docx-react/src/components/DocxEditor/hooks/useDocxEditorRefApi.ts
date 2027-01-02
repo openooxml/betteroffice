@@ -1,3 +1,4 @@
+import { randomId } from '../../../../../../shared/randomId';
 import { useImperativeHandle, useMemo, useRef } from 'react';
 import type { Comment } from '@betteroffice/docx/types/content';
 import type { Document } from '@betteroffice/docx/types/document';
@@ -1388,7 +1389,7 @@ export function useDocxEditorRefApi({
           const result = await direct.proposeChanges({
             expectVersion: authority?.geometry()?.version ?? session.version(),
             proposals: [{
-              id: crypto.randomUUID(),
+              id: randomId(),
               paragraph: { kind: 'session', sessionId: identities.sessionId, story: paragraph.story, paraId: options.paraId },
               suggest: { author: options.author, date: new Date().toISOString() },
               ...(options.search

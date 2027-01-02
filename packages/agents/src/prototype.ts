@@ -1,3 +1,4 @@
+import { randomId } from '../../../shared/randomId';
 import { wasmBytes } from '#agents-engines';
 import { DocumentToolError, type AcceptResult, type GrepOptions, type ProposalList, type RejectResult, type RenderedPage, type VerifyReport } from './types';
 import { editLimit } from './edit-limits';
@@ -59,7 +60,7 @@ export abstract class PrototypeDocument<Change, Step> {
   private readonly proposals = new Map<string, { value: AgentProposal<Change>; steps: Step[]; engineId?: string }>();
   private readonly cursors = new Map<string, { signature: string; version: string; offset: number; remaining?: string[] }>();
   protected nextId = 1;
-  protected readonly prefix = crypto.randomUUID().slice(0, 8);
+  protected readonly prefix = randomId().slice(0, 8);
   protected closed = false;
   abstract readonly format: 'xlsx' | 'pptx';
   abstract readonly name: string;

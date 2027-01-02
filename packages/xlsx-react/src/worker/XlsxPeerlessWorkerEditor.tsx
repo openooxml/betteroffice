@@ -78,7 +78,7 @@ import {
 } from './PeerlessWorkerPaintSource';
 
 import {
-  CellClipboard, clipboardHtml, copyRangeStep, holdsPicture, newClipboardMarker, parseCellClipboardText, pastedBlock, readCellClipboard,
+  asyncClipboard, CellClipboard, clipboardHtml, copyRangeStep, holdsPicture, newClipboardMarker, parseCellClipboardText, pastedBlock, readCellClipboard,
   readCellPaste, type CellPaste,
 } from '../clipboard';
 import { WorkerCellEcho } from './WorkerCellEcho';
@@ -1808,7 +1808,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     return { write, resolve, reject, refused, marker };
   };
   const plainClipboardAccess = (): ReturnType<typeof clipboardAccess> => {
-    const read = navigator.clipboard.readText().then((text) => ({ text, html: null }));
+    const read = (async () => ({ text: await asyncClipboard().readText(), html: null }))();
     void read.catch(() => {});
     return { read };
   };
@@ -1940,7 +1940,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       checkOwner();
       const text = toTsv(cells);
       if (write) { resolve!(new Blob([text], { type: 'text/plain' })); await write; }
-      else await navigator.clipboard.writeText(text);
+      else await asyncClipboard().writeText(text);
       checkOwner();
       cellClipboard.capture(token, { owner, sheet, sheetId, version, range, block, cells, cut: false, cleared: kind === 'cut' }, Boolean(write));
     });

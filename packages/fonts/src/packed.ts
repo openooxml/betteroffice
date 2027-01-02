@@ -8,7 +8,7 @@ import type { FontDecoder } from './decode';
 import type { FontRequestPolicy } from './fontCdn';
 import type { BundledFontFace } from './manifest';
 import type { SliceRef } from './progressive';
-import { sha256 } from './sha256';
+import { sha256 } from '../../../shared/sha256';
 
 interface PackFace {
   file: string;

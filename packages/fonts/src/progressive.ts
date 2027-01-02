@@ -1,7 +1,7 @@
 import type { FontDecoder } from './decode';
 import { absoluteHref } from './assetHref';
 import { chunkEntries, parseSkeleton, textChunks, type SliceSkeleton } from './slices';
-import { sha256 } from './sha256';
+import { sha256 } from '../../../shared/sha256';
 import { checkImplicitSliceCooldown, loadImplicitFontAsset } from './fontCdn';
 import { isImplicitFontCdnError, reportImplicitCdnFailure, type FontCdnReporter } from '../../../shared/fontCdnDiagnostics';
 

@@ -1,3 +1,4 @@
+import { randomId } from '../../../../shared/randomId';
 import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { shouldSlicePresentationFonts } from '../../../../shared/office-session/render/pptxSlicedFonts';
 import { attachPptxWorkerRender, pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
@@ -84,7 +85,7 @@ export function createPptxWorkerSession(
     ...(fontCdn ? { fontCdn } : {}),
     ...(fontPolicy ? { fontPolicy } : {}),
     ...(appFontFaces ? { appFontFaces } : {}),
-    session: crypto.randomUUID(), incarnation: crypto.randomUUID(),
+    session: randomId(), incarnation: randomId(),
     clientId: options.collaboration?.clientId ?? options.clientId, collaboration: options.collaboration != null,
     fonts: options.fonts, fallbackFonts: options.fallbackFonts,
     initialUpdate: options.collaboration?.initialUpdate ?? options.initialUpdate, wasm,
