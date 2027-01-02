@@ -3,17 +3,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::Deserialize;
-
-use crate::catalog::{BundledFontFace, catalog};
+use crate::catalog::{BundledFontFace, catalog, manifest_version};
 use crate::{
     Decoded, FaceError, LastResortOffice, decode_font_face, resolution::calibri_stands_in,
     resolve_bundled_family_face, resolve_family_script_fallback_face, resolve_glyph_fallback_face,
     resolve_last_resort_choice, resolve_script_fallback_face,
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "lowercase"))]
 pub enum FontPack {
     Latin,
     Intl,
@@ -635,15 +634,11 @@ fn pack_problem(pack: FontPack, directory: &Path) -> Option<FontPackProblem> {
             });
         }
     };
-    let manifest = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return Some(FontPackProblem::InvalidManifest {
-                reason: error.to_string(),
-            });
-        }
+    let version = match manifest_version(&bytes) {
+        Ok(version) => version,
+        Err(reason) => return Some(FontPackProblem::InvalidManifest { reason }),
     };
-    let found = manifest.get("version").and_then(serde_json::Value::as_str);
+    let found = version.as_deref();
     if let Some(expected) = faces
         .iter()
         .map(|face| face.version.as_str())

@@ -1,6 +1,9 @@
 pub use ooxml_redact::RedactionOptions;
 use ooxml_redact::{Format, RedactionReport};
-use serde::Deserialize;
+
+#[path = "../../betteroffice-fonts/src/json.rs"]
+mod json;
+mod response;
 
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_UPLOAD_URL: &str = "https://redact.betteroffice.dev/upload";
@@ -24,7 +27,8 @@ impl RedactedFile {
     }
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub struct ShareResponse {
     pub id: String,
     pub url: String,
@@ -61,7 +65,7 @@ pub fn upload_redacted(redacted: &RedactedFile, endpoint: &str) -> Result<ShareR
     let json = body
         .read_to_string()
         .map_err(|error| format!("reading upload response: {error}"))?;
-    serde_json::from_str(&json).map_err(|error| format!("invalid upload response: {error}"))
+    response::parse(&json).map_err(|error| format!("invalid upload response: {error}"))
 }
 
 pub fn report_line(report: &RedactionReport) -> String {

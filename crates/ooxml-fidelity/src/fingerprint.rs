@@ -6,14 +6,16 @@
 //! element order, text, attribute values, and the non-standard namespace
 //! URIs in scope. Parse-time node identity never enters the projection.
 
-use serde_json::{Value, json};
+#[path = "../../betteroffice-fonts/src/quote.rs"]
+mod quote;
+use quote::quote;
 
 use crate::registry::STANDARD_WML_NAMESPACE_URIS;
 use crate::xml::{XML_NAMESPACE, XmlElement, XmlNode, is_xml_whitespace};
 
 /// Canonical projection of one part's tree, serialized as JSON.
 pub fn structural_fingerprint(root: &XmlElement) -> String {
-    project_element(root, false, &[]).to_string()
+    structural_fingerprint_excluding(root, &[])
 }
 
 /// The projection with named attributes excluded everywhere. For the
@@ -23,7 +25,9 @@ pub fn structural_fingerprint_excluding(
     root: &XmlElement,
     excluded_attributes: &[(&str, &str)],
 ) -> String {
-    project_element(root, false, excluded_attributes).to_string()
+    let mut out = String::new();
+    project_element(root, false, excluded_attributes, &mut out);
+    out
 }
 
 /// FNV-1a 64 of the fingerprint, for compact labels in digests and diffs.
@@ -40,7 +44,8 @@ fn project_element(
     element: &XmlElement,
     inherited_preserve: bool,
     excluded_attributes: &[(&str, &str)],
-) -> Value {
+    out: &mut String,
+) {
     let preserve = match element.attribute(XML_NAMESPACE, "space") {
         Some("preserve") => true,
         Some("default") => false,
@@ -72,23 +77,45 @@ fn project_element(
         .collect();
     bindings.sort_unstable();
     bindings.dedup();
-    let children: Vec<Value> = significant_children(element, preserve)
-        .map(|child| match child {
-            XmlNode::Element(child) => project_element(child, preserve, excluded_attributes),
-            XmlNode::Text(text) => json!(["t", text]),
-        })
-        .collect();
-    json!([
-        "e",
-        element.namespace,
-        element.local,
-        attributes
-            .iter()
-            .map(|(namespace, local, value)| json!([namespace, local, value]))
-            .collect::<Vec<_>>(),
-        bindings,
-        children,
-    ])
+    out.push_str("[\"e\",");
+    out.push_str(&quote(&element.namespace));
+    out.push(',');
+    out.push_str(&quote(&element.local));
+    out.push_str(",[");
+    for (i, (namespace, local, value)) in attributes.into_iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        out.push('[');
+        out.push_str(&quote(namespace));
+        out.push(',');
+        out.push_str(&quote(local));
+        out.push(',');
+        out.push_str(&quote(value));
+        out.push(']');
+    }
+    out.push_str("],[");
+    for (i, uri) in bindings.into_iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        out.push_str(&quote(uri));
+    }
+    out.push_str("],[");
+    for (i, child) in significant_children(element, preserve).enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        match child {
+            XmlNode::Element(child) => project_element(child, preserve, excluded_attributes, out),
+            XmlNode::Text(text) => {
+                out.push_str("[\"t\",");
+                out.push_str(&quote(text));
+                out.push(']');
+            }
+        }
+    }
+    out.push_str("]]");
 }
 
 /// Excludes insignificant XML whitespace, including in empty WML containers.
@@ -135,6 +162,14 @@ mod tests {
     fn fingerprint(xml: &str) -> String {
         let root = parse_part(xml.as_bytes(), "test.xml", &XmlLimits::default()).unwrap();
         structural_fingerprint(&root)
+    }
+
+    #[test]
+    fn fingerprint_preserves_json_bytes() {
+        assert_eq!(
+            fingerprint(r#"<p xmlns:x="n" b="2" x:a="&quot;">a&#10;🐝<x:r/>b\c</p>"#),
+            r#"["e","","p",[["","b","2"],["n","a","\""]],["n"],[["t","a\n🐝"],["e","n","r",[],[],[]],["t","b\\c"]]]"#
+        );
     }
 
     #[test]

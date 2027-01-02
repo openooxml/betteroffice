@@ -9,9 +9,12 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betteroffice_fonts::Codec;
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+#[path = "fontpack/manifest.rs"]
+mod manifest;
+#[path = "../quote.rs"]
+mod quote;
 #[path = "../sfnt.rs"]
 mod sfnt;
 
@@ -26,33 +29,34 @@ struct Options {
     codec: Option<Codec>,
 }
 
-#[derive(Serialize)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
 struct Manifest {
     format: u32,
+    #[cfg_attr(test, serde(default))]
     schema: u32,
     pack: String,
     version: String,
     faces: Vec<Face>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 struct Face {
     file: String,
     source: String,
     family: String,
-    codec: &'static str,
+    codec: String,
     encoded_length: usize,
     byte_length: usize,
     sha256: String,
     dict: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
     slices: Option<SliceRef>,
 }
 
 /// Where a sliced face's index is; the manifest stays small for the browser entry.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 struct SliceRef {
     format: u32,
     index: String,
@@ -61,8 +65,8 @@ struct SliceRef {
 
 /// A face cut into a skeleton and outline chunks (`scripts/fonts/cjk-slices.py`),
 /// written to `<face>/slices.json`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 struct Slices {
     format: u32,
     skeleton: SliceFile,
@@ -72,10 +76,10 @@ struct Slices {
     sha256: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 struct SliceFile {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
     id: Option<u16>,
     file: String,
     encoded_length: usize,
@@ -422,8 +426,7 @@ fn write_slices(slices: &SliceSource, level: i32, staging: &Path) -> Result<Slic
         byte_length: full.len(),
         sha256: full_sha256,
     };
-    let mut json = serde_json::to_vec_pretty(&index)?;
-    json.push(b'\n');
+    let json = index.json();
     let index_file = format!("{}/slices.json", slices.stem);
     fs::write(staging.join(&index_file), &json)?;
     Ok(SliceRef {
@@ -637,7 +640,7 @@ fn write_pack(
             file,
             source: source.file.clone(),
             family: source.family.clone(),
-            codec: source.codec.as_str(),
+            codec: source.codec.as_str().into(),
             encoded_length: encoded.len(),
             byte_length: decoded.font.len(),
             sha256: format!("{:x}", Sha256::digest(&decoded.font)),
@@ -657,9 +660,7 @@ fn write_pack(
         version: options.version.clone(),
         faces,
     };
-    let mut json = serde_json::to_vec_pretty(&manifest)?;
-    json.push(b'\n');
-    fs::write(staging.join("manifest.json"), json)?;
+    fs::write(staging.join("manifest.json"), manifest.json())?;
     Ok(())
 }
 
@@ -700,7 +701,7 @@ mod tests {
             version: "1.2.3".to_owned(),
             faces: Vec::new(),
         };
-        let json = serde_json::to_value(manifest).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&manifest.json()).unwrap();
         assert_eq!(json["format"], 1);
         assert_eq!(json["schema"], 1);
     }

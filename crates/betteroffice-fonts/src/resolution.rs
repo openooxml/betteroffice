@@ -1,9 +1,6 @@
-use serde::Deserialize;
-
 use crate::catalog::{BundledFontFace, WordFamilySubstitute, catalog};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum LastResortOffice {
     #[default]
     PowerPoint,
