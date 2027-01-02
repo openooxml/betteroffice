@@ -1,4 +1,5 @@
-import type { YrsSession, YrsStoryRange, YrsStorySegment } from './index';
+import type { YrsSession, YrsStoryRange } from './index';
+import { behindBlocks } from './paragraphRuns';
 import { nativeTabStops } from './residentSections';
 
 export type TabStops = ReturnType<typeof nativeTabStops>;
@@ -6,20 +7,6 @@ type Reader = Pick<YrsSession, 'paragraphs' | 'paragraphParts' | 'storySegments'
 
 /** Neighbours that have the same tab stops: `tabs` as the editor names them, `stored` as they are written back. */
 export interface TabStopRun { at: YrsStoryRange; tabs: TabStops; stored: TabStops }
-
-/** The paragraphs with a table or a control in front of their text. */
-function behindBlocks(segments: readonly YrsStorySegment[]): Set<string> {
-  const behind = new Set<string>();
-  let block = false;
-  for (const segment of segments) {
-    if (segment.kind === 'embed') block ||= segment.embedKind === 'table' || segment.embedKind === 'blockSdt';
-    else if (segment.kind === 'pilcrow') {
-      if (block) behind.add(segment.paraId);
-      block = false;
-    }
-  }
-  return behind;
-}
 
 /** The paragraphs of `ranges` in runs, none of which goes over a table or a control: what is in there has stops of its own. */
 export function paragraphTabStops(engine: Reader, ranges: readonly YrsStoryRange[]): TabStopRun[] {

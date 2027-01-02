@@ -17,4 +17,4 @@ export declare function listOffAttrs(properties: Readonly<Record<string, unknown
  * the list `ensureListDefinition` gives it and the others onto that list after it.
  * @internal
  */
-export declare function applyListToggle(engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs'> & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>, range: YrsStoryRange | readonly YrsStoryRange[], kind: 'bullet' | 'numbered', suggesting?: YrsAuthor): void;
+export declare function applyListToggle(engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs' | 'storySegments'> & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>, range: YrsStoryRange | readonly YrsStoryRange[], kind: 'bullet' | 'numbered', suggesting?: YrsAuthor): void;
