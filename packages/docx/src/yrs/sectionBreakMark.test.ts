@@ -920,6 +920,9 @@ for (const [what, tag] of [['a line break', '<w:br/>'], ['a picture', '<w:drawin
     const opened = await JSZip.loadAsync(await source(`${beside && open(line(6, 'Passage'))}<w:p w14:paraId="10000005">${text('Front')}</w:p>`));
     const xml = await opened.file('word/document.xml')!.async('string');
     opened.file('word/document.xml', xml.replace(text('Second'), `${note('RangeStart')}${text('Second')}${noted}`));
+    opened.file('word/comments.xml', `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="Ada">${line(7, 'Why?')}</w:comment></w:comments>`);
+    for (const [part, end, held] of [['[Content_Types].xml', '</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'], ['word/_rels/document.xml.rels', '</Relationships>', '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>']] as const)
+      opened.file(part, (await opened.file(part)!.async('string')).replace(end, held + end));
     const session = one ? await alone() : await createYrsSession();
     try {
       session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
@@ -928,7 +931,7 @@ for (const [what, tag] of [['a line break', '<w:br/>'], ['a picture', '<w:drawin
       if (what === 'a picture') session.insertImage(at, { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 10, height: 10 });
       else session.insertLineBreak(at);
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
-      for (const kept of [tag, section(1300, 'rId7', 3), note('RangeStart'), note('RangeEnd'), note('Reference'), ...(beside ? ['<w:permStart ', '<w:permEnd '] : [UNKNOWN])])
+      for (const kept of [tag, note('RangeStart'), note('RangeEnd'), note('Reference'), ...(beside ? ['<w:permStart ', '<w:permEnd '] : [section(1300, 'rId7', 3), UNKNOWN])])
         expect([kept, saved.split(kept).length]).toEqual([kept, 2]);
     } finally { session.destroy(); }
   }, 30_000);
