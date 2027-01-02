@@ -461,6 +461,11 @@ export interface DocxCommandPayloads {
   deleteTable: DocxSelectionIntent;
   /** Fits the columns of the table to their content; refused as `layout-pending` until the current document is laid out. */
   autoFitTable: DocxSelectionIntent;
+  /**
+   * Replaces the table with the text of its cells, with `separator` (`paragraph`, `tab` or one character)
+   * between them. `nestedTables` also unrolls the tables inside cells, which a separator character always does.
+   */
+  convertTableToText: DocxSelectionIntent & { separator: string; nestedTables?: boolean };
   mergeTableCells: DocxSelectionIntent;
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };

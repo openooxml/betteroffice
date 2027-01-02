@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yrs::types::Attrs;
-use yrs::types::text::YChange;
+use yrs::types::text::{Diff, YChange};
 use yrs::{
     Any, Assoc, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut,
 };
@@ -29,6 +29,10 @@ use crate::{
     Position, STORIES, check_position, insertion_attrs, is_identity_key, is_pilcrow, map_string,
     out_len, revision_value, story_ref,
 };
+
+mod convert;
+
+pub(crate) use convert::Separator;
 
 const TR_INS: &str = "trIns";
 const TR_DEL: &str = "trDel";
@@ -1828,29 +1832,32 @@ fn snapshot_story<T: ReadTxn>(story: &TextRef, txn: &T) -> OpResult<Vec<StoryChu
     story
         .diff(txn, YChange::identity)
         .into_iter()
-        .map(|diff| {
-            let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();
-            let insert = match diff.insert {
-                Out::Any(Any::String(text)) => StoryInsert::Text(text.to_string()),
-                Out::YMap(map) => {
-                    let entries = map
-                        .iter(txn)
-                        .map(|(key, value)| match value {
-                            Out::Any(value) => Ok((key.to_string(), value)),
-                            _ => Err(invalid("a story embed property must be JSON-shaped")),
-                        })
-                        .collect::<OpResult<Vec<_>>>()?;
-                    StoryInsert::Embed(entries)
-                }
-                _ => return Err(invalid("cell story contains an unsupported shared value")),
-            };
-            Ok(StoryChunk { insert, attrs })
-        })
+        .map(|diff| story_chunk(diff, txn))
         .collect()
+}
+
+fn story_chunk<T: ReadTxn>(diff: Diff<YChange>, txn: &T) -> OpResult<StoryChunk> {
+    let attrs = diff.attributes.as_deref().cloned().unwrap_or_default();
+    let insert = match diff.insert {
+        Out::Any(Any::String(text)) => StoryInsert::Text(text.to_string()),
+        Out::YMap(map) => {
+            let entries = map
+                .iter(txn)
+                .map(|(key, value)| match value {
+                    Out::Any(value) => Ok((key.to_string(), value)),
+                    _ => Err(invalid("a story embed property must be JSON-shaped")),
+                })
+                .collect::<OpResult<Vec<_>>>()?;
+            StoryInsert::Embed(entries)
+        }
+        _ => return Err(invalid("cell story contains an unsupported shared value")),
+    };
+    Ok(StoryChunk { insert, attrs })
 }
 
 struct MergedCommentRange {
     index: usize,
+    story: String,
     start: u32,
     end: u32,
     start_assoc: Assoc,
@@ -1858,6 +1865,7 @@ struct MergedCommentRange {
 }
 
 struct MergedComment {
+    id: String,
     comment: MapRef,
     anchors: Vec<Any>,
     ranges: Vec<MergedCommentRange>,
@@ -1871,7 +1879,7 @@ fn merged_comments<T: ReadTxn>(
     let Some(comments) = txn.get_map(crate::COMMENTS) else {
         return Ok(moved);
     };
-    for (_, value) in comments.iter(txn) {
+    for (id, value) in comments.iter(txn) {
         let Out::YMap(comment) = value else {
             continue;
         };
@@ -1900,6 +1908,7 @@ fn merged_comments<T: ReadTxn>(
             }
             ranges.push(MergedCommentRange {
                 index,
+                story: anchor.story,
                 start: offset + start.index,
                 end: offset + end.index,
                 start_assoc: anchor.start.assoc,
@@ -1908,6 +1917,7 @@ fn merged_comments<T: ReadTxn>(
         }
         if !ranges.is_empty() {
             moved.push(MergedComment {
+                id: id.to_owned(),
                 comment,
                 anchors: anchors.to_vec(),
                 ranges,
@@ -1940,23 +1950,33 @@ fn move_merged_comments(
 fn append_story(txn: &mut TransactionMut<'_>, destination: &TextRef, chunks: &[StoryChunk]) {
     let mut at = destination.len(txn);
     for chunk in chunks {
-        match &chunk.insert {
-            StoryInsert::Text(text) => {
-                destination.insert_with_attributes(txn, at, text, chunk.attrs.clone());
-                at += text.encode_utf16().count() as u32;
+        at += insert_chunk(txn, destination, at, chunk);
+    }
+}
+
+/// Inserts `chunk` at `at` and returns its length.
+fn insert_chunk(
+    txn: &mut TransactionMut<'_>,
+    destination: &TextRef,
+    at: u32,
+    chunk: &StoryChunk,
+) -> u32 {
+    match &chunk.insert {
+        StoryInsert::Text(text) => {
+            destination.insert_with_attributes(txn, at, text, chunk.attrs.clone());
+            utf16_len(text)
+        }
+        StoryInsert::Embed(entries) => {
+            let map = destination.insert_embed_with_attributes(
+                txn,
+                at,
+                MapPrelim::default(),
+                chunk.attrs.clone(),
+            );
+            for (key, value) in entries {
+                map.insert(txn, key.clone(), value.clone());
             }
-            StoryInsert::Embed(entries) => {
-                let map = destination.insert_embed_with_attributes(
-                    txn,
-                    at,
-                    MapPrelim::default(),
-                    chunk.attrs.clone(),
-                );
-                for (key, value) in entries {
-                    map.insert(txn, key.clone(), value.clone());
-                }
-                at += 1;
-            }
+            1
         }
     }
 }
@@ -6958,7 +6978,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 19] = [
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 20] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
@@ -6972,6 +6992,9 @@ mod tests {
             doc.delete_column(ctx, &first_cell(held))
         }),
         ("delete_table", |doc, ctx, held| doc.delete_table(ctx, held)),
+        ("table_to_text", |doc, _, held| {
+            doc.table_to_text(held, Separator::Paragraph, true)
+        }),
         ("merge_cells", |doc, ctx, held| {
             let second = CellLoc::new(held.story.clone(), held.table_index, 0, 1);
             doc.merge_cells(ctx, &TableRange::new(first(held), second))

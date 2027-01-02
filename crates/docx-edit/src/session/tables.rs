@@ -142,6 +142,23 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn table_to_text(
+        &self,
+        table_json: &str,
+        separator: &str,
+        nested_tables: bool,
+    ) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let separator = crate::ops::table::Separator::parse(separator).ok_or_else(|| {
+            EngineError::message("the separator must be `paragraph`, `tab` or one character")
+        })?;
+        let receipt = self
+            .engine
+            .doc()
+            .table_to_text(&table, separator, nested_tables)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn merge_cells(&self, range_json: &str) -> EngineResult<String> {
         let range: TableRange = serde_json::from_str(range_json).map_err(EngineError::message)?;
         let receipt = self

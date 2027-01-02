@@ -1624,6 +1624,14 @@ export class EditSession {
      * in one of them covers beyond that row, so sorting must not move them.
      */
     table_rows_sharing_ranges(table_json: string): Uint32Array;
+    /**
+     * Replaces the table `table_json` ([`TableLocator`]) names with the text of its cells, with
+     * `separator` (`paragraph`, `tab` or one character) between them. `nested_tables` also
+     * unrolls the tables inside cells, which a separator character always does. Always a plain
+     * local edit. Throws a `TableConversionRefusedError` with a `reason`, before any write,
+     * when the text could not keep something the cells hold.
+     */
+    table_to_text(table_json: string, separator: string, nested_tables: boolean): string;
     take_base_latin_miss(): boolean;
     /**
      * Applies one run mark over `[start, end)`. `mark_json`:
@@ -2323,6 +2331,7 @@ export interface InitOutput {
     readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_table_to_text: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
     readonly editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_track_undo: (a: number) => void;

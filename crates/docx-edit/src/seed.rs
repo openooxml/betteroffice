@@ -8326,6 +8326,64 @@ fn has_content(value: &Value) -> bool {
     }
 }
 
+/// Whether bookmark boundaries stand between the rows or cells of `table`.
+fn has_boundary_bookmarks(table: &Value) -> bool {
+    let marked = |value: &Value| {
+        ["leadingBookmarks", "trailingBookmarks"]
+            .iter()
+            .any(|key| !array(field(Some(value), key)).is_empty())
+    };
+    let rows = array(field(Some(table), "rows"));
+    marked(table)
+        || rows
+            .iter()
+            .any(|row| marked(row) || array(field(Some(row), "cells")).iter().any(marked))
+}
+
+/// Whether the blocks of a cell are more than paragraphs without text: also references, bookmarks,
+/// comment ranges, tracked changes and raw XML.
+fn holds_more_than_blanks(blocks: Option<&Value>) -> bool {
+    let has = |value: &Value, key: &str| {
+        field(Some(value), key).is_some_and(|value| match value {
+            Value::Null => false,
+            Value::Array(values) => !values.is_empty(),
+            _ => true,
+        })
+    };
+    array(blocks).iter().any(|block| {
+        string(block.get("type")) != Some("paragraph")
+            || ["propertyChanges", "pPrIns", "pPrDel"]
+                .iter()
+                .any(|key| has(block, key))
+            || array(block.get("content")).iter().any(|item| {
+                string(item.get("type")) != Some("run")
+                    || array(item.get("content")).iter().any(|part| {
+                        string(part.get("type")) != Some("text")
+                            || string(part.get("text")) != Some("")
+                    })
+            })
+    })
+}
+
+/// Whether a tracked change stands where the table payload does not show it. `layout` tells which
+/// cells of `table` a vertical merge hides.
+fn has_hidden_revisions(table: &Value, layout: &[RowLayout]) -> bool {
+    let changed = |cell: &Value| {
+        !array(field(Some(cell), "propertyChanges")).is_empty()
+            || field(Some(cell), "structuralChange").is_some_and(|change| !change.is_null())
+    };
+    field(Some(table), "unreadRevisions") == Some(&Value::Bool(true))
+        || array(field(Some(table), "rows"))
+            .iter()
+            .zip(layout)
+            .any(|(row, places)| {
+                array(field(Some(row), "cells"))
+                    .iter()
+                    .zip(&places.cells)
+                    .any(|(cell, place)| place.story.is_none() && changed(cell))
+            })
+}
+
 /// Where each source cell of `table` sits on its grid, with the cell story seeding made for it.
 fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayout {
     let sources = source_cells(table);
@@ -8336,7 +8394,7 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
             .clamp(0.0, f64::from(u16::MAX)) as u32
     };
     let mut grid_columns = array(field(Some(table), "columnWidths")).len() as u32;
-    let rows = array(field(Some(table), "rows"))
+    let rows: Vec<_> = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
         .map(|(row_index, row)| {
@@ -8356,6 +8414,7 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
                         .map(|projected| {
                             table_cell_story_id(story_id, table_index, row_index, projected)
                         });
+                    let content = field(Some(cell), "content");
                     let layout = CellLayout {
                         column,
                         span,
@@ -8364,8 +8423,9 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
                             Some("continue") => SourceMerge::Continue,
                             _ => SourceMerge::None,
                         },
+                        hides: story.is_none() && holds_more_than_blanks(content),
                         story,
-                        content: has_content(field(Some(cell), "content").unwrap_or(&Value::Null)),
+                        content: has_content(content.unwrap_or(&Value::Null)),
                     };
                     column = column.saturating_add(span);
                     layout
@@ -8379,7 +8439,12 @@ fn table_layout(table: &Value, story_id: &str, table_index: usize) -> TableLayou
             }
         })
         .collect();
-    TableLayout { grid_columns, rows }
+    TableLayout {
+        grid_columns,
+        bookmarks: has_boundary_bookmarks(table),
+        revisions: has_hidden_revisions(table, &rows),
+        rows,
+    }
 }
 
 pub(crate) fn validate_peer_blocks(blocks: &[Value]) -> Result<(), String> {

@@ -814,6 +814,7 @@ mod tests {
             }),
             property_changes: None,
             column_widths: Some(vec![1008.0000000000001]),
+            unread_revisions: false,
             rows: vec![TableRow {
                 extra_attributes: None,
                 node_type: "tableRow".to_owned(),

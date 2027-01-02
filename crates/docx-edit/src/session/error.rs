@@ -19,6 +19,10 @@ pub enum EngineErrorKind {
     CellHasNoStory,
     /// An operation refused inside a content control that locks its contents.
     LockedContent,
+    /// A conversion between a table and text refused before any write.
+    TableConversionRefused {
+        reason: &'static str,
+    },
 }
 
 pub type EngineResult<T> = Result<T, EngineError>;
@@ -66,6 +70,9 @@ impl From<crate::OpError> for EngineError {
             crate::OpError::TableUnavailable => EngineErrorKind::TableUnavailable,
             crate::OpError::CellHasNoStory(_) => EngineErrorKind::CellHasNoStory,
             crate::OpError::LockedSdt => EngineErrorKind::LockedContent,
+            crate::OpError::ConversionRefused(reason) => {
+                EngineErrorKind::TableConversionRefused { reason }
+            }
             _ => EngineErrorKind::Message,
         };
         Self {

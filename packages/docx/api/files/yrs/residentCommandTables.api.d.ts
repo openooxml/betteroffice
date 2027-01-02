@@ -3,7 +3,7 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { type TableCellAnchor } from './storyPlainText';
 import type { DocxCommandIntent, DocxCommandSelection, DocxRowFormat, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
-export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
+export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'convertTableToText' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties' | 'setTableHeaderRows';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;

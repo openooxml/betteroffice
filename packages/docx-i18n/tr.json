@@ -371,6 +371,17 @@
       "allowRowBreak": "Satırın sayfalar arasında bölünmesine izin ver",
       "columnWidth": "Sütun genişliği"
     },
+    "tableConversion": {
+      "toText": "Tabloyu metne dönüştür",
+      "separator": "Ayırıcı",
+      "paragraph": "Paragraf işareti",
+      "tab": "Sekme",
+      "semicolon": "Noktalı virgül",
+      "other": "Başka karakter",
+      "character": "Karakter",
+      "characterHint": "Metinde bulunabilecek tek bir karakter girin.",
+      "nestedTables": "Hücrelerin içindeki tabloları da dönüştür"
+    },
     "tableSort": {
       "title": "Tabloyu sırala",
       "sortBy": "Sıralama ölçütü",
@@ -734,6 +745,7 @@
     "distributeRows": "Satırları eşit dağıt",
     "distributeColumns": "Sütunları eşit dağıt",
     "autoFit": "İçeriğe otomatik sığdır",
+    "convertToText": "Metne dönüştür...",
     "tableProperties": "Tablo özellikleri...",
     "tableAlignment": "Tablo hizalaması",
     "alignTableLeft": "Tabloyu sola hizala",
@@ -912,6 +924,7 @@
       "lockedContent": "Belgenin bu bölümü kilitli.",
       "viewingMode": "Değişiklik yapmak için Düzenleme veya Önerme moduna geçin.",
       "suggestingUnsupported": "Bu değişiklik öneri olarak kaydedilemez.",
+      "collaborationUnsupported": "Başkaları belgeyi düzenleyebilirken bu değişiklik yapılamaz.",
       "selectionRequired": "Önce imleci belgeye yerleştirin.",
       "unsupportedSelection": "Bu seçim bu komutla değiştirilemez.",
       "unsupportedStory": "Üst bilgi, alt bilgi veya not düzenlenirken kullanılamaz.",
@@ -926,6 +939,8 @@
       "lastColumn": "Bir tabloda en az bir sütun olmalıdır.",
       "mergedCells": "Tabloda birleştirilmiş hücreler var. Önce bunları bölün.",
       "pendingRevisions": "Tabloda izlenen değişiklikler var. Önce bunları kabul edin veya reddedin.",
+      "tableContentNotKept": "Tablo, metin olarak korunamayan bir öğe içeriyor; örneğin ardından paragraf gelmeyen bir içerik denetimi.",
+      "listItemNotKept": "Bir liste öğesi numarasını veya madde işaretini kaybeder. Ayırıcı olarak paragraf işaretini seçin.",
       "tooFewRows": "Sıralamak için başlık dışında en az iki satır gerekir.",
       "rangeAcrossRows": "Bir yer işareti, açıklama, alan veya düzenleme izni birden çok satıra yayılıyor.",
       "notANumber": "Bazı değerler sayı olarak okunamıyor.",

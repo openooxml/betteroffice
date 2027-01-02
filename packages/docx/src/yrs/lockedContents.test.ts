@@ -280,7 +280,7 @@ const AT_A_LOCK: { [K in DocxCommandKind]: AtALock | 'elsewhere' | 'target' | 'f
   setTableCellShading: { payload: { color: 'FF0000' }, cell: true }, setTableBorders: { payload: { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }, cell: true },
   setTableHeaderRows: { payload: { count: 1 }, cell: true }, setTableProperties: { payload: { op: 'patch', patch: { justification: 'center' } }, cell: true },
   navigateCell: 'elsewhere', insertFootnote: 'elsewhere', insertTable: 'elsewhere', deleteTableRow: 'elsewhere', deleteTableColumn: 'elsewhere', deleteTable: 'elsewhere',
-  mergeTableCells: 'elsewhere', splitTableCell: 'elsewhere',
+  mergeTableCells: 'elsewhere', splitTableCell: 'elsewhere', convertTableToText: 'elsewhere',
   moveEmbed: 'target', resizeObject: 'target', moveObject: 'target', setObjectProperties: 'target', setShape: 'target', setHyperlink: 'target',
   setContentControlValue: 'target', addRepeatingItem: 'target', removeRepeatingItem: 'target', deleteFootnote: 'target', replacePasteFragment: 'target',
   applyEdits: 'target', replaceMatches: 'target', propose: 'target', setProposalStates: 'target', withdrawProposals: 'target', acceptRevision: 'target', rejectRevision: 'target',

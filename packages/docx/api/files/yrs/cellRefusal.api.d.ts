@@ -6,3 +6,9 @@
  * @internal
  */
 export declare function isCellHasNoStoryRefusal(error: unknown): boolean;
+/**
+ * The reason the engine gave for refusing to convert a table to text, or `null` when `error` is not
+ * that refusal. The engine refuses it before any mutation.
+ * @internal
+ */
+export declare function tableConversionRefusal(error: unknown): string | null;

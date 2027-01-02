@@ -240,6 +240,8 @@ export type ResidentEngineSession = Pick<
   /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
   fittedColumnWidths(table: YrsTableLoc): number[] | null;
   fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
+  /** Replaces a table with the text of its cells; throws a coded refusal when the text could not keep something. */
+  tableToText(table: YrsTableLoc, separator: string, nestedTables: boolean): YrsTableReceipt;
   splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
   /**
    * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.
@@ -1159,6 +1161,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     deleteTable: (table, author) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.delete_table(JSON.stringify(table), author?.name, author?.date));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    tableToText: (table, separator, nestedTables) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.table_to_text(JSON.stringify(table), separator, nestedTables));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),

@@ -908,7 +908,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection', 'sortTable', 'openTableSort']));
+    'cellTextDirection', 'sortTable', 'openTableSort', 'convertToText', 'openConvertToText']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -951,7 +951,7 @@ test('table structure actions submit the worker table commands without a selecti
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection', 'sortTable', 'openTableSort']));
+    'cellTextDirection', 'sortTable', 'openTableSort', 'convertToText', 'openConvertToText']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -1080,6 +1080,32 @@ test('table border actions submit hybrid presets and pen state', async () => {
   expect(await controller.commands.store.execute('tableAction', 'borderTop')).toMatchObject({ ok: true });
   expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableBorders',
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
+});
+
+test('table to text opens its dialog, submits the separator and is refused while suggesting or sharing', async () => {
+  const { controller, submit, read } = tableFixture();
+  for (const conversion of [{ separator: 'tab' }, { separator: 'paragraph', nestedTables: false }]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'convertToText', ...conversion })).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'convertTableToText', payload: conversion });
+  }
+  submit.mockClear();
+  for (const separator of ['', ';;', '\n', '\uFFFF', 7]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'convertToText', separator } as never)).toMatchObject({ ok: false, failure: { code: 'invalid-arguments' } });
+  }
+  const openTableToText = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, openTableToText } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openConvertToText' })).toMatchObject({ ok: true, status: 'opened' });
+  expect(openTableToText).toHaveBeenCalledTimes(1);
+  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' } as never);
+  for (const action of [{ type: 'openConvertToText' }, { type: 'convertToText', separator: 'tab' }] as const) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
+  }
+  controller.update({ read: read as never, focus() {}, zoom: 1, collaboration: {} } as never);
+  for (const action of [{ type: 'openConvertToText' }, { type: 'convertToText', separator: 'tab' }] as const) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: false,
+      disabledReason: { code: 'collaboration-unsupported', message: "This change can't be made while others can edit the document." } });
+  }
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('sorting submits the rows and columns with the language of the editor', async () => {

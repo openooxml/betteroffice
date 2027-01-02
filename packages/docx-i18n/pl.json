@@ -371,6 +371,17 @@
       "allowRowBreak": "Zezwalaj na dzielenie wiersza między strony",
       "columnWidth": "Szerokość kolumny"
     },
+    "tableConversion": {
+      "toText": "Konwertowanie tabeli na tekst",
+      "separator": "Separator",
+      "paragraph": "Znak akapitu",
+      "tab": "Tabulator",
+      "semicolon": "Średnik",
+      "other": "Inny znak",
+      "character": "Znak",
+      "characterHint": "Wpisz jeden znak, który może wystąpić w tekście.",
+      "nestedTables": "Konwertuj też tabele w komórkach"
+    },
     "tableSort": {
       "title": "Sortowanie tabeli",
       "sortBy": "Sortuj według",
@@ -734,6 +745,7 @@
     "distributeRows": "Rozłóż wiersze równomiernie",
     "distributeColumns": "Rozłóż kolumny równomiernie",
     "autoFit": "Autodopasowanie do zawartości",
+    "convertToText": "Konwertuj na tekst...",
     "tableProperties": "Właściwości tabeli...",
     "tableAlignment": "Wyrównanie tabeli",
     "alignTableLeft": "Wyrównaj tabelę do lewej",
@@ -912,6 +924,7 @@
       "lockedContent": "Ta część dokumentu jest zablokowana.",
       "viewingMode": "Przełącz do trybu Edytowanie lub Sugerowanie, aby wprowadzać zmiany.",
       "suggestingUnsupported": "Tej zmiany nie można zarejestrować jako sugestii.",
+      "collaborationUnsupported": "Nie można wprowadzić tej zmiany, gdy dokument mogą edytować inne osoby.",
       "selectionRequired": "Najpierw umieść kursor w dokumencie.",
       "unsupportedSelection": "Tego zaznaczenia nie można zmienić tym poleceniem.",
       "unsupportedStory": "Niedostępne podczas edycji nagłówka, stopki lub przypisu.",
@@ -926,6 +939,8 @@
       "lastColumn": "Tabela musi mieć co najmniej jedną kolumnę.",
       "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",
       "pendingRevisions": "Tabela ma śledzone zmiany. Najpierw je zaakceptuj lub odrzuć.",
+      "tableContentNotKept": "Tabela zawiera element, którego tekst nie może zachować, na przykład kontrolkę zawartości bez akapitu po niej.",
+      "listItemNotKept": "Element listy straciłby numer lub punktor. Wybierz znak akapitu jako separator.",
       "tooFewRows": "Do sortowania potrzebne są co najmniej dwa wiersze poza nagłówkiem.",
       "rangeAcrossRows": "Zakładka, komentarz, pole lub uprawnienie do edycji obejmuje kilka wierszy.",
       "notANumber": "Niektórych wartości nie można odczytać jako liczb.",

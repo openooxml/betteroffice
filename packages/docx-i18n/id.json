@@ -371,6 +371,17 @@
       "allowRowBreak": "Izinkan baris terbagi di beberapa halaman",
       "columnWidth": "Lebar kolom"
     },
+    "tableConversion": {
+      "toText": "Konversi Tabel ke Teks",
+      "separator": "Pemisah",
+      "paragraph": "Tanda paragraf",
+      "tab": "Tab",
+      "semicolon": "Titik koma",
+      "other": "Karakter lain",
+      "character": "Karakter",
+      "characterHint": "Masukkan satu karakter yang dapat ada dalam teks.",
+      "nestedTables": "Konversi juga tabel di dalam sel"
+    },
     "tableSort": {
       "title": "Urutkan Tabel",
       "sortBy": "Urutkan menurut",
@@ -734,6 +745,7 @@
     "distributeRows": "Sebarkan Baris Secara Merata",
     "distributeColumns": "Sebarkan Kolom Secara Merata",
     "autoFit": "Sesuaikan Otomatis dengan Isi",
+    "convertToText": "Konversi ke Teks...",
     "tableProperties": "Properti Tabel...",
     "tableAlignment": "Perataan Tabel",
     "alignTableLeft": "Ratakan Tabel ke Kiri",
@@ -912,6 +924,7 @@
       "lockedContent": "Bagian dokumen ini terkunci.",
       "viewingMode": "Beralih ke Mengedit atau Menyarankan untuk membuat perubahan.",
       "suggestingUnsupported": "Perubahan ini tidak dapat dicatat sebagai saran.",
+      "collaborationUnsupported": "Perubahan ini tidak dapat dilakukan selama orang lain dapat mengedit dokumen.",
       "selectionRequired": "Tempatkan kursor di dalam dokumen terlebih dahulu.",
       "unsupportedSelection": "Pilihan ini tidak dapat diubah dengan perintah ini.",
       "unsupportedStory": "Tidak tersedia saat mengedit header, footer, atau catatan.",
@@ -926,6 +939,8 @@
       "lastColumn": "Tabel memerlukan setidaknya satu kolom.",
       "mergedCells": "Tabel memiliki sel gabungan. Pisahkan terlebih dahulu.",
       "pendingRevisions": "Tabel memiliki perubahan terlacak. Terima atau tolak terlebih dahulu.",
+      "tableContentNotKept": "Tabel berisi sesuatu yang tidak dapat dipertahankan sebagai teks, misalnya kontrol konten tanpa paragraf setelahnya.",
+      "listItemNotKept": "Sebuah item daftar akan kehilangan nomor atau poinnya. Pilih tanda paragraf sebagai pemisah.",
       "tooFewRows": "Pengurutan memerlukan setidaknya dua baris selain header.",
       "rangeAcrossRows": "Sebuah bookmark, komentar, bidang, atau izin pengeditan mencakup beberapa baris.",
       "notANumber": "Beberapa nilai tidak dapat dibaca sebagai angka.",

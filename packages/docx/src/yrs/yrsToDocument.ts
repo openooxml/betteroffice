@@ -16,6 +16,7 @@ import {
   crossingFallback,
   crossStoryComments,
   holdsCommentMark,
+  marksIn,
   noteWrittenWhole,
   type CommentMarkKind,
   type CrossingComment,
@@ -319,6 +320,8 @@ interface TableRowPayload {
 }
 
 interface TablePayload extends Attrs {
+  /** The blocks that a conversion put the table in place of. */
+  replacedBlocks?: unknown;
   tblPr?: Attrs;
   grid?: unknown[];
   rows?: TableRowPayload[];
@@ -3599,7 +3602,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     const opened = projectedBlocks.get(origin.source)?.openedTable ?? origin.source;
     context.openedTables.set(payload, opened);
     const covered = opened === origin.source ? origin : matchSourceCells(context, cellStories, prefixHint, opened);
-    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed);
+    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed, (content) => context.hiddenContent(content));
   }
   normalizeVMergeRuns(rows);
   const grid = Array.isArray(payload.grid)
@@ -3825,10 +3828,6 @@ function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
   return Object.keys(borders).length > 0 ? borders : undefined;
 }
 
-/** Whether a cell holds nothing but empty paragraphs without a tracked change. */
-const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
-  block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
-
 /**
  * Whether a row without a cell of its own from the source is row `sourceRow` there, and was covered whole there too: by
  * its `w14:paraId`, else, since such a row cannot go alone, where the merge has as many rows as there. A row that is only
@@ -3842,8 +3841,22 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
     : sameCount && isWhole(source.rows[sourceRow]!);
 }
 
+/** A copy of `value` without the marks of the comments `ids`, and without the runs that held nothing else. */
+function withoutCommentMarks<T>(value: T, ids: ReadonlySet<number>): T {
+  if (Array.isArray(value)) {
+    return value.flatMap((item: { type?: unknown; id?: unknown; content?: unknown[] } | null) => {
+      const isMark = item?.type === 'commentRangeStart' || item?.type === 'commentRangeEnd' || item?.type === 'commentReference';
+      if (isMark && ids.has(item.id as number)) return [];
+      const kept = withoutCommentMarks(item, ids);
+      return item?.type === 'run' && item.content?.length && !kept!.content!.length ? [] : [kept];
+    }) as T;
+  }
+  if (!value || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutCommentMarks(item, ids)])) as T;
+}
+
 /**
- * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
+ * Gives each continuation of a vertical merge the settings and the content, which it hides, of the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
  * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
  * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
@@ -3853,7 +3866,8 @@ function restoreCoveredCells(
   cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
   origin: SourceCells,
   untouched: ReadonlySet<string>,
-  crossed: ReadonlySet<string>
+  crossed: ReadonlySet<string>,
+  hidden: (content: BlockContent[]) => BlockContent[]
 ): void {
   const { source, located, cells } = origin;
   const columns = rows.map(gridStarts);
@@ -3900,7 +3914,7 @@ function restoreCoveredCells(
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
         leadingBookmarks: merged.leadingBookmarks,
-        content: isBlank(own) ? own.content : [],
+        content: hidden(own.content),
         ...changedKeys(trackedChanges(before), trackedChanges(merged)),
         formatting: {
           ...own.formatting,
@@ -4429,19 +4443,32 @@ export function restoreBlockBookmarks(
   storyId: string
 ): BlockContent[] {
   if (!base.some(isBlockBookmark)) return projected;
-  const keys = storyBlockKeys(base, storyId);
-  const live = new Map<string, number>();
-  const projectedKeys = storyBlockKeys(projected, storyId);
-  const fronts = splitFronts(projectedKeys);
-  projectedKeys.forEach((key, index) => {
-    if (key !== undefined) live.set(key, index);
+  const replacedKeys = (block: BlockContent) =>
+    projectedBlocks.get(block)?.replaced?.flatMap((id) => [`P${id}`, `T${id}`]) ?? [];
+  // A block that a conversion replaced stands where its first to last replacement do.
+  const live = new Map<string, { first: number; last: number }>();
+  storyBlockKeys(projected, storyId).forEach((own, index) => {
+    for (const key of [own, ...replacedKeys(projected[index]!)]) {
+      if (key !== undefined) live.set(key, { first: live.get(key)?.first ?? index, last: index });
+    }
+  });
+  const fronts = splitFronts(live.keys());
+  // An earlier save may be the base: once the conversion is undone, what it replaced stands again.
+  const places = storyBlockKeys(base, storyId).map((own, index) => {
+    const whole = own === undefined ? undefined : live.get(own);
+    const front = own === undefined ? undefined : live.get(fronts.get(own) ?? own);
+    if (front) return { first: front.first, last: (whole ?? front).last };
+    const back = replacedKeys(base[index]!).flatMap((key) => live.get(key) ?? []);
+    return back.length === 0 ? undefined : {
+      first: Math.min(...back.map(({ first }) => first)),
+      last: Math.max(...back.map(({ last }) => last)),
+    };
   });
   const nextPositions = new Array<number | undefined>(base.length);
   let next: number | undefined;
   for (let index = base.length - 1; index >= 0; index -= 1) {
     nextPositions[index] = next;
-    const key = keys[index];
-    const position = key === undefined ? undefined : live.get(fronts.get(key) ?? key);
+    const position = places[index]?.first;
     if (position !== undefined) next = position;
   }
   const present = projectedBookmarkPositions(projected);
@@ -4464,8 +4491,7 @@ export function restoreBlockBookmarks(
       pair[marker.kind] = boundary;
       boundaries.push(boundary);
     }
-    const key = keys[index];
-    const position = key === undefined ? undefined : live.get(key) ?? live.get(fronts.get(key) ?? '');
+    const position = places[index]?.last;
     if (position !== undefined) previous = position;
   }
   for (const [id, pair] of pairs) {
@@ -4940,6 +4966,8 @@ interface ProjectedBlockMemo {
   children?: readonly BlockContent[][];
   /** Session key of the pilcrow a paragraph was projected from. */
   sessionKey?: string;
+  /** Session keys and table prefixes of the blocks that a conversion put this one in place of. */
+  replaced?: readonly string[];
   /** The breaks of a projected paragraph that seeding moves behind it as block embeds. */
   trailing?: readonly BlockBreakKind[];
   sourceRuns?: OriginalRunBoundary[];
@@ -4964,6 +4992,10 @@ interface SessionProjectionMemo {
 
 const projectedBlocks = new WeakMap<BlockContent, ProjectedBlockMemo>();
 
+function replacedBlocks({ replacedBlocks: blocks }: Attrs): string[] | undefined {
+  return Array.isArray(blocks) ? blocks.filter((block) => typeof block === 'string') : undefined;
+}
+
 function cloneProjectedParagraph(
   paragraph: Paragraph,
   changes: Partial<Paragraph> = {},
@@ -4972,7 +5004,7 @@ function cloneProjectedParagraph(
   const clone: Paragraph = { ...paragraph, ...changes };
   const memo = projectedBlocks.get(identity);
   if (memo?.sessionKey) {
-    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, sourceRuns: memo.sourceRuns, opened: memo.opened });
+    projectedBlocks.set(clone, { sessionKey: memo.sessionKey, replaced: memo.replaced, sourceRuns: memo.sourceRuns, opened: memo.opened });
   }
   return clone;
 }
@@ -5301,6 +5333,7 @@ class SaveContext {
   private readonly baseStories: Map<string, readonly BlockContent[]>;
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private notes: ReadonlyMap<string, OpenedNote> | undefined;
+  private placedComments: ReadonlySet<string> | undefined;
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
@@ -5341,7 +5374,7 @@ class SaveContext {
   constructor(
     private readonly session: YrsSession,
     base: Document,
-    commentIds?: ReadonlyMap<number, string>,
+    private readonly commentIds?: ReadonlyMap<number, string>,
     private readonly revisionIds?: RevisionIds,
     private readonly fallback: ReadonlySet<number> = new Set()
   ) {
@@ -5588,6 +5621,41 @@ class SaveContext {
       this.whole.set(id, whole);
     }
     return whole;
+  }
+
+  /** `content`, which a merged cell hides, without the marks of comments that were put elsewhere since. */
+  hiddenContent(content: BlockContent[]): BlockContent[] {
+    const kinds = new Map<number, Set<CommentMarkKind>>();
+    for (const [kind, id] of marksIn(content)) kinds.set(id, (kinds.get(id) ?? new Set<CommentMarkKind>()).add(kind));
+    const moved = new Set([...kinds].flatMap(([id, held]) => {
+      const ranges = [...this.comments].flatMap(([story, found]) =>
+        found.flatMap((range) => range.id === id ? [{ story, start: range.start }] : []));
+      // A comment that only ends here is still the one of the file while it starts where it did there.
+      const endsHere = held.has('end') && !held.has('start') && ranges.length === 1 && !this.wasPlaced(id) &&
+        this.startsAsOpened(id, ranges[0]!);
+      return ranges.length === 0 || endsHere ? [] : [id];
+    }));
+    return moved.size > 0 ? withoutCommentMarks(content, moved) : content;
+  }
+
+  /** Whether an edit gave comment `id` another range than the one it had. */
+  private wasPlaced(id: number): boolean {
+    this.placedComments ??= new Set(this.session.listComments().flatMap((comment) => comment.placed ? [comment.id] : []));
+    return this.placedComments.has(this.commentIds?.get(id) ?? String(id));
+  }
+
+  /** Whether the live range `start` of a comment stands in the paragraph that held its start in the opened file. */
+  private startsAsOpened(id: number, { story, start }: { story: string; start: number }): boolean {
+    const opened = sessionMaterializedSource(this.session);
+    const paragraphs = opened ? collectBaseParagraphs(collectBaseStories(this.session, opened)) : this.baseParagraphs;
+    let end = 0;
+    for (const segment of this.segmentsOf(story)) {
+      if (segment.kind === 'pilcrow' && end >= start) {
+        return paragraphs.get(segment.paraId)?.content.some((item) => item.type === 'commentRangeStart' && item.id === id) ?? false;
+      }
+      end += segment.kind === 'text' ? segment.text.length : 1;
+    }
+    return false;
   }
 
   /** The comments this projection writes across stories, each with the root story it starts in. */
@@ -6331,7 +6399,9 @@ class SaveContext {
               ],
             });
           }
-          projectedBlocks.set(paragraph, { inputs: snapshot, sessionKey: segment.paraId, trailing, sourceRuns, opened });
+          projectedBlocks.set(paragraph, {
+            inputs: snapshot, sessionKey: segment.paraId, replaced: replacedBlocks(segment.properties), trailing, sourceRuns, opened,
+          });
           witnesses = [...trailing];
         }
         blocks.push(paragraph);
@@ -6367,6 +6437,7 @@ class SaveContext {
             inputs,
             tableBaseline: this.payloadBaselines.get(payload),
             openedTable: this.openedTables.get(payload),
+            replaced: replacedBlocks(payload),
             ...this.tableOrigin(payload, asString(firstCell?.story)),
             children: contents ?? this.cellContents(payload, storyId),
           });
