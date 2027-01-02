@@ -284,6 +284,60 @@ fn direct_fields_detect_duplicates_even_after_null() {
 }
 
 #[derive(Serialize, Deserialize)]
+struct Known {
+    id: u32,
+}
+
+impl OldText for Known {
+    fn write_text(&self, out: &mut String) {
+        let mut record = Record::new(out);
+        record.field("id", &self.id);
+        record.end();
+    }
+}
+
+impl ReadOldText for Known {
+    fn read(r: &mut TextReader<'_>) -> Result<Self, String> {
+        let mut id = None;
+        r.fields(&["id"], 1, |r, name| match name {
+            "id" => r.field(name, &mut id),
+            _ => r.skip_field(name),
+        })?;
+        Ok(Self {
+            id: id.ok_or("missing id")?,
+        })
+    }
+}
+
+#[test]
+fn a_field_nobody_knows_is_skipped_however_deep_it_is() {
+    let deep = format!("{}null{}", "[".repeat(100_000), "]".repeat(100_000));
+    for field in [
+        "null",
+        "-1.5e400",
+        r#""\ud800 \u05d0 \n""#,
+        r#"{"\udfff":[42,true,{}],"k":[]}"#,
+        r#"[ [ ] , { } , false ]"#,
+        &deep,
+        "nul",
+        "01",
+        "[0,]",
+        "[1,2}",
+        r#"{"x":0,}"#,
+        r#"{"x" 0}"#,
+        r#"{1:0}"#,
+        r#""\ud80x""#,
+        r#""\q""#,
+        "\"a\nb\"",
+        &deep[1..],
+        "",
+    ] {
+        beside::<Known>(&format!(r#"{{"id":1,"later":{field}}}"#));
+        beside::<Known>(&format!(r#"{{ "later" : {field} , "id":1}}"#));
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Media {
     Bytes(Vec<u8>),
