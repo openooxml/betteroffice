@@ -1283,7 +1283,7 @@ for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const
   const server = await openServer(bytes);
   const page = await open(9292, server.encodeState().slice(), undefined, bytes);
   try {
-    const engine = page.engine, [intro, one, middle, two] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    const engine = page.engine, [intro, one, middle, , tail] = engine.paragraphs('body').map(({ paraId }) => paraId);
     expect((await page.session.submit('ensurePart' as 'insertText',
       { kind: 'header', section: one, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
     server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
@@ -1296,7 +1296,7 @@ for (const change of ['a_section_changes_place', 'a_footnote_is_added'] as const
     else {
       // As many sections as before: a new one in front, and the second gone.
       server.insertSectionBreak({ story: 'body', paraId: intro!, offset: 5 }, 'nextPage');
-      server.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: two!, offset: 11 } });
+      server.deleteRange({ story: 'body', start: { paraId: middle!, offset: 6 }, end: { paraId: tail!, offset: 0 } });
       expect(server.listSections()).toHaveLength(3);
     }
     const closing = closingParagraphs(new TextDecoder().decode(unzipContainer((await pending).bytes)['word/document.xml']));
