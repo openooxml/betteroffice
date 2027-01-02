@@ -53,7 +53,8 @@ struct Bookmark {
 
 struct Link {
     source: u32,
-    rect: Rect,
+    /// `None` once its letters have left the page.
+    rect: Option<Rect>,
     bookmark: usize,
 }
 
@@ -160,13 +161,17 @@ impl Navigation {
     fn link_to(&mut self, source: u32, bookmark: usize, frame: BoxPx) -> LinkPart {
         self.links.push(Link {
             source,
-            rect: frame.rect(),
+            rect: Some(frame.rect()),
             bookmark,
         });
         LinkPart {
             to: LinkTo::Bookmark(bookmark),
             at: LinkAt::Later(self.links.len() - 1),
         }
+    }
+
+    pub(super) fn leave_out(&mut self, link: usize) {
+        self.links[link].rect = None;
     }
 
     /// Adds the links, destinations and headings. Returns the page and the operation of each link,
@@ -192,9 +197,10 @@ impl Navigation {
                     .is_some_and(|dest| dest.emit(document, &self.pages, &name))
             {
                 emitted.insert(link.bookmark);
+                let Some(rect) = link.rect else { continue };
                 *place = Some((page as u32, document.pages[page].ops.len()));
                 document.pages[page].ops.push(Op::Link {
-                    rects: vec![link.rect],
+                    rects: vec![rect],
                     target: LinkTarget::Dest(name),
                 });
             } else if missing.insert((link.source, link.bookmark)) {
